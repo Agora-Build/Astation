@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -103,7 +102,7 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
     elapsed: () -> Long, private val foreground: () -> Boolean) : MobileManagerOfferFlow.Ui {
     private val flow = MobileManagerOfferFlow(target, this, elapsed)
     /** Kept open across checks, so the message doesn't flicker. */
-    private var waitDialog: Pair<AlertDialog, CompletableDeferred<Unit>>? = null
+    private var waitDialog: Pair<MobileSheet, CompletableDeferred<Unit>>? = null
 
     suspend fun run() = try { flow.run() } finally { endWaiting() }
 
@@ -118,7 +117,7 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
         if (waitingClosed()) { endWaiting(); return false }
         val (dialog, closed) = waitDialog?.also { it.first.setMessage(message) } ?: run {
             val closed = CompletableDeferred<Unit>()
-            val dialog = AlertDialog.Builder(activity).setTitle(TITLE).setMessage(message)
+            val dialog = MobileSheet.Builder(activity).setTitle(TITLE).setMessage(message)
                 .setNegativeButton("Close") { _, _ -> closed.complete(Unit) }
                 .setOnCancelListener { closed.complete(Unit) }.show()
             (dialog to closed).also { waitDialog = it }
@@ -136,7 +135,7 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
     override suspend fun show(message: String, again: Boolean): Boolean = suspendCancellableCoroutine { waiter ->
         endWaiting()
         fun finish(value: Boolean) { if (waiter.isActive) waiter.resume(value) }
-        val builder = AlertDialog.Builder(activity).setTitle(TITLE).setMessage(message)
+        val builder = MobileSheet.Builder(activity).setTitle(TITLE).setMessage(message)
             .setOnCancelListener { finish(false) }
         if (again) builder.setPositiveButton("Check again") { _, _ -> finish(true) }.setNegativeButton("Close") { _, _ -> finish(false) }
         else builder.setPositiveButton("OK") { _, _ -> finish(false) }
@@ -150,7 +149,7 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
             fun finish(choice: MobileManagerOfferFlow.Choice) { if (waiter.isActive) waiter.resume(choice) }
             val expires = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(System.currentTimeMillis() + remaining))
             // Names repeat across devices, so the manager's device ID is shown too.
-            val dialog = AlertDialog.Builder(activity).setTitle(TITLE)
+            val dialog = MobileSheet.Builder(activity).setTitle(TITLE)
                 .setMessage("$message\n\nOffered by\n${review.manager}\n\nIt expires at $expires.")
                 .setPositiveButton("Accept") { _, _ -> finish(MobileManagerOfferFlow.Choice.ACCEPT) }
                 .setNegativeButton("Decline") { _, _ -> finish(MobileManagerOfferFlow.Choice.DECLINE) }

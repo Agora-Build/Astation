@@ -43,7 +43,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
                 CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: log.projects().map {
                     CredLiveProject(projectId: $0.id, hosts: $0.hosts, repos: [])
                 })
-            }, signing: signer, clock: { now }, certificates: { held.all }, hostName: { $0 == "dev-2" ? "Laptop" : $0 })
+            }, signing: signer, clock: { now }, certificates: { held.all }, nameOf: { $0 == "dev-2" ? "Laptop" : $0 })
         try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log))
         try await custodian.uploadCertificate(device: "dev-2", certificate: certificate(Self.firstKey))
         try await custodian.save("TOKEN", "global")

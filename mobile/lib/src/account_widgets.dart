@@ -21,16 +21,78 @@ const changedElsewhere =
 String get deviceCheck =>
     defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
 
+/// A page under Account, below its back link. Android's Back does the same as
+/// the link, once a chat open beside the page is closed. Each [page] of it
+/// opens at its top.
+class AccountPage extends StatelessWidget {
+  const AccountPage({
+    super.key,
+    required this.controller,
+    required this.backKey,
+    required this.back,
+    required this.onBack,
+    this.page,
+    required this.children,
+  });
+  final WorkspaceController controller;
+  final Key backKey;
+
+  /// The page [onBack] opens.
+  final String back;
+  final VoidCallback onBack;
+  final String? page;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = controller.selected != null;
+    return PopScope(
+      canPop: chat,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !chat) onBack();
+      },
+      child: RevealNewContent(
+        key: ValueKey(page),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: backKey,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsetsDirectional.only(end: 12),
+                  ),
+                  onPressed: onBack,
+                  icon: const Icon(Icons.chevron_left),
+                  label: Text(back),
+                ),
+              ),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Still the manager and account [reviewed] was read on.
 bool managesAccount(
   WorkspaceController controller,
   WorkspaceSnapshot reviewed,
-) {
+) =>
+    controller.snapshot?.managesDeviceList == true &&
+    onAccount(controller, reviewed);
+
+/// Still the phone and account [reviewed] was read on, a manager or not.
+bool onAccount(WorkspaceController controller, WorkspaceSnapshot reviewed) {
   final state = controller.snapshot;
   return controller.foreground &&
       state != null &&
       state.enrolled &&
-      state.managesDeviceList &&
       state.context == reviewed.context &&
       state.deviceId == reviewed.deviceId &&
       state.account?.id == reviewed.account?.id &&
@@ -138,9 +200,13 @@ class AccountSection extends StatelessWidget {
     super.key,
     required this.button,
     required this.onChange,
+    this.changeable = true,
   });
   final String text;
   final Key button;
+
+  /// Whether this phone may change it at all; the button is gone if not.
+  final bool changeable;
   final VoidCallback? onChange;
 
   @override
@@ -159,17 +225,20 @@ class AccountSection extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         const Expanded(child: Divider()),
-        TextButton(
-          key: button,
-          style: TextButton.styleFrom(
-            padding: const EdgeInsetsDirectional.only(start: 12),
-            minimumSize: const Size(44, 44),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            alignment: AlignmentDirectional.centerEnd,
-          ),
-          onPressed: onChange,
-          child: const Text('Change'),
-        ),
+        if (changeable)
+          TextButton(
+            key: button,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              minimumSize: const Size(44, 44),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              alignment: AlignmentDirectional.centerEnd,
+            ),
+            onPressed: onChange,
+            child: const Text('Change'),
+          )
+        else
+          const SizedBox(height: 44),
       ],
     ),
   );

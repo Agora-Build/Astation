@@ -39,39 +39,36 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "Manager requests"
-    view.backgroundColor = .systemBackground
-    message.numberOfLines = 0
-    message.font = .preferredFont(forTextStyle: .body)
-    message.adjustsFontForContentSizeCategory = true
+    PhonePageStyle.page(self)
+    PhonePageStyle.text(message)
+    for button in [picker, deny, again] { PhonePageStyle.secondary(button) }
     picker.showsMenuAsPrimaryAction = true
-    picker.contentHorizontalAlignment = .leading
     picker.accessibilityLabel = "Requesting device"
     details.isEditable = false
     details.isScrollEnabled = false
-    details.backgroundColor = .secondarySystemBackground
-    details.layer.cornerRadius = 8
-    details.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
-    details.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    PhonePageStyle.box(details)
+    details.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+    details.font = PhonePageStyle.font(.mono, 12)
+    details.textColor = PhonePageStyle.ink
     details.textContainer.lineBreakMode = .byCharWrapping
     code.placeholder = "Six-digit code from the requesting device"
     code.accessibilityLabel = "Six-digit code"
     code.keyboardType = .numberPad
     code.isSecureTextEntry = true
-    code.borderStyle = .roundedRect
+    PhonePageStyle.field(code)
     code.delegate = self
     code.addTarget(self, action: #selector(updateButtons), for: .editingChanged)
-    approve.configuration = .filled()
+    PhonePageStyle.primary(approve)
     approve.setTitle("Approve", for: .normal)
     approve.addTarget(self, action: #selector(approveRequest), for: .touchUpInside)
     deny.setTitle("Deny", for: .normal)
-    deny.tintColor = .systemRed
+    deny.configuration?.baseForegroundColor = .systemRed
     deny.addTarget(self, action: #selector(denyRequest), for: .touchUpInside)
     again.setTitle("Check again", for: .normal)
     again.addTarget(self, action: #selector(load), for: .touchUpInside)
     let stack = UIStackView(arrangedSubviews: [message, picker, details, code, approve, deny, again])
     stack.axis = .vertical
     stack.spacing = 16
-    for button in [deny, again] { button.contentHorizontalAlignment = .leading }
     let scroll = UIScrollView()
     scroll.keyboardDismissMode = .interactive
     view.addSubview(scroll)
@@ -83,11 +80,11 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
       scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
       scroll.leadingAnchor.constraint(equalTo: view.readableContentGuide.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
       stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
-      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
-      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
+      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
     ])
     navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
     let center = NotificationCenter.default

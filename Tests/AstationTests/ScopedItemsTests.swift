@@ -116,6 +116,18 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(groups[3].rows[1].detail, "Version 1 · last used by Truck on Dec 20")
     }
 
+    func testARepoGroupIsTitledAsGitSpellsItAndKeepsItsKey() {
+        RepoLabels.shared.byKey = [astation: "github.com/Agora-Build/Astation"]
+        defer { RepoLabels.shared.byKey = [:] }
+        let repo = groups(credentials, in: truckGenie)[0]
+        XCTAssertEqual(repo.title, "Agora-Build/Astation")
+        XCTAssertEqual(repo.scope, .repo(astation))
+        XCTAssertEqual(repo.rows.map(\.item.scope), [.repo(astation)])
+        let choice = pick(.add(.fact), in: truckGenie).rows.first { $0.scope == "repo" }?.choices.first
+        XCTAssertEqual(choice?.name, "Agora-Build/Astation")
+        XCTAssertEqual(choice?.place, .repo(astation))
+    }
+
     func testAnEmptyRepoOrHostShowsOnlyWhenItsScopeIsAskedFor() {
         XCTAssertEqual(groups([], in: truckGenie).map(\.scope), [.project("p1"), .global],
             "the project and Global say that they hold nothing")

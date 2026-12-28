@@ -1422,7 +1422,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         let (statement, signature) = try CustodyCopyMaker.request(account: vectors.account, host: "host-b", kid: "e5f6a7b8",
             time: wall.now / 1000, unlockAuth: seed)
         custody.linkRequest(host: "host-b", link: "link-b", .init(statement: statement, signature: signature, unlockID: first,
-            ask: UnlockAsk(by: .person, why: nil, machine: nil)))
+            ask: UnlockAsk(by: .person, machine: nil)))
         try await settle { custody.requests.count == 1 }
         XCTAssertEqual(custody.requests[0].hostID, "host-b")
         try await custody.unlockHost("host-b", reason: "Unlock host-b.")
@@ -1456,7 +1456,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         let (statement, signature) = try CustodyCopyMaker.request(account: vectors.account, host: "host-b", kid: "f6a7b8c9",
             time: wall.now / 1000, unlockAuth: input("host_b_unlock_auth", "seed"))
         launched.linkRequest(host: "host-b", link: "link-b", .init(statement: statement, signature: signature, unlockID: first,
-            ask: UnlockAsk(by: .person, why: nil, machine: nil)))
+            ask: UnlockAsk(by: .person, machine: nil)))
         try await settle { launched.requests.count == 1 }
         XCTAssertEqual(station.reads.map(\.host), ["host-b"], "its own copy replaced the bridge")
 

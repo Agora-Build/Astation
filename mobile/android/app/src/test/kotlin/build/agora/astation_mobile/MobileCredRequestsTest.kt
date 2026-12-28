@@ -230,8 +230,8 @@ class MobileCredRequestsTest {
         val session = requireNotNull(ask("""{"by":"session","session_id":"ses-1"}"""))
         assertEquals(UnlockAskedBy.Session("ses-1"), session.ask.by)
         assertArrayEquals(byteArrayOf(1), session.statement)
-        assertEquals(UnlockAsk(UnlockAskedBy.Person, null, null), ask("""{"by":"person"}""")?.ask)
-        assertEquals("its proof counts only on this phone's own channel", UnlockAsk(UnlockAskedBy.Auto, null, null),
+        assertEquals(UnlockAsk(UnlockAskedBy.Person, null), ask("""{"by":"person"}""")?.ask)
+        assertEquals("its proof counts only on this phone's own channel", UnlockAsk(UnlockAskedBy.Auto, null),
             ask("""{"by":"auto","machine":{"kind":"fingerprint","value":"${"ab".repeat(32)}"}}""")?.ask)
         for (bad in listOf("null", "{}", """{"by":"owner"}""", """{"by":"session"}""", """{"by":"person","session_id":"ses-1"}"""))
             assertEquals("$bad is refused as one that doesn't read", 0, ask(bad)?.statement?.size)

@@ -286,42 +286,51 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(context.preflightPolicies.isEmpty)
         XCTAssertTrue(context.policies.isEmpty)
         XCTAssertTrue(results.isEmpty)
-        let sheet = try XCTUnwrap(prompt.alert.accessoryView as? NSStackView)
-        XCTAssertEqual(sheet.arrangedSubviews.prefix(3).map { textFields(in: $0).map(\.stringValue) },
-            [["SAFETY CODE", request.safetyCode], ["MacForged"], ["Any of your Astation devices can start agents on a paired host."]],
+        XCTAssertEqual(prompt.step.content.arrangedSubviews.filter { !$0.isHidden }.map { textFields(in: $0).map(\.stringValue) },
+            [["Do these codes match?"], ["Compare this with the safety code shown by atem pair on the host."], [request.safetyCode], ["MacForged"],
+             ["Any of your Astation devices can start agents on a paired host."]],
             "the code first, then the host, and nothing of what is signed")
-        XCTAssertEqual(prompt.alert.buttons.map(\.title), ["Pair with Touch ID", "They Don’t Match"])
+        XCTAssertTrue(prompt.touchID.isHidden, "Touch ID waits for the comparison")
+        XCTAssertEqual(prompt.step.buttons.map(\.title), ["Pair with Touch ID", "They Don’t Match"])
         XCTAssertEqual(prompt.safetyCode.stringValue, request.safetyCode)
         XCTAssertTrue(prompt.safetyCode.isSelectable)
-        XCTAssertEqual(prompt.safetyCode.font?.pointSize, 26)
+        XCTAssertEqual(prompt.safetyCode.font?.pointSize, 22)
         XCTAssertTrue(prompt.authenticationView.context === context)
-        XCTAssertTrue(prompt.authenticationView.window === prompt.alert.window)
+        XCTAssertTrue(prompt.authenticationView.window === prompt.step.window)
         XCTAssertEqual(context.localizedFallbackTitle, "")
         XCTAssertEqual(context.touchIDAuthenticationAllowableReuseDuration, 0)
-        let content = try XCTUnwrap(prompt.alert.window.contentView)
-        for view in [prompt.safetyCode, prompt.authenticationView, prompt.status, prompt.passwordButton] + prompt.alert.buttons {
-            let frame = content.convert(view.bounds, from: view)
-            XCTAssertGreaterThan(frame.height, 0)
-            XCTAssertGreaterThan(frame.width, 0)
-            XCTAssertTrue(content.bounds.contains(frame), "Verification control is clipped: \(type(of: view))")
+        let content = try XCTUnwrap(prompt.step.window.contentView)
+        func showsWhole(_ views: [NSView]) {
+            content.window?.layoutIfNeeded()
+            for view in views {
+                let frame = content.convert(view.bounds, from: view)
+                XCTAssertGreaterThan(frame.height, 0)
+                XCTAssertGreaterThan(frame.width, 0)
+                XCTAssertTrue(content.bounds.contains(frame), "Verification control is clipped: \(type(of: view))")
+            }
         }
-        prompt.alert.buttons[0].performClick(nil)
-        XCTAssertFalse(prompt.alert.buttons[0].isEnabled)
+        showsWhole([prompt.safetyCode] + prompt.step.buttons)
+        let top = prompt.step.window.frame.maxY
+        prompt.step.buttons[0].performClick(nil)
+        XCTAssertFalse(prompt.step.buttons[0].isEnabled)
+        XCTAssertFalse(prompt.touchID.isHidden)
+        showsWhole([prompt.safetyCode, prompt.authenticationView, prompt.status, prompt.passwordButton] + prompt.step.buttons)
+        XCTAssertEqual(prompt.step.window.frame.maxY, top, accuracy: 0.5, "the window grows downwards")
         drainMainQueue()
-        prompt.alert.buttons[0].performClick(nil)
+        prompt.step.buttons[0].performClick(nil)
         drainMainQueue()
         XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics])
         XCTAssertEqual(context.policies, [.deviceOwnerAuthenticationWithBiometrics])
         XCTAssertEqual(context.reasons, ["verify this Atem's safety code"])
-        XCTAssertTrue(prompt.alert.window.isVisible)
+        XCTAssertTrue(prompt.step.window.isVisible)
         XCTAssertEqual(prompt.safetyCode.stringValue, request.safetyCode)
-        XCTAssertTrue(prompt.alert.buttons[1].isEnabled)
+        XCTAssertTrue(prompt.step.buttons[1].isEnabled)
         XCTAssertTrue(results.isEmpty)
         context.replies[0](true, nil)
         drainMainQueue()
         XCTAssertEqual(results, [true])
         XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
+        XCTAssertFalse(prompt.step.window.isVisible)
         context.replies[0](true, nil)
         drainMainQueue()
         XCTAssertEqual(results, [true])
@@ -346,16 +355,16 @@ final class AtemVerificationUITests: XCTestCase {
             let (prompt, context, chosen) = sheet(projects)
             defer { prompt.finish(false) }
             prompt.show()
-            let content = try XCTUnwrap(prompt.alert.accessoryView)
+            let content = prompt.step.content
             XCTAssertTrue(prompt.projectPicker.isDescendant(of: content))
             XCTAssertEqual(prompt.projectPicker.accessibilityLabel(), "Add to a project")
             XCTAssertEqual(prompt.projectPicker.itemTitles, ["Not now", "Android", "Web", "Web"])
             XCTAssertEqual(prompt.projectPicker.titleOfSelectedItem, "Not now")
             XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
-            let window = try XCTUnwrap(prompt.alert.window.contentView)
+            let window = try XCTUnwrap(prompt.step.window.contentView)
             XCTAssertTrue(window.bounds.contains(window.convert(prompt.projectPicker.bounds, from: prompt.projectPicker)))
             if let item { prompt.projectPicker.selectItem(at: item) }
-            sendAction(prompt.alert.buttons[0])
+            sendAction(prompt.step.buttons[0])
             XCTAssertFalse(prompt.projectPicker.isEnabled, "the answer is for what the sheet shows")
             drainMainQueue()
             XCTAssertEqual(context.reasons, ["verify this Atem's safety code"])
@@ -368,12 +377,12 @@ final class AtemVerificationUITests: XCTestCase {
         let (denied, _, chosen) = sheet(projects)
         denied.show()
         denied.projectPicker.selectItem(at: 1)
-        sendAction(denied.alert.buttons[1])
+        sendAction(denied.step.buttons[1])
         XCTAssertEqual(chosen(), [])
 
         let (none, _, _) = sheet([])
         defer { none.finish(false) }
-        let content = try XCTUnwrap(none.alert.accessoryView)
+        let content = none.step.content
         XCTAssertFalse(none.projectPicker.isDescendant(of: content))
         XCTAssertFalse(textFields(in: content).contains { $0.stringValue == "Add to a project" })
         XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
@@ -385,7 +394,7 @@ final class AtemVerificationUITests: XCTestCase {
         var results: [Bool] = []
         let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: context) { results.append($0) }
         prompt.show()
-        prompt.alert.buttons[1].performClick(nil)
+        prompt.step.buttons[1].performClick(nil)
         drainMainQueue()
         XCTAssertEqual(results, [false])
         XCTAssertTrue(context.preflightPolicies.isEmpty)
@@ -410,7 +419,7 @@ final class AtemVerificationUITests: XCTestCase {
         var results: [Bool] = []
         let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: context) { results.append($0) }
         prompt.show()
-        sendAction(prompt.alert.buttons[0])
+        sendAction(prompt.step.buttons[0])
         prompt.finish(false)
         drainMainQueue()
         XCTAssertEqual(results, [false])
@@ -426,10 +435,10 @@ final class AtemVerificationUITests: XCTestCase {
             var results: [Bool] = []
             let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: context) { results.append($0) }
             prompt.show()
-            prompt.alert.buttons[0].performClick(nil)
+            prompt.step.buttons[0].performClick(nil)
             drainMainQueue()
-            if action == 0 { prompt.alert.buttons[1].performClick(nil) }
-            if action == 1 { prompt.alert.window.close() }
+            if action == 0 { prompt.step.buttons[1].performClick(nil) }
+            if action == 1 { prompt.step.window.close() }
             if action == 2 {
                 context.replies[0](true, nil)
                 prompt.finish(false)
@@ -438,7 +447,7 @@ final class AtemVerificationUITests: XCTestCase {
             drainMainQueue()
             XCTAssertEqual(results, [false])
             XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
+            XCTAssertFalse(prompt.step.window.isVisible)
         }
     }
 
@@ -452,18 +461,18 @@ final class AtemVerificationUITests: XCTestCase {
         prompt.show()
         drainMainQueue()
         XCTAssertTrue(context.preflightPolicies.isEmpty)
-        prompt.alert.buttons[0].performClick(nil)
+        prompt.step.buttons[0].performClick(nil)
         drainMainQueue()
         XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics])
         XCTAssertTrue(context.policies.isEmpty)
-        XCTAssertTrue(prompt.alert.window.isVisible)
+        XCTAssertTrue(prompt.step.window.isVisible)
         XCTAssertEqual(prompt.safetyCode.stringValue, verificationRequest.safetyCode)
         XCTAssertTrue(prompt.status.stringValue.contains("Touch ID is unavailable"))
-        XCTAssertFalse(prompt.alert.buttons[0].isEnabled)
+        XCTAssertFalse(prompt.step.buttons[0].isEnabled)
         XCTAssertTrue(results.isEmpty)
         let textSize = try XCTUnwrap(prompt.status.cell).cellSize(forBounds: prompt.status.bounds)
         XCTAssertLessThanOrEqual(textSize.height, prompt.status.bounds.height)
-        prompt.alert.buttons[1].performClick(nil)
+        prompt.step.buttons[1].performClick(nil)
         XCTAssertEqual(results, [false])
     }
 
@@ -474,7 +483,7 @@ final class AtemVerificationUITests: XCTestCase {
             var results: [Bool] = []
             let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: context) { results.append($0) }
             prompt.show()
-            prompt.alert.buttons[0].performClick(nil)
+            prompt.step.buttons[0].performClick(nil)
             drainMainQueue()
             context.replies[0](false, NSError(domain: LAError.errorDomain, code: code.rawValue))
             drainMainQueue()
@@ -482,10 +491,10 @@ final class AtemVerificationUITests: XCTestCase {
             XCTAssertTrue(prompt.isActive)
             XCTAssertTrue(prompt.passwordButton.isEnabled)
             XCTAssertTrue(prompt.status.stringValue.contains("Use Mac Password"))
-            prompt.alert.buttons[1].performClick(nil)
+            prompt.step.buttons[1].performClick(nil)
             XCTAssertEqual(results, [false])
             XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
+            XCTAssertFalse(prompt.step.window.isVisible)
         }
     }
 
@@ -499,7 +508,7 @@ final class AtemVerificationUITests: XCTestCase {
             completed.fulfill()
         }
         prompt.show()
-        prompt.alert.buttons[0].performClick(nil)
+        prompt.step.buttons[0].performClick(nil)
         drainMainQueue()
         let reply = context.replies[0]
         DispatchQueue.global().async { reply(true, nil) }
@@ -604,7 +613,7 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertFalse(prompt.passwordButton.isEnabled)
         prompt.passwordButton.performClick(nil)
         XCTAssertTrue(password.policies.isEmpty)
-        sendAction(prompt.alert.buttons[0])
+        sendAction(prompt.step.buttons[0])
         sendAction(prompt.passwordButton)
         sendAction(prompt.passwordButton)
         drainMainQueue()
@@ -614,9 +623,9 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(password.localizedFallbackTitle, "Use Password...")
         XCTAssertEqual(password.touchIDAuthenticationAllowableReuseDuration, 0)
         XCTAssertFalse(prompt.authenticationView.context === password)
-        XCTAssertTrue(prompt.alert.window.isVisible)
+        XCTAssertTrue(prompt.step.window.isVisible)
         XCTAssertEqual(prompt.safetyCode.stringValue, verificationRequest.safetyCode)
-        let content = try XCTUnwrap(prompt.alert.window.contentView)
+        let content = try XCTUnwrap(prompt.step.window.contentView)
         XCTAssertTrue(content.bounds.contains(content.convert(prompt.passwordButton.bounds, from: prompt.passwordButton)))
         password.replies[0](true, nil)
         drainMainQueue()
@@ -631,7 +640,7 @@ final class AtemVerificationUITests: XCTestCase {
         let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: biometric,
             makePasswordContext: { password }) { results.append($0) }
         prompt.show()
-        prompt.alert.buttons[0].performClick(nil)
+        prompt.step.buttons[0].performClick(nil)
         drainMainQueue()
         biometric.replies[0](true, nil)
         prompt.passwordButton.performClick(nil)
@@ -653,7 +662,7 @@ final class AtemVerificationUITests: XCTestCase {
         let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: biometric,
             makePasswordContext: { contexts.removeFirst() }) { results.append($0) }
         prompt.show()
-        prompt.alert.buttons[0].performClick(nil)
+        prompt.step.buttons[0].performClick(nil)
         drainMainQueue()
         prompt.passwordButton.performClick(nil)
         first.replies[0](false, NSError(domain: LAError.errorDomain, code: LAError.userCancel.rawValue))
@@ -679,10 +688,10 @@ final class AtemVerificationUITests: XCTestCase {
             let prompt = AtemSafetyCodePrompt(request: verificationRequest, context: biometric,
                 makePasswordContext: { password }) { results.append($0) }
             prompt.show()
-            sendAction(prompt.alert.buttons[0])
+            sendAction(prompt.step.buttons[0])
             sendAction(prompt.passwordButton)
             password.replies[0](true, nil)
-            if closeWindow { prompt.alert.window.close() }
+            if closeWindow { prompt.step.window.close() }
             else { prompt.finish(false) }
             drainMainQueue()
             XCTAssertEqual(results, [false])

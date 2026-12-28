@@ -29,12 +29,9 @@ final class PhoneDeviceInvitationViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "Add a trusted device"
-    view.backgroundColor = .systemBackground
-    message.numberOfLines = 0
-    message.font = .preferredFont(forTextStyle: .body)
-    message.adjustsFontForContentSizeCategory = true
-    code.font = .monospacedSystemFont(ofSize: 24, weight: .medium)
-    code.textAlignment = .center
+    PhonePageStyle.page(self)
+    PhonePageStyle.text(message)
+    PhonePageStyle.code(code)
     qr.contentMode = .scaleAspectFit
     qr.layer.magnificationFilter = .nearest
     qr.backgroundColor = .white
@@ -42,8 +39,9 @@ final class PhoneDeviceInvitationViewController: UIViewController {
     qr.accessibilityLabel = "Private device setup QR code"
     roles.selectedSegmentIndex = 0
     roles.accessibilityLabel = "New device permissions"
-    action.configuration = .filled()
+    PhonePageStyle.primary(action)
     action.addTarget(self, action: #selector(advance), for: .touchUpInside)
+    PhonePageStyle.secondary(cancel)
     cancel.setTitle("Cancel invitation", for: .normal)
     cancel.addTarget(self, action: #selector(closeInvitation), for: .touchUpInside)
     let stack = UIStackView(arrangedSubviews: [message, roles, qr, code, action, cancel])
@@ -59,11 +57,11 @@ final class PhoneDeviceInvitationViewController: UIViewController {
       scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
       scroll.leadingAnchor.constraint(equalTo: view.readableContentGuide.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
       stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
-      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
-      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
+      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
     ])
     let height = qr.heightAnchor.constraint(equalToConstant: 280)
     height.priority = .defaultHigh
@@ -226,7 +224,7 @@ final class PhoneDeviceInvitationViewController: UIViewController {
       code.text = try request.safetyCode
       code.isHidden = false
       action.isHidden = false
-      action.setTitle("Codes match — approve", for: .normal)
+      action.setTitle("They match", for: .normal)
       cancel.isHidden = false
     case .approved:
       message.text = "Access approved. Finish setup on the other device."

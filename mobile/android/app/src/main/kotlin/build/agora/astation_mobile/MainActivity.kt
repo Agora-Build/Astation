@@ -1,6 +1,5 @@
 package build.agora.astation_mobile
 
-import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
@@ -57,7 +56,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** Taking the account keys by itself, and whether this opening of the app already asked the owner. */
     private var managerKeysJob: Job? = null
     private var managerKeysAsked = false
-    private var managerDialog: AlertDialog? = null
+    private var managerDialog: MobileSheet? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
     private val shownRecoveryKey by lazy {
@@ -116,6 +115,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     /** Station's word on the account's devices, by device ID, from the last home link. Shown only. */
     private var stationDevices = emptyMap<String, MobileStationDevice>()
+    /** The repos' names as Git spells them, by key, as the projects were last read. */
+    private var repoLabels: Map<*, *> = emptyMap<String, String>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     /** The newest `k_backup`'s first kid and kid count, and whether a rotation is due, at the last directory. */
     private var keyCurrent: String? = null
@@ -325,6 +326,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeJob?.cancel()
             homeHosts = emptySet()
             stationDevices = emptyMap()
+            repoLabels = emptyMap<String, String>()
             custodyKnown = null
             custody.reset()
             channelApproval.clear()
@@ -571,19 +573,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
-            "signIn", "switchAccount", "authorizeIntegrations" -> {
+            "signIn", "switchAccount" -> {
                 if (loginResult != null || account?.authorizing == true) { result.error("busy", "Finish the current sign-in first.", null); return }
                 val active = account ?: run { result.error("unavailable", "Sign-in is unavailable.", null); return }
-                val integrationOwner = if (call.method == "authorizeIntegrations") {
-                    val owner = active.subject
-                    if (!managerSetupAvailable || !foreground || !managesList || owner == null ||
-                        call.argument<String>("account") != owner || call.argument<String>("context") != contextId ||
-                        deviceListGenesis == null || call.argument<String>("genesis") != deviceListGenesis) {
-                        result.error("context_changed", "Reopen integrations on the current account.", null); return
-                    }
-                    if (active.hasIntegrationAccess) { result.success(null); return }
-                    owner
-                } else null
                 loginResult = result
                 accountScope.launch {
                     try {
@@ -591,7 +583,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
                             retireVerifierCheck()
                         }
-                        val intent = active.signInIntent(call.method == "switchAccount", integrationOwner)
+                        val intent = active.signInIntent(call.method == "switchAccount")
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
                         val code = nextLoginRequest
                         nextLoginRequest = if (code == 4379) 3200 else code + 1
@@ -733,7 +725,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val id = requireNotNull(call.argument<String>("integration"))
                     val key = requireNotNull(call.argument<String>("fingerprint"))
                     fun current() = foreground && !isDestroyed && !isFinishing && account === active && active.subject == owner &&
-                        active.hasIntegrationAccess && managerSetupAvailable && managesList && managerAccess == "enrolled" &&
+                        managerSetupAvailable && managesList && managerAccess == "enrolled" &&
                         contextId == call.argument<String>("context") && owner == call.argument<String>("account") &&
                         deviceListGenesis != null && deviceListGenesis == call.argument<String>("genesis") &&
                         deviceListHead != null && deviceListHead == call.argument<String>("head")
@@ -1026,11 +1018,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             current() && foreground && channelApproval.fresh { confirmOwner("Change Atem credentials", summary) }
                         }) { custodian ->
                             val store = MobileCredentialStore(custodian)
-                            suspend fun <T> agora(use: suspend (MobileConnectionsPage) -> T): T {
-                                if (!active.hasIntegrationAccess) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
-                                    MobileConnectionsPage.NEEDS_CONSENT_TEXT)
-                                return use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
-                            }
+                            suspend fun <T> agora(use: suspend (MobileConnectionsPage) -> T): T =
+                                use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
                             store.approve(open.request, open.host, answer, { appId -> agora { it.projectName(appId) } }) { reference ->
                                 agora { it.key(reference) }
                             }
@@ -2390,9 +2379,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             (saving && (connections == null || null in connections || names == null || revision == null || managerJob != null))) {
             result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
         }
-        if (!saving && !active.hasIntegrationAccess) {
-            result.error(MobileConnectionsPage.NEEDS_CONSENT, MobileConnectionsPage.NEEDS_CONSENT_TEXT, null); return
-        }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
         val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -2454,7 +2440,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val reason = if (saving) call.argument<String>("reason")?.takeIf { it.isNotBlank() } else null
         val revision = if (saving) call.argument<String>("revision") else null
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
-            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            !managerSetupAvailable || (saving && !managesList) || managerAccess != "enrolled" ||
             (removing && (removed == null || moveToGlobal == null)) ||
             (saving && ((project == null && !removing) || reason == null || revision == null || managerJob != null))) {
             result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return
@@ -2483,7 +2469,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, ::confirmConnections,
                                 credentials, ::confirm)
                             null
-                        } else manager.accountProjects(::current)
+                        } else manager.accountProjects(::current).also { repoLabels = it["repos"] as Map<*, *> }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -2505,8 +2491,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         job.start()
     }
 
-    /** A host's or device's name as this phone shows it; null without one. */
-    private fun nameOf(id: String): String? = hostNames.get(id)?.let(MobileHostName::isolate) ?: stationDevices[id]?.name
+    /** A host's, a device's or a repo's name as this phone shows it; null without one. */
+    private fun nameOf(id: String): String? =
+        repoLabels[id] as String? ?: hostNames.get(id)?.let(MobileHostName::isolate) ?: stationDevices[id]?.name
 
     /** When something was last read or written, as the Mac says it: "at 21:40" today, "on Dec 24" before. */
     private fun fetchTime(at: Long): String {
@@ -2649,12 +2636,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         disconnectAgents()
         val credentials = credentialFollow(::current)
         managerJob = accountScope.launch {
-            var waiting: AlertDialog? = null
+            var waiting: MobileSheet? = null
             var paired: MobileHomeRelay.Connection? = null
             try {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
-                val field = EditText(this@MainActivity).apply {
+                val field = MobileSheet.field(this@MainActivity, mono = true).apply {
                     isSingleLine = true
                     hint = "ABCD-2345"
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
@@ -2671,17 +2658,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     })
                 }
-                val instructions = """
-                    If Atem uses a different Station, set it on the host first.
-
-                    atem config set astation_relay_url '${active.config.station}'
-
-                    Run atem pair on the host and enter its pairing code here.
-                """.trimIndent()
-                if (dialog("Pair an Atem", instructions, "Continue", field)) {
+                // Atem uses the released Station by itself.
+                val station = if (active.config.station == "https://station.agora.build") "" else
+                    "\n\nThis app uses another Station, so first run this there:\n" +
+                        "atem config set astation_relay_url '${active.config.station}'"
+                if (dialog("Pair host", "Run atem pair on the machine, then type its code.$station", "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair an Atem")
-                        .setMessage("Waiting for Atem on the selected Station…")
+                    waiting = MobileSheet.Builder(this@MainActivity).setTitle("Pair host")
+                        .setMessage("Waiting for the machine…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
                     // Held for the whole pairing: custody's keys wait here rather than finding the identity busy.
@@ -2702,14 +2686,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     catch (_: Exception) {}
                                 }, ::current)
                             paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
-                                waiting.setMessage("Waiting for the host's safety code…")
-                                dialog("Pair with $name?", "Atem host: $id", "Continue")
+                                waiting.setMessage("Waiting for the safety code…")
+                                dialog("Pair $name?", "Host ID: $id", "Pair")
                             }, { name, id, code, grantsKey ->
-                                val policy = if (grantsKey) " Approving shares the account key with this host." else ""
-                                dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code.$policy", "Codes match") &&
+                                val policy = if (grantsKey) " Pairing shares your account key with it." else ""
+                                dialog("Do the codes match?", "The machine must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
-                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
+                            notice = "This phone confirmed the code for ${requireNotNull(paired.paired).host}. Confirm it in atem pair too." +
                                 credentials.missed?.let { " $it" }.orEmpty()
                         }
                     }
@@ -2774,7 +2758,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (current() && message != null) notice = message
                     } else if (setup == Setup.RESTORE) {
                         val kit = if (saved == null) {
-                            val field = EditText(this@MainActivity).apply {
+                            val field = MobileSheet.field(this@MainActivity).apply {
                                 hint = "Recovery Kit"
                                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                                     android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -2782,26 +2766,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
                                 filters = arrayOf(android.text.InputFilter.LengthFilter(16_384))
                             }
-                            if (!dialog("Restore from Recovery Kit", "Enter the complete kit for your existing device list.", "Continue", field)) return@use
+                            if (!dialog("Use your Recovery Kit", "Enter the complete kit.", "Continue", field)) return@use
                             field.text.toString().also { field.text.clear() }
                         } else null
                         var status: MobileReplacementRecovery.Status
                         do {
                             status = manager.restore(kit, ::current) { dataAccount ->
-                                confirmOwner("Add this phone to the device list", "Approve control, manage, and view access to $dataAccount.")
+                                confirmOwner("Add this phone to your account", "Approve control, manage, and view access to $dataAccount.")
                             }
                         } while (status == MobileReplacementRecovery.Status.WAITING_FOR_HOST && current() &&
-                            dialog("Waiting for an Atem host", "Turn on a host in this device list to confirm its signed history.", "Retry"))
+                            dialog("Waiting for an Atem host", "Turn on one of your Atem hosts to confirm the recovery.", "Retry"))
                         notice = when (status) {
                             MobileReplacementRecovery.Status.ACTIVE -> "Account restored. Open Agents to choose an Atem host."
                             MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested for ${identity.deviceId}. Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours."
-                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of the Atem hosts in this device list, then retry recovery."
-                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "The device list changed. Continue recovery to check its latest version."
+                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of your Atem hosts, then retry recovery."
+                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "Your account's devices changed. Continue recovery to check again."
                         }
                         if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
                             dialog("Waiting for device approval", requireNotNull(notice), "Done")
-                    } else if (setup == Setup.CREATE && dialog("Set up this phone as a manager?",
-                        "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
+                    } else if (setup == Setup.CREATE && dialog("Start with this phone?",
+                        "Account: $owner\n\nThis phone becomes your account's first manager. If you use Astation on another device, scan a setup code from it instead.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner, {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
                         }) { genesis, kid ->
@@ -2824,7 +2808,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "camera_unavailable" -> "The camera could not start. Close other camera apps and try again."
                     "invalid_invitation" -> "Scan a current Astation setup code for this Agora.Build account and Station."
                     "invitation_expired" -> "Setup code expired. Show a new code on your trusted device and scan again."
-                    "unverified_list" -> "Station could not confirm the signed device list. Reopen setup to check again."
+                    "unverified_list" -> "Station could not confirm your account's devices. Reopen setup to check again."
                     else -> "Device setup was interrupted. Unlock this phone and retry."
                 }
                 result.error("setup_incomplete", message, null)
@@ -2843,11 +2827,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private enum class Setup(val label: String) {
-        CREATE("Create a device list"), JOIN("Scan a trusted device’s setup code"), RESTORE("Restore from Recovery Kit")
+        JOIN("Scan a setup code\nShown on your Mac or another phone."),
+        CREATE("Start with this phone\nOnly if this is your first device."),
+        RESTORE("Use your Recovery Kit\nOnly if you've lost all your other devices.")
     }
 
     private suspend fun chooseSetup(): Setup? = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(this).setTitle("Set up this phone")
+        val dialog = MobileSheet.Builder(this).setTitle("Set up this phone")
             .setItems(Setup.entries.map { it.label }.toTypedArray()) { _, index ->
                 if (waiter.isActive) waiter.resume(Setup.entries[index])
             }
@@ -2879,9 +2865,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .apply { if (field != null) setView(field) }
+    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null, code: String? = null): Boolean = suspendCancellableCoroutine { waiter ->
+        val dialog = MobileSheet.Builder(this).setTitle(title).setMessage(message)
+            .apply { field?.let(::setView); code?.let(::setCode) }
             .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
             .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(false) }
             .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.create()
@@ -2893,7 +2879,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's device list and Recovery Kit.")
+    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's manager setup and its Recovery Kit.")
 
     @Suppress("DEPRECATION")
     private suspend fun confirmOwner(title: String, description: String): Boolean {
@@ -3026,8 +3012,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     notice = null; publish(); refreshHosts(); result.success(null); return@launch
                 }
                 if (account === active) { notice = safeError(error); publish(accountSelection && active.subject == null) }
-                val code = if ((error as? MobileLoginFailure)?.code == "integration_access_unavailable") error.code else "account_error"
-                result.error(code, safeError(error), null)
+                result.error("account_error", safeError(error), null)
             }
         }
     }
@@ -3066,10 +3051,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val pending = loginResult ?: return
         loginResult = null
         loginRequest = null
-        val upgrading = account?.upgradingAccess == true
-        accountOperation(pending, reset = !upgrading, accountSelection = account?.selectingAccount == true) { active ->
-            try { active.finishSignIn(if (resultCode == RESULT_OK) data else null) }
-            finally { if (upgrading && account === active) refreshHosts() }
+        accountOperation(pending, reset = true, accountSelection = account?.selectingAccount == true) { active ->
+            active.finishSignIn(if (resultCode == RESULT_OK) data else null)
             null
         }
     }

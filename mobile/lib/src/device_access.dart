@@ -5,9 +5,7 @@ import 'account_widgets.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'note.dart';
-import 'pair_host.dart';
 import 'theme.dart';
-import 'reveal.dart';
 
 const deviceSetupUnavailable =
     'Device setup is not available in this build yet.';
@@ -16,14 +14,110 @@ const removedDeviceMessage =
     'This phone was removed from the account’s trusted devices, so it can’t reach your agents or approve changes. '
     'To use it again, set it up as a new device and ask a manager to add it.';
 const lostManagersHelp =
-    'If every manager is lost, restore from your Recovery Kit on a replacement phone or Mac: '
-    'sign in there and choose Restore from Recovery Kit.';
+    'If every manager is lost, sign in on a replacement phone or Mac and use your Recovery Kit there.';
 const managerOnlyHelp =
-    'Only a manager can change devices, hosts, projects and credentials.';
+    'Only a manager can change devices, hosts and projects, and open Credentials, Connections and Integrations.';
 const managerKeysWaitingHelp =
     'They arrive by themselves once Astation is open on another manager.';
 const managerKeysChangedHelp =
     'The account keys changed. The new ones arrive by themselves once Astation is open on another manager.';
+
+/// Something that waits for the owner, or that this phone may ask for.
+class AskCard extends StatelessWidget {
+  const AskCard({
+    super.key,
+    required this.title,
+    required this.text,
+    this.textKey,
+    this.button,
+  });
+  final String title;
+  final String text;
+  final Key? textKey;
+  final Widget? button;
+
+  @override
+  Widget build(BuildContext context) => QuietCard(
+    color: AppColors.sage,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 9),
+        Text(
+          text,
+          key: textKey,
+          style: const TextStyle(
+            fontSize: 12,
+            height: 1.6,
+            color: AppColors.muted,
+          ),
+        ),
+        if (button case final button?) ...[const SizedBox(height: 12), button],
+      ],
+    ),
+  );
+}
+
+/// What a phone without manager access may do about it.
+class ManagerAccessCard extends StatelessWidget {
+  const ManagerAccessCard({
+    super.key,
+    required this.controller,
+    required this.state,
+  });
+  final WorkspaceController controller;
+  final WorkspaceSnapshot state;
+
+  @override
+  Widget build(BuildContext context) {
+    final approved = state.managerRequestApproved;
+    final pending = state.managerSetupPending || approved;
+    final offered = state.managerOfferReceived && !pending;
+    const key = ValueKey('manager-access');
+    final ask = controller.foreground && !controller.busy
+        ? () => controller.requestManagerAccess(state)
+        : null;
+    return AskCard(
+      title: pending
+          ? 'Waiting for the account keys'
+          : 'This phone isn’t a manager',
+      text: pending
+          ? state.managerSetup == 'staleHandoff'
+                ? managerKeysChangedHelp
+                : managerKeysWaitingHelp
+          : offered
+          ? 'A manager offered this phone manager access.'
+          : managerOnlyHelp,
+      textKey: offered ? const ValueKey('manager-offer-received') : null,
+      button: !state.managerRequestAvailable
+          ? null
+          : approved
+          // For an approval its manager never finishes.
+          ? OutlinedButton(
+              key: key,
+              onPressed: ask,
+              child: const Text('Ask again'),
+            )
+          : FilledButton(
+              key: key,
+              onPressed: ask,
+              child: Text(
+                offered ? 'Accept manager access' : 'Ask to be a manager',
+              ),
+            ),
+    );
+  }
+}
+
+/// What a phone that isn't on the account's device list says beside its setup button.
+String deviceSetupText(WorkspaceSnapshot state) => switch (state.access) {
+  DeviceAccess.unavailable => 'Device access status is unavailable.',
+  _ when !state.enrollmentAvailable => deviceSetupUnavailable,
+  DeviceAccess.pending =>
+    'Continue the saved request to finish setup on this phone.',
+  _ => 'Set up this phone to see your hosts and chats.',
+};
 
 class RemovedDeviceCard extends StatelessWidget {
   const RemovedDeviceCard({super.key, required this.controller});
@@ -95,172 +189,43 @@ class SetUpAsNewDeviceButton extends StatelessWidget {
   );
 }
 
-class DeviceAccessButton extends StatelessWidget {
+/// Opens the phone's own setup, and says here why it stopped.
+class DeviceAccessButton extends StatefulWidget {
   const DeviceAccessButton({super.key, required this.controller});
   final WorkspaceController controller;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: () => showDeviceAccess(context, controller),
-    child: Text(
-      controller.snapshot?.access == DeviceAccess.pending
-          ? 'Continue setup'
-          : controller.snapshot?.enrollmentAvailable == true
-          ? 'Set up access'
-          : 'View setup status',
-    ),
-  );
+  State<DeviceAccessButton> createState() => _DeviceAccessButtonState();
 }
 
-Future<void> showDeviceAccess(
-  BuildContext context,
-  WorkspaceController controller,
-) {
-  final reviewed = controller.snapshot;
-  String? setupError;
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (sheetContext) => StatefulBuilder(
-      builder: (context, setSheetState) => ListenableBuilder(
-        listenable: controller,
-        builder: (context, _) {
-          final state = controller.snapshot;
-          final changed =
-              state?.context != reviewed?.context ||
-              state?.account == null ||
-              state?.account?.id != reviewed?.account?.id;
-          final verified =
-              state?.access == DeviceAccess.view ||
-              state?.access == DeviceAccess.control;
-          return RevealNewContent(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 30),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Device access',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-                  ),
-                  const SizedBox(height: 20),
-                  if (changed)
-                    const Text(
-                      'Your account changed. Close this screen and open device setup again.',
-                    )
-                  else ...[
-                    const ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        Icons.check_circle_outline,
-                        color: AppColors.olive,
-                      ),
-                      title: Text('Signed in to Agora.Build'),
-                      subtitle: Text(
-                        'Your account sign-in is saved on this device.',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      state!.access == DeviceAccess.enrolled
-                          ? 'Device enrollment is saved on this phone.'
-                          : state.access == DeviceAccess.pending
-                          ? 'Continue your saved device request.'
-                          : state.access == DeviceAccess.unavailable
-                          ? 'Device access status is unavailable.'
-                          : verified
-                          ? 'This device is verified.'
-                          : state.access == DeviceAccess.revoked
-                          ? removedDeviceMessage
-                          : state.enrollmentAvailable
-                          ? 'Open device setup to manage access for this phone.'
-                          : deviceSetupUnavailable,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        height: 1.6,
-                      ),
-                    ),
-                    if (!verified && !state.enrollmentAvailable) ...[
-                      const SizedBox(height: 10),
-                      const Text(
-                        'This build supports account sign-in, but cannot add trusted phones yet. '
-                        'Agent chats and approvals stay locked until this device is verified. '
-                        'Signing in again will not enable access.',
-                        style: TextStyle(color: AppColors.muted, height: 1.6),
-                      ),
-                    ],
-                    const SizedBox(height: 18),
-                    Text(
-                      state.station,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.muted,
-                      ),
-                    ),
-                    if ((state.access == DeviceAccess.notEnrolled ||
-                            state.access == DeviceAccess.pending) &&
-                        state.enrollmentAvailable) ...[
-                      const SizedBox(height: 20),
-                      FilledButton(
-                        onPressed: !controller.canEnroll
-                            ? null
-                            : () async {
-                                setSheetState(() => setupError = null);
-                                await controller.enrollDevice();
-                                if (sheetContext.mounted &&
-                                    controller.snapshot?.context ==
-                                        reviewed?.context) {
-                                  setSheetState(
-                                    () => setupError = controller.error,
-                                  );
-                                }
-                              },
-                        child: Text(
-                          controller.busy
-                              ? 'Starting setup...'
-                              : state.access == DeviceAccess.pending
-                              ? 'Continue device setup'
-                              : 'Start device setup',
-                        ),
-                      ),
-                    ],
-                    if (state.canPairFirstHost) ...[
-                      const SizedBox(height: 20),
-                      FilledButton.icon(
-                        onPressed: controller.busy || !controller.foreground
-                            ? null
-                            : () async {
-                                Navigator.of(sheetContext)
-                                    .popUntil((route) => route is! PopupRoute);
-                                controller.selectTab(WorkspaceTab.agents);
-                                await pairHost(sheetContext, controller);
-                              },
-                        icon: const Icon(Icons.add_link_rounded),
-                        label: const Text('Pair an Atem'),
-                      ),
-                    ],
-                    if (state.access == DeviceAccess.revoked) ...[
-                      const SizedBox(height: 20),
-                      SetUpAsNewDeviceButton(controller: controller),
-                    ],
-                    if (setupError != null) ...[
-                      const SizedBox(height: 16),
-                      Semantics(liveRegion: true, child: Text(setupError!)),
-                    ],
-                  ],
-                  const SizedBox(height: 20),
-                  TextButton(
-                    onPressed: () => Navigator.pop(sheetContext),
-                    child: const Text('Close'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+class _DeviceAccessButtonState extends State<DeviceAccessButton> {
+  String? _problem;
+
+  Future<void> _start() async {
+    setState(() => _problem = null);
+    final problem = await widget.controller.enrollDevice();
+    if (mounted) setState(() => _problem = problem);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller,
+    builder: (context, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: widget.controller.canEnroll ? _start : null,
+          child: Text(
+            widget.controller.snapshot?.access == DeviceAccess.pending
+                ? 'Continue setup'
+                : 'Set up access',
+          ),
+        ),
+        if (_problem case final problem?) ...[
+          const SizedBox(height: 12),
+          Semantics(liveRegion: true, child: Text(problem)),
+        ],
+      ],
     ),
   );
 }

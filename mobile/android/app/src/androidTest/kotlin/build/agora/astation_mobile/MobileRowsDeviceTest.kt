@@ -58,6 +58,6 @@ class MobileRowsDeviceTest {
         val read = directory.getJSONObject("read")
         val names = objects(read.getJSONArray("names")).associate { it.getString("repo") to it.getString("name") }
         assertEquals(names, core.readRepos(key, id, read.getJSONArray("entries").let { all -> (0 until all.length()).map(all::getString) }))
-        for ((repo, name) in names) assertEquals(repo, core.repo(key, name).repo)
+        for ((repo, name) in names) assertEquals(repo, core.repo(key, core.repoKey(name)).repo)
     }
 }

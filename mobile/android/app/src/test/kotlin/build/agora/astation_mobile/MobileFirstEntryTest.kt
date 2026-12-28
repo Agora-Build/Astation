@@ -16,7 +16,7 @@ class MobileFirstEntryTest {
     @Test fun aListTheStationWillNeverTakeDropsTheSetupThatMadeIt() {
         for ((code, text) in mapOf(
             "account_has_device_list" to
-                "This account already has a device list. Add this phone from another manager, or restore it with your Recovery Kit.",
+                "You already use Astation on another device. Scan a setup code from it, or use your Recovery Kit.",
             "device_list_ended" to "This device list has ended. Set up this phone again.")) {
             kept = true
             val refused = answers(MobileEnrollmentTransportFailure.entries(409, code)) as MobileEnrollmentTransportFailure

@@ -8,7 +8,6 @@ import 'device_access.dart';
 import 'manager_offer.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'theme.dart';
 import 'workspace.dart' show HostStatusDot, OpenTargetAnchor;
 
@@ -71,62 +70,47 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     final state = controller.snapshot!;
     final tab = controller.securityTab ?? SecurityTab.devices;
     // Built in full, not lazily, so an open target's section exists to take it.
-    return RevealNewContent(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                key: const ValueKey('back-to-account'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsetsDirectional.only(end: 12),
-                ),
-                onPressed: () => controller.showSecurity(null),
-                icon: const Icon(Icons.chevron_left),
-                label: const Text('Account'),
-              ),
-            ),
-            Text(
-              'Devices and Security',
-              key: _title,
-              style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-            ),
-            const SizedBox(height: 16),
-            SegmentedButton<SecurityTab>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                padding: WidgetStatePropertyAll(
-                  EdgeInsets.symmetric(horizontal: 6),
-                ),
-              ),
-              segments: [
-                for (final tab in SecurityTab.values)
-                  ButtonSegment(
-                    value: tab,
-                    // Four names fit one row at any text size.
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(tab.label, maxLines: 1),
-                    ),
-                  ),
-              ],
-              selected: {tab},
-              onSelectionChanged: (picked) =>
-                  controller.showSecurity(picked.first),
-            ),
-            const SizedBox(height: 18),
-            ...switch (tab) {
-              SecurityTab.devices => _devices(state),
-              SecurityTab.encryption => _encryption(state),
-              SecurityTab.recovery => _recovery(state),
-              SecurityTab.thisPhone => _thisPhone(state),
-            },
-          ],
+    return AccountPage(
+      controller: controller,
+      backKey: const ValueKey('back-to-account'),
+      back: 'Account',
+      onBack: () => controller.showSecurity(null),
+      children: [
+        Text(
+          'Devices and Security',
+          key: _title,
+          style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
         ),
-      ),
+        const SizedBox(height: 16),
+        SegmentedButton<SecurityTab>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 6),
+            ),
+          ),
+          segments: [
+            for (final tab in SecurityTab.values)
+              ButtonSegment(
+                value: tab,
+                // Four names fit one row at any text size.
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(tab.label, maxLines: 1),
+                ),
+              ),
+          ],
+          selected: {tab},
+          onSelectionChanged: (picked) => controller.showSecurity(picked.first),
+        ),
+        const SizedBox(height: 18),
+        ...switch (tab) {
+          SecurityTab.devices => _devices(state),
+          SecurityTab.encryption => _encryption(state),
+          SecurityTab.recovery => _recovery(state),
+          SecurityTab.thisPhone => _thisPhone(state),
+        },
+      ],
     );
   }
 
@@ -143,19 +127,11 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           key: const ValueKey('open-device-setup'),
           controller: controller,
           target: setup ? OpenTarget.managerSetup : null,
-          open: (context) => showDeviceAccess(context, controller),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Your trusted devices authorize access to your account’s Atem instances.',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-                style: _muted,
-              ),
-              if (setup) ...[
+              Text(deviceSetupText(state)),
+              if (setup && state.enrollmentAvailable) ...[
                 const SizedBox(height: 20),
                 DeviceAccessButton(controller: controller),
               ],
@@ -171,7 +147,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     return [
       if (manager)
         for (final request in state.managerRequests) ...[
-          _askCard(
+          AskCard(
             key: ValueKey('manager-request-${request.id}'),
             title: '${request.name} asks to be a manager',
             text: 'Type the code it shows to approve it.',
@@ -195,7 +171,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           target: asks || state.managerSetupPending
               ? OpenTarget.managerSetup
               : null,
-          child: _managerCard(state, asks),
+          child: ManagerAccessCard(controller: controller, state: state),
         ),
         const SizedBox(height: 12),
       ],
@@ -246,71 +222,6 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
   }
 
   /// A card that asks for something, with the button that answers it.
-  Widget _askCard({
-    Key? key,
-    required String title,
-    required String text,
-    Key? textKey,
-    Widget? button,
-  }) => QuietCard(
-    key: key,
-    color: AppColors.sage,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 9),
-        Text(
-          text,
-          key: textKey,
-          style: const TextStyle(
-            fontSize: 12,
-            height: 1.6,
-            color: AppColors.muted,
-          ),
-        ),
-        if (button != null) ...[const SizedBox(height: 12), button],
-      ],
-    ),
-  );
-
-  Widget _managerCard(WorkspaceSnapshot state, bool asks) {
-    final approved = state.managerRequestApproved;
-    final pending = state.managerSetupPending || approved;
-    final offered = state.managerOfferReceived && !pending;
-    const key = ValueKey('manager-access');
-    final ask = _idle ? () => controller.requestManagerAccess(state) : null;
-    return _askCard(
-      title: pending
-          ? 'Waiting for the account keys'
-          : 'This phone isn’t a manager',
-      text: pending
-          ? state.managerSetup == 'staleHandoff'
-                ? managerKeysChangedHelp
-                : managerKeysWaitingHelp
-          : offered
-          ? 'A manager offered this phone manager access.'
-          : managerOnlyHelp,
-      textKey: offered ? const ValueKey('manager-offer-received') : null,
-      button: !asks
-          ? null
-          : approved
-          // For an approval its manager never finishes.
-          ? OutlinedButton(
-              key: key,
-              onPressed: ask,
-              child: const Text('Ask again'),
-            )
-          : FilledButton(
-              key: key,
-              onPressed: ask,
-              child: Text(
-                offered ? 'Accept manager access' : 'Ask to be a manager',
-              ),
-            ),
-    );
-  }
-
   /// Station's name for the device when it gave one, else the device ID.
   String _nameOf(TrustedDevice device) =>
       device.name.isEmpty ? device.device : device.name;
@@ -668,8 +579,9 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         state.deviceId,
         style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
       ),
-    if (state.access == DeviceAccess.notEnrolled ||
-        state.access == DeviceAccess.pending) ...[
+    if (state.enrollmentAvailable &&
+        (state.access == DeviceAccess.notEnrolled ||
+            state.access == DeviceAccess.pending)) ...[
       const SizedBox(height: 18),
       Align(
         alignment: AlignmentDirectional.centerStart,

@@ -192,12 +192,13 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     }
 
     func testSignInAndSwitchEachApproveBothResourcesOnce() async throws {
+        let owner = "ab" + String(repeating: "2", count: 26)
         for mode in [AccountAuthorizationMode.consent, .selectAccount] {
             let fixture = try StationAccountFixture(origin: "https://station.example:8443")
             defer { fixture.cleanup() }
             _ = try await connected(fixture)
-            let portal = try session(fixture.portalStorage, as: "second-owner")
-            let station = try session(fixture.stationStorage, as: "second-owner")
+            let portal = try session(fixture.portalStorage, as: owner)
+            let station = try session(fixture.stationStorage, as: owner)
             if mode == .consent { try await fixture.hub.signOutAccount() }
             fixture.authorizeBoth = { try AccountSignInGrants(portal: portal, station: station) }
             if mode == .selectAccount { try await fixture.hub.switchAccount() } else { try await fixture.hub.signInAccount() }
@@ -210,8 +211,9 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             XCTAssertNil(try fixture.stationStorage.read())
             let stationView = try await fixture.hub.accountAuth.current()
             XCTAssertEqual(stationView?.session, station)
-            XCTAssertEqual(fixture.hub.signedInAccount, "second-owner")
+            XCTAssertEqual(fixture.hub.signedInAccount, owner)
             XCTAssertFalse(fixture.hub.needsAccountSignIn)
+            XCTAssertEqual(try fixture.hub.controlPortal().configuration, portal.configuration, "integrations need no sign-in of their own")
         }
     }
 
@@ -816,6 +818,24 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     }
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    func testAWindowOpensAtTwoThirdsOfALaptopsScreenAndNoLargerOnABigOne() {
+        for screen in [NSRect(x: 0, y: 0, width: 1352, height: 848), NSRect(x: -1512, y: 98, width: 1512, height: 944),
+                       NSRect(x: 0, y: 0, width: 2560, height: 1055), NSRect(x: 1512, y: 0, width: 3840, height: 2130)] {
+            let frame = ScreenFit.frame(on: screen, smallestWidth: 810)
+            XCTAssertEqual(frame.width, min(screen.width * 2 / 3, 1200), accuracy: 1)
+            XCTAssertEqual(frame.height, min(screen.height * 3 / 4, 800), accuracy: 1)
+            XCTAssertTrue(screen.contains(frame))
+            XCTAssertEqual(frame.midX, screen.midX, accuracy: 1)
+            XCTAssertEqual(frame.midY, screen.midY, accuracy: 1)
+        }
+    }
+
+    func testAboutShowsTheBuildTimeInTheOwnersFormat() {
+        let shown = AboutView.when("2026-12-28 12:00:30 UTC")
+        XCTAssertTrue(shown.contains("2026") && !shown.contains("UTC"), shown)
+        XCTAssertEqual(AboutView.when("yesterday"), "yesterday")
+    }
 
     func testOnlyThisMacsRowOffersRename() throws {
         let fixture = try StationAccountFixture(); defer { fixture.cleanup() }

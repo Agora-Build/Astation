@@ -14,13 +14,12 @@ disabled Connect button and starts browser sign-in directly. **Generate Token...
 (including its context-menu item), **Refresh Projects**, and Connect stay disabled
 until sign-in is available. An interrupted refresh or a rejected grant asks for
 sign-in again; the normal signed-out prompt uses secondary text, not a red error.
-Settings > General groups the editable environment settings and direct
-WebSocket addresses in one **Servers & Connections** block:
+Settings > General has the servers' addresses under **Servers**:
 
 | Setting | Current default | Override |
 | --- | --- | --- |
 | Portal URL | `https://agora.build` | `ASTATION_PORTAL_URL` |
-| Relay URL | `https://station.agora.build` | `ASTATION_RELAY_URL` |
+| Station | `https://station.agora.build` | `ASTATION_RELAY_URL` |
 
 Each field has a short description. **Save Servers** applies the account and
 relay settings together; changing only the relay keeps the account signed in.
@@ -53,7 +52,8 @@ The menu-bar **Sign in to Agora.Build...** action starts browser sign-in
 directly. While it is pending, the menu shows **Signing in to Agora.Build...**
 and prevents duplicate attempts. After signing in, the account item opens
 Settings > Account for account management. Sign in and Switch Account request
-one browser approval naming the Portal and the exact selected Station. The Mac redeems the code for Portal, then uses the same grant to request the
+one browser approval naming the Portal and the exact selected Station. The Mac and the phones each sign in once:
+that approval covers integrations, Agora projects and their certificates. The Mac redeems the code for Portal, then uses the same grant to request the
 Station token. It saves the latest refresh credential after validating both. See the
 [confirmation design and issuer contract](../designs/protocol/account-identity-integration.md#one-confirmation-for-astation-sign-in).
 
@@ -174,15 +174,18 @@ legacy identities are not renamed or silently rebound.
 
 ## Auth/portal deployment requirements (handoff)
 
-The maintainers must confirm the **actual deployed** native registration:
+The maintainers must confirm the **actual deployed** native registrations:
 
-- Public client `astation`, PKCE S256, no embedded client secret.
-- Native redirect registration `http://127.0.0.1/callback`, permitting random
-  loopback ports as documented by Auth.
+- Public clients `astation`, `astation-ios` and `astation-android`, PKCE S256, no embedded client secret. A phone
+  can't sign in at all while its client is missing one of the scopes below.
+- Native redirect registration `http://127.0.0.1/callback` for the Mac, permitting random
+  loopback ports as documented by Auth, and `build.agora.astation.ios:/oauth/callback` and
+  `build.agora.astation.android:/oauth/callback` for the phones.
 - Grants `authorization_code`, `refresh_token`; scopes `openid`, `profile`,
-  `offline_access`, `agora:projects`, `agora:certificates`.
+  `offline_access`, `integrations:read`, `integrations:approve`, `agora:projects`, `agora:certificates`, and
+  `astation.remote` at a Station.
 - Resource equals the Portal origin (`https://dev.agora.build` for the current
-  test environment), with both Agora scopes allowed for Astation.
+  test environment), with those scopes allowed for Astation.
 - Working portal Agora-connection deployment, including its OAuth callback and
   encrypted provider-token storage. No provider secret belongs in Astation.
 

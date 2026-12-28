@@ -220,7 +220,7 @@ class _ChatsHomeState extends State<ChatsHome> {
                         unawaited(pairHost(context, controller));
                       },
                 icon: const Icon(Icons.add_link_rounded),
-                label: const Text('Pair an Atem'),
+                label: const Text('Pair host'),
               ),
             ] else if (chats.isNotEmpty)
               const Text(
@@ -374,19 +374,17 @@ class _EnrollmentCard extends StatelessWidget {
         ),
         const SizedBox(height: 9),
         Text(
-          controller.snapshot?.access == DeviceAccess.pending
-              ? 'Continue the saved request to finish setup on this phone.'
-              : controller.snapshot?.enrollmentAvailable == true
-              ? 'Create a device list on this phone, scan a manager’s invitation, or restore with your Recovery Kit.'
-              : '$deviceSetupUnavailable You are signed in; agent access still requires device verification.',
+          deviceSetupText(controller.snapshot!),
           style: const TextStyle(
             fontSize: 12,
             height: 1.6,
             color: AppColors.muted,
           ),
         ),
-        const SizedBox(height: 12),
-        DeviceAccessButton(controller: controller),
+        if (controller.snapshot!.enrollmentAvailable) ...[
+          const SizedBox(height: 12),
+          DeviceAccessButton(controller: controller),
+        ],
       ],
     ),
   );
@@ -1021,7 +1019,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                 // repeats the start of the ID shown below.
                 if (selectedHost.displayName != selectedHost.id) ...[
                   Text(
-                    selectedHost.name,
+                    selectedHost.shortName,
                     style: const TextStyle(
                       fontFamily: 'PlexSerif',
                       fontSize: 30,
@@ -1100,7 +1098,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                             state.hostPairingAvailable))
                       IconButton(
                         key: const ValueKey('agents-pair'),
-                        tooltip: 'Pair an Atem',
+                        tooltip: 'Pair host',
                         onPressed:
                             !state.hostPairingAvailable ||
                                 controller.busy ||
@@ -1451,7 +1449,7 @@ Future<void> showLaunchAgent(
   var touching = 0;
   var checking = false;
   // Without the projects the field stays away, and the host goes by the folder.
-  final projects = !managesAccount(controller, reviewed)
+  final projects = !onAccount(controller, reviewed)
       ? Future<List<AccountProject>?>.value()
       : controller.gateway
             .accountProjects(reviewed.context, reviewed.account!.id)
@@ -1465,7 +1463,7 @@ Future<void> showLaunchAgent(
   Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
     try {
       final own = await projects;
-      if (own == null) return null;
+      if (own == null || !managesAccount(controller, reviewed)) return null;
       final read = await controller.gateway.scopedItems(
         reviewed.context,
         reviewed.account!.id,
@@ -2478,15 +2476,23 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
               ],
             ),
+            // Once the device list is read: until then a manager isn't known as one.
+            if (state.enrolled &&
+                state.deviceListHead != null &&
+                !state.managesDeviceList) ...[
+              const SizedBox(height: 20),
+              ManagerAccessCard(controller: controller, state: state),
+            ],
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
-            if (state.enrolled && state.managesDeviceList) ...[
+            if (state.enrolled)
               _setting(
                 'Projects',
                 Icons.folder_outlined,
                 () => setState(() => _projects = state),
               ),
+            if (state.enrolled && state.managesDeviceList) ...[
               _setting(
                 'Credentials',
                 Icons.key_outlined,

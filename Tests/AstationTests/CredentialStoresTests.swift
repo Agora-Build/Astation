@@ -1177,12 +1177,22 @@ final class CredentialPagesTests: XCTestCase {
             hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store, showAgents: { _ in agents += 1 })
         XCTAssertEqual([projects, connections, credentials].map { $0.identifier as? String }, ["projects", "connections", "credentials"])
         XCTAssertEqual([projects, connections, credentials].map(\.label), ["Projects", "Connections", "Credentials"])
-        XCTAssertEqual(SettingsWindowController.sidebarSymbol("projects"), "folder")
-        XCTAssertEqual(SettingsWindowController.sidebarSymbol("connections"), "powerplug")
-        XCTAssertEqual(SettingsWindowController.sidebarSymbol("credentials"), "key")
-        for pane in ["general", "account", "projects", "connections", "integrations", "credentials", "shortcuts", "recording",
-            "transcription", "dictation", "security", "about"] {
-            XCTAssertNotNil(NSImage(systemSymbolName: SettingsWindowController.sidebarSymbol(pane), accessibilityDescription: nil), pane)
+        // Each page has the design's colour behind its symbol.
+        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "projects": 0x6E56CF, "connections": 0x0B7285, "integrations": 0x2F9E57,
+            "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
+            "security": 0x1C7ED6, "about": 0x8E8E93] {
+            // Drawn as on a Retina screen: a thin symbol has no whole white pixel at 20.
+            let tile = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0)?.retagging(with: .sRGB))
+            tile.size = NSSize(width: 20, height: 20)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: tile)
+            SettingsWindowController.sidebarIcon(pane).draw(in: NSRect(x: 0, y: 0, width: 20, height: 20))
+            NSGraphicsContext.restoreGraphicsState()
+            func rgb(_ x: Int, _ y: Int) -> [Int] { var p = [Int](repeating: 0, count: 4); tile.getPixel(&p, atX: x, y: y); return Array(p.prefix(3)) }
+            let edge = rgb(20, 2), wanted = [color >> 16, color >> 8 & 0xFF, color & 0xFF]
+            XCTAssertTrue(zip(edge, wanted).allSatisfy { abs($0 - $1) <= 2 }, "\(pane): \(edge), not \(wanted)")
+            XCTAssertTrue((0..<40).contains { x in (0..<40).contains { y in (rgb(x, y).min() ?? 0) > 200 } }, "\(pane) shows no white symbol")
         }
 
         // Integrations sits between Connections and Credentials in the sidebar.

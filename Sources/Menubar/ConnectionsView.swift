@@ -92,6 +92,8 @@ enum AtemClientListModel {
 // MARK: - Main window view
 
 struct ConnectionsView: View {
+    static let smallestWidth: CGFloat = 790
+
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
     var onPairHost: () -> Void = {}
@@ -100,10 +102,11 @@ struct ConnectionsView: View {
     private var selectedClientId: String? { terminal.selectedClientId }
 
     var body: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
                 activity: hubManager.activity, selectedClientId: $terminal.selectedClientId, onPairHost: onPairHost)
-                .frame(minWidth: 230, maxWidth: 310)
+                .frame(width: 262)
+            Rectangle().fill(Color(WindowLook.line)).frame(width: 1)
 
             Group {
                 if let opened = terminal.opened, opened.clientID == selectedClientId {
@@ -116,9 +119,11 @@ struct ConnectionsView: View {
                         onShowProjects: onShowProjects)
                 }
             }
-                .frame(minWidth: 520)
+                .frame(minWidth: 520, maxWidth: .infinity)
         }
-        .frame(minWidth: 780, minHeight: 400)
+        .frame(minWidth: Self.smallestWidth, minHeight: 400)
+        .background(Color(WindowLook.page))
+        .overlay(alignment: .top) { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
         .modifier(HostLockWindow(hubManager: hubManager, locks: hubManager.hostLocks))
         // The page belongs to its host's row: another row, or none, leaves the agent.
         .onChange(of: selectedClientId) { _, selected in
@@ -130,7 +135,7 @@ struct ConnectionsView: View {
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
-        .task(id: hubManager.listedHostIDs) { await hubManager.accountProjects.refresh() }
+        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await hubManager.accountProjects.refresh() }
         .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
         .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in
@@ -221,7 +226,7 @@ private struct ClientListPanel: View {
                             )
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(8)
                 }
             }
 
@@ -229,10 +234,10 @@ private struct ClientListPanel: View {
             Button(action: onPairHost) {
                 Label("Pair Host…", systemImage: "plus").frame(maxWidth: .infinity)
             }
-            .padding(10)
+            .padding(8)
             .help("Enter the code that atem pair shows on the host")
         }
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color(WindowLook.sidebar))
     }
 
     /// "Connected · Locked"
@@ -275,9 +280,12 @@ private struct HostRowView: View {
     let onSelect: () -> Void
     let onTogglePin: (() -> Void)?
     let onRefreshAgents: (() -> Void)?
+    @State private var hovered = false
+
+    private var quiet: Color { isSelected ? .white.opacity(0.84) : .secondary }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
             StatusDot(status: row.status)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -295,29 +303,28 @@ private struct HostRowView: View {
                     if let count = row.count {
                         // On the name's line, so the status under it keeps the row's width.
                         Spacer(minLength: 4)
-                        let tint: Color = row.waiting > 0 ? .orange : .secondary
+                        let needed = row.waiting > 0
                         Text(count)
-                            .font(.caption2)
-                            .fontWeight(row.waiting > 0 ? .semibold : .regular)
-                            .foregroundColor(tint)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(tint.opacity(0.14), in: Capsule())
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(isSelected ? .white : needed ? .orange : .secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 1)
+                            .background(isSelected ? .white.opacity(0.22) : needed ? .orange.opacity(0.22) : Color(WindowLook.chip), in: Capsule())
                             .fixedSize()
-                            .help(row.waiting > 0 ? "Waiting for your approval, answer or decision" : "Agents running on this host")
+                            .help(needed ? "Waiting for your approval, answer or decision" : "Agents running on this host")
                     }
                 }
                 ForEach([status, row.pairing ?? ""].filter { !$0.isEmpty }, id: \.self) { line in
-                    Text(line).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    Text(line).font(.callout).foregroundColor(quiet).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 14)
+        .foregroundStyle(isSelected ? Color.white : Color.primary)
+        .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .cornerRadius(6)
-        .padding(.horizontal, 4)
+        .background(Color(isSelected ? WindowLook.chosenItem : hovered ? WindowLook.hover : .clear), in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
+        .onHover { hovered = $0 }
         .onTapGesture(perform: onSelect)
         .contextMenu {
             if let onTogglePin { Button(isPinned ? "Unpin as Active" : "Pin as Active", action: onTogglePin) }

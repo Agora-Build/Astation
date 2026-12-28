@@ -56,6 +56,8 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
     title: 'Astation',
     debugShowCheckedModeBanner: false,
     theme: astationTheme(),
+    builder: (_, child) =>
+        AnnotatedRegion(value: astationSystemBars, child: child!),
     home: ListenableBuilder(
       listenable: controller,
       builder: (context, _) => PopScope(

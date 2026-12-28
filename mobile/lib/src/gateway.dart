@@ -22,10 +22,6 @@ class GatewayFailure implements Exception {
   /// changed. The message says so.
   static const credentialsUnchanged = 'credentials_unchanged';
 
-  /// The code of a read of the connections on a phone that hasn't been
-  /// allowed to use Agora.Build's Portal yet.
-  static const needsConsent = 'needs_consent';
-
   /// The code of a read or a save of the credentials that no device can open
   /// any more: only [AstationGateway.startCredentialsOver] helps.
   static const credentialsLost = 'credentials_lost';
@@ -149,16 +145,7 @@ abstract class AstationGateway {
     WorkspaceSnapshot state,
     PhoneIntegration removed,
   );
-  Future<IntegrationOverview?> reviewIntegrations(
-    String context,
-    String account,
-    String genesis, {
-    required bool authorize,
-  });
-
-  /// Continue to Agora.Build: asks the owner there to let this phone use the
-  /// Portal. It does nothing on a phone that already may.
-  Future<void> authorizeIntegrations(
+  Future<IntegrationOverview> reviewIntegrations(
     String context,
     String account,
     String genesis,
@@ -608,13 +595,7 @@ class NativeGateway implements AstationGateway {
       'projects': projects,
       'markTasks': markTasks,
     });
-    if (value == null || value['needsConsent'] == true) {
-      throw const GatewayFailure(
-        'changed',
-        'Reopen Integrations and allow access to the Portal.',
-      );
-    }
-    return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value));
+    return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value!));
   }
 
   @override
@@ -634,29 +615,18 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<IntegrationOverview?> reviewIntegrations(
-    String context,
-    String account,
-    String genesis, {
-    required bool authorize,
-  }) async {
-    final args = {'context': context, 'account': account, 'genesis': genesis};
-    if (authorize) await _invoke<void>('authorizeIntegrations', args);
-    final result = await _invoke<Map>('reviewIntegrations', args);
-    if (result?['needsConsent'] == true) return null;
-    return IntegrationOverview.fromJson(Map<String, Object?>.from(result!));
-  }
-
-  @override
-  Future<void> authorizeIntegrations(
+  Future<IntegrationOverview> reviewIntegrations(
     String context,
     String account,
     String genesis,
-  ) => _invoke<void>('authorizeIntegrations', {
-    'context': context,
-    'account': account,
-    'genesis': genesis,
-  });
+  ) async {
+    final result = await _invoke<Map>('reviewIntegrations', {
+      'context': context,
+      'account': account,
+      'genesis': genesis,
+    });
+    return IntegrationOverview.fromJson(Map<String, Object?>.from(result!));
+  }
 
   @override
   Future<AccountProjects> accountProjects(
@@ -670,13 +640,15 @@ class NativeGateway implements AstationGateway {
     if (data == null) {
       throw const GatewayFailure('context_changed', 'Open Projects again.');
     }
+    final labels = (data['repos'] as Map).cast<String, String>();
+    AccountProject.repoLabels = labels;
     return (
       projects: [
         for (final row in (data['projects'] as List).cast<Map>())
           AccountProject.fromJson(Map<String, Object?>.from(row)),
       ],
       keys: (data['keys'] as List).cast<String>().toSet(),
-      repos: (data['repos'] as List).cast<String>(),
+      repos: labels.keys.toList()..sort(),
       revision: data['revision'] as String,
     );
   }

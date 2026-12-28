@@ -13,10 +13,10 @@ import uniffi.atem_client_ffi.StoredVaultEntryData
  * The rows no host sealed again under the account key [kid], sealed by this manager before the key's `on`
  * (memory-and-vault-scopes.md, "Changing the account key"). [keys] are that key and the older ones no `on` has retired:
  * a removed device may have forged a row under a retired one, and every host would trust it under the new key.
- * [repoKeys] are the names in the directory of repo names.
+ * [repoLabels] are the names in the directory of repo names.
  */
 internal class MobileRowReseal(private val http: MobileRowsHTTP, private val core: MobileRowsCore, private val keys: List<AccountKey>,
-    private val kid: String, private val repoKeys: List<String>) {
+    private val kid: String, private val repoLabels: List<String>) {
     /** The rows nobody can seal: their text doesn't open, or no name has their repo's hash. */
     private val left = mutableSetOf<Any>()
     /** What moves the deleted rows of a repo nobody can name, by the row: nothing but its hash is left of one. */
@@ -63,14 +63,14 @@ internal class MobileRowReseal(private val http: MobileRowsHTTP, private val cor
     }
 
     private fun fact(row: MobileFactRow): String? =
-        op(row.id, resealed { core.reseal(keys, kid, repoKeys, StoredFactData(row.id, row.scope, row.content, row.contentHash)) },
+        op(row.id, resealed { core.reseal(keys, kid, repoLabels, StoredFactData(row.id, row.scope, row.content, row.contentHash)) },
             goneFacts.takeIf { row.deleted }, { mapOf("op" to "rewrite", "id" to row.id, "repo" to standIn(row.scope),
                 "content" to "", "content_hash" to "") }) { mapOf("op" to "delete", "id" to row.id) }
 
     private fun skill(row: MobileSkillRow): String? {
         val files = if (row.deleted) emptyMap() else row.files
         val result = if (files == null) ResealedRowData.UnnamedRepo else resealed {
-            core.reseal(keys, kid, repoKeys, StoredSkillData(row.scope, row.name, row.version.toULong(), files, row.contentHash))
+            core.reseal(keys, kid, repoLabels, StoredSkillData(row.scope, row.name, row.version.toULong(), files, row.contentHash))
         }
         return op(Triple(row.scope, row.name, row.version), result, goneSkills.takeIf { row.deleted }, {
             row.scope.fields() + mapOf("op" to "rewrite", "files_encoding" to "base64", "old_repo" to row.scope.repo,
@@ -123,7 +123,7 @@ internal class MobileRowReseal(private val http: MobileRowsHTTP, private val cor
     }
 
     private fun resealed(row: MobileVaultRow, entries: List<StoredVaultEntryData>) =
-        resealed { core.reseal(keys, kid, repoKeys, StoredVaultData(row.id, row.scope, row.summary, entries)) }
+        resealed { core.reseal(keys, kid, repoLabels, StoredVaultData(row.id, row.scope, row.summary, entries)) }
 
     /** A row that doesn't open can't be sealed again any more than one whose repo has no name. */
     private fun resealed(seal: () -> ResealedRowData): ResealedRowData = try { seal() } catch (refused: AtemException.Field) {

@@ -1,7 +1,6 @@
 import AppKit
 import UniformTypeIdentifiers
 
-private final class TranscriptionDocumentView: NSView { override var isFlipped: Bool { true } }
 
 final class TranscriptionViewController: NSViewController {
     static let languages: [(code: String, title: String)] = [
@@ -28,8 +27,8 @@ final class TranscriptionViewController: NSViewController {
     private let modelLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let privacyLabel = NSTextField(wrappingLabelWithString: "")
-    private let localControls = NSStackView()
-    private let customControls = NSStackView()
+    private let localControls = RowCard()
+    private let customControls = RowCard()
     private let endpointField = NSTextField()
     private let remoteModelField = NSTextField()
     private let keyField = NSSecureTextField()
@@ -38,7 +37,7 @@ final class TranscriptionViewController: NSViewController {
     private let clearKeyButton = NSButton(title: "Clear Key", target: nil, action: nil)
     private let chunkPicker = NSPopUpButton()
     private let autoSaveToggle = NSButton(checkboxWithTitle: "Auto-save transcript - TXT + live JSONL history", target: nil, action: nil)
-    private let autoSaveControls = NSStackView()
+    private var autoSaveControls = NSStackView()
     private let transcriptFolder = NSTextField(wrappingLabelWithString: "")
     private let chooseTranscriptFolder = NSButton(title: "Choose Transcript Folder...", target: nil, action: nil)
     private let showSavedButton = NSButton(title: "Show Saved", target: nil, action: nil)
@@ -53,141 +52,64 @@ final class TranscriptionViewController: NSViewController {
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
 
     override func loadView() {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .windowBackgroundColor
-        let document = TranscriptionDocumentView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = document
-        NSLayoutConstraint.activate([
-            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
-        ])
+        let (scroll, page) = SettingsPage.make()
         view = scroll
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.setHuggingPriority(.required, for: .vertical)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-        let eyebrow = label("LIVE AUDIO", size: 10, weight: .semibold)
-        eyebrow.textColor = .systemTeal
-        stack.addArrangedSubview(eyebrow)
-        let title = label("Live Transcription", size: 24, weight: .semibold)
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(label("Read your selected sources in real time. Drag floating captions anywhere, including another monitor."))
-        stack.addArrangedSubview(label("Transcribe without saving audio, record without captions, or run both together. Each feature has its own Start and Stop controls."))
-        stack.addArrangedSubview(label("Choose Off, Mic, System, All, or Apps in the floating controls. Configure your microphone device in Audio & Recording."))
         toastToggle.target = self; toastToggle.action = #selector(toggleToast)
-        stack.addArrangedSubview(toastToggle)
+        autoSaveToggle.target = self; autoSaveToggle.action = #selector(changeSettings)
         providerPicker.addItems(withTitles: TranscriptionProvider.allCases.map(\.title))
         languagePicker.addItems(withTitles: Self.languages.map(\.title))
         translationPicker.addItems(withTitles: ["Off"] + Self.languages.map(\.title))
-        stack.addArrangedSubview(row("Engine", control: providerPicker))
-        providerPicker.target = self; providerPicker.action = #selector(changeSettings)
-        for (name, control) in [("Input language", languagePicker), ("Translate to", translationPicker)] {
-            stack.addArrangedSubview(row(name, control: control))
-            control.target = self; control.action = #selector(changeSettings)
-        }
-        localControls.orientation = .vertical
-        localControls.alignment = .leading
-        localControls.spacing = 8
-        localControls.setHuggingPriority(.required, for: .vertical)
         modelPicker.addItems(withTitles: LocalTranscriptionModel.allCases.map(\.title))
-        modelPicker.target = self; modelPicker.action = #selector(changeSettings)
-        localControls.addArrangedSubview(row("Local model", control: modelPicker))
-        modelDetails.font = .systemFont(ofSize: 11); modelDetails.textColor = .secondaryLabelColor
-        localControls.addArrangedSubview(modelDetails)
-        modelLabel.font = .systemFont(ofSize: 11)
-        localControls.addArrangedSubview(modelLabel)
-        manifestField.placeholderString = "Optional HTTPS manifest from GitHub or dl.agora.build"
-        manifestField.font = .systemFont(ofSize: 11)
-        manifestField.target = self; manifestField.action = #selector(changeSettings)
-        localControls.addArrangedSubview(row("Model mirror", control: manifestField))
-        localControls.addArrangedSubview(downloadButton)
-        progress.isIndeterminate = false
-        progress.minValue = 0; progress.maxValue = 1
-        progress.style = .bar
-        localControls.addArrangedSubview(progress)
-        stack.addArrangedSubview(localControls)
-        for child in localControls.arrangedSubviews where !(child is NSButton) {
-            child.widthAnchor.constraint(equalTo: localControls.widthAnchor).isActive = true
-        }
-        customControls.orientation = .vertical; customControls.alignment = .leading; customControls.spacing = 8
-        endpointField.placeholderString = "https://your-server/v1/audio/transcriptions"
-        remoteModelField.placeholderString = "Server model name, e.g. whisper-1"
-        keyField.placeholderString = "Optional API key - stored only in Keychain"
         chunkPicker.addItems(withTitles: ["5 seconds", "10 seconds", "15 seconds"])
-        for (title, control) in [("Endpoint", endpointField as NSControl), ("Server model", remoteModelField), ("Audio window", chunkPicker)] {
-            customControls.addArrangedSubview(row(title, control: control))
+        for control in [providerPicker, languagePicker, translationPicker, modelPicker, manifestField, endpointField,
+                        remoteModelField, chunkPicker] as [NSControl] {
             control.target = self; control.action = #selector(changeSettings)
         }
-        customControls.addArrangedSubview(row("API key", control: keyField))
-        let keyActions = NSStackView(views: [saveKeyButton, clearKeyButton]); keyActions.spacing = 8
-        customControls.addArrangedSubview(keyActions)
-        keyStatus.font = .systemFont(ofSize: 11); keyStatus.textColor = .secondaryLabelColor
-        customControls.addArrangedSubview(keyStatus)
-        customControls.addArrangedSubview(label("OpenAI-compatible multipart uploads; the service must return JSON with a text field. This is short-window HTTP transcription, not a continuous WebSocket stream. HTTPS is required except on localhost. Keys are bound to the exact endpoint and never saved in transcript files."))
-        stack.addArrangedSubview(customControls)
-        for child in customControls.arrangedSubviews { child.widthAnchor.constraint(equalTo: customControls.widthAnchor).isActive = true }
-        stack.addArrangedSubview(privacyLabel)
-        autoSaveToggle.target = self; autoSaveToggle.action = #selector(changeSettings)
-        stack.addArrangedSubview(autoSaveToggle)
-        autoSaveControls.orientation = .vertical; autoSaveControls.alignment = .leading; autoSaveControls.spacing = 6
-        transcriptFolder.font = .systemFont(ofSize: 11); transcriptFolder.textColor = .secondaryLabelColor
-        autoSaveControls.addArrangedSubview(transcriptFolder)
-        autoSaveControls.addArrangedSubview(chooseTranscriptFolder)
-        stack.addArrangedSubview(autoSaveControls)
-        autoSaveStatus.font = .systemFont(ofSize: 11); autoSaveStatus.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(autoSaveStatus)
-        let actions = NSStackView(views: [startButton, copyButton, exportButton])
-        actions.spacing = 8
-        actions.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        stack.addArrangedSubview(actions)
-        stack.addArrangedSubview(showSavedButton)
-        statusLabel.font = .systemFont(ofSize: 11)
-        stack.addArrangedSubview(statusLabel)
         for (button, action) in [(downloadButton, #selector(downloadModel)), (startButton, #selector(toggleTranscription)),
                                  (copyButton, #selector(copyTranscript)), (exportButton, #selector(exportTranscript)),
                                  (saveKeyButton, #selector(saveCustomKey)), (clearKeyButton, #selector(clearCustomKey)),
                                  (chooseTranscriptFolder, #selector(chooseFolder)), (showSavedButton, #selector(showSaved))] {
             button.bezelStyle = .rounded; button.target = self; button.action = action
         }
-        for child in stack.arrangedSubviews where !(child is NSButton) {
-            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            child.setContentHuggingPriority(.required, for: .vertical)
-        }
+        manifestField.placeholderString = "Optional HTTPS manifest from GitHub or dl.agora.build"
+        endpointField.placeholderString = "https://your-server/v1/audio/transcriptions"
+        remoteModelField.placeholderString = "Server model name, e.g. whisper-1"
+        keyField.placeholderString = "Optional API key - stored only in Keychain"
+        progress.isIndeterminate = false
+        progress.minValue = 0; progress.maxValue = 1
+        progress.style = .bar
+        for label in [statusLabel, privacyLabel, autoSaveStatus] { SettingsPage.quiet(label) }
+        localControls.add([
+            SettingsPage.row("Local model", detail: modelDetails, modelPicker),
+            SettingsPage.stack([SettingsPage.row("Download", detail: modelLabel, downloadButton), progress], spacing: 8),
+            SettingsPage.row("Model mirror", manifestField, width: 360)
+        ])
+        customControls.add([
+            SettingsPage.row("Endpoint", endpointField, width: 360),
+            SettingsPage.row("Server model", remoteModelField, width: 360),
+            SettingsPage.row("Audio window", chunkPicker),
+            SettingsPage.stack([SettingsPage.row("API key", detail: keyStatus, keyField, width: 360),
+                SettingsPage.buttons([saveKeyButton, clearKeyButton])], spacing: 8),
+            SettingsPage.note("OpenAI-compatible multipart uploads; the service must return JSON with a text field. This is short-window HTTP transcription, not a continuous WebSocket stream. HTTPS is required except on localhost. Keys are bound to the exact endpoint and never saved in transcript files.")
+        ])
+        autoSaveControls = SettingsPage.row("Folder", detail: transcriptFolder, showSavedButton, chooseTranscriptFolder)
+        SettingsPage.add([
+            SettingsPage.title("Live Transcription"),
+            SettingsPage.note("Read your selected sources in real time, with or without recording them. Choose Off, Mic, System, All, or Apps in the floating controls, and drag the captions anywhere, including another monitor. The microphone is set in Audio & Recording."),
+            SettingsPage.buttons([startButton, copyButton, exportButton, NSView()]),
+            statusLabel,
+            RowCard([toastToggle, SettingsPage.row("Engine", providerPicker), SettingsPage.row("Input language", languagePicker),
+                SettingsPage.row("Translate to", translationPicker)]),
+            localControls, customControls, privacyLabel,
+            SettingsPage.heading("Files"),
+            RowCard([autoSaveToggle, autoSaveControls]),
+            autoSaveStatus
+        ], to: page)
+        page.setCustomSpacing(20, after: privacyLabel)
         for (name, object) in [(Notification.Name.transcriptionChanged, manager as AnyObject), (.audioRecordingChanged, recorder as AnyObject)] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in self?.refresh() })
         }
         refresh()
-    }
-    private func label(_ text: String, size: CGFloat = 11, weight: NSFont.Weight = .regular) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
-        label.font = .systemFont(ofSize: size, weight: weight)
-        label.textColor = size <= 11 ? .secondaryLabelColor : .labelColor
-        return label
-    }
-    private func row(_ title: String, control: NSView) -> NSStackView {
-        let title = label(title, size: 12)
-        title.widthAnchor.constraint(equalToConstant: 110).isActive = true
-        let row = NSStackView(views: [title, control])
-        row.spacing = 12
-        row.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        row.setHuggingPriority(.required, for: .vertical)
-        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        control.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        return row
     }
     private func refresh() {
         guard isViewLoaded else { return }
@@ -220,7 +142,6 @@ final class TranscriptionViewController: NSViewController {
         case .agora: privacyLabel.stringValue = "Agora Real-Time STT & Translation uploads only the selected sources. Each source uses a separate cloud session and may be billed."
         case .custom: privacyLabel.stringValue = "Only selected sources are uploaded to your endpoint in separate audio windows. Service charges and retention depend on your provider."
         }
-        privacyLabel.font = .systemFont(ofSize: 11)
         privacyLabel.textColor = local ? .secondaryLabelColor : .systemOrange
         let installed = manager.modelStore.hasInstalledModel(settings.localModel)
         let bytes = (try? TranscriptionModelManifest.bundled(for: settings.localModel).totalBytes) ?? 0
@@ -239,7 +160,7 @@ final class TranscriptionViewController: NSViewController {
         exportButton.isEnabled = copyButton.isEnabled
         autoSaveToggle.state = settings.autoSaveTranscript ? .on : .off
         autoSaveControls.isHidden = !settings.autoSaveTranscript
-        transcriptFolder.stringValue = settings.transcriptFolderPath
+        transcriptFolder.stringValue = (settings.transcriptFolderPath as NSString).abbreviatingWithTildeInPath
         autoSaveStatus.stringValue = manager.autoSaveMessage ?? ""
         autoSaveStatus.isHidden = autoSaveStatus.stringValue.isEmpty
         showSavedButton.isHidden = manager.lastTranscriptFolder == nil

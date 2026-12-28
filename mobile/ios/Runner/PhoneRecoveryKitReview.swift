@@ -25,7 +25,7 @@ struct PhoneRecoveryKitReview: View {
         VStack(alignment: .leading, spacing: 16) {
           Text("Keep a private copy somewhere you can reach if you lose this phone.")
           Text(verbatim: text)
-            .font(.system(.callout, design: .monospaced))
+            .font(Font(PhonePageStyle.font(.mono, 15)))
             .privacySensitive()
           Button("Save to Files") {
             guard current() else { return }
@@ -36,9 +36,13 @@ struct PhoneRecoveryKitReview: View {
           Button(alreadySaved ? "Done" : "I saved the kit") { if current() { finish(true) } }
             .buttonStyle(.borderedProminent)
         }
+        .font(Font(PhonePageStyle.font(.sans, 15)))
+        .foregroundStyle(Color(PhonePageStyle.ink))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
       }
+      .background(Color(PhonePageStyle.surface))
+      .tint(Color(PhonePageStyle.deep))
       .navigationTitle(alreadySaved ? title : "Save your Recovery Kit")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

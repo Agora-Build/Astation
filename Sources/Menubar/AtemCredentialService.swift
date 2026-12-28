@@ -178,8 +178,8 @@ final class AtemCredentialService {
     private let context: @MainActor () throws -> (Context, AstationRecoveryCoordinator)
     private let accessToken: @MainActor (String) -> @Sendable () async throws -> String
     private let repos: Repos
-    /// A host's name, else its ID.
-    private let hostName: @MainActor (String) -> String
+    /// A host's or a repo's name, else its ID.
+    private let nameOf: @MainActor (String) -> String
     private let storage: (String) -> RemoteCredentialKeystoreStorage
     private let ceremonies: (_ account: String) -> AtemHostCeremonyStore
     private let authenticate: LocalCredentialActions.Authenticate
@@ -191,7 +191,7 @@ final class AtemCredentialService {
     init(identity: AtemE2EIdentity, managerID: String,
         context: @escaping @MainActor () throws -> (Context, AstationRecoveryCoordinator),
         accessToken: @escaping @MainActor (String) -> @Sendable () async throws -> String, repos: @escaping Repos,
-        hostName: @escaping @MainActor (String) -> String = { $0 },
+        nameOf: @escaping @MainActor (String) -> String = { $0 },
         storage: @escaping (_ account: String) -> RemoteCredentialKeystoreStorage = {
             AtemCredentialKeychainItem(service: AtemCredentialService.keystoreService, account: $0)
         },
@@ -202,7 +202,7 @@ final class AtemCredentialService {
         self.context = context
         self.accessToken = accessToken
         self.repos = repos
-        self.hostName = hostName
+        self.nameOf = nameOf
         self.storage = storage
         self.ceremonies = ceremonies
         self.authenticate = authenticate
@@ -250,7 +250,7 @@ final class AtemCredentialService {
                 }
             },
             certificates: { @MainActor [ceremonies] in try ceremonies(context.account).certificates(genesis: context.genesis) },
-            hostName: { @MainActor [hostName] in hostName($0) })
+            nameOf: { @MainActor [nameOf] in nameOf($0) })
         cached = (context, custodian)
         return (context, custodian)
     }

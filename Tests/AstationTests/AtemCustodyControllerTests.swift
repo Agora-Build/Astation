@@ -679,7 +679,7 @@ final class AtemCustodyControllerTests: XCTestCase {
     private func ask(_ custody: AtemCustodyController, _ name: String = "for-epoch-2", by: UnlockAskedBy = .person) async throws {
         let (statement, signature) = try request(name)
         custody.linkRequest(AtemCustodyUnlockRequest(request: statement, signature: signature, unlockID: first,
-            ask: UnlockAsk(by: by, why: nil, machine: nil)), route: route)
+            ask: UnlockAsk(by: by, machine: nil)), route: route)
         try await settle { prompts.count == 1 }
     }
 
@@ -967,7 +967,7 @@ final class AtemCustodyControllerTests: XCTestCase {
     func testUnlocksAreShownInTurnOnceTheirPageHasReadThem() {
         func prompt(_ id: String, _ host: String) -> RemoteUnlockCustodian.Prompt {
             .init(unlockID: id, hostID: host, bootID: "boot", requestTime: 0, copyCreatedAt: 0, lastRelease: nil, staleKey: nil,
-                confirmations: [.fresh], ask: UnlockAsk(by: .person, why: nil, machine: nil))
+                confirmations: [.fresh], ask: UnlockAsk(by: .person, machine: nil))
         }
         let requests = HostUnlockRequests()
         var changed: [String] = [], decided: [RemoteUnlockCustodian.Decision] = []
@@ -994,7 +994,7 @@ final class AtemCustodyControllerTests: XCTestCase {
             return XCTFail("a request with unlock_id")
         }
         XCTAssertEqual(custody, AtemCustodyUnlockRequest(request: Data([1, 2]), signature: Data([3, 4]), unlockID: id,
-            ask: UnlockAsk(by: .session(sessionId: "ses-abcdefgh2345"), why: nil, machine: nil)))
+            ask: UnlockAsk(by: .session(sessionId: "ses-abcdefgh2345"), machine: nil)))
         guard case .custodyUnlockRequest(let unreadable) = try JSONDecoder().decode(AstationMessage.self, from: Data(
             #"{"type":"unlockRequest","data":{"request":"r","signature":"g","unlock_id":"\#(id)"}}"#.utf8)) else {
             return XCTFail("an unreadable custody request still reaches the custodian")

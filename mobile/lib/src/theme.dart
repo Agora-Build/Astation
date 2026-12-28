@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 abstract final class AppColors {
   static const paper = Color(0xFFF7F6F2);
@@ -14,6 +15,14 @@ abstract final class AppColors {
   /// Connected: a host this phone reaches, or an agent that is running.
   static const live = Color(0xFF3F9A55);
 }
+
+/// Without these Android draws a grey bar above the app and a black one below.
+/// The app itself shows behind the top one, so it dims under a sheet.
+final astationSystemBars = SystemUiOverlayStyle.dark.copyWith(
+  statusBarColor: Colors.transparent,
+  systemNavigationBarColor: AppColors.surface,
+  systemNavigationBarIconBrightness: Brightness.dark,
+);
 
 ThemeData astationTheme() => ThemeData(
   useMaterial3: true,

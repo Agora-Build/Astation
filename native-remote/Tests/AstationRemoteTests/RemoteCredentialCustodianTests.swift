@@ -64,12 +64,13 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     private func custodian(_ station: CredMemoryStation, storage: CredMemoryStorage = CredMemoryStorage(),
         signer: CredTestSigner = CredTestSigner(), as device: String = "mgr-1",
         view: (@Sendable (MembershipLog) throws -> CredListView)? = nil,
-        random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) }) -> RemoteCredentialCustodian {
+        random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
+        nameOf: @escaping @Sendable (String) async -> String = { $0 }) -> RemoteCredentialCustodian {
         let log = self.log!, now = self.now!
         return RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: device, keyID: signer.keyID,
             station: station, storage: storage, membership: { log },
             listView: view ?? { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: []) },
-            signing: signer, random: random, clock: { now })
+            signing: signer, random: random, clock: { now }, nameOf: nameOf)
     }
 
     private func certified() async throws -> CredMemoryStation {
@@ -519,8 +520,8 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testOneWriteOfSeveralRowsIsOneConfirmationAndOneCommit() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
-        let view = projectView
-        let custodian = custodian(station, signer: signer, view: { _ in view })
+        let view = projectView, names = [dialf: "github.com/Agora-Build/Dialf"]
+        let custodian = custodian(station, signer: signer, view: { _ in view }, nameOf: { names[$0] ?? $0 })
         try await custodian.save("TOKEN", "old")
         var list = try await custodian.names()
         list.entries.append(CredListEntry(reference: "OTHER", service: nil, description: "", scopes: [.global]))
@@ -530,8 +531,8 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             .put(scope: CredVectors.repo, reference: "GITHUB_TOKEN", content: .value(value: "ghp", sessions: [])), .names(list)])
         XCTAssertEqual(signer.summaries.count, 2)
         XCTAssertEqual(signer.summaries[1].title, "Save TOKEN in Global.")
-        XCTAssertEqual(signer.summaries[1].details, ["Save OTHER in Global.", "Save GITHUB_TOKEN in github.com/agora-build/dialf.",
-            "Update the list of names.", "Grants dev-1: github.com/agora-build/dialf."])
+        XCTAssertEqual(signer.summaries[1].details, ["Save OTHER in Global.", "Save GITHUB_TOKEN in github.com/Agora-Build/Dialf.",
+            "Update the list of names.", "Grants dev-1: github.com/Agora-Build/Dialf."])
         let directory = try XCTUnwrap(station.directoryStatement)
         XCTAssertEqual(directory.counter, 2)
         // Global's next manifest and the new repo scope's first, at the directory's counter.

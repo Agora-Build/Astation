@@ -435,9 +435,15 @@ class WorkspaceController extends ChangeNotifier {
           snapshot?.access == DeviceAccess.pending) &&
       snapshot?.enrollmentAvailable == true;
 
-  Future<void> enrollDevice() async {
-    if (!canEnroll) return;
-    await _perform(gateway.enrollDevice);
+  /// Opens the phone's own setup. Answers why it stopped, for the button that opened it.
+  Future<String?> enrollDevice() async {
+    if (!canEnroll) return null;
+    String? problem;
+    await _perform(
+      gateway.enrollDevice,
+      onFailure: (message) => problem = message,
+    );
+    return problem;
   }
 
   bool get canForgetRemovedDevice =>

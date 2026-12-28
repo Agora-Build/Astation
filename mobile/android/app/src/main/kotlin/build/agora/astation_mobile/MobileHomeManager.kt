@@ -277,7 +277,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             require(log.genesisHash() == genesis)
             log.head()
         }
-        if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
         val overview = auth.integrationOverview(owner, current)
         val records = overview.selected
         return withList(current) { state, log ->
@@ -351,7 +350,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Pair<MobileIntegrationApproval, Map<String, Any>> {
-        require(auth.hasIntegrationAccess)
         val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration }
         require(MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) > System.currentTimeMillis())
         val (stamp, draft) = withList(current) { state, log ->
@@ -392,7 +390,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
             require(approval.id == id && approval.genesis == genesis && genesis == log.genesisHash() &&
                 approval.choice.integration == integration && approval.station == station && approval.issuer == auth.config.issuer &&
-                approval.owner == owner && auth.hasIntegrationAccess)
+                approval.owner == owner)
             if (log.head().hash == approval.head) {
                 if (saved != null) require(MobileDecisionJournal.saved(state, log, identity.deviceId)?.let {
                     signedObjectInfo(it.entryJson).bodyJcs == approval.exact } == true)
@@ -1792,7 +1790,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private val openedRepos = mutableMapOf<Pair<String, String>, List<String>>()
 
     private suspend fun readProjectRepos(project: String, reposHash: String, current: () -> Boolean): List<String>? =
-        openedRepos[project to reposHash] ?: withList(current, refresh = false) { state, log ->
+        openedRepos[project to reposHash] ?: withList(current, managerRequired = false, refresh = false) { state, log ->
             val held = heldKeys(state, log)
             try { projectRepos().read(project, reposHash, held, log.genesisHash(), identity.deviceId) }
             finally { held.forEach { it.k.fill(0) } }
@@ -1809,12 +1807,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         } finally { held.forEach { it.k.fill(0) } }
     }
 
-    /** `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. */
-    suspend fun accountProjects(current: () -> Boolean): Map<String, Any> =
-        MobileProjectsPage.read(withList(current) { _, log -> projectList(log) },
-            seenRepos = { withRows(current, { null }) { it.repoKeys() } }) { project, reposHash ->
+    /**
+     * `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. Any active device
+     * reads them. The Station gives the names of the repos seen on the hosts only to a manager.
+     */
+    suspend fun accountProjects(current: () -> Boolean): Map<String, Any> {
+        val (list, manages) = withList(current, managerRequired = false) { _, log -> projectList(log) to isActiveManager(log) }
+        return MobileProjectsPage.read(list, manages,
+            repoLabels = { if (manages) withRows(current, { null }) { it.repoLabels() } else emptyMap() }) { project, reposHash ->
             readProjectRepos(project, reposHash, current)
         }
+    }
 
     /**
      * `setAccountProject` ([MobileProjectSaving]) of the page's [project], read at the list head [revision]. [confirm]

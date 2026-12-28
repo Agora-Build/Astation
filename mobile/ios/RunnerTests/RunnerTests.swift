@@ -40,5 +40,12 @@ final class RunnerTests: XCTestCase {
     XCTAssertNil(login.openEnrollment, "nothing keeps it once its use ends")
     XCTAssertNoThrow(try login.phoneEnrollment())
   }
+
+  /// A font that isn't found falls back to the system's without a word.
+  func testThePagesUseTheAppsFonts() {
+    XCTAssertEqual(PhonePageStyle.font(.sans, 15).fontName, "IBMPlexSans-Regular")
+    XCTAssertEqual(PhonePageStyle.font(.serif, 27).fontName, "IBMPlexSerif-Regular")
+    XCTAssertEqual(PhonePageStyle.font(.mono, 15).fontName, "IBMPlexMono-Regular")
+  }
 }
 #endif

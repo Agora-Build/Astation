@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -27,7 +26,7 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
             val qr = scan() ?: return null
             val name = MobilePhoneName.current(activity)
             applicant.apply(qr, name) { roles ->
-                current() && confirm("Join this device list", "Request " + roles.joinToString(" and ") + " access for this phone?")
+                current() && confirm("Add this phone to your account", "Request " + roles.joinToString(" and ") + " access for this phone?")
             }
         }
         return waitForApproval(applicant, pending)
@@ -40,7 +39,7 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
             val height = (activity.resources.displayMetrics.heightPixels * 0.45).toInt()
             addView(camera, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
         }
-        var dialog: AlertDialog? = null
+        var dialog: MobileSheet? = null
         try {
             return suspendCancellableCoroutine { waiter ->
                 camera.addStateListener(object : CameraPreview.StateListener {
@@ -52,8 +51,8 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
                         if (waiter.isActive) waiter.resumeWithException(MobileDeviceIdentityFailure("camera_unavailable"))
                     }
                 })
-                dialog = AlertDialog.Builder(activity).setTitle("Scan setup code")
-                    .setMessage("Point the camera at the QR code on your trusted device.").setView(viewport)
+                dialog = MobileSheet.Builder(activity).setTitle("Scan setup code")
+                    .setMessage("Point the camera at the QR code on your trusted device.").setView(MobileSheet.rounded(viewport))
                     .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(null) }
                     .setOnCancelListener { if (waiter.isActive) waiter.resume(null) }.create().also {
                         it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -71,9 +70,9 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
     private suspend fun waitForApproval(applicant: MobileDeviceApplicant, pending: MobileDeviceApplicant.Pending): String? = coroutineScope {
         var discard = false
         var reconnecting = false
-        val instructions = pending.code + "\n\nApprove this phone on your trusted device if both codes match."
-        val waiting = AlertDialog.Builder(activity).setTitle("Compare the safety code")
-            .setMessage(instructions)
+        val instructions = "Approve this phone on your trusted device if both codes match."
+        val waiting = MobileSheet.Builder(activity).setTitle("Compare the safety code")
+            .setMessage(instructions).setCode(pending.code)
             .setPositiveButton("Close") { _, _ -> coroutineContext[Job]?.cancel(CancellationException("Setup closed")) }
             .setNegativeButton("Cancel setup") { _, _ ->
                 discard = true
@@ -96,12 +95,13 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
                     }
                     when (reason) {
                         "closed", "conflict", "not_found" -> {
+                            waiting.setCode("")
                             waiting.setMessage("This code is no longer available. Tap Cancel setup, then scan a new code from your trusted device.")
                             awaitCancellation()
                         }
                         "unavailable" -> {
                             reconnecting = true
-                            waiting.setMessage(pending.code + "\n\nWaiting to reconnect to Station.")
+                            waiting.setMessage("Waiting to reconnect to Station.")
                         }
                         else -> throw failure
                     }

@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ContentResolver
 import android.content.Intent
@@ -56,7 +55,7 @@ internal class MobileRecoveryKitExport(private val activity: Activity, private v
 
     private suspend fun choose(message: String, text: String, alreadySaved: Boolean, title: String): Choice = suspendCancellableCoroutine { waiter ->
         fun select(choice: Choice) { if (waiter.isActive) waiter.resume(choice) }
-        val dialog = AlertDialog.Builder(activity).setTitle(if (alreadySaved) title else "Save your Recovery Kit").setMessage("$message\n\n$text")
+        val dialog = MobileSheet.Builder(activity).setTitle(if (alreadySaved) title else "Save your Recovery Kit").setMessage(message).setDetails(text)
             .setNeutralButton("Save to file") { _, _ -> select(Choice.FILE) }
             .setPositiveButton(if (alreadySaved) "Done" else "I saved the kit") { _, _ -> select(Choice.SAVED) }
             .apply { if (!alreadySaved) setNegativeButton("Later") { _, _ -> select(Choice.LATER) } }

@@ -5,8 +5,6 @@ import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/account_widgets.dart';
 import 'package:astation_mobile/src/connections.dart';
 import 'package:astation_mobile/src/controller.dart';
-import 'package:astation_mobile/src/integrations.dart'
-    show continueToPortal, portalConsent;
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/start_over.dart';
@@ -1645,76 +1643,17 @@ void main() {
     await gateway.dispose();
   });
 
-  group('a phone not yet allowed to use Agora.Build', () {
-    final proceed = _key('continue-to-portal');
+  testWidgets('a failed read shows its message with Try again', (tester) async {
+    final gateway = _gateway()
+      ..connectionReadFailure = 'Station didn’t answer.';
+    await _open(tester, gateway);
+    expect(find.text('Station didn’t answer.'), findsOneWidget);
 
-    testWidgets('offers to continue there, then lists the connections', (
-      tester,
-    ) async {
-      final gateway = _gateway()..portalAllowed = false;
-      await _open(tester, gateway);
-      // The page's own words, whatever the phone's native side says.
-      expect(find.text(portalConsent), findsOneWidget);
-      expect(find.text('Allow this phone on Agora.Build.'), findsNothing);
-      expect(_in(proceed, continueToPortal), findsOneWidget);
-      expect(find.text('Try again'), findsNothing);
-      expect(find.text(ConnectionRules.lead), findsNothing);
-      expect(_key('choose-seen'), findsNothing);
-      expect(gateway.portalRequests, 0);
-
-      await _tap(tester, proceed);
-      expect(gateway.portalRequests, 1);
-      expect(find.text(portalConsent), findsNothing);
-      expect(proceed, findsNothing);
-      expect(_key('connection-agora-a1'), findsOneWidget);
-      expect(
-        tester.widget<FilledButton>(_key('choose-seen')).onPressed,
-        isNotNull,
-      );
-      await gateway.dispose();
-    });
-
-    testWidgets('says why it wasn’t allowed, and offers it again', (
-      tester,
-    ) async {
-      final gateway = _gateway()
-        ..portalAllowed = false
-        ..portalFailure = 'Account sign-in was cancelled.';
-      await _open(tester, gateway);
-      await _tap(tester, proceed);
-      expect(find.text('Account sign-in was cancelled.'), findsOneWidget);
-      expect(find.text(portalConsent), findsNothing);
-      expect(proceed, findsNothing);
-      expect(_key('connection-agora-a1'), findsNothing);
-
-      await _tap(tester, find.text('Try again'));
-      expect(find.text('Account sign-in was cancelled.'), findsNothing);
-      expect(find.text(portalConsent), findsOneWidget);
-      expect(gateway.portalRequests, 1);
-
-      gateway.portalFailure = null;
-      await _tap(tester, proceed);
-      expect(gateway.portalRequests, 2);
-      expect(_key('connection-agora-a1'), findsOneWidget);
-      await gateway.dispose();
-    });
-
-    testWidgets('another failure shows its message with Try again', (
-      tester,
-    ) async {
-      final gateway = _gateway()
-        ..connectionReadFailure = 'Station didn’t answer.';
-      await _open(tester, gateway);
-      expect(find.text('Station didn’t answer.'), findsOneWidget);
-      expect(proceed, findsNothing);
-      expect(gateway.portalRequests, 0);
-
-      gateway.connectionReadFailure = null;
-      await _tap(tester, find.text('Try again'));
-      expect(find.text('Station didn’t answer.'), findsNothing);
-      expect(_key('connection-agora-a1'), findsOneWidget);
-      await gateway.dispose();
-    });
+    gateway.connectionReadFailure = null;
+    await _tap(tester, find.text('Try again'));
+    expect(find.text('Station didn’t answer.'), findsNothing);
+    expect(_key('connection-agora-a1'), findsOneWidget);
+    await gateway.dispose();
   });
 
   group('Account’s Connections row', () {

@@ -46,9 +46,8 @@ out the previous account, sign in again to continue.
 
 Enrolled managers can open **Account → Integrations** to review
 the integrations they own on the selected Station. Expand a row to see the
-requested permissions, expiry and integration ID. A Station-only sign-in shows
-**Continue to Agora.Build** to request Portal access for that account and the
-selected Station in one browser consent.
+requested permissions, expiry and integration ID. The phone's one sign-in covers
+both the Station and Agora.Build's Portal, so nothing asks to sign in again.
 
 For an approved integration, the same row shows the operations, Atem hosts,
 sessions, projects and expiration from the signed device list. These details
@@ -109,15 +108,15 @@ A phone can set up its account as the first manager. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
 The Profile build compiles Dart ahead of time for a standalone launch.
-Sign in, open **Set up access**, and
-choose to create a device list on the phone. Station verifies the phone's room
+Sign in, tap **Set up access**, and
+choose **Start with this phone**. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
 Choose **Save to Files** on iPhone or **Save to file** on Android to export
 the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
-returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
+returns to the kit. Once setup is saved, tap **Pair host** to connect the
 first host. You can also open pairing later from Chats or Agents.
 Later, use **Account → Devices and Security → Recovery** and tap **Show** beside **Recovery Kit**, on the phone that
 created the list or restored it from that kit. Confirm with the phone's device authentication.
@@ -147,17 +146,22 @@ reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. If the Station refuses the list because
 the account already has one or this one ended, the saved entry is dropped and
 setup starts over. The list's first account data key is on from the start.
-Creating a new list gives it its own hosts. To join an existing list on iOS
-or Android, sign in to its Agora.Build account, select the same Station, and
-open **Set up access**. Scan the QR on a trusted manager, request the displayed
-access, and compare the safety codes. If the app closes, reopen setup to check
+An account has one device list, so this works only for its first device. To add a
+phone later, sign in to the same Agora.Build account, select the same Station, tap
+**Set up access** and choose **Scan a setup code**. Scan the QR on a trusted manager,
+request the displayed access, and compare the safety codes. If the app closes, reopen setup to check
 the saved request. After approval, open **Agents** to choose a paired host.
-If the invitation closes while the phone is waiting, choose **Clear request and
+If the setup code closes while the phone is waiting, choose **Clear request and
 return to setup** on iPhone or **Cancel setup** on Android. If the manager
 already approved this phone, it is listed under **Devices and Security → Devices**.
 If a fresh invitation receives a device ID already used on the list, the
 manager can close that invitation immediately. A fresh invitation to the
 same ID cannot deliver keys missed after an earlier approval expired.
+
+A phone that isn't a manager shows **This phone isn't a manager** at the top of
+Account, with **Ask to be a manager**. It shows **Projects** to read, and can
+start an agent in one. After a device or host is removed, a project's repos
+can't be read there until the phone is a manager.
 
 On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
@@ -201,7 +205,7 @@ When another device saves a change, an enrolled phone confirms by itself that
 its app can read it, from anywhere in Astation while the app is in front.
 
 On a replacement iPhone or Android, sign in to the account that saved the list.
-Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
+Tap **Set up access**, choose **Use your Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed
 head. Approve adding the phone to the original list with your device credentials.
 On an existing phone manager, open **Chats** or **Account** and refresh the
@@ -218,7 +222,7 @@ room or account owner can sign in and open **Account → Station → Review
 ownership request**. Check the proposed owner, device list and Station, then
 confirm on the phone. Station reports when it has recorded consent.
 
-On a new phone-managed list, tap **Pair an Atem** in Chats or Agents. If
+On a new phone-managed list, tap **Pair host** in Chats or Agents. If
 setup is still pending, **Agents → Continue setup** reopens it. If the host uses
 a different Station, run the `atem config set astation_relay_url` command
 shown on the phone. It includes the selected Station's exact URL, including
@@ -373,7 +377,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`7d204f8a1a7673e2e5f763763afbd9a4f913cfbe`** on both platforms.
+- Atem SDK **`997ebd6c7d06944fa58bb8a40a081c0303621d87`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

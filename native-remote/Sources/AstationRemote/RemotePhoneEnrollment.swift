@@ -78,6 +78,8 @@ public final class RemotePhoneEnrollment {
     private var signingAgain = false
     /// Opened repos documents by project and digest: a digest never names another text.
     private var openedRepos: [String: [String]] = [:]
+    /// The repos' names as Git spells them, by key, as the projects were last read. The credentials' device checks use them.
+    private var repoLabels: [String: String] = [:]
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
@@ -366,12 +368,14 @@ public final class RemotePhoneEnrollment {
         ((try? keyRing(genesis: genesis))?.keys ?? []).map { AccountKey(kid: $0.kid, k: $0.k) }
     }
 
-    /// Every key of `log`'s newest `k_backup` this phone holds: its ring, its setup's first key, a handoff or its Kit.
+    /// Every key of `log`'s newest `k_backup` this phone holds: its ring, its setup's first key, the ones it joined
+    /// with, a handoff or its Kit.
     private func heldKeys(in log: MembershipLog) -> [AccountKey] {
         let listed = Set(keyListedKids(log: log))
         var found = ringKeys(genesis: log.genesisHash())
         if case .home(let home)? = try? saved(), let first = home.offBackup { found.append(first.accountKey) }
         if let handed = try? promotedAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(handed.keys) }
+        else if let device = try? enrolledDevice() { found += device.accountKeys }
         if let kit = try? kitAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(kit.keys) }
         var seen = Set<String>()
         return found.filter { key in
@@ -1680,7 +1684,7 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Account › Projects, in the page's JSON: the list's live projects with their repos, the hosts whose
-    /// messaging key is on the list, the repos the account's directory names, and the head the read was made at.
+    /// messaging key is on the list, the names of the repos in the account's directory, and the head the read was made at.
     public func accountProjects(current: () -> Bool) async throws -> [String: Any] {
         try await accountProjects(station: transport.projectRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
             current: current)
@@ -1689,11 +1693,14 @@ public final class RemotePhoneEnrollment {
     func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP,
         rows: (MembershipLog) throws -> RemoteRowsStore, current: () -> Bool) async throws -> [String: Any] {
         let log = try await currentMembership(current: current)
-        try requireHomeManager(in: log)
+        // Any active device reads them. The Station gives the repos' names, from the hosts, only to a manager.
+        let manages = try activeMemberRoles(in: log).contains("manage")
         let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        return try await RemotePhoneProjectPage.read(log, seen: {
-            // Only the picker's: the page is whole without them.
-            (try? await rows(log).repos().sorted()) ?? []
+        return try await RemotePhoneProjectPage.read(log, manages: manages, labels: { [self] in
+            guard manages else { return [:] }
+            // The page is whole without them: it shows a repo by its key.
+            repoLabels = (try? await rows(log).repoLabels()) ?? [:]
+            return repoLabels
         }) { project, hash in
             // The Station keeps a document while a live project names it. A missing one fails the read: shown as
             // "no repos", the next save would sign the project without them.
@@ -2465,7 +2472,10 @@ public final class RemotePhoneEnrollment {
                 }
             }, certificates: { @MainActor in
                 try RemotePhoneHostCertificates(account: account, genesis: genesis, device: device).kept()
-            }, hostName: { HostNameCache().name(for: $0).map(HostDisplayName.isolated) ?? $0 })
+            }, nameOf: { @MainActor [weak self] id in
+                if let label = self?.repoLabels[id] { return label }
+                return HostNameCache().name(for: id).map(HostDisplayName.isolated) ?? id
+            })
         credentialClient = (genesis, custodian)
         return custodian
     }

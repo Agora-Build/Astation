@@ -332,8 +332,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
         }
     }
 
-    /// The repos the account's directory names: the ones hosts have written memory or vaults for.
-    public func repos() async throws -> Set<String> { Set(try await directory(in: vaultRows()).names.values) }
+    /// The repos the account's directory names, the ones hosts have written memory or vaults for: each one's name as Git
+    /// spells it, by its key.
+    public func repoLabels() async throws -> [String: String] { try await directory(in: vaultRows()).labels }
 
     private func facts(_ when: (Date) -> String) async throws -> [RemoteScopedItem] {
         let rows = try await validFacts()
@@ -413,10 +414,10 @@ public struct RemoteRowsStore: RemoteScopedStore {
             let directory = try await directory(in: vaultRows())
             guard directory.names[scope.repo] == nil else { return scope }
             if let id = directory.ids.first {
-                try await append(try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, repoKey: repo), to: id)
+                try await append(try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo), to: id)
             } else {
                 try await create(repoDirectorySummary(), in: rowScopeGlobal()) { id in
-                    [try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, repoKey: repo)]
+                    [try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo)]
                 }
             }
             return scope
@@ -573,19 +574,25 @@ public struct RemoteRowsStore: RemoteScopedStore {
     /// The reserved Global vault that names the account's repos. There can be more than one.
     private func isDirectory(_ row: VaultRow) -> Bool { row.scope == "global" && (try? opened(row)) == repoDirectorySummary() }
 
-    /// The directory vaults among `rows`, and the repo keys they hold by hash.
-    private func directory(in rows: [VaultRow]) async throws -> (ids: [String], names: [String: String]) {
+    /// The directory vaults among `rows`, the repo keys they hold by hash, and the repos' labels by key.
+    private func directory(in rows: [VaultRow]) async throws -> (ids: [String], names: [String: String], labels: [String: String]) {
         let ids = rows.filter(isDirectory).map(\.vault_id)
-        var names: [String: String] = [:]
+        var names: [String: String] = [:], labels: [String: String] = [:]
         for id in ids {
             let entries = try await entries(of: id)
-            let repos = try keys.flatMap { try repoDirectoryRead(kid: $0.kid, accountKey: $0.k, id: id, entries: entries).names.values }
-            // While the account key changes, a row's hash can be under another key than the entry that names it.
-            for repo in Set(repos) {
-                for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
+            for key in keys {
+                for label in try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: id, entries: entries).names.values {
+                    guard let repo = RemoteProjectRepo.key(label) else { continue }
+                    // The core's rule within one read: the lesser of two spellings, which is the one with capitals.
+                    labels[repo] = min(label, labels[repo] ?? label)
+                }
             }
         }
-        return (ids, names)
+        // While the account key changes, a row's hash can be under another key than the entry that names it.
+        for repo in labels.keys {
+            for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
+        }
+        return (ids, names, labels)
     }
 
     private func append(_ sealed: String, to vault: String) async throws {
@@ -712,7 +719,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
     }
 
     private func sealAll(under older: Set<String>, _ key: AccountKey) async throws -> [UnreadableRow] {
-        let names = try await Array(Set(directory(in: vaultRows()).names.values))
+        let names = try await Array(directory(in: vaultRows()).labels.values)
         return try await settled(.memory) { try await sealFacts(under: older, key, names) }
             + settled(.memory) { try await sealSkills(under: older, key, names) }
             + settled(.vault) { try await sealVaults(under: older, key.kid, names) }

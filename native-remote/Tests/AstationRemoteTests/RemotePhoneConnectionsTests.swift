@@ -295,9 +295,6 @@ final class RemotePhoneConnectionsTests: XCTestCase {
             let failure = RemotePhoneConnectionPage.failure(error)
             return [failure.code, failure.message]
         }
-        XCTAssertEqual(RemotePhoneConnectionPage.needsConsent.code, "needs_consent")
-        XCTAssertEqual(RemotePhoneConnectionPage.needsConsent.message,
-            "Allow Astation to read your Agora projects and their certificates in Agora.Build Portal.")
         XCTAssertEqual(failure(PortalAgoraError.connectAgora),
             ["account_error", "Connect or reconnect Agora Console through Agora.Build, then try again."])
         XCTAssertEqual(failure(PortalAgoraError.signInRequired),

@@ -184,15 +184,20 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
     /** The Station sees a repo only as a hash. The global vaults with the reserved summary name them, and aren't shown. */
     private fun isDirectory(vault: Vault) = vault.row.scope == core.global() && vault.summary == core.directorySummary()
 
-    /** Every repo key the directories name: the repos seen on the hosts, which a project's sheets offer. */
-    suspend fun repoKeys(): List<String> = repos(vaults()).values.distinct().sorted()
+    /** The repos the directories name, the ones seen on the hosts: each one's name as Git spells it, by its key. */
+    suspend fun repoLabels(): Map<String, String> =
+        repos(vaults()).values.sortedDescending().associateBy(core::repoKey)
 
-    /** Each repo key the directories hold, by its hash under every one of [keys]. */
+    /**
+     * The label of each repo the directories hold, by its hash under every one of [keys]. Of two spellings the lesser
+     * counts, the one with capitals: the core's rule within one read.
+     */
     private suspend fun repos(vaults: List<Vault>, keys: List<AccountKey> = held): Map<String, String> {
         val names = mutableMapOf<String, String>()
         for (vault in vaults.filter(::isDirectory)) {
             val entries = http.entries(vault.row.id)
-            for (key in keys) names += core.readRepos(key, vault.row.id, entries)
+            for (key in keys) for ((hash, label) in core.readRepos(key, vault.row.id, entries))
+                names.merge(hash, label) { one, other -> minOf(one, other) }
         }
         return names
     }
@@ -200,7 +205,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
     private fun place(scope: RowScopeData, repos: Map<String, String>): MobileConnectionPlace? = when (scope.scope) {
         "host" -> MobileConnectionPlace("host", scope.host)
         "project" -> MobileConnectionPlace("project", scope.project)
-        "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", it) }
+        "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", core.repoKey(it)) }
         else -> MobileConnectionPlace("global", null)
     }
 

@@ -54,7 +54,6 @@ class AstationHubManager: ObservableObject {
     private let accountDefaults: UserDefaults
     private(set) var portalSettings: AccountServiceSettings?
     private(set) var portalAuth: AstationAccountAuth?
-    @MainActor private var integrationAuth: AstationAccountAuth?
     let portalAPI: PortalAPIClient
     @Published private(set) var signedInAccount: String?
     /// The account's display name from its last verified sign-in, when Auth provides one.
@@ -71,7 +70,7 @@ class AstationHubManager: ObservableObject {
             deviceRound?.cancel()
             MainActor.assumeIsolated {
                 activity.clear(); hostLocks.forget()
-                seenRepos = RemoteSeenRepos(); reposAsked = [:]
+                seenRepos = RemoteSeenRepos(); reposAsked = [:]; RepoLabels.shared.byKey = [:]
             }
         }
     }
@@ -1255,23 +1254,12 @@ class AstationHubManager: ObservableObject {
         guard let settings = portalSettings, let owner = signedInAccount, !accountSignInRequired else {
             throw AccountLoginError.signInRequired
         }
-        let auth = try integrationAuthorization(settings: settings)
-        guard let configuration = auth.configuration else { throw AccountLoginError.configuration }
+        guard let auth = portalAuth, let configuration = auth.configuration else { throw AccountLoginError.configuration }
         return try PortalIntegrationHTTP(configuration: configuration, portalOrigin: settings.portalURL,
             ownerAccount: owner, accessToken: {
                 guard try await auth.current()?.session.subject == owner else { throw AccountLoginError.changed }
                 return try await auth.accessToken()
             })
-    }
-
-    @MainActor func integrationAuthorization(settings: AccountServiceSettings) throws -> AstationAccountAuth {
-        let config = try AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
-            resource: settings.portalURL, requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
-        if let integrationAuth, integrationAuth.configuration == config { return integrationAuth }
-        let auth = AstationAccountAuth(configuration: config,
-            storage: AccountKeychainStorage(service: "build.agora.astation.integrations-v1." + settings.storageContext))
-        integrationAuth = auth
-        return auth
     }
 
     @MainActor private func refreshChannelsAfterMembershipCommit(_ head: LogHead) {
@@ -1361,7 +1349,7 @@ class AstationHubManager: ObservableObject {
         repos: { [weak self] project, hash, log in
             guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
             return try await self.accountProjects.document(hash, of: project, in: log)
-        }, hostName: { [weak self] in self?.name(of: $0) ?? $0 })
+        }, nameOf: { [weak self] in RepoLabels.shared.byKey[$0] ?? self?.name(of: $0) ?? $0 })
     /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
     @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
@@ -1809,7 +1797,6 @@ class AstationHubManager: ObservableObject {
         let epoch = accountGeneration
         let oldPortal = portalAuth, oldRelay = accountAuth
         var retainedAuthorizations = Array(stationAuthorizations.values)
-        if let integrationAuth { retainedAuthorizations.append(integrationAuth) }
         if !retainedAuthorizations.contains(where: { $0 === oldRelay }) { retainedAuthorizations.append(oldRelay) }
         projectLoadTask?.cancel()
         signedInAccount = nil; signedInName = nil; agoraConnection = nil
@@ -1825,7 +1812,6 @@ class AstationHubManager: ObservableObject {
             guard epoch == accountGeneration else { throw AccountLoginError.changed }
         }
         stationAuthorizations = [:]
-        integrationAuth = nil
         accountSessionChanged()
         return accountGeneration
     }
@@ -2469,10 +2455,16 @@ class AstationHubManager: ObservableObject {
     @MainActor private func readSeenRepos() {
         reposAsked = [:]
         for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
+        readRepoLabels()
+    }
+
+    /// A page that shows repos opened: the account's directory says how Git spells each one.
+    @MainActor func readRepoLabels() {
         let epoch = accountGeneration
         Task { @MainActor [weak self] in
-            guard let self, let named = try? await RemoteRowsStore(hub: self).repos(), epoch == self.accountGeneration else { return }
-            self.seenRepos.named = named
+            guard let self, let labels = try? await RemoteRowsStore(hub: self).repoLabels(), epoch == self.accountGeneration else { return }
+            self.seenRepos.named = Set(labels.keys)
+            RepoLabels.shared.byKey = labels
         }
     }
 

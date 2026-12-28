@@ -86,14 +86,6 @@ enum AtemVerificationUI {
         return alert
     }
 
-    static func verificationAlert() -> NSAlert {
-        let alert = authenticationAlert(title: "Do these codes match?",
-            message: "Compare this with the safety code shown by atem pair on the host.")
-        alert.addButton(withTitle: "Pair with Touch ID")
-        alert.addButton(withTitle: "They Don’t Match")
-        return alert
-    }
-
     static func saveRecovery(_ text: String, completion: @escaping (Bool) -> Void) -> (() -> Void) {
         guard activePrompt == nil else { completion(false); return {} }
         let id = UUID()
@@ -104,16 +96,6 @@ enum AtemVerificationUI {
         activePrompt = (id, prompt)
         prompt.show()
         return { prompt.cancel() }
-    }
-
-    private static func authenticationAlert(title: String, message: String) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.icon = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 42, weight: .light)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])))
-        return alert
     }
 
     static func displayText(_ value: String, limit: Int = 200) -> String {

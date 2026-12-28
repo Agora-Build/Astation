@@ -82,7 +82,7 @@ public struct RemoteLinkUnlockAsk: Decodable, Equatable, Sendable {
         case ("session", let id?) where RemoteRecoveryKit.validID(id): by = .session(sessionId: id)
         default: throw DecodingError.dataCorruptedError(forKey: .by, in: fields, debugDescription: "by")
         }
-        ask = UnlockAsk(by: by, why: nil, machine: nil)
+        ask = UnlockAsk(by: by, machine: nil)
     }
 }
 
@@ -108,7 +108,7 @@ public enum RemoteCustodyLink {
         struct Asked: Decodable { let ask: RemoteLinkUnlockAsk }
         guard let statement = bytes("request"), let signature = bytes("signature"),
               let ask = (try? JSONDecoder().decode(Asked.self, from: data))?.ask.ask else {
-            return Request(statement: Data(), signature: Data(), unlockID: id, ask: UnlockAsk(by: .person, why: nil, machine: nil))
+            return Request(statement: Data(), signature: Data(), unlockID: id, ask: UnlockAsk(by: .person, machine: nil))
         }
         return Request(statement: statement, signature: signature, unlockID: id, ask: ask)
     }

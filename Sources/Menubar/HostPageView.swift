@@ -117,22 +117,21 @@ struct AgentListPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             if let id = clientId {
                 header(id)
-                Divider()
                 if let lockHost {
-                    HostLockBarView(locks: hubManager.hostLocks, host: lockHost).padding(.horizontal, 10).padding(.top, 10)
+                    HostLockBarView(locks: hubManager.hostLocks, host: lockHost).padding(.horizontal, 22).padding(.bottom, 14)
                 }
             }
             if let message = hubManager.remoteInputStatusMessage {
                 Text(message)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .padding(12)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08))
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                    .padding(.horizontal, 22).padding(.bottom, 14)
             }
             content
         }
-        .background(Color(NSColor.windowBackgroundColor))
         .sheet(isPresented: $showingLaunch) {
             if let id = clientId {
                 AgentLaunchView(hub: hubManager, clientID: id, projects: hostID.map { host in
@@ -154,35 +153,37 @@ struct AgentListPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Text(title)
-                    .font(.title2.weight(.semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(AtemClientListModel.displayName(displayName: hostName, atemId: hostID, fallbackId: id))
                 Spacer()
-                if canAct {
-                    Button("New Agent…") { showingLaunch = true }.buttonStyle(.borderedProminent)
-                }
-                Menu {
-                    if let hostID {
-                        Button("Copy Host ID") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(hostID, forType: .string)
+                HStack(spacing: 8) {
+                    if canAct {
+                        Button("New Agent…") { showingLaunch = true }.buttonStyle(.borderedProminent)
+                    }
+                    Menu {
+                        if let hostID {
+                            Button("Copy Host ID") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(hostID, forType: .string)
+                            }
                         }
+                        if let lockHost { HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost) }
+                        Divider()
+                        Button("Revoke Host from Account…", role: .destructive) {
+                            revoking = hostID.map { .init(id: $0, name: title) }
+                        }
+                        .disabled(!listed)
+                    } label: {
+                        Image(systemName: "ellipsis")
                     }
-                    if let lockHost { HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost) }
-                    Divider()
-                    Button("Revoke Host from Account…", role: .destructive) {
-                        revoking = hostID.map { .init(id: $0, name: title) }
-                    }
-                    .disabled(!listed)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More for this host")
+                    .accessibilityLabel("More for \(title)")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More for this host")
-                .accessibilityLabel("More for \(title)")
             }
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -194,26 +195,25 @@ struct AgentListPanel: View {
                 if listed, let hostID { Text(hubManager.pairedOnLabel(host: hostID)).layoutPriority(1) }
                 if canAct { HostFoldersView(hub: hubManager, clientID: id).id(id) }
             }
-            .font(.caption)
             .foregroundColor(.secondary)
             .lineLimit(1)
             if let lockHost {
                 HostLockChangeView(locks: hubManager.hostLocks, host: lockHost, proof: hubManager.hostProofs[lockHost.id],
                     device: hubManager.accountDeviceName)
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if listed, let hostID, projects.revision != nil {
                 let own = projects.projects.filter { $0.hosts.contains(hostID) }
                 if own.isEmpty {
-                    Button(HostPage.notInProject, action: onShowProjects).buttonStyle(.link).font(.caption)
+                    Button(HostPage.notInProject, action: onShowProjects).buttonStyle(.link)
                 } else {
                     HStack(spacing: 6) { ForEach(own) { ProjectPill($0.name) } }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor))
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
     }
 
     /// A task that waits for the owner's decision. Once the host no longer lists its agent, it is decided here.
@@ -246,7 +246,7 @@ struct AgentListPanel: View {
                     centered(symbol: "cpu", text: HostPage.noAgents)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 10) {
+                        LazyVStack(spacing: 14) {
                             ForEach(paused, id: \.row) { pausedTask($0, id) }
                             VStack(spacing: 0) {
                                 ForEach(agents) { agent in
@@ -254,9 +254,10 @@ struct AgentListPanel: View {
                                     AgentRow(agent: agent, project: projects.name(agent.projectID), onOpen: { onOpenAgent(id, agent, .chat) })
                                 }
                             }
-                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+                            .card()
                         }
-                        .padding(10)
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 30)
                     }
                 }
             }
@@ -339,7 +340,7 @@ struct ProjectPill: View {
     init(_ name: String) { self.name = name }
 
     var body: some View {
-        Text(name).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+        Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
             .lineLimit(1)
             .padding(.horizontal, 7).padding(.vertical, 1)
             .background(Color.accentColor.opacity(0.16), in: Capsule())
@@ -390,16 +391,17 @@ private struct AgentRow: View {
     let agent: AtemAgentInfo
     let project: String?
     let onOpen: () -> Void
+    @State private var hovered = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 11) {
             AgentIcon(kind: agent.kind)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(agent.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                     if let project { ProjectPill(project) }
                 }
-                Text(agent.detail).font(.caption).foregroundColor(.secondary)
+                Text(agent.detail).font(.callout).foregroundColor(.secondary)
                 if let message = agent.lastMessage { Text(message).lineLimit(1) }
             }
             Spacer(minLength: 8)
@@ -407,7 +409,9 @@ private struct AgentRow: View {
         }
         .padding(12)
         .opacity(agent.isRunning ? 1 : 0.6)
+        .background(hovered ? Color(WindowLook.hover) : .clear, in: RoundedRectangle(cornerRadius: 9))
         .contentShape(Rectangle())
+        .onHover { hovered = $0 }
         .onTapGesture(perform: onOpen)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

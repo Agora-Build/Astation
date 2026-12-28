@@ -16,6 +16,7 @@ class AccountProject {
     required this.hosts,
     required this.messaging,
     this.repos = const [],
+    this.reposHidden = false,
   });
 
   static const reservedAddress = 'astation';
@@ -36,6 +37,10 @@ class AccountProject {
 
   /// Up to 256 repo keys (`github.com/org/repo`), sorted.
   final List<String> repos;
+
+  /// This phone lacks the account key the repos are sealed with, so [repos]
+  /// is empty. Never so on a manager.
+  final bool reposHidden;
 
   /// "2 hosts · Messaging on"
   String get summary =>
@@ -61,10 +66,18 @@ class AccountProject {
         : address;
   }
 
-  /// "agora-build/astation" for a GitHub remote; any other remote in full.
-  static String shortName(String repo) => repo.startsWith('github.com/')
-      ? repo.substring('github.com/'.length)
-      : repo;
+  /// The repos' names as Git spells them, by key, as the projects were last
+  /// read. Only for showing.
+  static Map<String, String> repoLabels = const {};
+
+  /// "Agora-Build/Astation" for a GitHub remote; any other remote in full. The
+  /// key's own spelling for a repo that [repoLabels] doesn't have.
+  static String shortName(String repo) {
+    final label = repoLabels[repo] ?? repo;
+    return repo.startsWith('github.com/')
+        ? label.substring('github.com/'.length)
+        : label;
+  }
 
   /// A random UUID (version 4), in lowercase.
   static String newId() {
@@ -110,6 +123,7 @@ class AccountProject {
 
     final id = json['id'], name = json['name'], address = json['address'];
     final messaging = json['messaging'];
+    final hidden = json.containsKey('repos') && json['repos'] == null;
     if (id is! String ||
         id.isEmpty ||
         name is! String ||
@@ -125,7 +139,8 @@ class AccountProject {
       address: address,
       hosts: strings('hosts'),
       messaging: messaging,
-      repos: strings('repos'),
+      repos: hidden ? const [] : strings('repos'),
+      reposHidden: hidden,
     );
   }
 
@@ -192,6 +207,8 @@ abstract final class ProjectRules {
   static const lead =
       'Group hosts and repos, and let those hosts message each other.';
   static const noProjects = 'No projects yet.';
+  static const reposHidden =
+      'The account key changed, and only managers have the new one. Ask to be a manager to see the repos.';
   static const noName = 'Give it a name.';
   static const nameTaken = 'A project with that name already exists.';
   static const noAddress =

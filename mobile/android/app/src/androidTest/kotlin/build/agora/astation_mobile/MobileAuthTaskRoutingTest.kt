@@ -32,8 +32,9 @@ class MobileAuthTaskRoutingTest {
         val request = config.authorizationRequest(endpoints())
         val query = request.toUri()
         assertEquals("consent", query.getQueryParameter("prompt"))
-        assertEquals("openid profile offline_access astation.remote", query.getQueryParameter("scope"))
-        assertEquals("https://station-dev.agora.build", query.getQueryParameter("resource"))
+        assertEquals("openid profile offline_access ${MobileOAuthConfig.PORTAL_SCOPES} astation.remote",
+            query.getQueryParameter("scope"))
+        assertEquals(listOf("https://dev.agora.build", "https://station-dev.agora.build"), query.getQueryParameters("resource"))
         assertEquals("astation-android", query.getQueryParameter("client_id"))
         assertEquals("build.agora.astation.android:/oauth/callback", query.getQueryParameter("redirect_uri"))
         assertEquals("S256", query.getQueryParameter("code_challenge_method"))

@@ -1338,7 +1338,6 @@ class MobileConnectionsPageTest {
     @Test fun aFailureIsTheGatewaysCodeAndASentence() {
         fun failure(error: Throwable, saving: Boolean = false) = MobileConnectionsPage.failure(error, saving)
         val shown = MobileCredentialStore.UNAVAILABLE
-        assertEquals("needs_consent", MobileConnectionsPage.NEEDS_CONSENT)
         assertEquals(shown to "Sign in to Agora.Build again.", failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.SIGN_IN_REQUIRED)))
         assertEquals(shown to "Connect or reconnect Agora Console through Agora.Build, then try again.",
             failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.CONNECT_AGORA), saving = true))

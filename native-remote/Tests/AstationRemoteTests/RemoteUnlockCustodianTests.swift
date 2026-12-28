@@ -7,7 +7,7 @@ import XCTest
 /// A person's, over any path, where the test isn't about who asks.
 extension RemoteUnlockCustodian {
     func request(unlockID: String, statement: Data, signature: Data, via path: Path) {
-        request(unlockID: unlockID, statement: statement, signature: signature, ask: UnlockAsk(by: .person, why: nil, machine: nil), via: path)
+        request(unlockID: unlockID, statement: statement, signature: signature, ask: UnlockAsk(by: .person, machine: nil), via: path)
     }
 }
 

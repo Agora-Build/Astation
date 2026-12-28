@@ -22,10 +22,10 @@ public enum RemoteRecoveryTransportError: LocalizedError {
         case .insecureURL: return "Account recovery requires an HTTPS relay, or a local loopback relay."
         #if os(iOS)
         case .accountHasDeviceList:
-            return "This account already has a device list. Add this iPhone from another manager, or restore it with your Recovery Kit."
+            return "You already use Astation on another device. Scan a setup code from it, or use your Recovery Kit."
         case .deviceListEnded: return "This device list has ended. Set up this iPhone again."
         #else
-        case .accountHasDeviceList: return "This account already has a device list. Restore this Mac with your Recovery Kit."
+        case .accountHasDeviceList: return "You already use Astation on another device. Restore this Mac with your Recovery Kit."
         case .deviceListEnded: return "This device list has ended. Set up this Mac again."
         #endif
         }

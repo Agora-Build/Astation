@@ -1498,7 +1498,7 @@ class MobileCustodyTest {
             override fun elapsed() = 0L
         }, this)
         val row = vectors.request("for-epoch-2")
-        flow.request(first, row.statement, row.signature, MobileUnlockCustodian.Path.Channel("host-a"), UnlockAsk(UnlockAskedBy.Person, null, null))
+        flow.request(first, row.statement, row.signature, MobileUnlockCustodian.Path.Channel("host-a"), UnlockAsk(UnlockAskedBy.Person, null))
         settle { flow.isPrompting(first) }
         flow.result(first, UnlockOutcome.REFUSED, "host-b")
         flow.result(first, UnlockOutcome.ENDED, "host-b")
@@ -1522,7 +1522,7 @@ class MobileCustodyTest {
         assertEquals("only canonical base64 reads", 0, read("AA", ask("auto"))?.statement?.size)
         assertEquals(1, read("AA==", ask("auto"))?.statement?.size)
         val asked = requireNotNull(read("AA==", ask("session", asking))).ask
-        assertEquals(UnlockAsk(UnlockAskedBy.Session(asking), null, null), asked)
+        assertEquals(UnlockAsk(UnlockAskedBy.Session(asking), null), asked)
         for (ask in listOf(null, ask("another"), ask("session"), ask("person", asking)))
             assertEquals("$ask", 0, read("AA==", ask)?.statement?.size)
         val denied = UnlockDenied(UnlockDeniedCode.STORAGE_KID_NOT_CURRENT, "another kid", true, UnlockHeldKid("4e5f6a7b", 1uL))

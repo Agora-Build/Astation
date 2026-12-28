@@ -351,6 +351,8 @@ void main() {
   testWidgets('a target never lands over another sheet', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
     await launch(tester, gateway, 'paired-hosts');
+    await tester.ensureVisible(find.text('About Astation'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('About Astation'));
     await tester.pumpAndSettle();
     await loadList(tester, gateway);
@@ -362,14 +364,14 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('manager-setup opens device setup without starting it', (
+  testWidgets('manager-setup shows the setup button without pressing it', (
     tester,
   ) async {
     final gateway = ManagerGateway()..access = DeviceAccess.notEnrolled;
     await launch(tester, gateway, 'manager-setup');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(find.text('Device access'), findsOneWidget);
-    expect(find.text('Start device setup'), findsOneWidget);
+    expect(controllerOf(tester).securityTab, SecurityTab.devices);
+    expect(onScreen(tester, find.text('Set up access')), isTrue);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
   });
@@ -384,7 +386,7 @@ void main() {
     expect(selectedTab(tester), WorkspaceTab.account.index);
     expect(controllerOf(tester).securityTab, SecurityTab.devices);
     expect(onScreen(tester, find.text('Ask to be a manager')), isTrue);
-    expect(find.text('Start device setup'), findsNothing);
+    expect(find.text('Set up access'), findsNothing);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
   });
@@ -443,10 +445,10 @@ void main() {
       await gateway.dispose();
     });
 
-    testWidgets('manager-setup opens setup far down Account', (tester) async {
+    testWidgets('manager-setup scrolls to the setup button', (tester) async {
       final gateway = ManagerGateway()..access = DeviceAccess.notEnrolled;
       await launch(tester, gateway, 'manager-setup', size: size, scale: 1.6);
-      expect(find.text('Start device setup'), findsOneWidget);
+      expect(onScreen(tester, find.text('Set up access')), isTrue);
       expect(gateway.actions, isEmpty);
       await gateway.dispose();
     });

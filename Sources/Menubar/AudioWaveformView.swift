@@ -95,11 +95,10 @@ final class AudioSourceCardView: NSView {
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        let panel = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor.controlBackgroundColor.setFill()
+        let panel = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
+        WindowLook.card.setFill()
         panel.fill()
-        NSColor.separatorColor.setStroke()
-        panel.lineWidth = 1
+        WindowLook.line.setStroke()
         panel.stroke()
     }
 

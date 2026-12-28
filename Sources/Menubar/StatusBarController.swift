@@ -16,7 +16,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
-    private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
+    private lazy var pairingWindowController = MainActor.assumeIsolated {
+        PairRemoteAtemWindowController(hub: hubManager) { [weak self] in self?.agentsWindowController.showAndFocus() }
+    }
     private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
         pairHost: { [weak self] in self?.pairRemoteAtem() }, showProjects: { [weak self] in self?.showProjects() })
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
@@ -376,6 +378,35 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
         statusMenu.addItem(NSMenuItem.separator())
 
+        // Agents Section
+        let agentsHeader = NSMenuItem(title: "Agents", action: nil, keyEquivalent: "")
+        agentsHeader.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: "Agents")
+        agentsHeader.isEnabled = false
+        statusMenu.addItem(agentsHeader)
+
+        let onlineCount = hubManager.supportedAtemClients.count
+        let agentsTitle = onlineCount > 0
+            ? "🤖 Agents (\(onlineCount) Atem online)"
+            : "🤖 Agents"
+        let showAgentsItem = NSMenuItem(
+            title: agentsTitle,
+            action: #selector(showAgents),
+            keyEquivalent: "k"
+        )
+        showAgentsItem.target = self
+        statusMenu.addItem(showAgentsItem)
+
+        let pairRemoteItem = NSMenuItem(
+            title: "📡 Pair Host",
+            action: #selector(pairRemoteAtem),
+            keyEquivalent: "r"
+        )
+        pairRemoteItem.keyEquivalentModifierMask = [.control]
+        pairRemoteItem.target = self
+        statusMenu.addItem(pairRemoteItem)
+
+        statusMenu.addItem(NSMenuItem.separator())
+
         // Tools Section
         let toolsHeader = NSMenuItem(title: "Tools", action: nil, keyEquivalent: "")
         toolsHeader.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: "Tools")
@@ -395,32 +426,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
         tokenTools.target = self
         statusMenu.addItem(tokenTools)
 
-        // Agents
-        let onlineCount = hubManager.supportedAtemClients.count
-        let agentsTitle = onlineCount > 0
-            ? "🤖 Agents (\(onlineCount) Atem online)"
-            : "🤖 Agents"
-        let showAgentsItem = NSMenuItem(
-            title: agentsTitle,
-            action: #selector(showAgents),
-            keyEquivalent: "k"
-        )
-        showAgentsItem.target = self
-        statusMenu.addItem(showAgentsItem)
-
         let deviceSharingItem = NSMenuItem(title: "📱 Device Sharing...", action: #selector(showDeviceSharing), keyEquivalent: "")
         deviceSharingItem.target = self
         statusMenu.addItem(deviceSharingItem)
-
-        // Pair Host
-        let pairRemoteItem = NSMenuItem(
-            title: "📡 Pair Host",
-            action: #selector(pairRemoteAtem),
-            keyEquivalent: "r"
-        )
-        pairRemoteItem.keyEquivalentModifierMask = [.control]
-        pairRemoteItem.target = self
-        statusMenu.addItem(pairRemoteItem)
 
         statusMenu.addItem(NSMenuItem.separator())
         

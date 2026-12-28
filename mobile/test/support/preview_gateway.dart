@@ -59,43 +59,23 @@ class PreviewGateway implements AstationGateway {
   );
 
   @override
-  Future<IntegrationOverview?> reviewIntegrations(
-    String context,
-    String account,
-    String genesis, {
-    required bool authorize,
-  }) async => throw const GatewayFailure(
-    'preview',
-    'Open integrations on an enrolled manager.',
-  );
-
-  /// Whether this phone may use Agora.Build's Portal. While it may not, a
-  /// read of the connections fails as [GatewayFailure.needsConsent].
-  bool portalAllowed = true;
-
-  /// How many times the owner was sent to Agora.Build to allow it.
-  int portalRequests = 0;
-
-  /// What that fails with, as a sign-in the owner cancels does.
-  String? portalFailure;
-
-  @override
-  Future<void> authorizeIntegrations(
+  Future<IntegrationOverview> reviewIntegrations(
     String context,
     String account,
     String genesis,
-  ) async {
-    portalRequests++;
-    final failure = portalFailure;
-    if (failure != null) throw GatewayFailure('preview', failure);
-    portalAllowed = true;
-  }
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open integrations on an enrolled manager.',
+  );
 
   /// The account's projects, the hosts with a messaging key on the list, and
   /// the repos the hosts report.
   List<AccountProject> projects = [];
   Set<String> projectKeys = {};
   List<String> seenRepos = [];
+
+  /// Those repos' names as Git spells them, by key.
+  Map<String, String> repoLabels = {};
 
   /// Counts the changes to the projects. A read's `revision` is this number,
   /// and a change based on another is refused as stale; a test raises it to
@@ -134,6 +114,7 @@ class PreviewGateway implements AstationGateway {
   ) async {
     final failure = projectReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    AccountProject.repoLabels = {...repoLabels};
     return (
       projects: [...projects],
       keys: {...projectKeys},
@@ -245,12 +226,6 @@ class PreviewGateway implements AstationGateway {
     String context,
     String account,
   ) async {
-    if (!portalAllowed) {
-      throw const GatewayFailure(
-        GatewayFailure.needsConsent,
-        'Allow this phone on Agora.Build.',
-      );
-    }
     final failure = connectionReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
     _readable();
@@ -826,10 +801,10 @@ class PreviewGateway implements AstationGateway {
   /// Station hasn't said whether it reaches Genie.
   HostStatus? genieAway = HostStatus.available;
 
-  /// Offers Pair an Atem, and counts the requests.
+  /// Offers Pair host, and counts the requests.
   bool hostPairing = false;
 
-  /// Pair an Atem is open over the app.
+  /// Pair host is open over the app.
   bool nativeScreen = false;
   int pairRequests = 0;
 

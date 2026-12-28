@@ -1808,7 +1808,7 @@ class WorkspaceSnapshot {
   final bool enrollmentAvailable;
   final bool hostPairingAvailable;
 
-  /// A native screen (Pair an Atem) is over the app; opening one
+  /// A native screen (Pair host) is over the app; opening one
   /// closes the host connection.
   final bool nativeScreen;
   final bool integrationReviewAvailable;

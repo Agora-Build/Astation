@@ -3,13 +3,14 @@ import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 
 final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
-    let alert: NSAlert
+    let step: PairingStepWindow
     let safetyCode: NSTextField
     let authenticationView: LAAuthenticationView
     let projectPicker = NSPopUpButton()
     let passwordButton = NSButton(title: "Use Mac Password...", target: nil, action: nil)
-    let status = NSTextField(wrappingLabelWithString:
-        "If the codes match, choose Pair with Touch ID. You can use your Mac password instead.")
+    let status = NSTextField(wrappingLabelWithString: "")
+    /// Hidden until the owner has compared the codes.
+    let touchID: NSView
     private let request: AtemVerificationApproval
     private let authentication: AtemOwnerAuthentication
     private var completion: ((Bool) -> Void)?
@@ -21,17 +22,14 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
     init(request: AtemVerificationApproval, context: LAContext,
          makePasswordContext: @escaping () -> LAContext = { LAContext() }, completion: @escaping (Bool) -> Void) {
         self.request = request
-        alert = AtemVerificationUI.verificationAlert()
         safetyCode = NSTextField(labelWithString: request.safetyCode)
         authentication = AtemOwnerAuthentication(context: context, makePasswordContext: makePasswordContext)
         self.completion = completion
         authenticationView = LAAuthenticationView(context: context, controlSize: .regular)
-        super.init()
-        passwordButton.target = self
-        passwordButton.action = #selector(usePassword)
+        touchID = AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton)
+        touchID.isHidden = true
         passwordButton.isEnabled = false
-
-        safetyCode.font = .monospacedSystemFont(ofSize: 26, weight: .semibold)
+        safetyCode.font = .monospacedSystemFont(ofSize: 22, weight: .semibold)
         safetyCode.alignment = .center
         safetyCode.isSelectable = true
         safetyCode.setAccessibilityLabel("Atem safety code")
@@ -44,27 +42,30 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         }
         sections.append(request.projects.isEmpty ? AtemAuthenticationLayout.note(hint)
             : AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint))
-        sections.append(AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton))
-        alert.accessoryView = AtemAuthenticationLayout.content(sections)
+        step = PairingStepWindow(heading: "Do these codes match?",
+            detail: "Compare this with the safety code shown by `atem pair` on the host.",
+            content: sections + [touchID], action: "Pair with Touch ID", leave: "They Don’t Match")
+        super.init()
+        passwordButton.target = self
+        passwordButton.action = #selector(usePassword)
+        step.buttons[0].target = self
+        step.buttons[0].action = #selector(confirmCodes)
+        step.buttons[1].target = self
+        step.buttons[1].action = #selector(deny)
+        step.window.delegate = self
     }
 
     func show() {
         guard isActive, !shown else { return }
         shown = true
-        alert.layout()
-        alert.buttons[0].target = self
-        alert.buttons[0].action = #selector(confirmCodes)
-        alert.buttons[1].target = self
-        alert.buttons[1].action = #selector(deny)
-        alert.window.delegate = self
-        NSApp.activate(ignoringOtherApps: true)
-        alert.window.makeKeyAndOrderFront(nil)
+        step.show()
     }
 
     @objc private func confirmCodes() {
         guard isActive, shown, !codesMatched else { return }
         codesMatched = true
-        alert.buttons[0].isEnabled = false
+        step.buttons[0].isEnabled = false
+        touchID.isHidden = false
         projectPicker.isEnabled = false
         passwordButton.isEnabled = true
         status.stringValue = "Use Touch ID to verify this device, or choose Use Mac Password."
@@ -108,7 +109,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         guard let callback = completion else { return }
         completion = nil
         authentication.cancel()
-        alert.window.close()
+        step.close()
         let approved = accepted && codesMatched
         // The first item is "Not now".
         if approved, projectPicker.indexOfSelectedItem > 0 { request.chose(request.projects[projectPicker.indexOfSelectedItem - 1]) }

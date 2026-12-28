@@ -3,7 +3,7 @@
 public struct RemoteSeenRepos: Equatable, Sendable {
     /// Each host's repos, by its newest listing. A host that hasn't answered isn't here.
     public private(set) var byHost: [String: Set<String>] = [:]
-    /// The repos hosts have written memory or vaults for, from `RemoteRowsStore.repos`.
+    /// The repos hosts have written memory or vaults for, from `RemoteRowsStore.repoLabels`.
     public var named: Set<String> = []
 
     public init() {}

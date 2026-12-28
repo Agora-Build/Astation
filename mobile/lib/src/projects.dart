@@ -11,7 +11,6 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'theme.dart';
@@ -73,8 +72,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   WorkspaceController get controller => widget.controller;
 
-  /// Still the manager and account the page opened on.
-  bool get _current => mounted && managesAccount(controller, widget.reviewed);
+  /// Any phone on the account reads the projects; a manager changes them too,
+  /// and sees what their agents use and send.
+  bool get _manages => widget.reviewed.managesDeviceList;
+
+  /// Still the phone, role and account the page opened on.
+  bool get _current =>
+      mounted &&
+      onAccount(controller, widget.reviewed) &&
+      controller.snapshot?.managesDeviceList == _manages;
 
   bool get _idle => _current && !_busy && _problem == null;
 
@@ -350,74 +356,58 @@ class _ProjectsPageState extends State<ProjectsPage> {
         final project = loaded?.projects
             .where((row) => row.id == _open)
             .firstOrNull;
-        return RevealNewContent(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        return AccountPage(
+          controller: controller,
+          page: project?.id,
+          backKey: const ValueKey('projects-back'),
+          back: project == null ? 'Account' : 'Projects',
+          onBack: project == null
+              ? widget.onBack
+              : () => setState(() => _open = null),
+          children: [
+            Row(
+              key: _title,
               children: [
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    key: const ValueKey('projects-back'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
+                Expanded(
+                  child: Text(
+                    project?.name ?? 'Projects',
+                    style: const TextStyle(
+                      fontFamily: 'PlexSerif',
+                      fontSize: 30,
                     ),
-                    onPressed: project == null
-                        ? widget.onBack
-                        : () => setState(() => _open = null),
-                    icon: const Icon(Icons.chevron_left),
-                    label: Text(project == null ? 'Account' : 'Projects'),
                   ),
                 ),
-                Row(
-                  key: _title,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        project?.name ?? 'Projects',
-                        style: const TextStyle(
-                          fontFamily: 'PlexSerif',
-                          fontSize: 30,
-                        ),
-                      ),
-                    ),
-                    if (project != null)
-                      IconButton(
-                        key: const ValueKey('project-more'),
-                        tooltip: 'More for ${project.name}',
-                        icon: const Icon(Icons.more_horiz),
-                        onPressed: _idle ? () => _more(project, loaded!) : null,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (!_current)
-                  const Text(
-                    'Go back and open Projects again.',
-                    style: mutedText,
-                  )
-                else ...[
-                  if (_problem case final problem?) ...[
-                    Text(problem, style: mutedText),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton(
-                        onPressed: _load,
-                        child: const Text('Try again'),
-                      ),
-                    ),
-                  ],
-                  if (loaded == null) ...[
-                    if (_problem == null) const LinearProgressIndicator(),
-                  ] else if (project == null)
-                    ..._list(loaded, hosts)
-                  else
-                    ..._project(project, loaded, hosts),
-                ],
+                if (project != null && _manages)
+                  IconButton(
+                    key: const ValueKey('project-more'),
+                    tooltip: 'More for ${project.name}',
+                    icon: const Icon(Icons.more_horiz),
+                    onPressed: _idle ? () => _more(project, loaded!) : null,
+                  ),
               ],
             ),
-          ),
+            const SizedBox(height: 8),
+            if (!_current)
+              const Text('Go back and open Projects again.', style: mutedText)
+            else ...[
+              if (_problem case final problem?) ...[
+                Text(problem, style: mutedText),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: _load,
+                    child: const Text('Try again'),
+                  ),
+                ),
+              ],
+              if (loaded == null) ...[
+                if (_problem == null) const LinearProgressIndicator(),
+              ] else if (project == null)
+                ..._list(loaded, hosts)
+              else
+                ..._project(project, loaded, hosts),
+            ],
+          ],
         );
       },
     ),
@@ -439,12 +429,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
           ),
       ],
     ),
-    const SizedBox(height: 14),
-    OutlinedButton(
-      key: const ValueKey('add-project'),
-      onPressed: _idle ? () => _add(loaded, hosts) : null,
-      child: const Text('Add project'),
-    ),
+    if (_manages) ...[
+      const SizedBox(height: 14),
+      OutlinedButton(
+        key: const ValueKey('add-project'),
+        onPressed: _idle ? () => _add(loaded, hosts) : null,
+        child: const Text('Add project'),
+      ),
+    ],
   ];
 
   List<Widget> _project(
@@ -508,7 +500,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ];
     }
     return [
-      ...tabs,
+      if (_manages) ...tabs,
       const SizedBox(height: 16),
       AccountCard(
         rows: [
@@ -517,7 +509,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
             title: 'Messaging',
             sub: ProjectRules.messaging(project, names),
             wrap: true,
-            trailing: project.messaging
+            trailing: !_manages
+                ? null
+                : project.messaging
                 ? TextButton(
                     key: const ValueKey('messaging-off'),
                     onPressed: _idle ? () => _turnOff(project) : null,
@@ -548,6 +542,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountSection(
         'Atem hosts',
         button: const ValueKey('change-hosts'),
+        changeable: _manages,
         onChange: _idle ? () => _changeHosts(project, loaded, hosts) : null,
       ),
       AccountCard(
@@ -571,6 +566,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountSection(
         'Git repos',
         button: const ValueKey('change-repos'),
+        changeable: _manages,
         onChange: !_idle
             ? null
             : () => _sheet(
@@ -584,7 +580,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
               ),
       ),
       AccountCard(
-        empty: 'No repos yet.',
+        empty: project.reposHidden ? ProjectRules.reposHidden : 'No repos yet.',
         rows: [
           for (final repo in project.repos)
             AccountRow(

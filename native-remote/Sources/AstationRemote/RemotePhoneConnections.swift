@@ -4,11 +4,6 @@ import Foundation
 /// Agora Console is the one connection, named as the Mac names it, so both devices mean the same rows. One read or
 /// save asks the Portal once whether Agora Console is connected, and for its projects.
 public struct RemotePhoneConnectionPage: Sendable {
-    /// What a read or a save answers while this phone hasn't been allowed to use the Portal. The page goes by the
-    /// code, on both phones: it offers Continue to Agora.Build in its own words.
-    public static let needsConsent = (code: "needs_consent",
-        message: "Allow Astation to read your Agora projects and their certificates in Agora.Build Portal.")
-
     private let portal: PortalAgoraHTTP
     /// Agora Console's projects now. nil while it isn't connected on Agora.Build, or must be connected again.
     private let projects: [PortalAgoraHTTP.Project]?

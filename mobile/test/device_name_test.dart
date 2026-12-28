@@ -11,6 +11,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open account'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Devices and Security'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Devices and Security'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('This Phone'));

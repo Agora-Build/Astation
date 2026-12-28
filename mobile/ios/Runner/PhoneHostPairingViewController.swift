@@ -6,10 +6,13 @@ import UIKit
 final class PhoneHostPairingViewController: UIViewController {
   private let applicant: RemotePhoneEnrollment
   private let accountCurrent: () -> Bool
+  private let heading = UILabel()
   private let input = UITextField()
   private let message = UILabel()
   private let code = UILabel()
+  private let problem = UILabel()
   private let action = UIButton(type: .system)
+  private let cancel = UIButton(type: .system)
   private var pairing: RemotePhonePairing?
   private var generation = UUID()
   private var auth: LAContext?
@@ -27,27 +30,33 @@ final class PhoneHostPairingViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "Pair an Atem"
-    view.backgroundColor = .systemBackground
+    PhonePageStyle.page(self)
+    PhonePageStyle.field(input, face: .mono)
     input.placeholder = "ABCD-2345"
-    input.accessibilityLabel = "Atem pairing code"
-    input.borderStyle = .roundedRect
+    input.accessibilityLabel = "Code from atem pair"
     input.autocorrectionType = .no
     input.autocapitalizationType = .allCharacters
     input.spellCheckingType = .no
     input.keyboardType = .asciiCapable
     input.addTarget(self, action: #selector(codeChanged), for: .editingChanged)
-    message.numberOfLines = 0
-    message.font = .preferredFont(forTextStyle: .body)
-    message.adjustsFontForContentSizeCategory = true
-    code.font = .monospacedSystemFont(ofSize: 26, weight: .semibold)
-    code.adjustsFontSizeToFitWidth = true
+    PhonePageStyle.text(heading)
+    heading.font = PhonePageStyle.font(.serif, 27)
+    heading.accessibilityTraits = .header
+    PhonePageStyle.text(message)
+    PhonePageStyle.text(problem)
+    problem.textColor = PhonePageStyle.amber
+    PhonePageStyle.code(code)
     code.accessibilityLabel = "Safety code"
-    action.configuration = .filled()
+    PhonePageStyle.primary(action)
     action.addTarget(self, action: #selector(advance), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [message, input, code, action])
+    PhonePageStyle.secondary(cancel)
+    cancel.setTitle("Cancel", for: .normal)
+    cancel.addTarget(self, action: #selector(close), for: .touchUpInside)
+    let stack = UIStackView(arrangedSubviews: [heading, message, input, code, problem, action, cancel])
     stack.axis = .vertical
     stack.spacing = 16
+    stack.setCustomSpacing(10, after: heading)
+    stack.setCustomSpacing(6, after: action)
     stack.translatesAutoresizingMaskIntoConstraints = false
     let scroll = UIScrollView()
     scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -58,7 +67,7 @@ final class PhoneHostPairingViewController: UIViewController {
       scroll.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
       scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 30),
       stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
       stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
@@ -73,21 +82,36 @@ final class PhoneHostPairingViewController: UIViewController {
 
   private func entry(_ error: String? = nil) {
     verificationSent = false
-    let station = applicant.station.replacingOccurrences(of: "'", with: "'\\''")
-    let instructions = """
-      If Atem uses a different Station, set it on the host first.
-
-      atem config set astation_relay_url '\(station)'
-
-      Run atem pair on the host and enter its pairing code here.
-      """
-    message.text = error.map { $0 + "\n\n" + instructions } ?? instructions
+    heading.text = "Pair host"
+    message.attributedText = instructions
+    problem.text = error
+    problem.isHidden = error == nil
     input.isHidden = false
     code.isHidden = true
     code.text = nil
     action.isHidden = false
-    action.setTitle("Connect", for: .normal)
+    action.setTitle("Continue", for: .normal)
+    cancel.isHidden = false
   }
+
+  private var instructions: NSAttributedString {
+    let text = NSMutableAttributedString()
+    func add(_ words: String, _ face: PhonePageStyle.Face = .sans) {
+      text.append(NSAttributedString(string: words, attributes: [
+        .font: PhonePageStyle.font(face, face == .mono ? 14 : 15), .foregroundColor: PhonePageStyle.ink
+      ]))
+    }
+    add("Run ")
+    add("atem pair", .mono)
+    add(" on the machine, then type its code.")
+    // Atem uses the released Station by itself.
+    guard applicant.station != "https://station.agora.build" else { return text }
+    add("\n\nThis app uses another Station, so first run this there:\n")
+    add("atem config set astation_relay_url '" + applicant.station + "'", .mono)
+    return text
+  }
+
+  @objc private func close() { navigationController?.presentingViewController?.dismiss(animated: true) }
 
   private func valid(_ id: UUID) -> Bool {
     generation == id && foreground && UIApplication.shared.isProtectedDataAvailable && accountCurrent()
@@ -103,6 +127,11 @@ final class PhoneHostPairingViewController: UIViewController {
     pairing = nil
     code.text = nil
     input.text = nil
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    navigationController?.setNavigationBarHidden(true, animated: false)
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -137,10 +166,8 @@ final class PhoneHostPairingViewController: UIViewController {
   @objc private func advance() {
     let id = generation
     guard valid(id) else { return }
-    if verificationSent {
-      navigationController?.presentingViewController?.dismiss(animated: true)
-      return
-    }
+    if verificationSent { return close() }
+    problem.isHidden = true
     if let pairing, let safety = pairing.safety {
       action.isHidden = true
       pairing.confirm(safety) { [weak self] in
@@ -167,18 +194,19 @@ final class PhoneHostPairingViewController: UIViewController {
             render(state)
           }, review: { [weak self] request in
             guard let self, valid(id) else { return }
-            message.text = (request.name == request.host ? "A host wants to pair." : request.name + " wants to pair.") + "\n\nHost ID: " + request.host
-            action.setTitle("Allow pairing", for: .normal)
+            heading.text = "Pair " + request.name + "?"
+            message.text = "Host ID: " + request.host
+            action.setTitle("Pair", for: .normal)
             action.isHidden = false
           }, compare: { [weak self] safety in
             guard let self, valid(id) else { return }
-            message.text = "Compare this code with the one displayed by " + safety.host + ". Confirm on both devices if they match."
-            message.text?.append(safety.includesAccountKey ? " Approving shares the account data key with this host."
-              : " The account has no data key yet, so none is shared.")
+            heading.text = "Do the codes match?"
+            message.text = "The machine must show the same safety code. Confirm it there too."
+            if safety.includesAccountKey { message.text?.append(" Pairing shares your account key with it.") }
             code.text = safety.code
             code.accessibilityValue = safety.code
             code.isHidden = false
-            action.setTitle("Codes match", for: .normal)
+            action.setTitle("They match", for: .normal)
             action.isHidden = false
           })
       } catch { entry(error.localizedDescription) }
@@ -191,16 +219,18 @@ final class PhoneHostPairingViewController: UIViewController {
     code.isHidden = true
     switch state {
     case .idle, .cancelled: entry()
-    case .preparing, .connecting: message.text = "Connecting to Station..."
-    case .waitingForHost, .waitingForVerification: message.text = "Waiting for Atem..."
-    case .confirmingPairing: message.text = "Checking the pairing request..."
-    case .verifying: message.text = "Waiting for Atem's safety code..."
+    case .preparing, .connecting: message.text = "Connecting…"
+    case .waitingForHost, .waitingForVerification: message.text = "Waiting for the machine…"
+    case .confirmingPairing: message.text = "Checking the pairing request…"
+    case .verifying: message.text = "Waiting for the safety code…"
     case .verified:
       verificationSent = true
       pairedHost = pairing?.request?.host
-      message.text = "Verification sent. Finish confirmation in Atem, then tap Done."
+      heading.text = "Confirm on the machine"
+      message.text = "This phone confirmed the code. Confirm it in atem pair too, then tap Done."
       action.setTitle("Done", for: .normal)
       action.isHidden = false
+      cancel.isHidden = true
     case .failed(let text):
       auth?.invalidate()
       auth = nil

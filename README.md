@@ -69,7 +69,7 @@ Astation runs as a macOS menubar app. Every Atem host connects to it through the
 
 ### Agents
 
-Open **Tools > Agents** from the menubar popout to view connected Atems,
+Open **Agents** from the menubar popout to view connected Atems,
 their agents, and the active routing target. A host's page shows its status and
 who paired it, connects to it, and can revoke it from your account. The Agents entry shows the
 online Atem count; the popout does not repeat the client list or a separate
@@ -220,7 +220,7 @@ tools cannot all be detected.
 
 ### Remote Agent Control
 
-Open **Tools > Agents**, select a connected Atem and click an agent. Its page
+Open **Agents** from the menubar popout, select a connected Atem and click an agent. Its page
 has **Chat**, **Tasks** and **Terminal**. Chat shows the agent's messages and
 sends it a prompt. Tasks shows the tasks the agent has or had, with the
 decision a paused one waits for, and gives it a new one. Terminal

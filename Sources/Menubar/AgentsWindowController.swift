@@ -1,11 +1,11 @@
 import Cocoa
 import SwiftUI
 
-/// A window that shows Atem hosts and their registered agents.
-/// Opens as a separate panel from the menubar, stays on screen until closed.
+/// A window that shows Atem hosts and their registered agents, opened from the menubar.
 class AgentsWindowController: NSWindowController {
     private var terminal: AgentTerminalController?
     private weak var hubManager: AstationHubManager?
+    private var screenFit = ScreenFit(smallestWidth: ConnectionsView.smallestWidth)
 
     convenience init(hubManager: AstationHubManager, pairHost: @escaping @MainActor () -> Void = {},
         showProjects: @escaping @MainActor () -> Void = {}) {
@@ -16,11 +16,9 @@ class AgentsWindowController: NSWindowController {
         let window = NSWindow(contentViewController: host)
         window.title = "Agents"
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-        window.setContentSize(NSSize(width: 980, height: 640))
-        window.minSize = NSSize(width: 780, height: 420)
-        window.center()
-        // Keep window above other app windows but don't steal focus from IDE
-        window.level = .floating
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = WindowLook.title
+        window.contentMinSize = NSSize(width: ConnectionsView.smallestWidth, height: 420)
 
         self.init(window: window)
         self.terminal = terminal
@@ -54,6 +52,7 @@ class AgentsWindowController: NSWindowController {
 
     func showAndFocus() {
         MainActor.assumeIsolated { hubManager?.hostListVisible(true) }
+        if let window, !window.isVisible, !window.isMiniaturized { screenFit.fit(window) }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
