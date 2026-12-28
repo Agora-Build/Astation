@@ -107,7 +107,7 @@ Flutter expose; add a native metrics adapter if hardware testing identifies a ga
    and opens it with the Recovery Kit. Save the kit and confirm **I saved the
    kit**. This list has its own hosts. To use an existing list, join by manager
    invitation or restore with its kit. [Enrollment and recovery](protocol/mobile-device-enrollment.md)
-3. Open **Agents → Pair an Atem**. On the host, select the same Station and
+3. Open **Agents → Pair host**. On the host, select the same Station and
    run `atem pair`. Enter its pairing code on the phone, compare the separate
    safety code, and confirm on both devices. Keep the phone app open until
    Atem confirms that it has handed the phone its storage key.

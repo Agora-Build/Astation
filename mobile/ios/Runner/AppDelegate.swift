@@ -2000,6 +2000,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
       let navigation = PhoneSetupNavigationController(rootViewController: screen)
+      PhonePageStyle.sheet(navigation)
       let pairing = destination == .pairHost ? PhoneHostPairingViewController(applicant: applicant, current: current) : nil
       if destination != .setup {
         guard try applicant.hasEnrollmentCheckpoint() else {
@@ -2011,6 +2012,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           suspendHome()
           pairingVisible = true
           navigation.setViewControllers([screen, pairing], animated: false)
+          navigation.sheetPresentationController?.detents = [.medium(), .large()]
         } else if case .recoveryKit(let genesis, let kid) = destination {
           let log = try applicant.localMembership()
           guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }

@@ -35,11 +35,11 @@ final class PhoneManagerAccessViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "Manager access"
-    view.backgroundColor = .systemBackground
-    detail.numberOfLines = 0
-    detail.font = .preferredFont(forTextStyle: .body)
-    detail.adjustsFontForContentSizeCategory = true
-    code.font = .monospacedDigitSystemFont(ofSize: 36, weight: .medium)
+    PhonePageStyle.page(self)
+    PhonePageStyle.text(detail)
+    PhonePageStyle.code(code, size: 36)
+    for button in [primary, accept] { PhonePageStyle.primary(button) }
+    for button in [cancel, again, decline] { PhonePageStyle.secondary(button) }
     primary.addTarget(self, action: #selector(advance), for: .touchUpInside)
     cancel.setTitle("Cancel request", for: .normal)
     cancel.addTarget(self, action: #selector(cancelRequest), for: .touchUpInside)
@@ -51,14 +51,13 @@ final class PhoneManagerAccessViewController: UIViewController {
     decline.addTarget(self, action: #selector(declineOffer), for: .touchUpInside)
     let stack = UIStackView(arrangedSubviews: [detail, code, primary, accept, decline, again, cancel])
     stack.axis = .vertical
-    stack.alignment = .leading
-    stack.spacing = 18
+    stack.spacing = 16
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: view.readableContentGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24)
+      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
     ])
     navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
     let center = NotificationCenter.default
@@ -186,7 +185,7 @@ final class PhoneManagerAccessViewController: UIViewController {
     case .staleHandoff:
       detail.text = "The account keys changed. The new ones arrive by themselves once Astation is open on another manager."
     case .ready:
-      detail.text = "This phone is now a manager. You can pair an Atem from Agents."
+      detail.text = "This phone is now a manager. You can pair hosts from Agents."
       primary.isHidden = true
     }
   }

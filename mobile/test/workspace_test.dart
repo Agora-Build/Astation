@@ -948,12 +948,12 @@ void main() {
     final title = tester.getRect(find.text('Agents').first);
     expect(tester.getRect(plus).center.dy, closeTo(title.center.dy, 4));
     expect(402 - tester.getRect(plus).right, lessThan(32));
-    expect(find.byTooltip('Pair an Atem'), findsOneWidget);
+    expect(find.byTooltip('Pair host'), findsOneWidget);
     expect(
       find.descendant(of: plus, matching: find.byIcon(Icons.add_link_rounded)),
       findsOneWidget,
     );
-    expect(find.widgetWithText(OutlinedButton, 'Pair an Atem'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Pair host'), findsNothing);
     await tester.tap(plus);
     await tester.pumpAndSettle();
     expect(gateway.pairRequests, 1);

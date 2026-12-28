@@ -691,7 +691,7 @@ void main() {
       expect(launched.presenceWatches.last, (context, false));
     });
 
-    test('closing Pair an Atem brings the host back', () async {
+    test('closing Pair host brings the host back', () async {
       final (launched, app) = await launch((_) {});
       expect(launched.connects, isEmpty);
       // Opening one closes the host connection.

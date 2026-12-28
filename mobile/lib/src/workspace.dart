@@ -220,7 +220,7 @@ class _ChatsHomeState extends State<ChatsHome> {
                         unawaited(pairHost(context, controller));
                       },
                 icon: const Icon(Icons.add_link_rounded),
-                label: const Text('Pair an Atem'),
+                label: const Text('Pair host'),
               ),
             ] else if (chats.isNotEmpty)
               const Text(
@@ -1100,7 +1100,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                             state.hostPairingAvailable))
                       IconButton(
                         key: const ValueKey('agents-pair'),
-                        tooltip: 'Pair an Atem',
+                        tooltip: 'Pair host',
                         onPressed:
                             !state.hostPairingAvailable ||
                                 controller.busy ||

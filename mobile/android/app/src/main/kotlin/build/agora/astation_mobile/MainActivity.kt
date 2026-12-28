@@ -2671,17 +2671,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     })
                 }
-                val instructions = """
-                    If Atem uses a different Station, set it on the host first.
-
-                    atem config set astation_relay_url '${active.config.station}'
-
-                    Run atem pair on the host and enter its pairing code here.
-                """.trimIndent()
-                if (dialog("Pair an Atem", instructions, "Continue", field)) {
+                // Atem uses the released Station by itself.
+                val station = if (active.config.station == "https://station.agora.build") "" else
+                    "\n\nThis app uses another Station, so first run this there:\n" +
+                        "atem config set astation_relay_url '${active.config.station}'"
+                if (dialog("Pair host", "Run atem pair on the machine, then type its code.$station", "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair an Atem")
-                        .setMessage("Waiting for Atem on the selected Station…")
+                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair host")
+                        .setMessage("Waiting for the machine…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
                     // Held for the whole pairing: custody's keys wait here rather than finding the identity busy.
@@ -2702,14 +2699,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     catch (_: Exception) {}
                                 }, ::current)
                             paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
-                                waiting.setMessage("Waiting for the host's safety code…")
-                                dialog("Pair with $name?", "Atem host: $id", "Continue")
+                                waiting.setMessage("Waiting for the safety code…")
+                                dialog("Pair $name?", "Host ID: $id", "Pair")
                             }, { name, id, code, grantsKey ->
-                                val policy = if (grantsKey) " Approving shares the account key with this host." else ""
-                                dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code.$policy", "Codes match") &&
+                                val policy = if (grantsKey) " Pairing shares your account key with it." else ""
+                                dialog("Do the codes match?", "$code\n\nThe machine must show the same safety code. Confirm it there too.$policy", "They match") &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
-                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
+                            notice = "This phone confirmed the code for ${requireNotNull(paired.paired).host}. Confirm it in atem pair too." +
                                 credentials.missed?.let { " $it" }.orEmpty()
                         }
                     }

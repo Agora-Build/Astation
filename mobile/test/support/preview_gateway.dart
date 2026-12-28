@@ -826,10 +826,10 @@ class PreviewGateway implements AstationGateway {
   /// Station hasn't said whether it reaches Genie.
   HostStatus? genieAway = HostStatus.available;
 
-  /// Offers Pair an Atem, and counts the requests.
+  /// Offers Pair host, and counts the requests.
   bool hostPairing = false;
 
-  /// Pair an Atem is open over the app.
+  /// Pair host is open over the app.
   bool nativeScreen = false;
   int pairRequests = 0;
 

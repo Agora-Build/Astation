@@ -843,7 +843,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     if (available.isEmpty)
-                      const Text('Pair an Atem host to review access.'),
+                      const Text('Pair a host to review access.'),
                     for (final host in available)
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,

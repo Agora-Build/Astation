@@ -40,16 +40,19 @@ final class PhoneEnrollmentViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     title = recoveryKitGenesis == nil ? "Set up this device" : recoveryTitle
-    view.backgroundColor = .systemBackground
-    label.font = .preferredFont(forTextStyle: .body)
-    label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 0
+    view.backgroundColor = PhonePageStyle.surface
+    PhonePageStyle.text(label)
+    PhonePageStyle.primary(action)
+    PhonePageStyle.secondary(homeSetup)
+    PhonePageStyle.secondary(restore)
     action.addTarget(self, action: #selector(performAction), for: .touchUpInside)
     homeSetup.setTitle("Create a device list on this phone", for: .normal)
     homeSetup.addTarget(self, action: #selector(reviewHomeSetup), for: .touchUpInside)
     restore.addTarget(self, action: #selector(restoreManager), for: .touchUpInside)
-    kitEntry.font = .preferredFont(forTextStyle: .body)
-    kitEntry.backgroundColor = .secondarySystemBackground
+    PhonePageStyle.box(kitEntry)
+    kitEntry.font = PhonePageStyle.font(.mono, 15)
+    kitEntry.textColor = PhonePageStyle.ink
+    kitEntry.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
     kitEntry.accessibilityLabel = "Recovery Kit"
     kitEntry.autocorrectionType = .no
     kitEntry.autocapitalizationType = .none
@@ -59,9 +62,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     kitEntry.isSecureTextEntry = true
     let stack = UIStackView(arrangedSubviews: [label, kitEntry, action, homeSetup, restore])
     stack.axis = .vertical
-    stack.spacing = 20
-    stack.alignment = .fill
-    for button in [action, homeSetup, restore] { button.contentHorizontalAlignment = .leading }
+    stack.spacing = 16
     let entryHeight = kitEntry.heightAnchor.constraint(equalToConstant: 94)
     entryHeight.priority = .defaultHigh
     entryHeight.isActive = true
@@ -70,7 +71,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: view.readableContentGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24)
+      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
     ])
     navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
     let center = NotificationCenter.default
@@ -427,6 +428,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "Scan device invitation"
+    navigationItem.largeTitleDisplayMode = .never
     view.backgroundColor = .black
     navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
     let layer = AVCaptureVideoPreviewLayer(session: capture)

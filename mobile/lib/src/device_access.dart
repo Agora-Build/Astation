@@ -238,7 +238,7 @@ Future<void> showDeviceAccess(
                                 await pairHost(sheetContext, controller);
                               },
                         icon: const Icon(Icons.add_link_rounded),
-                        label: const Text('Pair an Atem'),
+                        label: const Text('Pair host'),
                       ),
                     ],
                     if (state.access == DeviceAccess.revoked) ...[

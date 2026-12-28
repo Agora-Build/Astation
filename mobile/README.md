@@ -117,7 +117,7 @@ Station and opens it with the Recovery Kit before showing the kit to save.
 Choose **Save to Files** on iPhone or **Save to file** on Android to export
 the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
-returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
+returns to the kit. Once setup is saved, tap **Pair host** to connect the
 first host. You can also open pairing later from Chats or Agents.
 Later, use **Account → Devices and Security → Recovery** and tap **Show** beside **Recovery Kit**, on the phone that
 created the list or restored it from that kit. Confirm with the phone's device authentication.
@@ -218,7 +218,7 @@ room or account owner can sign in and open **Account → Station → Review
 ownership request**. Check the proposed owner, device list and Station, then
 confirm on the phone. Station reports when it has recorded consent.
 
-On a new phone-managed list, tap **Pair an Atem** in Chats or Agents. If
+On a new phone-managed list, tap **Pair host** in Chats or Agents. If
 setup is still pending, **Agents → Continue setup** reopens it. If the host uses
 a different Station, run the `atem config set astation_relay_url` command
 shown on the phone. It includes the selected Station's exact URL, including
