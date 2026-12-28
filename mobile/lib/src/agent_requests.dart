@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'agent_request.dart';
 import 'controller.dart';
@@ -32,7 +32,7 @@ class AgentRequests extends ChangeNotifier {
   final DateTime Function() _now;
 
   List<AgentRequest> _open = const [];
-  List<AccountProject> _projects = const [];
+  List<AccountGroup> _groups = const [];
   bool _disposed = false;
 
   /// The requests answered here. A read begun before an answer still lists
@@ -56,8 +56,8 @@ class AgentRequests extends ChangeNotifier {
     ];
   }
 
-  /// The account's projects, which name a request's own.
-  List<AccountProject> get projects => _projects;
+  /// The account's groups, which name a request's own.
+  List<AccountGroup> get groups => _groups;
 
   /// Every paired host's name by its ID.
   Map<String, String> get hosts {
@@ -71,13 +71,13 @@ class AgentRequests extends ChangeNotifier {
     final read = ++_reads;
     try {
       final open = await gateway.agentRequests(reviewed.context, account);
-      final loaded = await gateway.accountProjects(reviewed.context, account);
+      final loaded = await gateway.accountGroups(reviewed.context, account);
       if (_disposed || read != _reads) return;
       _open = [
         for (final request in open)
           if (!_closed.contains(request.id)) request,
       ];
-      _projects = loaded.projects;
+      _groups = loaded.groups;
       notifyListeners();
     } catch (_) {
       // A list that can't be read stays as it was.
@@ -266,7 +266,7 @@ class _ReviewSheet extends StatefulWidget {
 class _ReviewSheetState extends State<_ReviewSheet> with SheetSaving {
   late final review = AgentRequestReview(
     widget.request,
-    widget.requests.projects,
+    widget.requests.groups,
     widget.requests.hosts,
   );
   late AgentAnswer? picked = review.initial;

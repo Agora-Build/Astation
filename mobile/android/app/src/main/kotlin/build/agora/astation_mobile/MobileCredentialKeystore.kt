@@ -12,7 +12,7 @@ internal class MobileCredentialKey(val kid: String, val key: ByteArray) {
     val cred: CredKey get() = CredKey(kid, key)
 }
 
-/** A scope this manager holds the key of. [kind] is `global`, `host`, `project` or `repo`. */
+/** A scope this manager holds the key of. [kind] is `global`, `host`, `group` or `repo`. */
 internal class MobileCredentialScopeRecord(val kind: String, val id: String?, val key: MobileCredentialKey) {
     constructor(scope: CredScope, key: MobileCredentialKey) : this(MobileCredentialScope.kindName(scope), scope.id, key)
 
@@ -211,7 +211,7 @@ internal class MobileCredentialKeySet(val index: Key, val scopes: List<Scope>, v
         override fun hashCode() = kid.hashCode()
     }
 
-    /** [kind] is `global`, `host`, `project` or `repo`. */
+    /** [kind] is `global`, `host`, `group` or `repo`. */
     class Scope(val kind: String, val id: String?, val kid: String, val key: String) {
         fun json(): Map<String, Any?> = mapOf("kind" to kind, "kid" to kid, "key" to key) + (id?.let { mapOf("id" to it) } ?: emptyMap())
         override fun equals(other: Any?) = other is Scope && other.kind == kind && other.id == id && other.kid == kid && other.key == key
@@ -314,9 +314,9 @@ internal class MobileCredentialFailure(val reason: String, val detail: String = 
         const val TAKEOVER_REQUIRED = "takeover_required"
         /** Another current manager made the keys and hasn't handed them to this phone yet. Nothing was changed. */
         const val WAITING_FOR_KEYS = "waiting_for_keys"
-        /** A local project (no Git remote) has no credential scope. */
-        const val LOCAL_PROJECT = "local_project"
-        const val INVALID_PROJECT = "invalid_project"
+        /** A folder with no Git remote has no credential scope. */
+        const val LOCAL_REPO = "local_repo"
+        const val INVALID_REPO = "invalid_repo"
         const val INVALID_NAME = "invalid_name"
         const val INVALID_VALUE = "invalid_value"
         const val INVALID_URL = "invalid_url"

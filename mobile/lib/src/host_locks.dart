@@ -759,16 +759,13 @@ class _CertificatesState extends State<_Certificates> {
     final account = widget.reviewed.account!.id;
     try {
       final read = await gateway.accountConnections(context, account);
-      final projects = (await gateway.accountProjects(
-        context,
-        account,
-      )).projects;
+      final groups = (await gateway.accountGroups(context, account)).groups;
       if (!mounted) return;
       setState(
         () => named = ConnectionRules.ofHost(
           widget.host,
           read.connections,
-          projects,
+          groups,
         ),
       );
     } catch (_) {

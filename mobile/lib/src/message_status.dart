@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'models.dart' show HostStatus;
 
 /// A task asks for a result, a message doesn't. The names are the wire's.
@@ -74,7 +74,7 @@ class ActivityEntry {
     required this.kind,
     required this.from,
     this.host,
-    this.project,
+    this.group,
     required this.status,
     this.reason,
     this.n = 0,
@@ -91,8 +91,8 @@ class ActivityEntry {
   /// The target host's ID. Null when the item is for the people in Astation.
   final String? host;
 
-  /// Null for an item with no project.
-  final String? project;
+  /// Null for an item with no group.
+  final String? group;
   final MessageStatus status;
   final String? reason;
 
@@ -212,7 +212,7 @@ class ActivityEntry {
   /// An entry as the gateway hands it over. `createdAt` is in milliseconds.
   factory ActivityEntry.fromJson(Map<String, Object?> json) {
     final id = json['id'], kind = json['kind'], from = json['from'];
-    final host = json['host'], project = json['project'];
+    final host = json['host'], group = json['group'];
     final status = json['status'], reason = json['reason'], n = json['n'];
     final createdAt = json['createdAt'];
     if (id is! String ||
@@ -222,7 +222,7 @@ class ActivityEntry {
         from is! String ||
         from.isEmpty ||
         host is! String? ||
-        project is! String? ||
+        group is! String? ||
         status is! String ||
         !MessageStatus.values.any((value) => value.name == status) ||
         reason is! String? ||
@@ -236,7 +236,7 @@ class ActivityEntry {
       kind: MessageKind.values.byName(kind),
       from: from,
       host: host,
-      project: project,
+      group: group,
       status: MessageStatus.values.byName(status),
       reason: reason,
       n: n,
@@ -254,7 +254,7 @@ class ActivityEntry {
 /// one.
 typedef ActivityAnswer = ({List<ActivityEntry> entries, int next, bool more});
 
-/// A project's messages and tasks, newest first, with one row for an item on
+/// A group's messages and tasks, newest first, with one row for an item on
 /// each of its targets.
 class ActivityList {
   static const none = 'No messages or tasks yet.';
@@ -262,9 +262,9 @@ class ActivityList {
       'Enable messaging to let these hosts talk to each other.';
   static const unread = 'Couldn’t read this group’s messages and tasks.';
 
-  /// The project's [hosts] whose items this phone can't read now.
+  /// The group's [hosts] whose items this phone can't read now.
   static String notShown(List<String> hosts) =>
-      'Not shown: ${ProjectRules.names(hosts)}. This phone isn’t connected to ${hosts.length == 1 ? 'it' : 'them'}.';
+      'Not shown: ${GroupRules.names(hosts)}. This phone isn’t connected to ${hosts.length == 1 ? 'it' : 'them'}.';
   static const notSent = 'The request wasn’t sent. Try again.';
 
   /// `stale_target`: `after` is beyond the host's last `seq`, so the read

@@ -20,7 +20,7 @@ internal object MobileAgentRequests {
             "kind" to if (MobileCredentialStore.namesConnection(request.reference)) "connection" else "credential", "ref" to request.reference,
             "why" to request.why, "host" to open.host, "expiresAt" to request.expiresAt.toLong())
         request.sessionId?.let { row["session"] = it }
-        request.projectId?.let { row["project"] = it }
+        request.projectId?.let { row["group"] = it }
         request.repo?.let { row["repo"] = it }
         named(row, session)
         return row
@@ -28,7 +28,7 @@ internal object MobileAgentRequests {
 
     fun row(host: String, need: MobileAgentNeeds.Need, session: MobileSessionName?): Map<String, Any> {
         val row = mutableMapOf<String, Any>("id" to need.id, "kind" to "need", "why" to need.text, "host" to host, "session" to need.session)
-        need.project?.let { row["project"] = it }
+        need.group?.let { row["group"] = it }
         named(row, session)
         return row
     }

@@ -242,7 +242,7 @@ class MobileCredentialHTTPTest {
         }
     }
 
-    // The host lock (designs/projects/host-lock-station.md)
+    // The host lock (designs/groups/host-lock-station.md)
 
     private val lock = MobileCredentialSigned("statement".toByteArray(), ByteArray(64) { 7 })
     private val lockRoute = "/api/remote/v1/logs/$genesis/hosts/dev-1/lock"

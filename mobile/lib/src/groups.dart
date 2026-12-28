@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'activity.dart';
 import 'connections.dart';
@@ -36,8 +36,8 @@ enum _Tab {
 /// One group's page in Agents: its messaging, hosts and repos, with what its
 /// agents can use and what its hosts sent each other. Every save in Overview
 /// is one signed device-list change.
-class ProjectsPage extends StatefulWidget {
-  const ProjectsPage({
+class GroupsPage extends StatefulWidget {
+  const GroupsPage({
     super.key,
     required this.controller,
     required this.group,
@@ -52,10 +52,10 @@ class ProjectsPage extends StatefulWidget {
   final String back;
 
   @override
-  State<ProjectsPage> createState() => _ProjectsPageState();
+  State<GroupsPage> createState() => _GroupsPageState();
 }
 
-class _ProjectsPageState extends State<ProjectsPage> {
+class _GroupsPageState extends State<GroupsPage> {
   final _title = GlobalKey();
 
   /// The state the page opened on.
@@ -88,7 +88,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     unawaited(controller.readGroups());
   }
 
-  Future<String?> _save(AccountProjects loaded, _Change change) async {
+  Future<String?> _save(AccountGroups loaded, _Change change) async {
     if (!_idle) return _goBack;
     setState(() => _busy = true);
     try {
@@ -98,7 +98,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
   }
 
-  Future<String?> _set(AccountProjects loaded, ProjectEdit edit) =>
+  Future<String?> _set(AccountGroups loaded, GroupEdit edit) =>
       _save(loaded, _setting(controller, edit));
 
   /// Shows [sheet] and then [saved] under the title when it saved.
@@ -145,8 +145,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
     ];
   }
 
-  Future<void> _turnOff(AccountProject project, AccountProjects loaded) async {
-    final failure = await _set(loaded, ProjectRules.turnOff(project));
+  Future<void> _turnOff(AccountGroup group, AccountGroups loaded) async {
+    final failure = await _set(loaded, GroupRules.turnOff(group));
     if (!mounted || failure == changedElsewhere) return;
     showNote(
       context,
@@ -156,7 +156,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     );
   }
 
-  Future<void> _more(AccountProject project, AccountProjects loaded) async {
+  Future<void> _more(AccountGroup group, AccountGroups loaded) async {
     final picked = await showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
@@ -166,16 +166,16 @@ class _ProjectsPageState extends State<ProjectsPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(project.name, style: sheetTitleText),
+            Text(group.name, style: sheetTitleText),
             const SizedBox(height: 14),
             OutlinedButton(
-              key: const ValueKey('project-rename'),
+              key: const ValueKey('group-rename'),
               onPressed: () => Navigator.pop(sheet, 'rename'),
               child: const Text('Rename group'),
             ),
             const SizedBox(height: 8),
             OutlinedButton(
-              key: const ValueKey('project-delete'),
+              key: const ValueKey('group-delete'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: Theme.of(sheet).colorScheme.error,
               ),
@@ -190,8 +190,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (picked == 'rename') {
       await _sheet(
         _RenameSheet(
-          project: project,
-          existing: loaded.projects,
+          group: group,
+          existing: loaded.groups,
           onSave: (edit) => _set(loaded, edit),
         ),
         'Group renamed.',
@@ -200,16 +200,16 @@ class _ProjectsPageState extends State<ProjectsPage> {
       var deleted = false;
       await _sheet(
         _DeleteSheet(
-          project: project,
+          group: group,
           onSave: (moveToGlobal) async {
             final failure = await _save(
               loaded,
               (context, account, revision) =>
-                  controller.gateway.removeAccountProject(
+                  controller.gateway.removeAccountGroup(
                     context,
                     account,
-                    project.id,
-                    ProjectRules.deleteReason(project),
+                    group.id,
+                    GroupRules.deleteReason(group),
                     revision,
                     moveToGlobal: moveToGlobal,
                   ),
@@ -225,10 +225,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   /// The Hosts sheet names what a host that leaves could read, so the
-  /// project's credentials are read first. It opens without them too.
+  /// group's credentials are read first. It opens without them too.
   Future<void> _changeHosts(
-    AccountProject project,
-    AccountProjects loaded,
+    AccountGroup group,
+    AccountGroups loaded,
     List<HostSummary> hosts,
   ) async {
     final reviewed = _reviewed, account = reviewed.account!.id;
@@ -249,7 +249,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       } catch (_) {
         // The named values are listed without what the connections bring.
       }
-      credentials = ScopedList.ofProject(project, items, connections);
+      credentials = ScopedList.ofGroup(group, items, connections);
     } catch (_) {
       // The sheet says which hosts leave, and not what they could read.
     } finally {
@@ -258,7 +258,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (!_idle) return;
     await _sheet(
       _HostsSheet(
-        project: project,
+        group: group,
         hosts: hosts,
         keys: loaded.keys,
         credentials: credentials,
@@ -274,21 +274,21 @@ class _ProjectsPageState extends State<ProjectsPage> {
     child: ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final loaded = controller.groups;
+        final loaded = controller.accountGroups;
         final hosts = controller.snapshot?.hosts ?? const <HostSummary>[];
-        final project = controller.group(widget.group);
+        final group = controller.group(widget.group);
         if (_connection case final open?) {
           return ConnectionsPage(
             controller: controller,
             reviewed: _reviewed,
             open: open,
-            back: project?.name ?? widget.back,
+            back: group?.name ?? widget.back,
             onBack: () => setState(() => _connection = null),
           );
         }
         return AccountPage(
           controller: controller,
-          backKey: const ValueKey('projects-back'),
+          backKey: const ValueKey('groups-back'),
           back: widget.back,
           onBack: controller.closeAgentsPage,
           children: [
@@ -297,19 +297,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
               children: [
                 Expanded(
                   child: Text(
-                    project?.name ?? '',
+                    group?.name ?? '',
                     style: const TextStyle(
                       fontFamily: 'PlexSerif',
                       fontSize: 30,
                     ),
                   ),
                 ),
-                if (project != null && _manages)
+                if (group != null && _manages)
                   IconButton(
-                    key: const ValueKey('project-more'),
-                    tooltip: 'More for ${project.name}',
+                    key: const ValueKey('group-more'),
+                    tooltip: 'More for ${group.name}',
                     icon: const Icon(Icons.more_horiz),
-                    onPressed: _idle ? () => _more(project, loaded!) : null,
+                    onPressed: _idle ? () => _more(group, loaded!) : null,
                   ),
               ],
             ),
@@ -326,9 +326,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     child: const Text('Try again'),
                   ),
                 ),
-              ] else if (project == null)
+              ] else if (group == null)
                 const Text('This group was deleted.', style: mutedText),
-              if (project != null) ..._project(project, loaded!, hosts),
+              if (group != null) ..._group(group, loaded!, hosts),
             ],
           ],
         );
@@ -336,14 +336,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
     ),
   );
 
-  List<Widget> _project(
-    AccountProject project,
-    AccountProjects loaded,
+  List<Widget> _group(
+    AccountGroup group,
+    AccountGroups loaded,
     List<HostSummary> hosts,
   ) {
     HostSummary? host(String id) =>
         hosts.where((row) => row.id == id).firstOrNull;
-    final names = [for (final id in project.hosts) host(id)?.shortName ?? id];
+    final names = [for (final id in group.hosts) host(id)?.shortName ?? id];
     final tabs = [
       const SizedBox(height: 8),
       SegmentedButton<_Tab>(
@@ -370,11 +370,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
       return [
         ...tabs,
         ScopedItems(
-          key: ValueKey('${kind.name}-${project.id}'),
+          key: ValueKey('${kind.name}-${group.id}'),
           controller: controller,
           reviewed: _reviewed,
           kind: kind,
-          project: project,
+          group: group,
           loaded: loaded,
           hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
           title: _title,
@@ -388,11 +388,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
       return [
         ...tabs,
         const SizedBox(height: 16),
-        ProjectActivity(
-          key: ValueKey('activity-${project.id}'),
+        GroupActivity(
+          key: ValueKey('activity-${group.id}'),
           controller: controller,
           reviewed: _reviewed,
-          project: project,
+          group: group,
           hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
           title: _title,
         ),
@@ -407,19 +407,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountCard(
         rows: [
           AccountRow(
-            key: const ValueKey('project-messaging'),
+            key: const ValueKey('group-messaging'),
             title: 'Messaging',
-            sub: ProjectRules.messaging(project, names),
+            sub: GroupRules.messaging(group, names),
             wrap: true,
             trailing: !_manages
                 ? null
-                : project.messaging
+                : group.messaging
                 ? TextButton(
                     key: const ValueKey('messaging-off'),
-                    onPressed: _idle ? () => _turnOff(project, loaded) : null,
+                    onPressed: _idle ? () => _turnOff(group, loaded) : null,
                     child: const Text('Turn off'),
                   )
-                : project.hosts.length < 2
+                : group.hosts.length < 2
                 ? null
                 : TextButton(
                     key: const ValueKey('messaging-on'),
@@ -428,13 +428,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
                         : () => _sheet(
                             ConfirmSheet(
                               title: 'Enable messaging?',
-                              text: ProjectRules.enableText(names),
+                              text: GroupRules.enableText(names),
                               button: 'Enable with $deviceCheck',
                               children: _devices(),
-                              onSave: () => _set(
-                                loaded,
-                                ProjectRules.enable(project, names),
-                              ),
+                              onSave: () =>
+                                  _set(loaded, GroupRules.enable(group, names)),
                             ),
                             'Messaging is on.',
                           ),
@@ -447,15 +445,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
         'Atem hosts',
         button: const ValueKey('change-hosts'),
         changeable: _manages,
-        onChange: _idle ? () => _changeHosts(project, loaded, hosts) : null,
+        onChange: _idle ? () => _changeHosts(group, loaded, hosts) : null,
       ),
       AccountCard(
         empty: 'No hosts yet.',
         rows: [
-          for (final id in project.hosts)
+          for (final id in group.hosts)
             switch (host(id)) {
               final row? => AccountRow(
-                key: ValueKey('project-host-$id'),
+                key: ValueKey('group-host-$id'),
                 title: hostTitle(row, hosts),
                 sub: switch (row) {
                   HostSummary(status: HostStatus.connected) =>
@@ -473,7 +471,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 onTap: () => controller.selectHost(row),
               ),
               null => AccountRow(
-                key: ValueKey('project-host-$id'),
+                key: ValueKey('group-host-$id'),
                 title: id,
                 sub: '',
               ),
@@ -488,7 +486,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ? null
             : () => _sheet(
                 _ReposSheet(
-                  project: project,
+                  group: group,
                   seen: loaded.repos,
                   repoKey: controller.gateway.repoKey,
                   onSave: (edit) => _set(loaded, edit),
@@ -497,12 +495,12 @@ class _ProjectsPageState extends State<ProjectsPage> {
               ),
       ),
       AccountCard(
-        empty: project.reposHidden ? ProjectRules.reposHidden : 'No repos yet.',
+        empty: group.reposHidden ? GroupRules.reposHidden : 'No repos yet.',
         rows: [
-          for (final repo in project.repos)
+          for (final repo in group.repos)
             AccountRow(
-              key: ValueKey('project-repo-$repo'),
-              title: AccountProject.shortName(repo),
+              key: ValueKey('group-repo-$repo'),
+              title: AccountGroup.shortName(repo),
               sub: 'Hosts use their own checkout',
             ),
         ],
@@ -517,11 +515,11 @@ typedef _Change = Future<void> Function(
   String revision,
 );
 
-_Change _setting(WorkspaceController controller, ProjectEdit edit) =>
-    (context, account, revision) => controller.gateway.setAccountProject(
+_Change _setting(WorkspaceController controller, GroupEdit edit) =>
+    (context, account, revision) => controller.gateway.setAccountGroup(
       context,
       account,
-      edit.project!,
+      edit.group!,
       edit.text,
       revision,
     );
@@ -533,7 +531,7 @@ Future<String?> _saveGroups(
   BuildContext context,
   WorkspaceController controller,
   GlobalKey title,
-  AccountProjects loaded,
+  AccountGroups loaded,
   _Change change,
 ) async {
   final state = controller.snapshot!;
@@ -570,13 +568,13 @@ Future<void> newGroup(
   WorkspaceController controller,
   GlobalKey title,
 ) async {
-  final reviewed = controller.snapshot!, loaded = controller.groups!;
+  final reviewed = controller.snapshot!, loaded = controller.accountGroups!;
   String? created;
   await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _AddProjectSheet(
+    builder: (_) => _AddGroupSheet(
       hosts: reviewed.hosts,
       loaded: loaded,
       repoKey: controller.gateway.repoKey,
@@ -591,7 +589,7 @@ Future<void> newGroup(
           loaded,
           _setting(controller, edit),
         );
-        if (failure == null) created = edit.project!.id;
+        if (failure == null) created = edit.group!.id;
         return failure;
       },
     ),
@@ -617,9 +615,9 @@ class _Status extends StatelessWidget {
 extension on SheetSaving {
   /// Saves [edit], or shows why it was refused.
   Future<void> save(
-    ProjectEdit edit,
-    Future<String?> Function(ProjectEdit) onSave,
-  ) => run(() async => edit.project == null ? edit.text : await onSave(edit));
+    GroupEdit edit,
+    Future<String?> Function(GroupEdit) onSave,
+  ) => run(() async => edit.group == null ? edit.text : await onSave(edit));
 }
 
 /// One tick for each paired host. A host Station doesn't reach, with no
@@ -636,7 +634,7 @@ List<Widget> _hostTicks(
       title: hostTitle(host, hosts),
       sub: [
         ?host.status?.label,
-        if (!_canJoin(host, keys)) ProjectRules.cannotJoin,
+        if (!_canJoin(host, keys)) GroupRules.cannotJoin,
       ].join(' · '),
       value: ticked.contains(host.id),
       onChanged: _canJoin(host, keys) || ticked.contains(host.id)
@@ -653,7 +651,7 @@ typedef _RepoKey = Future<String?> Function(String remote);
 
 /// The field for a repo that isn't in the list.
 Widget _repoField(ValueChanged<String> onChanged) => TextField(
-  key: const ValueKey('project-repo'),
+  key: const ValueKey('group-repo'),
   autocorrect: false,
   keyboardType: TextInputType.url,
   textInputAction: TextInputAction.done,
@@ -666,8 +664,8 @@ Widget _repoField(ValueChanged<String> onChanged) => TextField(
 Future<String?> _saveTyped(
   String typed,
   _RepoKey repoKey,
-  ProjectEdit Function(String? key) edit,
-  Future<String?> Function(ProjectEdit) onSave,
+  GroupEdit Function(String? key) edit,
+  Future<String?> Function(GroupEdit) onSave,
 ) async {
   String? key;
   if (typed.trim() case final remote when remote.isNotEmpty) {
@@ -676,31 +674,31 @@ Future<String?> _saveTyped(
     } on GatewayFailure catch (error) {
       return error.message;
     }
-    if (key == null) return ProjectRules.noRepoKey;
+    if (key == null) return GroupRules.noRepoKey;
   }
   final change = edit(key);
-  return change.project == null ? change.text : onSave(change);
+  return change.group == null ? change.text : onSave(change);
 }
 
-class _AddProjectSheet extends StatefulWidget {
-  const _AddProjectSheet({
+class _AddGroupSheet extends StatefulWidget {
+  const _AddGroupSheet({
     required this.hosts,
     required this.loaded,
     required this.repoKey,
     required this.onSave,
   });
   final List<HostSummary> hosts;
-  final AccountProjects loaded;
+  final AccountGroups loaded;
   final _RepoKey repoKey;
-  final Future<String?> Function(ProjectEdit) onSave;
+  final Future<String?> Function(GroupEdit) onSave;
 
   @override
-  State<_AddProjectSheet> createState() => _AddProjectSheetState();
+  State<_AddGroupSheet> createState() => _AddGroupSheetState();
 }
 
-class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
-  /// One project however often it is sent: a save that failed may have landed.
-  final id = AccountProject.newId();
+class _AddGroupSheetState extends State<_AddGroupSheet> with SheetSaving {
+  /// One group however often it is sent: a save that failed may have landed.
+  final id = AccountGroup.newId();
   String name = '';
   final hosts = <String>[];
   final repos = <String>[];
@@ -718,7 +716,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
             () => _saveTyped(
               added,
               widget.repoKey,
-              (key) => ProjectRules.create(
+              (key) => GroupRules.create(
                 id: id,
                 name: name,
                 // Saved in the order the hosts are listed.
@@ -728,7 +726,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
                 ],
                 repos: {...repos, ?key}.toList(),
                 messaging: messaging,
-                existing: widget.loaded.projects,
+                existing: widget.loaded.groups,
               ),
               widget.onSave,
             ),
@@ -736,7 +734,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
     children: [
       const SizedBox(height: 14),
       TextField(
-        key: const ValueKey('project-name'),
+        key: const ValueKey('group-name'),
         autofocus: true,
         inputFormatters: [LengthLimitingTextInputFormatter(64)],
         textInputAction: TextInputAction.done,
@@ -757,7 +755,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
       for (final repo in widget.loaded.repos)
         SheetTick(
           key: ValueKey('tick-repo-$repo'),
-          title: AccountProject.shortName(repo),
+          title: AccountGroup.shortName(repo),
           sub: 'Seen on your hosts',
           value: repos.contains(repo),
           onChanged: (on) =>
@@ -767,7 +765,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
       _repoField((value) => added = value),
       const SizedBox(height: 8),
       SheetTick(
-        key: const ValueKey('project-messaging-tick'),
+        key: const ValueKey('group-messaging-tick'),
         title: 'Enable messaging between these hosts',
         sub: '',
         value: messaging,
@@ -779,39 +777,39 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
 
 class _HostsSheet extends StatefulWidget {
   const _HostsSheet({
-    required this.project,
+    required this.group,
     required this.hosts,
     required this.keys,
     required this.credentials,
     required this.onSave,
   });
-  final AccountProject project;
+  final AccountGroup group;
   final List<HostSummary> hosts;
   final Set<String> keys;
 
-  /// The project's credentials, which its hosts can read. Null when they
+  /// The group's credentials, which its hosts can read. Null when they
   /// didn't load.
   final List<String>? credentials;
-  final Future<String?> Function(ProjectEdit) onSave;
+  final Future<String?> Function(GroupEdit) onSave;
 
   @override
   State<_HostsSheet> createState() => _HostsSheetState();
 }
 
 class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
-  late final ticked = [...widget.project.hosts];
+  late final ticked = [...widget.group.hosts];
 
   @override
   Widget build(BuildContext context) {
     void tick(String host, bool on) =>
         setState(() => on ? ticked.add(host) : ticked.remove(host));
-    // A host in the project that this phone doesn't list can still leave it.
+    // A host in the group that this phone doesn't list can still leave it.
     final unlisted = [
-      for (final id in widget.project.hosts)
+      for (final id in widget.group.hosts)
         if (!widget.hosts.any((host) => host.id == id)) id,
     ];
     final leaving = [
-      for (final id in widget.project.hosts)
+      for (final id in widget.group.hosts)
         if (!ticked.contains(id))
           switch (widget.hosts.where((host) => host.id == id).firstOrNull) {
             final host? => hostTitle(host, widget.hosts),
@@ -819,14 +817,13 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
           },
     ];
     return AccountSheet(
-      title: 'Hosts in ${widget.project.name}',
-      text: ProjectRules.hostsText,
+      title: 'Hosts in ${widget.group.name}',
+      text: GroupRules.hostsText,
       problem: problem,
       button: 'Save with $deviceCheck',
       onSave: saving
           ? null
-          : () =>
-                save(ProjectRules.hosts(widget.project, ticked), widget.onSave),
+          : () => save(GroupRules.hosts(widget.group, ticked), widget.onSave),
       children: [
         const SizedBox(height: 6),
         ..._hostTicks(widget.hosts, widget.keys, ticked, tick),
@@ -841,7 +838,7 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
         if (leaving.isNotEmpty && widget.credentials?.isEmpty != true) ...[
           const SizedBox(height: 10),
           Text(
-            ProjectRules.leaving(leaving, widget.credentials),
+            GroupRules.leaving(leaving, widget.credentials),
             key: const ValueKey('hosts-leaving'),
             style: const TextStyle(color: AppColors.amber, fontSize: 13),
           ),
@@ -853,33 +850,33 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
 
 class _ReposSheet extends StatefulWidget {
   const _ReposSheet({
-    required this.project,
+    required this.group,
     required this.seen,
     required this.repoKey,
     required this.onSave,
   });
-  final AccountProject project;
+  final AccountGroup group;
 
   /// Repos the hosts report.
   final List<String> seen;
 
   final _RepoKey repoKey;
-  final Future<String?> Function(ProjectEdit) onSave;
+  final Future<String?> Function(GroupEdit) onSave;
 
   @override
   State<_ReposSheet> createState() => _ReposSheetState();
 }
 
 class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
-  late final ticked = [...widget.project.repos];
+  late final ticked = [...widget.group.repos];
   String added = '';
 
   @override
   Widget build(BuildContext context) {
-    final repos = {...widget.seen, ...widget.project.repos}.toList()..sort();
+    final repos = {...widget.seen, ...widget.group.repos}.toList()..sort();
     return AccountSheet(
-      title: 'Repos in ${widget.project.name}',
-      text: ProjectRules.reposText,
+      title: 'Repos in ${widget.group.name}',
+      text: GroupRules.reposText,
       problem: problem,
       button: 'Save with $deviceCheck',
       onSave: saving
@@ -888,7 +885,7 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
               () => _saveTyped(
                 added,
                 widget.repoKey,
-                (key) => ProjectRules.repos(widget.project, ticked, key),
+                (key) => GroupRules.repos(widget.group, ticked, key),
                 widget.onSave,
               ),
             ),
@@ -897,7 +894,7 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
         for (final repo in repos)
           SheetTick(
             key: ValueKey('tick-repo-$repo'),
-            title: AccountProject.shortName(repo),
+            title: AccountGroup.shortName(repo),
             sub: widget.seen.contains(repo) ? 'Seen on your hosts' : '',
             value: ticked.contains(repo),
             onChanged: (on) =>
@@ -912,37 +909,37 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
 
 class _RenameSheet extends StatefulWidget {
   const _RenameSheet({
-    required this.project,
+    required this.group,
     required this.existing,
     required this.onSave,
   });
-  final AccountProject project;
-  final List<AccountProject> existing;
-  final Future<String?> Function(ProjectEdit) onSave;
+  final AccountGroup group;
+  final List<AccountGroup> existing;
+  final Future<String?> Function(GroupEdit) onSave;
 
   @override
   State<_RenameSheet> createState() => _RenameSheetState();
 }
 
 class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
-  late String name = widget.project.name;
+  late String name = widget.group.name;
 
   @override
   Widget build(BuildContext context) => AccountSheet(
     title: 'Rename group',
-    text: ProjectRules.renameText,
+    text: GroupRules.renameText,
     problem: problem,
     button: 'Save with $deviceCheck',
     onSave: saving
         ? null
         : () => save(
-            ProjectRules.rename(widget.project, name, widget.existing),
+            GroupRules.rename(widget.group, name, widget.existing),
             widget.onSave,
           ),
     children: [
       const SizedBox(height: 14),
       TextFormField(
-        key: const ValueKey('project-name'),
+        key: const ValueKey('group-name'),
         initialValue: name,
         autofocus: true,
         inputFormatters: [LengthLimitingTextInputFormatter(64)],
@@ -955,8 +952,8 @@ class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
 
 /// Delete group: where its memory and vaults go, then the device's check.
 class _DeleteSheet extends StatefulWidget {
-  const _DeleteSheet({required this.project, required this.onSave});
-  final AccountProject project;
+  const _DeleteSheet({required this.group, required this.onSave});
+  final AccountGroup group;
   final Future<String?> Function(bool moveToGlobal) onSave;
 
   @override
@@ -968,8 +965,8 @@ class _DeleteSheetState extends State<_DeleteSheet> with SheetSaving {
 
   @override
   Widget build(BuildContext context) => AccountSheet(
-    title: 'Delete ${widget.project.name}?',
-    text: ProjectRules.deleteText,
+    title: 'Delete ${widget.group.name}?',
+    text: GroupRules.deleteText,
     problem: problem,
     button: 'Delete with $deviceCheck',
     destructive: true,
@@ -982,8 +979,8 @@ class _DeleteSheetState extends State<_DeleteSheet> with SheetSaving {
         child: Column(
           children: [
             for (final (value, title) in const [
-              (true, ProjectRules.moveToGlobal),
-              (false, ProjectRules.deleteToo),
+              (true, GroupRules.moveToGlobal),
+              (false, GroupRules.deleteToo),
             ])
               RadioListTile<bool>(
                 key: ValueKey(value ? 'delete-move' : 'delete-all'),

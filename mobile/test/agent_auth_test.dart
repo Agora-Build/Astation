@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_auth.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -357,21 +357,20 @@ void main() {
     );
   });
 
-  testWidgets('a launch names one of the host\'s projects, or none', (
+  testWidgets('a launch names one of the host\'s groups, or none', (
     tester,
   ) async {
-    AccountProject project(String id, String name, String host) =>
-        AccountProject(
-          id: id,
-          name: name,
-          address: name,
-          hosts: [host],
-          messaging: false,
-        );
+    AccountGroup group(String id, String name, String host) => AccountGroup(
+      id: id,
+      name: name,
+      address: name,
+      hosts: [host],
+      messaging: false,
+    );
     await setUpView(tester, preview: ManagerGateway());
-    gateway.projects = [
-      project('one', 'truck-genie', 'genie-preview'),
-      project('two', 'elsewhere', 'another-host'),
+    gateway.groups = [
+      group('one', 'truck-genie', 'genie-preview'),
+      group('two', 'elsewhere', 'another-host'),
     ];
     await openSheet(tester);
     await choose(tester, 'Claude');
@@ -386,14 +385,14 @@ void main() {
     expect(find.textContaining('Uses this group’s'), findsOneWidget);
     await tapText(tester, 'Create agent');
     await tester.pumpAndSettle();
-    expect(gateway.lastProject, 'one');
+    expect(gateway.lastGroup, 'one');
     await closeSheet(tester);
 
-    gateway.projects = [project('two', 'elsewhere', 'another-host')];
+    gateway.groups = [group('two', 'elsewhere', 'another-host')];
     await openSheet(tester);
     await tapText(tester, 'Claude');
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('launch-project')), findsNothing);
+    expect(find.byKey(const ValueKey('launch-group')), findsNothing);
     await closeSheet(tester);
     await tearDownView(tester);
   });
@@ -408,29 +407,28 @@ void main() {
       attachment: 'a',
       head: 'h',
     );
-    LaunchWorkspace listed(String? project) =>
-        WorkspaceCatalog.fromJson(scope, {
-          'kind': 'workspaces',
-          'roots': ['~/Dev'],
-          'workspaces': [
-            {
-              'id': 'ws-aaaaaaaaaaaa',
-              'root': '~/Dev',
-              'path': 'atem',
-              'project': ?project,
-              'state': 'ready',
-              'last_used': 1,
-            },
-          ],
-          'more': false,
-        }).workspaces.single;
+    LaunchWorkspace listed(String? repo) => WorkspaceCatalog.fromJson(scope, {
+      'kind': 'workspaces',
+      'roots': ['~/Dev'],
+      'workspaces': [
+        {
+          'id': 'ws-aaaaaaaaaaaa',
+          'root': '~/Dev',
+          'path': 'atem',
+          'project': ?repo,
+          'state': 'ready',
+          'last_used': 1,
+        },
+      ],
+      'more': false,
+    }).workspaces.single;
     // A folder of a checkout is in the checkout's repo.
     final checkout = WorkspaceDirectory(
       scope,
       '~/Dev',
       '',
       const [],
-    ).child(const WorkspaceFolder('atem', project: repo));
+    ).child(const WorkspaceFolder('atem', repo: repo));
     final folder = WorkspaceDirectory(
       scope,
       '~/Dev',
@@ -439,7 +437,7 @@ void main() {
     ).child(const WorkspaceFolder('docs'), repo: checkout.repo);
     expect(folder.repo, repo);
 
-    const project = AccountProject(
+    const group = AccountGroup(
       id: 'p1',
       name: 'truck-genie',
       address: 'truck-genie',
@@ -454,43 +452,40 @@ void main() {
       'anthropic_auth_token',
       const ConnectionPlace.host('truck'),
     );
-    final inProject = key(
-      'ANTHROPIC_API_KEY',
-      const ConnectionPlace.project('p1'),
-    );
+    final inGroup = key('ANTHROPIC_API_KEY', const ConnectionPlace.group('p1'));
     final inRepo = key('ANTHROPIC_API_KEY', const ConnectionPlace.repo(repo));
     String line(
       List<ScopedItem> items, {
       String provider = 'claude',
       LaunchWorkspace? workspace,
       String? picked,
-      List<AccountProject> projects = const [project],
+      List<AccountGroup> groups = const [group],
     }) => launchKeyLine(
       provider,
       workspace ?? listed(repo),
       'Truck',
       picked,
-      projects,
+      groups,
       items,
     );
     String uses(String name, String from) =>
         'Uses $name from $from. The agent never sees the key.';
 
-    final all = [everywhere, onHost, inProject, inRepo];
+    final all = [everywhere, onHost, inGroup, inRepo];
     expect(line(all), uses('ANTHROPIC_API_KEY', 'agora-build/atem'));
     expect(
-      line([everywhere, onHost, inProject], workspace: folder),
+      line([everywhere, onHost, inGroup], workspace: folder),
       uses('ANTHROPIC_API_KEY', 'truck-genie'),
     );
     expect(line([everywhere, onHost]), uses('anthropic_auth_token', 'Truck'));
     expect(line([everywhere]), uses('ANTHROPIC_API_KEY', 'Global'));
 
-    // Outside a project's repo there is only what is picked, then the host.
+    // Outside a group's repo there is only what is picked, then the host.
     expect(
       line(all, workspace: listed(null)),
       uses('anthropic_auth_token', 'Truck'),
     );
-    expect(line(all, projects: []), uses('anthropic_auth_token', 'Truck'));
+    expect(line(all, groups: []), uses('anthropic_auth_token', 'Truck'));
     expect(
       line(all, workspace: listed(null), picked: 'p1'),
       uses('ANTHROPIC_API_KEY', 'truck-genie'),
@@ -542,8 +537,8 @@ void main() {
           auth: ['credentials', 'oauth'],
         ),
       ]
-      ..projects = const [
-        AccountProject(
+      ..groups = const [
+        AccountGroup(
           id: 'p1',
           name: 'truck-genie',
           address: 'truck-genie',
@@ -557,7 +552,7 @@ void main() {
           id: 'c1',
           kind: ScopedKind.credential,
           name: 'ANTHROPIC_API_KEY',
-          scope: ConnectionPlace.project('p1'),
+          scope: ConnectionPlace.group('p1'),
         ),
         ScopedItem(
           id: 'c2',

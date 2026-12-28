@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
@@ -16,7 +16,7 @@ import 'theme.dart';
 
 typedef _Loaded = ({
   List<AccountConnection> connections,
-  List<AccountProject> projects,
+  List<AccountGroup> groups,
   String revision,
 });
 
@@ -125,7 +125,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         reviewed.context,
         account,
       );
-      final projects = await controller.gateway.accountProjects(
+      final own = await controller.gateway.accountGroups(
         reviewed.context,
         account,
       );
@@ -133,7 +133,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       setState(() {
         _loaded = (
           connections: answer.connections,
-          projects: projects.projects,
+          groups: own.groups,
           revision: answer.revision,
         );
         _problem = null;
@@ -314,12 +314,12 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                 pills: [
                   for (final pill in ConnectionRules.pills(
                     item,
-                    loaded.projects,
+                    loaded.groups,
                     hosts,
                   ))
                     AccountPill(pill, plain: pill != 'Default'),
                 ],
-                sub: ConnectionRules.summary(item, loaded.projects, hosts),
+                sub: ConnectionRules.summary(item, loaded.groups, hosts),
                 wrap: true,
                 trailing: const Icon(Icons.chevron_right, size: 17),
                 onTap: () => setState(
@@ -369,7 +369,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     _Loaded loaded,
     Map<String, String> hosts,
   ) {
-    final projects = loaded.projects;
+    final groups = loaded.groups;
     Future<String?> save(
       String reason,
       ConnectionItem Function(ConnectionItem) change,
@@ -413,7 +413,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           AccountRow(
             key: const ValueKey('connection-default'),
             title: 'Default ${connection.service}',
-            sub: ConnectionRules.defaultLine(item, projects),
+            sub: ConnectionRules.defaultLine(item, groups),
             wrap: true,
             trailing: item.isDefault
                 ? const _Yes()
@@ -426,7 +426,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                               choice: ConnectionDefault(
                                 item,
                                 connection,
-                                projects,
+                                groups,
                                 hosts,
                               ),
                               onSave: (row) => _saveAll(
@@ -435,7 +435,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                                   all,
                                   connection,
                                   item.id,
-                                  project: row.project,
+                                  group: row.group,
                                 ),
                               ),
                             ),
@@ -461,7 +461,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                 final access = ConnectionAccess(
                   item,
                   connection,
-                  projects,
+                  groups,
                   hosts,
                 );
                 _sheet(
@@ -480,11 +480,11 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       AccountCard(
         empty: ConnectionRules.noAccess,
         rows: [
-          for (final place in ConnectionRules.places(item, projects, hosts))
+          for (final place in ConnectionRules.places(item, groups, hosts))
             AccountRow(
               key: ValueKey('place-${place.scope}-${place.id ?? ''}'),
-              title: ConnectionRules.placeTitle(place, projects, hosts),
-              sub: ConnectionRules.who(place, projects, hosts),
+              title: ConnectionRules.placeTitle(place, groups, hosts),
+              sub: ConnectionRules.who(place, groups, hosts),
               wrap: true,
             ),
         ],
@@ -533,8 +533,8 @@ class _PickSheetState extends State<_PickSheet> with SheetSaving {
   @override
   Widget build(BuildContext context) {
     final connections = widget.loaded.connections;
-    final projects = widget.loaded.projects;
-    final note = pick.note(connections, projects, widget.hosts);
+    final groups = widget.loaded.groups;
+    final note = pick.note(connections, groups, widget.hosts);
     return AccountSheet(
       title: ConnectionPick.title,
       text: ConnectionPick.text,
@@ -562,7 +562,7 @@ class _PickSheetState extends State<_PickSheet> with SheetSaving {
               child: SheetTick(
                 key: ValueKey('see-${connection.id}-${item.id}'),
                 title: item.name,
-                sub: ConnectionPick.detail(item, projects, widget.hosts),
+                sub: ConnectionPick.detail(item, groups, widget.hosts),
                 value: pick.ticked(connection, item),
                 // One Atem can't refer to can't be ticked.
                 onChanged: connection.nameable.contains(item.id)
@@ -619,9 +619,9 @@ class _AccessSheetState extends State<_AccessSheet> with SheetSaving {
             ),
       children: [
         const SizedBox(height: 6),
-        for (final group in access.groups) ...[
-          if (group.title.isNotEmpty) SectionLabel(group.title),
-          for (final row in group.rows)
+        for (final part in access.parts) ...[
+          if (part.title.isNotEmpty) SectionLabel(part.title),
+          for (final row in part.rows)
             SheetTick(
               key: ValueKey('access-${row.place.scope}-${row.place.id ?? ''}'),
               title: row.title,
@@ -651,8 +651,8 @@ class _DefaultSheet extends StatefulWidget {
 }
 
 class _DefaultSheetState extends State<_DefaultSheet> with SheetSaving {
-  /// Everywhere, until a project is picked.
-  String? project;
+  /// Everywhere, until a group is picked.
+  String? group;
 
   @override
   Widget build(BuildContext context) {
@@ -666,23 +666,23 @@ class _DefaultSheetState extends State<_DefaultSheet> with SheetSaving {
           ? null
           : () => run(
               () => widget.onSave(
-                choice.rows.firstWhere((row) => row.project == project),
+                choice.rows.firstWhere((row) => row.group == group),
               ),
             ),
       children: [
         const SizedBox(height: 6),
         RadioGroup<String>(
-          groupValue: project ?? '',
+          groupValue: group ?? '',
           onChanged: (picked) =>
-              setState(() => project = picked == '' ? null : picked),
+              setState(() => group = picked == '' ? null : picked),
           child: Column(
             children: [
               for (final row in choice.rows)
                 RadioListTile<String>(
-                  key: ValueKey('default-in-${row.project ?? ''}'),
+                  key: ValueKey('default-in-${row.group ?? ''}'),
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  value: row.project ?? '',
+                  value: row.group ?? '',
                   title: Text(
                     row.title,
                     maxLines: 1,

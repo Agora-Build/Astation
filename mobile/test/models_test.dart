@@ -177,7 +177,7 @@ void main() {
           'kind': 'task',
           'from': 'host:truck',
           'host': 'host',
-          'project': 'p1',
+          'group': 'p1',
           'status': 'completed',
           'n': 5,
           'createdAt': 1793264004000,

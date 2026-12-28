@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'agent_auth.dart';
 import 'agent_requests.dart';
@@ -12,6 +12,7 @@ import 'chat.dart';
 import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
+import 'groups.dart';
 import 'host_locks.dart';
 import 'device_access.dart';
 import 'devices_security.dart';
@@ -24,7 +25,6 @@ import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
-import 'projects.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
@@ -1040,7 +1040,7 @@ class _AgentsHomeState extends State<AgentsHome> {
   Widget build(BuildContext context) {
     final page = controller.agentsPages.lastOrNull;
     if (page?.group case final group?) {
-      return ProjectsPage(
+      return GroupsPage(
         key: ValueKey(group),
         controller: controller,
         group: group,
@@ -1204,7 +1204,7 @@ class _AgentsHomeState extends State<AgentsHome> {
             chat,
     ];
     final groups = [
-      for (final group in controller.groups?.projects ?? <AccountProject>[])
+      for (final group in controller.accountGroups?.groups ?? <AccountGroup>[])
         if (found(group.name)) group,
     ];
     final hosts = [
@@ -1213,7 +1213,7 @@ class _AgentsHomeState extends State<AgentsHome> {
     ];
     // A new group is saved on top of the groups read last.
     final canAdd =
-        !finding && controller.groups != null && state.managesDeviceList;
+        !finding && controller.accountGroups != null && state.managesDeviceList;
     return [
       Row(
         key: _title,
@@ -1386,7 +1386,7 @@ class _GroupCards extends StatelessWidget {
     required this.onOpen,
     required this.onAdd,
   });
-  final List<AccountProject> groups;
+  final List<AccountGroup> groups;
   final void Function(String group) onOpen;
 
   /// Null hides New group.
@@ -1404,7 +1404,7 @@ class _GroupCards extends StatelessWidget {
         children: [
           for (final group in groups)
             _GroupCard(
-              key: ValueKey('project-${group.id}'),
+              key: ValueKey('group-${group.id}'),
               width: 148,
               onTap: () => onOpen(group.id),
               child: Column(
@@ -1453,7 +1453,7 @@ class _GroupCards extends StatelessWidget {
             CustomPaint(
               foregroundPainter: const _DashedBorder(),
               child: _GroupCard(
-                key: const ValueKey('add-project'),
+                key: const ValueKey('add-group'),
                 width: 112,
                 filled: false,
                 onTap: onAdd,
@@ -1786,7 +1786,7 @@ Future<void> showLaunchAgent(
   }
 
   if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
-  String? project;
+  String? group;
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1800,21 +1800,21 @@ Future<void> showLaunchAgent(
   var steps = 0;
   var touching = 0;
   var checking = false;
-  // Without the projects the field stays away, and the host goes by the folder.
-  final projects = !onAccount(controller, reviewed)
-      ? Future<List<AccountProject>?>.value()
+  // Without the groups the field stays away, and the host goes by the folder.
+  final groups = !onAccount(controller, reviewed)
+      ? Future<List<AccountGroup>?>.value()
       : controller.gateway
-            .accountProjects(reviewed.context, reviewed.account!.id)
-            .then<List<AccountProject>?>(
+            .accountGroups(reviewed.context, reviewed.account!.id)
+            .then<List<AccountGroup>?>(
               (read) => [
-                for (final project in read.projects)
-                  if (project.hosts.contains(host.id)) project,
+                for (final group in read.groups)
+                  if (group.hosts.contains(host.id)) group,
               ],
               onError: (_) => null,
             );
-  Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
+  Future<(List<AccountGroup>, List<ScopedItem>)?> readCredentials() async {
     try {
-      final own = await projects;
+      final own = await groups;
       if (own == null || !managesAccount(controller, reviewed)) return null;
       final read = await controller.gateway.scopedItems(
         reviewed.context,
@@ -2226,7 +2226,7 @@ Future<void> showLaunchAgent(
                               profile.provider,
                               choice,
                               host.shortName,
-                              project,
+                              group,
                               own,
                               items,
                             ),
@@ -2238,11 +2238,11 @@ Future<void> showLaunchAgent(
                       ),
                     ),
                   if (profile != null)
-                    LaunchProject(
-                      projects: projects,
-                      selected: project,
+                    LaunchGroup(
+                      groups: groups,
+                      selected: group,
                       enabled: !submitted,
-                      onSelected: (id) => setState(() => project = id),
+                      onSelected: (id) => setState(() => group = id),
                     ),
                   const SizedBox(height: 20),
                   if (profile != null) ...[
@@ -2362,7 +2362,7 @@ Future<void> showLaunchAgent(
                                   scope,
                                   auth: auth,
                                   model: model,
-                                  project: project,
+                                  group: group,
                                 );
                                 if (context.mounted && sameManager()) {
                                   setState(() => receipt = result);
@@ -2402,8 +2402,8 @@ Future<void> showLaunchAgent(
                             'busy' =>
                               'Atem was busy when it received this launch.',
                             'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
-                            'several_projects' => 'Several groups hold this folder’s repo. Choose the one to use.',
-                            'other_project' => 'This folder’s repo isn’t in that group. Choose another group or folder.',
+                            'several_groups' => 'Several groups hold this folder’s repo. Choose the one to use.',
+                            'other_group' => 'This folder’s repo isn’t in that group. Choose another group or folder.',
                             'invalid_request' => 'Atem could not accept the launch request as sent.',
                             'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
                             _ => 'The host refused this launch.',

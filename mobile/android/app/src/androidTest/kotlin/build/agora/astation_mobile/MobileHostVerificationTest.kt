@@ -18,7 +18,7 @@ import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 import uniffi.atem_client_ffi.verifyMachineProof
 
-/** The machine proof a host reveals at its pairing (Atem's projects.md, section 1), through the packaged core: read in its
+/** The machine proof a host reveals at its pairing (Atem's groups.md, section 1), through the packaged core: read in its
  * exact form, copied unchanged into the `add_host`, and out of the Safety Code. As native-remote's RemotePairingSafetyTests. */
 @RunWith(AndroidJUnit4::class)
 class MobileHostVerificationTest {

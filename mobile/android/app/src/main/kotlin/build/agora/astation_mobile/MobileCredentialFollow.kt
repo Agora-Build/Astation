@@ -54,7 +54,7 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
             is CancellationException -> true
             is MobileCredentialFailure -> failure.reason == MobileCredentialFailure.CANCELLED
             is MobileCredentialStationFailure -> failure.reason == MobileCredentialStationFailure.UNAVAILABLE
-            is MobileProjectReposFailure -> failure.reason == "unavailable"
+            is MobileGroupReposFailure -> failure.reason == "unavailable"
             else -> false
         }
 
@@ -66,11 +66,11 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         fun follows(body: JSONObject, managedBefore: (device: String) -> Boolean) =
             body.opt("action") in actions || MobileKeyRotation.takesManage(body, managedBefore)
 
-        /** Who holds which key: [hosts], and [projects] with the repos [readRepos] opens. An unread document is never "no repos". */
-        suspend fun view(hosts: List<String>, projects: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =
-            CredListView(hosts, projects.map { project ->
-                val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
-                CredLiveProject(project.id, project.hosts, repos.orEmpty())
+        /** Who holds which key: [hosts], and [groups] with the repos [readRepos] opens. An unread document is never "no repos". */
+        suspend fun view(hosts: List<String>, groups: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =
+            CredListView(hosts, groups.map { group ->
+                val repos = group.reposHash?.let { readRepos(group.id, it) ?: throw MobileGroupReposFailure("refused", 404) }
+                CredLiveProject(group.id, group.hosts, repos.orEmpty())
             })
     }
 }

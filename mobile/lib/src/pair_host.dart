@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 
-/// Pairs a host, then offers to put it in one of the account's projects.
+/// Pairs a host, then offers to put it in one of the account's groups.
 Future<void> pairHost(
   BuildContext context,
   WorkspaceController controller,
@@ -16,9 +16,9 @@ Future<void> pairHost(
   final host = await controller.pairHost();
   final state = controller.snapshot;
   if (host == null || state?.account == null) return;
-  final AccountProjects loaded;
+  final AccountGroups loaded;
   try {
-    loaded = await controller.gateway.accountProjects(
+    loaded = await controller.gateway.accountGroups(
       state!.context,
       state.account!.id,
     );
@@ -26,7 +26,7 @@ Future<void> pairHost(
     // It is paired, and a group can take it later.
     return;
   }
-  if (loaded.projects.isEmpty ||
+  if (loaded.groups.isEmpty ||
       !navigator.mounted ||
       !managesAccount(controller, state)) {
     return;
@@ -35,7 +35,7 @@ Future<void> pairHost(
     context: navigator.context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _ProjectSheet(
+    builder: (_) => _GroupSheet(
       controller: controller,
       reviewed: state,
       host: host,
@@ -45,8 +45,8 @@ Future<void> pairHost(
 }
 
 /// "Add Truck to a group?", which is Not now until one is picked.
-class _ProjectSheet extends StatefulWidget {
-  const _ProjectSheet({
+class _GroupSheet extends StatefulWidget {
+  const _GroupSheet({
     required this.controller,
     required this.reviewed,
     required this.host,
@@ -55,45 +55,45 @@ class _ProjectSheet extends StatefulWidget {
   final WorkspaceController controller;
   final WorkspaceSnapshot reviewed;
   final String host;
-  final AccountProjects loaded;
+  final AccountGroups loaded;
 
   @override
-  State<_ProjectSheet> createState() => _ProjectSheetState();
+  State<_GroupSheet> createState() => _GroupSheetState();
 }
 
-class _ProjectSheetState extends State<_ProjectSheet> with SheetSaving {
+class _GroupSheetState extends State<_GroupSheet> with SheetSaving {
   late var loaded = widget.loaded;
 
-  /// The project's ID, or empty for Not now.
+  /// The group's ID, or empty for Not now.
   String picked = '';
 
   Future<String?> _save() async {
-    final project = loaded.projects.where((row) => row.id == picked).first;
-    final edit = ProjectRules.hosts(project, [
-      ...{...project.hosts, widget.host},
+    final group = loaded.groups.where((row) => row.id == picked).first;
+    final edit = GroupRules.hosts(group, [
+      ...{...group.hosts, widget.host},
     ]);
-    if (edit.project == null) return edit.text;
+    if (edit.group == null) return edit.text;
     final gateway = widget.controller.gateway;
     final context = widget.reviewed.context;
     final account = widget.reviewed.account!.id;
     try {
-      await gateway.setAccountProject(
+      await gateway.setAccountGroup(
         context,
         account,
-        edit.project!,
+        edit.group!,
         edit.text,
         loaded.revision,
       );
       return null;
     } on GatewayFailure catch (error) {
       if (error.code != GatewayFailure.stale) return error.message;
-      // The next try is based on what the projects are now.
+      // The next try is based on what the groups are now.
       try {
-        final now = await gateway.accountProjects(context, account);
+        final now = await gateway.accountGroups(context, account);
         if (mounted) {
           setState(() {
             loaded = now;
-            if (!now.projects.any((row) => row.id == picked)) picked = '';
+            if (!now.groups.any((row) => row.id == picked)) picked = '';
           });
         }
       } catch (_) {}
@@ -108,11 +108,11 @@ class _ProjectSheetState extends State<_ProjectSheet> with SheetSaving {
       final host = widget.controller.host(widget.host);
       final rows = [
         ('', 'Not now'),
-        for (final project in loaded.projects) (project.id, project.name),
+        for (final group in loaded.groups) (group.id, group.name),
       ];
       return AccountSheet(
         title: 'Add ${host?.shortName ?? widget.host} to a group?',
-        text: ProjectRules.hostsText,
+        text: GroupRules.hostsText,
         problem: problem,
         button: picked.isEmpty ? 'Done' : 'Add with $deviceCheck',
         onSave: saving
@@ -129,7 +129,7 @@ class _ProjectSheetState extends State<_ProjectSheet> with SheetSaving {
               children: [
                 for (final (id, name) in rows)
                   RadioListTile<String>(
-                    key: ValueKey('pair-project-$id'),
+                    key: ValueKey('pair-group-$id'),
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     value: id,

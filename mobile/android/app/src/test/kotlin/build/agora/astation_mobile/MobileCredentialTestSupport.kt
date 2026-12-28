@@ -200,7 +200,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     override fun commit(log: MembershipLog, input: CredCommitInput, changes: List<CredChange>, keyId: String): CredCommitInterface =
         Commit(input, changes, keyId)
 
-    /** Global's key to every host, a host's to that host, a project's and its repos' to the project's hosts. */
+    /** Global's key to every host, a host's to that host, a group's and its repos' to the group's hosts. */
     override fun keysCalledFor(view: CredListView, scopes: List<CredScope>) = view.hosts.map { host ->
         CredHostKeys(host, scopes.filter { scope ->
             when (scope.kind) {
@@ -223,7 +223,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun takesManage(log: MembershipLog, place: Int, now: HostClock) = entries[place].takesManage
 
-    /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or project's own scope goes. */
+    /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or group's own scope goes. */
     override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>): CredKeyChanges {
         val deleted = scopes.filter { scope ->
             when (scope.kind) {

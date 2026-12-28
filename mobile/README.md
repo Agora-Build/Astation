@@ -18,7 +18,7 @@ and recovery on one page with four tabs: **Devices**, **Encryption**,
 **Recovery** and **This Phone**. Paired hosts stay on Account. When a device
 asks to be a manager, Account shows "1 needs you" beside the row and the
 request shows at the top of **Devices**. The Station checks sit at the bottom
-of **This Phone** until Projects replaces them.
+of **This Phone** until Groups replaces them.
 
 Both native projects load the same verified Atem SDK revision used by the Mac.
 iOS links `native-remote` (including its existing R9 adapter); Android links the
@@ -50,11 +50,11 @@ requested permissions, expiry and integration ID. The phone's one sign-in covers
 both the Station and Agora.Build's Portal, so nothing asks to sign in again.
 
 For an approved integration, the same row shows the operations, Atem hosts,
-sessions, projects and expiration from the signed device list. These details
+sessions, groups and expiration from the signed device list. These details
 appear when the phone verifies a current grant matching the integration's key.
 
 For an integration awaiting approval, tap **Review access**, choose its Atem
-hosts, and optionally restrict it to session IDs or project hashes. View and
+hosts, and optionally restrict it to session IDs or group IDs. View and
 prompt access can also include annotated mark tasks. **Review proposed access**
 shows the operations, hosts, restrictions, expiration and signing-key fingerprint
 from the Station's draft. Both phones check the proposed entry against the
@@ -69,13 +69,13 @@ the service key fingerprint to Portal. If a reply is lost, reopen **Integrations
 For an independent SDK holder on the test Station (`ASTATION_ENROLLMENT_TEST_STATION`,
 its exact HTTPS origin, set when launching the iPhone dev app or building the
 Android debug app), create an integration that requests only `agent.view`. Tap **Review SDK key**, paste the
-holder's R9 public signing key, and choose the hosts and any session or project
+holder's R9 public signing key, and choose the hosts and any session or group
 restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
 before approving. The holder keeps the private key and answers its own verifier
 challenges.
 
 When Portal extends an integration, tap **Renew access** to compare the old and
-new expiration. The hosts, sessions, projects and operations come from the
+new expiration. The hosts, sessions, groups and operations come from the
 existing signed grant. To narrow access, tap **Restrict sessions** and enter
 the session IDs to keep. Review the change and confirm it on the phone. If
 the Station reply is lost, **Finish signed change** resumes the original
@@ -320,7 +320,7 @@ search by folder or root. If Atem lists only the first 256 subfolders, enter
 the exact name in **Open a subfolder by name**. The phone asks Atem to open
 that directory before offering **Use this folder**. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
-The phone waits when Atem needs to read a folder's group on first use. Each
+The phone waits when Atem needs to read a folder's repo on first use. Each
 retry keeps the selected profile, workspace, launch ID and original expiry.
 Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the

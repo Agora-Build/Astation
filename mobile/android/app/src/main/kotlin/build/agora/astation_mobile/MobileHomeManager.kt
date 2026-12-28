@@ -305,7 +305,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     grants[row["id"]]?.let { grant ->
                         put("canRestrictSessions", MobileIntegrationChange.restrictSessions in changes)
                         put("approvedAccess", mapOf("hosts" to grant.scope.hosts, "operations" to grant.scope.ops,
-                            "sessions" to grant.scope.sessions.orEmpty(), "projects" to grant.scope.projects.orEmpty(),
+                            "sessions" to grant.scope.sessions.orEmpty(), "groups" to grant.scope.projects.orEmpty(),
                             "expiresAtMs" to grant.expiresAt.toLong(), "head" to head.hash))
                     }
                     if (row["id"] in completed) put("removalComplete", true)
@@ -592,7 +592,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /**
      * Signs and appends [asked]'s entry after [confirm], once a saved one is sent ([sendSaved]). An entry the core holds
-     * for the device check (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before
+     * for the device check (designs/groups/README.md, 5.2) passes it first: [confirmConnections] is asked only before
      * this phone connects to hosts, which are those it remembers no confirming answer of and an integration's own. Once
      * on the list, the entry's credentials change is made with [credentials]; [signAgain] comes before one that takes
      * `manage` away.
@@ -1455,14 +1455,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         MobileCredentialCustodian(log.accountId(), log.genesisHash(), identity.deviceId, identity.deviceId,
             MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
             membership = { log }, signing = signing, clock = ::now, listView = { list ->
-                MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.projects()) { project, reposHash ->
-                    readProjectRepos(project, reposHash, current)?.keys?.sorted()
+                MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.projects()) { group, reposHash ->
+                    readGroupRepos(group, reposHash, current)?.keys?.sorted()
                 }
             }, handedKeys = { handedCredentialKeys(it, current) }, keysChanged = keysChanged,
-            certificates = identity.hostCertificates(log.genesisHash())::all, name = { id -> projectName(log, id) ?: name(id) })
+            certificates = identity.hostCertificates(log.genesisHash())::all, name = { id -> groupName(log, id) ?: name(id) })
 
-    /** A project's name on [log], or the last one it had there. */
-    private fun projectName(log: MembershipLog, id: String): String? = log.project(id)?.name
+    /** A group's name on [log], or the last one it had there. */
+    private fun groupName(log: MembershipLog, id: String): String? = log.project(id)?.name
         ?: log.entries().asReversed().firstNotNullOfOrNull { entry ->
             JSONObject(signedObjectInfo(entry).bodyJcs).optJSONObject("project")?.takeIf { it.opt("id") == id }?.getString("name")
         }
@@ -1779,60 +1779,60 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         } finally { signer.invalidate() }
     }
 
-    private fun projectList(log: MembershipLog): MobileProjectList {
+    private fun groupList(log: MembershipLog): MobileGroupList {
         // The list answers no key for a host verified again since its last one.
-        return MobileProjectList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet())
+        return MobileGroupList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet())
     }
 
-    private fun projectRepos() = MobileProjectRepos(station, { auth.custodyToken(owner) })
+    private fun groupRepos() = MobileGroupRepos(station, { auth.custodyToken(owner) })
 
-    /** Opened documents by project and digest, for this operation: a digest never names another text. */
+    /** Opened documents by group and digest, for this operation: a digest never names another text. */
     private val openedRepos = mutableMapOf<Pair<String, String>, Map<String, String>>()
 
-    private suspend fun readProjectRepos(project: String, reposHash: String, current: () -> Boolean): Map<String, String>? =
-        openedRepos[project to reposHash] ?: withList(current, managerRequired = false, refresh = false) { state, log ->
+    private suspend fun readGroupRepos(group: String, reposHash: String, current: () -> Boolean): Map<String, String>? =
+        openedRepos[group to reposHash] ?: withList(current, managerRequired = false, refresh = false) { state, log ->
             val held = heldKeys(state, log)
-            try { projectRepos().read(project, reposHash, held, log.genesisHash(), identity.deviceId) }
+            try { groupRepos().read(group, reposHash, held, log.genesisHash(), identity.deviceId) }
             finally { held.forEach { it.k.fill(0) } }
-        }?.also { openedRepos[project to reposHash] = it }
+        }?.also { openedRepos[group to reposHash] = it }
 
-    /** [MobileKeyController.Environment.resealProjects], at the refreshed list. */
-    suspend fun resealProjects(kid: String, current: () -> Boolean) = withList(current) { state, log ->
+    /** [MobileKeyController.Environment.resealGroups], at the refreshed list. */
+    suspend fun resealGroups(kid: String, current: () -> Boolean) = withList(current) { state, log ->
         require(keyCurrentKid(log) == kid)
         val held = heldKeys(state, log)
         try {
-            val key = held.firstOrNull { it.kid == kid } ?: throw MobileProjectReposFailure("missing_key", kid = kid)
-            projectRepos().resealAll(log.projects(), held, key, log.genesisHash(), identity.deviceId, System::currentTimeMillis,
+            val key = held.firstOrNull { it.kid == kid } ?: throw MobileGroupReposFailure("missing_key", kid = kid)
+            groupRepos().resealAll(log.projects(), held, key, log.genesisHash(), identity.deviceId, System::currentTimeMillis,
                 identity::signRowsRequest)
         } finally { held.forEach { it.k.fill(0) } }
     }
 
     /**
-     * `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. Any active device
+     * `accountGroups`: the groups on the refreshed device list, as the Groups page reads them. Any active device
      * reads them. The Station gives the names of the repos seen on the hosts only to a manager.
      */
-    suspend fun accountProjects(current: () -> Boolean): Map<String, Any> {
-        val (list, manages) = withList(current, managerRequired = false) { _, log -> projectList(log) to isActiveManager(log) }
-        return MobileProjectsPage.read(list, manages,
-            repoLabels = { if (manages) withRows(current, { null }) { it.repoLabels() } else emptyMap() }) { project, reposHash ->
-            readProjectRepos(project, reposHash, current)
+    suspend fun accountGroups(current: () -> Boolean): Map<String, Any> {
+        val (list, manages) = withList(current, managerRequired = false) { _, log -> groupList(log) to isActiveManager(log) }
+        return MobileGroupsPage.read(list, manages,
+            repoLabels = { if (manages) withRows(current, { null }) { it.repoLabels() } else emptyMap() }) { group, reposHash ->
+            readGroupRepos(group, reposHash, current)
         }
     }
 
     /**
-     * `setAccountProject` ([MobileProjectSaving]) of the page's [project], read at the list head [revision]. [confirm]
+     * `setAccountGroup` ([MobileGroupSaving]) of the page's [group], read at the list head [revision]. [confirm]
      * shows the owner what changes; one answer covers the entries signed while [MobileOwnerConfirmation.covers] holds.
      * It is asked before this phone connects to the hosts whose messaging key it needs, and `project_set` goes through
      * the device check of [decideMembership], which asks [confirmConnections] only before it connects to a host it
      * remembers no answer of. [credentials] follow it.
      */
-    suspend fun setProject(project: MobileAccountProject, revision: String, current: () -> Boolean,
+    suspend fun setGroup(group: MobileAccountGroup, revision: String, current: () -> Boolean,
         confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
         val sent = sendSaved(current)
         var confirmed: HostClock? = null
         suspend fun asked() = confirm().also { if (it) confirmed = now() }
-        val signed = MobileProjectSaving(
-            list = { withList(current) { _, log -> projectList(log) } },
+        val signed = MobileGroupSaving(
+            list = { withList(current) { _, log -> groupList(log) } },
             askKeys = { lacking ->
                 withList(current) { _, log ->
                     val targets = hosts(log).filterKeys { it in lacking }
@@ -1844,50 +1844,50 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 val review = withList(current) { _, log -> MobileHostKeyReview(log.genesisHash(), log.head().hash, key) }
                 decideMembership(review, true, current, reusing = confirmed, credentials = credentials, confirm = ::asked)
             },
-            readRepos = { id, reposHash -> readProjectRepos(id, reposHash, current) },
+            readRepos = { id, reposHash -> readGroupRepos(id, reposHash, current) },
             saveRepos = { id, repos ->
                 withList(current, refresh = false) { state, log ->
                     val held = heldKeys(state, log)
                     try {
                         val kid = keyCurrentKid(log)
-                        val key = held.firstOrNull { it.kid == kid } ?: throw MobileProjectReposFailure("missing_key", kid = kid)
-                        projectRepos().save(id, repos, key, log.genesisHash(), identity.deviceId, System.currentTimeMillis(),
+                        val key = held.firstOrNull { it.kid == kid } ?: throw MobileGroupReposFailure("missing_key", kid = kid)
+                        groupRepos().save(id, repos, key, log.genesisHash(), identity.deviceId, System.currentTimeMillis(),
                             identity::signRowsRequest)
                     } finally { held.forEach { it.k.fill(0) } }
                 }
             },
-            setProject = { info ->
-                val review = withList(current) { _, log -> MobileProjectSet(log.genesisHash(), log.head().hash, info) }
+            setGroup = { info ->
+                val review = withList(current) { _, log -> MobileGroupSet(log.genesisHash(), log.head().hash, info) }
                 decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,
                     confirm = ::asked)
             },
-        ).save(project, headAfter(sent, revision))
+        ).save(group, headAfter(sent, revision))
         if (!signed) follow(sent, credentials, current)
     }
 
     /**
-     * `removeAccountProject` ([MobileProjectRemoving]) of [project], read at the list head [revision]. [confirm] shows
+     * `removeAccountGroup` ([MobileGroupRemoving]) of [group], read at the list head [revision]. [confirm] shows
      * the owner what is deleted, before anything changes; it is asked again when its answer no longer covers the
-     * `project_remove` ([MobileOwnerConfirmation.covers]), which is signed as [setProject]'s entry is.
+     * `project_remove` ([MobileOwnerConfirmation.covers]), which is signed as [setGroup]'s entry is.
      */
-    suspend fun removeProject(project: String, revision: String, moveToGlobal: Boolean, current: () -> Boolean,
+    suspend fun removeGroup(group: String, revision: String, moveToGlobal: Boolean, current: () -> Boolean,
         confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
-        fun own(entry: JSONObject) = entry.opt("action") == "project_remove" && entry.opt("project_id") == project
+        fun own(entry: JSONObject) = entry.opt("action") == "project_remove" && entry.opt("project_id") == group
         // Its own entry waits for the memory to be moved. On the list already, only its answer was lost.
         val sent = sendSaved(current) { _, entry -> own(entry) }
         if (sent.any { own(fields(it)) }) return follow(sent, credentials, current)
         var confirmed: HostClock? = null
         suspend fun asked() = confirm().also { if (it) confirmed = now() }
-        MobileProjectRemoving(
-            list = { withList(current) { _, log -> projectList(log) } },
+        MobileGroupRemoving(
+            list = { withList(current) { _, log -> groupList(log) } },
             confirm = ::asked,
             moveToGlobal = { id -> withRows(current, name = { null }) { it.moveToGlobal(id) } },
-            removeProject = { id ->
-                val review = withList(current) { _, log -> MobileProjectRemoval(log.genesisHash(), log.head().hash, id) }
+            removeGroup = { id ->
+                val review = withList(current) { _, log -> MobileGroupRemoval(log.genesisHash(), log.head().hash, id) }
                 decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,
                     confirm = ::asked)
             },
-        ).remove(project, headAfter(sent, revision), keep = moveToGlobal)
+        ).remove(group, headAfter(sent, revision), keep = moveToGlobal)
     }
 
     suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {

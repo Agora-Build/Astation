@@ -7,7 +7,7 @@ import java.io.File
 import java.security.KeyStore
 
 /**
- * v0.20.0 starts a new device list (designs/projects/README.md, section 8). On its first launch the app deletes, unread,
+ * v0.20.0 starts a new device list (designs/groups/README.md, section 8). On its first launch the app deletes, unread,
  * everything bound to an earlier list, and opens as a signed-in phone that never set up or joined one.
  *
  * Kept: the sign-in, this phone's name, the selected servers, and `device-identities-v1` with its Keystore keys. An

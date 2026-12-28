@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_requests.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -21,7 +21,7 @@ const _truck = 'Truck-1a2b3c4d';
 const _genie = 'genie-preview';
 const _hosts = {_genie: 'Genie', _truck: 'Truck'};
 
-const _truckGenie = AccountProject(
+const _truckGenie = AccountGroup(
   id: 'p1',
   name: 'truck-genie',
   address: 'truck-genie',
@@ -53,7 +53,7 @@ const _agora = AccountConnection(
       id: 'a1',
       name: 'Astation dev',
       ref: 'Agora:Astation dev',
-      places: [ConnectionPlace.project('p1')],
+      places: [ConnectionPlace.group('p1')],
     ),
   ],
 );
@@ -62,7 +62,7 @@ const _named = ScopedItem(
   id: 'c1',
   kind: ScopedKind.credential,
   name: 'ANTHROPIC_API_KEY',
-  scope: ConnectionPlace.project('p1'),
+  scope: ConnectionPlace.group('p1'),
 );
 
 /// Claude Code on Genie asks, a day before the request ends.
@@ -74,7 +74,7 @@ AgentRequest _request(String id) => AgentRequest(
   host: _genie,
   session: 'ses-1',
   agent: 'Claude Code',
-  project: 'p1',
+  group: 'p1',
   expiresAt: DateTime.utc(2026, 12, 25, 9),
 );
 
@@ -179,7 +179,7 @@ _HeldGateway _gateway([List<SessionAccess> list = const [_token, _router]]) =>
           status: HostStatus.available,
         ),
       ]
-      ..projects = const [_truckGenie]
+      ..groups = const [_truckGenie]
       ..connections = [_agora]
       ..scoped = [_named]
       ..forOneSession = [...list];
@@ -474,7 +474,7 @@ void main() {
     // that isn't confirmed.
     await requests.answer(
       _request('q1'),
-      AgentAnswer.project,
+      AgentAnswer.group,
       'Let agents use NPM_TOKEN in truck-genie',
     );
     await requests.answer(_request('q2'), AgentAnswer.denied, null);

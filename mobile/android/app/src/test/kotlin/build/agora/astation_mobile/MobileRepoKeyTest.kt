@@ -3,7 +3,7 @@ package build.agora.astation_mobile
 import org.junit.Assert.*
 import org.junit.Test
 
-/** The Mac's cases (ProjectsPageTests), on the JVM: `core` is what the pinned core makes of each remote the rule asks it. */
+/** The Mac's cases (GroupsPageTests), on the JVM: `core` is what the pinned core makes of each remote the rule asks it. */
 class MobileRepoKeyTest {
     private val atem = "github.com/agora-build/atem"
     private val astation = "github.com/agora-build/astation"
@@ -37,7 +37,7 @@ class MobileRepoKeyTest {
         for (nonsense in listOf("not a remote", "  ", "https://", "x", "github.com", "github.com/org/re po")) {
             assertNull(nonsense, repo(nonsense))
         }
-        assertNull("a folder with no remote is no project repo", repo("local:astation"))
+        assertNull("a folder with no remote is no group repo", repo("local:astation"))
         assertNull(repo(" Local:astation"))
     }
 

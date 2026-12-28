@@ -39,7 +39,7 @@ internal object MobileHostCred {
 }
 
 /**
- * The hosts' locks (Atem credentials.md "Lock by hand, and the off switch"; designs/projects/host-lock-station.md): the
+ * The hosts' locks (Atem credentials.md "Lock by hand, and the off switch"; designs/groups/host-lock-station.md): the
  * last state each host reported, and the one statement per host that locks it by hand and switches automatic unlock
  * off. The shared core judges every statement and says which ones need the owner's fresh confirmation. Confined to the
  * main thread.
@@ -90,7 +90,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
      * agent set for its own session isn't among them. */
     fun defaults(): List<Map<String, Any?>> = creds.flatMap { (host, cred) ->
         cred.defaults.filter { it.scope !is DefaultScope.Session }.map {
-            mapOf("host" to host, "ref" to it.reference, "project" to (it.scope as? DefaultScope.Project)?.projectId)
+            mapOf("host" to host, "ref" to it.reference, "group" to (it.scope as? DefaultScope.Project)?.projectId)
         }
     }
 

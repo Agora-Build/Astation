@@ -19,7 +19,7 @@ const _studio = 'studio-preview';
 const _claude = HostLockSession(
   id: 'ses-1',
   name: 'Claude Code in Astation',
-  project: 'truck-genie',
+  group: 'truck-genie',
 );
 const _codex = HostLockSession(id: 'ses-2', name: 'Codex in Atem');
 
@@ -265,7 +265,7 @@ void main() {
             {
               'id': 'ses-1',
               'name': 'Claude Code in Astation',
-              'project': 'truck-genie',
+              'group': 'truck-genie',
             },
           ],
         },
@@ -681,7 +681,7 @@ void main() {
         'What changed: Nothing',
       ]);
       // The host isn't locked for every session, and the session has no
-      // project.
+      // group.
       final asked = HostLock(
         state: _forClaude.state,
         request: const HostUnlockRequest.session('u5', _codex),

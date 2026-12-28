@@ -189,7 +189,7 @@ class MobileCredRequestsTest {
 
     @Test fun theAnswersAreDartsNames() {
         assertEquals(listOf(CredAnswer.SESSION, CredAnswer.REPO, CredAnswer.PROJECT, CredAnswer.HOST, CredAnswer.GLOBAL, CredAnswer.DENIED),
-            listOf("session", "repo", "project", "host", "global", "denied").map(MobileCredRequests::answer))
+            listOf("session", "repo", "group", "host", "global", "denied").map(MobileCredRequests::answer))
         assertNull(MobileCredRequests.answer("everyone"))
         assertNull(MobileCredRequests.answer(null))
     }
@@ -201,7 +201,7 @@ class MobileCredRequestsTest {
     @Test fun aRowIsWhatTheDartSideReads() {
         val open = MobileCredRequests.Open(host, request("q-1"))
         assertEquals(mapOf("id" to "q-1", "kind" to "credential", "ref" to "NPM_TOKEN", "why" to "Publish the test package", "host" to host,
-            "expiresAt" to wall + 86_400_000, "session" to "ses-1", "project" to "p-1", "repo" to "github.com/agora-build/astation",
+            "expiresAt" to wall + 86_400_000, "session" to "ses-1", "group" to "p-1", "repo" to "github.com/agora-build/astation",
             "agent" to "Claude Code", "workspace" to "Astation"), MobileAgentRequests.row(open, chat))
         val terminal = CredRequest("q-2", "Agora:Playground", "Try it", null, null, null, wall.toULong(), (wall + 1).toULong())
         assertEquals("nothing about it isn't said", mapOf("id" to "q-2", "kind" to "connection", "ref" to "Agora:Playground", "why" to "Try it",

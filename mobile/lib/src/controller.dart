@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -84,7 +84,7 @@ class WorkspaceController extends ChangeNotifier {
   final agentsPages = <AgentsPage>[];
 
   /// The account's groups as last read. Null until a read succeeds.
-  AccountProjects? groups;
+  AccountGroups? accountGroups;
 
   /// Why the newest read of them failed.
   String? groupsProblem;
@@ -146,7 +146,7 @@ class WorkspaceController extends ChangeNotifier {
     });
 
   /// "2 agents", as a connected host reports them.
-  String agentCount(String host) => AccountProject.counted(
+  String agentCount(String host) => AccountGroup.counted(
     recentAgents.where((agent) => agent.target.host == host).length,
     'agent',
   );
@@ -465,7 +465,7 @@ class WorkspaceController extends ChangeNotifier {
   void _clearAgents() {
     selectedHost = null;
     agentsPages.clear();
-    groups = null;
+    accountGroups = null;
     groupsProblem = null;
     _groupsRead = ++_groupReads;
   }
@@ -1151,9 +1151,9 @@ class WorkspaceController extends ChangeNotifier {
     if (state == null || account == null || !state.enrolled) return;
     final read = ++_groupReads;
     try {
-      final loaded = await gateway.accountProjects(state.context, account);
+      final loaded = await gateway.accountGroups(state.context, account);
       if (_disposed || read < _groupsRead) return;
-      groups = loaded;
+      accountGroups = loaded;
       groupsProblem = null;
     } catch (failure) {
       if (_disposed || read < _groupsRead) return;
@@ -1165,12 +1165,12 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  AccountProject? group(String? id) =>
-      groups?.projects.where((group) => group.id == id).firstOrNull;
+  AccountGroup? group(String? id) =>
+      accountGroups?.groups.where((group) => group.id == id).firstOrNull;
 
   /// The groups [host] is in.
-  List<AccountProject> groupsOf(String host) => [
-    for (final group in groups?.projects ?? const <AccountProject>[])
+  List<AccountGroup> groupsOf(String host) => [
+    for (final group in accountGroups?.groups ?? const <AccountGroup>[])
       if (group.hosts.contains(host)) group,
   ];
 
@@ -1771,7 +1771,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
-  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// [group] is a group's ID: with none, the host takes the one that holds
   /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
@@ -1779,7 +1779,7 @@ class WorkspaceController extends ChangeNotifier {
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1808,7 +1808,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
-        project: project,
+        group: group,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
