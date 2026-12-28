@@ -206,41 +206,19 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertFalse(try id.revokeDevice(account: account, deviceId: deviceId))
     }
 
-    /// A record a build with v1 escrow wrote still holds `storageKeys`: it loads without a write, and the next save
-    /// leaves the field out.
-    func testARecordWithTheRetiredStorageKeysFieldLoadsAndAFormatOneRecordStillReads() throws {
+    func testARecordOfAnEarlierFormatIsRefusedAndKept() throws {
         let storage = TestAtemStorage(), crypto = TestAtemCryptography()
-        let id = identity(storage, crypto)
-        let keys = try prepare(id)
-        _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
-            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
-        let current = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertEqual(current["version"] as? Int, AtemE2EIdentity.storedVersion)
-        XCTAssertNil(current["storageKeys"])
-        var stepOne = current
-        stepOne["version"] = 1
-        var escrowed = current
-        escrowed["storageKeys"] = ["retired": ["acked": [], "unreadable": true]]
-
-        storage.data = try JSONSerialization.data(withJSONObject: escrowed)
-        let writes = storage.writes
-        let loaded = identity(storage, crypto)
-        XCTAssertTrue(try loaded.isVerified(account: account, deviceId: deviceId))
-        XCTAssertEqual(try loaded.verificationKeys(nonce: keys.nonce), keys)
-        XCTAssertEqual(storage.writes, writes, "loading writes nothing")
-        try loaded.markRecoverySaved(signingPublicKey: keys.signPub)
-        let resaved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertNil(resaved["storageKeys"])
-
-        storage.data = try JSONSerialization.data(withJSONObject: stepOne)
-        let reloaded = identity(storage, crypto)
-        XCTAssertEqual(try reloaded.verificationKeys(nonce: keys.nonce), keys)
-        XCTAssertTrue(try reloaded.isVerified(account: account, deviceId: deviceId))
-        _ = try reloaded.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
-            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
-        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertEqual(saved["version"] as? Int, AtemE2EIdentity.storedVersion)
-        XCTAssertEqual(crypto.creates, 1)
+        _ = try prepare(identity(storage, crypto))
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
+        XCTAssertEqual(record["version"] as? Int, AtemE2EIdentity.storedVersion)
+        record["version"] = AtemE2EIdentity.storedVersion - 1
+        storage.data = try JSONSerialization.data(withJSONObject: record)
+        let retained = storage.data, writes = storage.writes
+        XCTAssertThrowsError(try identity(storage, crypto).verificationKeys(nonce: Data(repeating: 1, count: 32))) { error in
+            guard case .invalidStoredIdentity? = error as? AtemIdentityError else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(storage.data, retained)
+        XCTAssertEqual(storage.writes, writes)
     }
 
     func testNewerIdentityFormatReportsAnUpgradeBeforeReadingItsUnknownSchema() throws {

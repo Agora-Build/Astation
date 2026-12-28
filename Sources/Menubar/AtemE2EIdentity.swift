@@ -257,25 +257,14 @@ final class AtemE2EIdentity {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             version = try values.decode(Int.self, forKey: .version)
-            // Inspect the format before decoding fields an older build cannot understand.
+            // Before the fields, which a newer format may not have.
             if version > AtemE2EIdentity.storedVersion { throw AtemIdentityError.newerStoredIdentity(version) }
-            guard version >= 1 else { throw AtemIdentityError.invalidStoredIdentity }
+            guard version == AtemE2EIdentity.storedVersion else { throw AtemIdentityError.invalidStoredIdentity }
             material = try values.decode(AtemIdentityMaterial.self, forKey: .material)
             recoverySaved = try values.decode(Bool.self, forKey: .recoverySaved)
             epoch = try values.decode(UInt64.self, forKey: .epoch)
             devices = try values.decode([String: AtemDevicePin].self, forKey: .devices)
-            // v1 account states and migration journals of an older record are dropped, never migrated.
-            keys = try values.decodeIfPresent([String: AtemKeyBook].self, forKey: .keys) ?? [:]
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var values = encoder.container(keyedBy: CodingKeys.self)
-            try values.encode(version, forKey: .version)
-            try values.encode(material, forKey: .material)
-            try values.encode(recoverySaved, forKey: .recoverySaved)
-            try values.encode(epoch, forKey: .epoch)
-            try values.encode(devices, forKey: .devices)
-            try values.encode(keys, forKey: .keys)
+            keys = try values.decode([String: AtemKeyBook].self, forKey: .keys)
         }
 
         mutating func advance() throws -> UInt64 {
@@ -334,9 +323,7 @@ final class AtemE2EIdentity {
     }
 
     private func save(_ record: Stored) throws {
-        var upgraded = record
-        upgraded.version = Self.storedVersion
-        try storage.write(JSONEncoder().encode(upgraded), creating: false)
+        try storage.write(JSONEncoder().encode(record), creating: false)
     }
 
     func verificationKeys(nonce: Data) throws -> AtemVerifyKeys {

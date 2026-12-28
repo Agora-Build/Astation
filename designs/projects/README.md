@@ -696,7 +696,8 @@ upgrade to the unified version", to keep the architecture clean.
   signed Astation is v0.4.19.
 - **An older app or host can't connect.** It says "Update Astation" or "Update Atem", and works again once updated. It never holds up
   the others.
-- **No conversion code, no old message shapes, and no switches to turn the old way back on.**
+- **No conversion code, no old message shapes, and no switches to turn the old way back on.** Code that only clears or sets aside an
+  earlier version's data is removed too, once the owner's own devices run v0.20.0 (the owner, 2026-12-27): no one else uses Atem yet.
 - **The device list starts fresh, with a new account key** (the owner, 2026-12-24), so no app has to read the old project and sender
   entries. Every device and host pairs once more, and you save a new Recovery Kit.
 - **An account has one device list at the Station** (the owner, 2026-12-26). A second one is refused, so a removed phone that is still

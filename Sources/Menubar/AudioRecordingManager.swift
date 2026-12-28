@@ -59,7 +59,6 @@ private final class CapturedAudioTrack {
 /// UI/lifecycle access is on the main thread; audio files and meters use one worker.
 final class AudioRecordingManager: NSObject {
     static let defaultsKey = "AstationAudioRecording.v1"
-    private static let folderMigrationKey = "AstationAudioRecording.documentsFolderMigration.v1"
     static var hostSeconds: TimeInterval { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
 
     enum State: Equatable { case idle, starting, previewing, recording, paused, failed }
@@ -143,16 +142,6 @@ final class AudioRecordingManager: NSObject {
            let saved = try? JSONDecoder().decode(AudioRecordingSettings.self, from: data) {
             settings = saved
         } else { settings = AudioRecordingSettings() }
-        if !defaults.bool(forKey: Self.folderMigrationKey) {
-            let legacyPath = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)
-                .first!.appendingPathComponent("Astation Recordings", isDirectory: true).path
-            if settings.folderPath == legacyPath {
-                settings.folderPath = AudioRecordingSettings().folderPath
-                if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: Self.defaultsKey) }
-            }
-            // Migrate once; a later explicit choice of the old path must remain a user choice.
-            defaults.set(true, forKey: Self.folderMigrationKey)
-        }
         super.init()
         refreshSources()
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(

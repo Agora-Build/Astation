@@ -39,11 +39,8 @@ Clock jitter is tolerated; original samples are not discarded to force clocks
 to agree. Mixed exports with resampling/drift correction are a later milestone.
 
 The default recording folder is `~/Documents/Astation/Recordings`, resolved for
-the current macOS user; choose a different folder in settings if needed. On the
-first launch of the updated app, a saved old default of `~/Music/Astation Recordings`
-migrates to the new default. Custom folders and later explicit choices of the old
-path are retained. Existing recordings are not moved. The folder is created when
-recording starts.
+the current macOS user; choose a different folder in settings if needed. The
+folder is created when recording starts.
 Every recording gets its own directory. Files split at the configured time or
 1 GB, whichever comes first. A failure retains completed audio and writes a
 failure manifest where the disk remains writable. A crash may leave a manifest

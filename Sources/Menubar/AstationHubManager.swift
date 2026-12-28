@@ -4598,54 +4598,9 @@ struct AgoraProject: Codable, Identifiable, Sendable {
     let status: String
     let created: UInt64     // Unix timestamp
 
-    // Computed properties for backward-compatible WebSocket serialization
-    var description: String { name }
-    var createdAt: Date { Date(timeIntervalSince1970: TimeInterval(created)) }
-
     enum CodingKeys: String, CodingKey {
         case id, name, vendorKey = "vendor_key", signKey = "sign_key", status, created
-        // Also encode the fields Atem expects
-        case description, createdAt = "created_at"
     }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(name, forKey: .name)
-        try container.encode(vendorKey, forKey: .vendorKey)
-        try container.encode(signKey, forKey: .signKey)
-        try container.encode(status, forKey: .status)
-        try container.encode(created, forKey: .created)
-        // Include fields Atem expects over WebSocket
-        try container.encode(name, forKey: .description)
-        try container.encode(formatUnixTimestamp(created), forKey: .createdAt)
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decode(String.self, forKey: .name)
-        vendorKey = try container.decodeIfPresent(String.self, forKey: .vendorKey) ?? id
-        signKey = try container.decodeIfPresent(String.self, forKey: .signKey) ?? ""
-        status = try container.decode(String.self, forKey: .status)
-        created = try container.decodeIfPresent(UInt64.self, forKey: .created) ?? 0
-    }
-
-    init(id: String, name: String, vendorKey: String, signKey: String, status: String, created: UInt64) {
-        self.id = id
-        self.name = name
-        self.vendorKey = vendorKey
-        self.signKey = signKey
-        self.status = status
-        self.created = created
-    }
-}
-
-private func formatUnixTimestamp(_ ts: UInt64) -> String {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd"
-    formatter.timeZone = TimeZone(identifier: "UTC")
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
 }
 
 struct TokenResponse {

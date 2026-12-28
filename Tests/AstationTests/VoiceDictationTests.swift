@@ -354,19 +354,6 @@ final class VoiceDictationTests: XCTestCase {
         XCTAssertEqual(sends, 0); XCTAssertTrue(field.inserted.isEmpty)
         XCTAssertFalse(captions.floatingCaptionBuffer.lines.contains { $0.segment.text == "Must not be used." })
     }
-    func testLegacySavedDestinationLoadsAndIsPersistedAsIndependentOutputs() throws {
-        let storage = defaults(), recorder = AudioRecordingManager(defaults: defaults())
-        storage.set(Data(#"{"destination":"captions","polishing":true}"#.utf8), forKey: VoiceDictationManager.defaultsKey)
-        let dictation = VoiceDictationManager(transcription: transcription(recorder), showStatus: { _ in }, defaults: storage)
-        XCTAssertTrue(dictation.settings.polishing)
-        XCTAssertFalse(dictation.settings.typeInActiveTextField); XCTAssertFalse(dictation.settings.sendToAtem)
-        var settings = dictation.settings; settings.typeInActiveTextField = true; settings.sendToAtem = true
-        dictation.updateSettings(settings)
-        let stored = try XCTUnwrap(storage.data(forKey: VoiceDictationManager.defaultsKey))
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: stored) as? [String: Any])
-        XCTAssertNil(object["destination"])
-        XCTAssertEqual(try JSONDecoder().decode(DictationSettings.self, from: stored), settings)
-    }
     func testDictationKeepsPriorityWhenTranscriptionStartsAndOffPreventsResume() async throws {
         let mic = SharedTestMicrophone(), engine = DictationTestEngine()
         let recorder = AudioRecordingManager(defaults: defaults(), captureFactory: { _ in SharedTestMicrophone() }, microphonePermission: { true })

@@ -60,8 +60,6 @@ struct DictationSettings: Codable, Equatable {
         case polishing, provider, typeInActiveTextField, sendToAtem, saveToFiles, folderPath
         case cloudModel, localEndpoint, localModel, customEndpoint, customModel, consentEndpoint
     }
-    private enum LegacyCodingKeys: String, CodingKey { case destination }
-    private enum LegacyDestination: String, Decodable { case captions, activeText, atem }
 }
 
 extension DictationSettings {
@@ -70,19 +68,10 @@ extension DictationSettings {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         polishing = try values.decodeIfPresent(Bool.self, forKey: .polishing) ?? polishing
         provider = try values.decodeIfPresent(DictationLLMProvider.self, forKey: .provider) ?? provider
-        saveToFiles = try values.decodeIfPresent(Bool.self, forKey: .saveToFiles) ?? false
+        typeInActiveTextField = try values.decodeIfPresent(Bool.self, forKey: .typeInActiveTextField) ?? typeInActiveTextField
+        sendToAtem = try values.decodeIfPresent(Bool.self, forKey: .sendToAtem) ?? sendToAtem
+        saveToFiles = try values.decodeIfPresent(Bool.self, forKey: .saveToFiles) ?? saveToFiles
         folderPath = try values.decodeIfPresent(String.self, forKey: .folderPath) ?? folderPath
-        if values.contains(.typeInActiveTextField) || values.contains(.sendToAtem) {
-            typeInActiveTextField = try values.decodeIfPresent(Bool.self, forKey: .typeInActiveTextField) ?? typeInActiveTextField
-            sendToAtem = try values.decodeIfPresent(Bool.self, forKey: .sendToAtem) ?? sendToAtem
-        } else {
-            // Preserve the old output choice without opting existing users into another output.
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
-            if let destination = try legacy.decodeIfPresent(LegacyDestination.self, forKey: .destination) {
-                typeInActiveTextField = destination == .activeText
-                sendToAtem = destination == .atem
-            }
-        }
         cloudModel = try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? cloudModel
         localEndpoint = try values.decodeIfPresent(String.self, forKey: .localEndpoint) ?? localEndpoint
         localModel = try values.decodeIfPresent(String.self, forKey: .localModel) ?? localModel
