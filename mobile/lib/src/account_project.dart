@@ -67,17 +67,17 @@ class AccountProject {
   }
 
   /// The repos' names as Git spells them, by key, as the projects were last
-  /// read. Only for showing.
+  /// read. They are shown, and a save sends them.
   static Map<String, String> repoLabels = const {};
 
-  /// "Agora-Build/Astation" for a GitHub remote; any other remote in full. The
-  /// key's own spelling for a repo that [repoLabels] doesn't have.
-  static String shortName(String repo) {
-    final label = repoLabels[repo] ?? repo;
-    return repo.startsWith('github.com/')
-        ? label.substring('github.com/'.length)
-        : label;
-  }
+  /// A repo's name as Git spells it. Its key for a repo that [repoLabels]
+  /// doesn't have.
+  static String label(String repo) => repoLabels[repo] ?? repo;
+
+  /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
+  static String shortName(String repo) => repo.startsWith('github.com/')
+      ? label(repo).substring('github.com/'.length)
+      : label(repo);
 
   /// A random UUID (version 4), in lowercase.
   static String newId() {

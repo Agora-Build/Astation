@@ -90,7 +90,7 @@ final class ProjectsPageTests: XCTestCase {
 
         XCTAssertEqual(AccountProject.shortName(repo: astation), "Agora-Build/Astation")
         XCTAssertEqual(AccountProject.shortName(repo: tool), "git.example.com/Team/Tool")
-        XCTAssertEqual(AccountProject.shortName(repo: atem), "agora-build/atem", "one the directory doesn't name")
+        XCTAssertEqual(AccountProject.shortName(repo: atem), "agora-build/atem", "one with no name known")
         XCTAssertEqual(ProjectPage.repoDetail(astation, ticked: ["Truck-1a2b"], hosts: hosts, seen: seen(["Truck-1a2b": [astation]])),
             "github.com/Agora-Build/Astation · checked out on Truck")
         XCTAssertEqual(ProjectPage.example(project(), ticked: project().hosts, repos: [astation]), "truck-genie/Genie-3c4d/Astation")
@@ -98,6 +98,11 @@ final class ProjectsPageTests: XCTestCase {
         guard case .save(let created, _) = ProjectPage.create(name: "Site", hosts: [], repos: [astation], messaging: false, existing: [])
         else { return XCTFail("not saved") }
         XCTAssertEqual(created.repos, [astation])
+
+        // A project saved before its repo's name was known never undoes it.
+        RepoLabels.shared.add([astation: astation, atem: "github.com/Agora-Build/Atem"])
+        XCTAssertEqual(AccountProject.shortName(repo: astation), "Agora-Build/Astation")
+        XCTAssertEqual(AccountProject.shortName(repo: atem), "Agora-Build/Atem")
     }
 
     func testCredentialsInARemoteNeverReachThePage() {

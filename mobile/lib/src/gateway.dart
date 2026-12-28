@@ -640,15 +640,14 @@ class NativeGateway implements AstationGateway {
     if (data == null) {
       throw const GatewayFailure('context_changed', 'Open Projects again.');
     }
-    final labels = (data['repos'] as Map).cast<String, String>();
-    AccountProject.repoLabels = labels;
+    AccountProject.repoLabels = (data['names'] as Map).cast<String, String>();
     return (
       projects: [
         for (final row in (data['projects'] as List).cast<Map>())
           AccountProject.fromJson(Map<String, Object?>.from(row)),
       ],
       keys: (data['keys'] as List).cast<String>().toSet(),
-      repos: labels.keys.toList()..sort(),
+      repos: (data['repos'] as List).cast<String>(),
       revision: data['revision'] as String,
     );
   }
@@ -667,7 +666,11 @@ class NativeGateway implements AstationGateway {
   ) => _invoke<void>('setAccountProject', {
     'context': context,
     'account': account,
-    'project': project.toJson(),
+    // The repos go as Git spells them, which is how the project keeps them.
+    'project': {
+      ...project.toJson(),
+      'repos': project.repos.map(AccountProject.label).toList(),
+    },
     'reason': reason,
     'revision': revision,
   });

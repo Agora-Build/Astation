@@ -8,31 +8,36 @@ public enum RemotePhoneProjectPage {
     /// A save based on a read the list has moved on from.
     public struct Stale: Error {}
 
-    /// `accountProjects`: `{projects: [...], keys, repos, revision}`. `keys` are the hosts whose messaging key is
-    /// on the list and `revision` is the list's head. `repos` opens the document a project names. The page's own
-    /// `repos` are the ones `labels` gives, the account's repo directory's: each one's name as Git spells it, by its key.
+    /// `accountProjects`: `{projects: [...], keys, repos, names, revision}`. `keys` are the hosts whose messaging key
+    /// is on the list and `revision` is the list's head. `repos` opens the document a project names. The page's own
+    /// `repos` are the keys of the ones `labels` gives, the account's repo directory's. `names` are the repos of both as
+    /// Git spells them, by key.
     ///
     /// A device that isn't a manager isn't given an account key made after it joined. A project whose repos need one
     /// comes with null for them there; such a device saves nothing.
     static func read(_ log: MembershipLog, manages: Bool, labels: () async -> [String: String],
-        repos: (_ project: String, _ reposHash: String) async throws -> [String]) async throws -> [String: Any] {
-        var projects: [[String: Any]] = []
+        repos: (_ project: String, _ reposHash: String) async throws -> [String: String]) async throws -> [String: Any] {
+        let seen = await labels()
+        var projects: [[String: Any]] = [], names = seen
         for project in log.projects().sorted(by: { ($0.name, $0.id) < ($1.name, $1.id) }) {
             var listed: Any = [String]()
             if let hash = project.reposHash {
-                do { listed = try await repos(project.id, hash) }
-                catch RemoteProjectReposError.missingKey where !manages { listed = NSNull() }
+                do {
+                    let named = try await repos(project.id, hash)
+                    names.merge(named, uniquingKeysWith: RemoteProjectRepo.spelling)
+                    listed = named.keys.sorted()
+                } catch RemoteProjectReposError.missingKey where !manages { listed = NSNull() }
             }
             projects.append(["id": project.id, "name": project.name, "address": project.address, "hosts": project.hosts,
                 "messaging": project.messaging, "repos": listed])
         }
         let keys = try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)
             .filter { RemoteMessagingProjectChange.eligible($0, in: log) }.sorted()
-        return ["projects": projects, "keys": keys, "repos": await labels(), "revision": log.head().hash]
+        return ["projects": projects, "keys": keys, "repos": seen.keys.sorted(), "names": names, "revision": log.head().hash]
     }
 
     /// `setAccountProject`'s `project`, as the page sends it: the entry's project without its `repos_hash`, and
-    /// its repos. The list sorts a project's hosts; every other rule is the core's, when the entry is drafted.
+    /// its repos as Git spells them. The list sorts a project's hosts; every other rule is the core's, when the entry is drafted.
     static func project(_ value: Any?) throws -> (project: ProjectInfo, repos: [String]) {
         guard let fields = value as? [String: Any],
               Set(fields.keys) == ["id", "name", "address", "hosts", "messaging", "repos"],
@@ -71,11 +76,11 @@ public enum RemotePhoneProjectPage {
     /// signed at this head whose append was lost. When it is this same save, its entry goes again as signed, so
     /// its document, stored then and opened by `read`, is named again: a new one would have another salt.
     static func reposHash(_ project: ProjectInfo, repos: [String], signed: RemoteMessagingProjectChange?,
-        read: (String) async throws -> [String]?, store: () async throws -> String) async throws -> String {
+        read: (String) async throws -> [String: String]?, store: () async throws -> String) async throws -> String {
         if case .set(let saved) = signed, let hash = saved.reposHash {
             var same = project
             same.reposHash = hash
-            if saved == same, let stored = try await read(hash), Set(stored) == Set(repos) { return hash }
+            if saved == same, let stored = try await read(hash), Set(stored.values) == Set(repos) { return hash }
         }
         return try await store()
     }

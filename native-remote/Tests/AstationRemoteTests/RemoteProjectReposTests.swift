@@ -14,7 +14,8 @@ final class RemoteProjectReposTests: XCTestCase {
     private let time: UInt64 = 1_798_761_600_000
     private let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
     private let spare = AccountKey(kid: "4567cdef", k: Data(repeating: 0x66, count: 32))
-    private let repos = ["github.com/agora-build/atem", "github.com/agora-build/astation"]
+    /// As Git spells them, and the keys the core makes of them.
+    private let labels = ["github.com/agora-build/atem", "github.com/Agora-Build/Astation"]
     private let sorted = ["github.com/agora-build/astation", "github.com/agora-build/atem"]
     private let signer = P256.Signing.PrivateKey()
 
@@ -64,10 +65,10 @@ final class RemoteProjectReposTests: XCTestCase {
         return parts.percentEncodedPath + "?" + (parts.percentEncodedQuery ?? "")
     }
 
-    /// What a save of `repos` sends: the hash it returns and the sealed body.
+    /// What a save of `labels` sends: the hash it returns and the sealed body.
     private func saved() async throws -> (hash: String, sealed: Data) {
         let seen = Seen()
-        let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: project, repos: repos, key: key,
+        let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: project, labels: labels, key: key,
             genesis: genesis, device: device, time: time, sign: sign)
         return (hash, try XCTUnwrap(seen.calls.first).body)
     }
@@ -127,9 +128,9 @@ final class RemoteProjectReposTests: XCTestCase {
     func testAResealOfTheListStoresEveryProjectsDocumentUnderTheNewKey() async throws {
         let (log, genesis, now) = try CredVectors.list()
         var documents: [String: Data] = [:]
-        for (id, name, repos) in [(project, "Web", self.repos), (other, "Api", ["github.com/agora-build/dialf"])] {
+        for (id, name, labels) in [(project, "Web", self.labels), (other, "Api", ["github.com/agora-build/dialf"])] {
             let seen = Seen()
-            let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: id, repos: repos, key: key,
+            let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: id, labels: labels, key: key,
                 genesis: genesis, device: device, time: time, sign: sign)
             documents[hash] = try XCTUnwrap(seen.calls.first).body
             try CredVectors.setProject(ProjectInfo(id: id, name: name, address: name, hosts: ["dev-1"], messaging: false,
@@ -180,7 +181,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let seen = Seen()
         var signed: [Data] = []
         let station = try client(seen) { _ in (204, Data()) }
-        let hash = try await station.save(projectID: project, repos: repos, key: key, genesis: genesis,
+        let hash = try await station.save(projectID: project, labels: labels, key: key, genesis: genesis,
             device: device, time: time) { input in
             signed.append(input)
             return try self.sign(input)
@@ -207,7 +208,9 @@ final class RemoteProjectReposTests: XCTestCase {
         XCTAssertEqual(try fieldKid(text: text), key.kid)
         let document = try projectReposOpen(kid: key.kid, accountKey: key.k, projectId: project, text: text)
         XCTAssertEqual(hash, SHA256.hash(data: document).map { String(format: "%02x", $0) }.joined())
-        XCTAssertEqual(try projectReposAccept(document: document, reposHash: hash, projectId: project).repos, sorted)
+        let stored = try projectReposAccept(document: document, reposHash: hash, projectId: project)
+        XCTAssertEqual(stored.repos, sorted)
+        XCTAssertEqual(Set(stored.labels), Set(labels), "spelled as they were given")
     }
 
     func testAReadOpensAndAcceptsWhatASaveSent() async throws {
@@ -216,7 +219,8 @@ final class RemoteProjectReposTests: XCTestCase {
         let station = try client(seen) { _ in (200, sealed) }
         let read = try await station.read(projectID: project, reposHash: hash, keys: [spare, key], genesis: genesis,
             device: device)
-        XCTAssertEqual(read, sorted)
+        XCTAssertEqual(read, ["github.com/agora-build/astation": "github.com/Agora-Build/Astation",
+            "github.com/agora-build/atem": "github.com/agora-build/atem"])
 
         XCTAssertEqual(seen.calls.count, 1)
         let request = try XCTUnwrap(seen.calls.first).request
@@ -229,7 +233,7 @@ final class RemoteProjectReposTests: XCTestCase {
     func testEachReadFailureIsItsOwnResult() async throws {
         let (hash, sealed) = try await saved()
         func read(_ status: Int, _ body: Data, project: String? = nil, hash asked: String? = nil,
-            keys: [AccountKey]? = nil) async throws -> [String]? {
+            keys: [AccountKey]? = nil) async throws -> [String: String]? {
             try await client { _ in (status, body) }.read(projectID: project ?? self.project,
                 reposHash: asked ?? hash, keys: keys ?? [key], genesis: genesis, device: device)
         }
@@ -297,7 +301,7 @@ final class RemoteProjectReposTests: XCTestCase {
         for (status, expected) in answers {
             let station = try client { _ in (status, Data(#"{"error":"words"}"#.utf8)) }
             let error = await thrown {
-                try await station.save(projectID: self.project, repos: self.repos, key: self.key,
+                try await station.save(projectID: self.project, labels: self.labels, key: self.key,
                     genesis: self.genesis, device: self.device, time: self.time, sign: self.sign)
             }
             XCTAssertEqual(error as? RemoteProjectReposError, expected, "\(status)")
@@ -310,7 +314,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let station = try client(seen) { _ in (204, Data()) }
         var signatures = 0
         let error = await thrown {
-            try await station.save(projectID: self.project, repos: [], key: self.key, genesis: self.genesis,
+            try await station.save(projectID: self.project, labels: [], key: self.key, genesis: self.genesis,
                 device: self.device, time: self.time) { input in
                 signatures += 1
                 return try self.sign(input)

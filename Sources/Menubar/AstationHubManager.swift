@@ -1348,7 +1348,7 @@ class AstationHubManager: ObservableObject {
         },
         repos: { [weak self] project, hash, log in
             guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
-            return try await self.accountProjects.document(hash, of: project, in: log)
+            return try await self.accountProjects.document(hash, of: project, in: log).keys.sorted()
         }, nameOf: { [weak self] in RepoLabels.shared.byKey[$0] ?? self?.name(of: $0) ?? $0 })
     /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
     @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
@@ -2464,7 +2464,7 @@ class AstationHubManager: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, let labels = try? await RemoteRowsStore(hub: self).repoLabels(), epoch == self.accountGeneration else { return }
             self.seenRepos.named = Set(labels.keys)
-            RepoLabels.shared.byKey = labels
+            RepoLabels.shared.add(labels)
         }
     }
 

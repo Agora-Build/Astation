@@ -65,17 +65,20 @@ final class RemotePhoneProjectsTests: XCTestCase {
         try list.set(list.project("Site", hosts: ["host"], messaging: false, reposHash: hashA))
         try list.set(list.project("Lab", id: otherID, hosts: [], messaging: false))
         var opened: [String] = []
-        let labels = ["github.com/agora-build/vox": "github.com/Agora-Build/Vox"]
+        let vox = "github.com/agora-build/vox", astation = "github.com/agora-build/astation", atem = "github.com/agora-build/atem"
+        let labels = [vox: "github.com/Agora-Build/Vox", atem: "github.com/Agora-Build/Atem"]
         let page = try await RemotePhoneProjectPage.read(list.log, manages: true, labels: { labels }) { project, hash in
             opened.append(project + " " + hash)
-            return ["github.com/agora-build/astation", "github.com/agora-build/atem"]
+            return [atem: atem, astation: "github.com/Agora-Build/Astation"]
         }
         XCTAssertEqual(opened, [projectID + " " + hashA], "a project with no repos_hash has no document to open")
         XCTAssertEqual(page as NSDictionary, ["projects": [
             ["id": otherID, "name": "Lab", "address": "lab", "hosts": [String](), "messaging": false, "repos": [String]()],
             ["id": projectID, "name": "Site", "address": "site", "hosts": ["host"], "messaging": false,
-             "repos": ["github.com/agora-build/astation", "github.com/agora-build/atem"]],
-        ], "keys": ["host"], "repos": labels, "revision": list.log.head().hash] as NSDictionary)
+             "repos": [astation, atem]],
+        ], "keys": ["host"], "repos": [atem, vox], "names": [vox: "github.com/Agora-Build/Vox",
+            atem: "github.com/Agora-Build/Atem", astation: "github.com/Agora-Build/Astation"],
+            "revision": list.log.head().hash] as NSDictionary)
 
         do {
             _ = try await RemotePhoneProjectPage.read(list.log, manages: true, labels: { [:] }) { _, _ in throw RemoteProjectReposError.refused(404) }
@@ -156,13 +159,13 @@ final class RemotePhoneProjectsTests: XCTestCase {
 
     func testALostAppendsDocumentIsNamedAgainOnlyForTheSameSave() async throws {
         let list = try ProjectListFixture()
-        let project = list.project(), repos = ["github.com/agora-build/atem", "github.com/agora-build/astation"]
+        let project = list.project(), repos = ["github.com/agora-build/atem", "github.com/Agora-Build/Astation"]
         let signed = RemoteMessagingProjectChange.set(list.project(reposHash: hashA))
-        func hash(_ project: ProjectInfo, signed: RemoteMessagingProjectChange?, stored: [String]? = repos.reversed())
+        func hash(_ project: ProjectInfo, signed: RemoteMessagingProjectChange?, stored: [String]? = repos)
             async throws -> String {
             try await RemotePhoneProjectPage.reposHash(project, repos: repos, signed: signed, read: { hash in
                 XCTAssertEqual(hash, hashA)
-                return stored
+                return stored.map(RemoteProjectRepo.names)
             }, store: { hashB })
         }
         let again = try await hash(project, signed: signed)
@@ -173,6 +176,8 @@ final class RemotePhoneProjectsTests: XCTestCase {
         XCTAssertEqual(renamed, hashB, "another change gets its own document")
         let otherRepos = try await hash(project, signed: signed, stored: ["github.com/agora-build/atem"])
         XCTAssertEqual(otherRepos, hashB)
+        let spelled = try await hash(project, signed: signed, stored: repos.map { $0.lowercased() })
+        XCTAssertEqual(spelled, hashB, "a repo spelled another way")
         let gone = try await hash(project, signed: signed, stored: nil)
         XCTAssertEqual(gone, hashB)
         let removal = try await hash(project, signed: .remove(projectID: projectID))
@@ -367,6 +372,9 @@ final class RemotePhoneProjectSigningTests: XCTestCase {
 final class RemotePhoneProjectCallsTests: XCTestCase {
     private let reposHost = "project-calls-repos.station.invalid"
     private let repos = ["github.com/agora-build/astation", "github.com/agora-build/atem"]
+    /// As the project's document spells them.
+    private let labels = ["github.com/Agora-Build/Astation", "github.com/agora-build/atem"]
+    private var names: [String: String] { [repos[0]: labels[0], repos[1]: labels[1]] }
 
     /// The Station's project repos routes: the sealed copies by digest, and the digests stored in order.
     private final class ReposStation: @unchecked Sendable {
@@ -430,7 +438,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
             host: "host-b", generation: 1)
         key["action"] = "host_enc_key"
         try f.list.append(key)
-        let built = try projectReposBuild(projectId: projectID, repos: repos)
+        let built = try projectReposBuild(projectId: projectID, labels: labels)
         state.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: ["host-a", "host-b"],
             messaging: false, reposHash: built.reposHash)
@@ -441,10 +449,10 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         _ = try await phone.activateManager(current: { true }) { _ in true }
         let memory = RowsStation(device: f.phoneID, genesis: f.list.kit.genesisHash, key: f.identity.publicIdentity.authKey)
         let rows = rows(f, memory)
-        func expect(_ labels: [String: String]) async throws {
+        func expect(_ seen: [String: String]) async throws {
             let read = try await phone.accountProjects(station: station(state), rows: rows, current: { true })
             XCTAssertEqual(read as NSDictionary, ["projects": [page(project, repos: repos)], "keys": ["host-b"],
-                "repos": labels, "revision": f.list.log.head().hash] as NSDictionary)
+                "repos": seen.keys.sorted(), "names": names.merging(seen) { $1 }, "revision": f.list.log.head().hash] as NSDictionary)
         }
         try await expect([:])
         try memory.directory(["github.com/agora-build/vox", "github.com/Agora-Build/Atem"], key: f.key)
@@ -469,7 +477,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         let f = try RotatingPhoneFixture()
         defer { f.close() }
         try f.list.append(["action": "set_roles", "device_id": f.phoneID, "roles": ["control", "view"]])
-        let built = try projectReposBuild(projectId: projectID, repos: repos), state = ReposStation()
+        let built = try projectReposBuild(projectId: projectID, labels: labels), state = ReposStation()
         state.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [], messaging: false,
             reposHash: built.reposHash)
@@ -489,8 +497,8 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
                 current: { true })
         }
         let answer = try await read()
-        XCTAssertEqual(answer as NSDictionary, ["projects": [page(project, repos: repos)], "keys": [], "repos": [:],
-            "revision": f.list.log.head().hash] as NSDictionary)
+        XCTAssertEqual(answer as NSDictionary, ["projects": [page(project, repos: repos)], "keys": [], "repos": [],
+            "names": names, "revision": f.list.log.head().hash] as NSDictionary)
 
         state.keep(try projectReposSeal(kid: "0a0b0c0d", accountKey: Data(repeating: 7, count: 32), document: built.document),
             as: built.reposHash)
@@ -549,7 +557,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [], messaging: false, reposHash: nil)
         var confirmations = 0
         func save(_ revision: String) async throws {
-            try await phone.setAccountProject(page(project, repos: repos.reversed()), revision: revision,
+            try await phone.setAccountProject(page(project, repos: labels.reversed()), revision: revision,
                 station: station(state), current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }),
                 confirm: { confirmations += 1; return true })
         }
@@ -570,7 +578,9 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         XCTAssertEqual(state.stored.count, 1)
         let hash = try XCTUnwrap(state.stored.first), text = String(decoding: try XCTUnwrap(state.copy(hash)), as: UTF8.self)
         let document = try projectReposOpen(kid: f.key.kid, accountKey: f.key.k, projectId: projectID, text: text)
-        XCTAssertEqual(try projectReposAccept(document: document, reposHash: hash, projectId: projectID).repos, repos)
+        let kept = try projectReposAccept(document: document, reposHash: hash, projectId: projectID)
+        XCTAssertEqual(kept.repos, repos)
+        XCTAssertEqual(kept.labels, labels, "as the page sent them")
         XCTAssertEqual(confirmations, 0, "no entry reached its signature")
         XCTAssertTrue(f.station.appended.isEmpty)
 
@@ -609,7 +619,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
             try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1, "host_key": ["alg": "ed25519",
                 "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
         }
-        let state = ReposStation(), verifiers = VerifierStation(), built = try projectReposBuild(projectId: projectID, repos: repos)
+        let state = ReposStation(), verifiers = VerifierStation(), built = try projectReposBuild(projectId: projectID, labels: labels)
         state.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
         func project(_ hosts: [String]) -> ProjectInfo {
             ProjectInfo(id: projectID, name: "Site", address: "site", hosts: hosts, messaging: false, reposHash: built.reposHash)
@@ -641,7 +651,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         var confirmations = 0
         func save(_ hosts: [String]) async throws -> RemotePhoneCredentialFollow {
             let credentials = RemotePhoneCredentialFollow(current: { true })
-            try await phone.setAccountProject(page(project(hosts), repos: repos), revision: f.station.log().head().hash,
+            try await phone.setAccountProject(page(project(hosts), repos: labels), revision: f.station.log().head().hash,
                 station: station(state), current: { true }, credentials: credentials,
                 confirm: { confirmations += 1; return true })
             return credentials

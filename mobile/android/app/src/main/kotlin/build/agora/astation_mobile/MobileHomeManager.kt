@@ -1456,7 +1456,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
             membership = { log }, signing = signing, clock = ::now, listView = { list ->
                 MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.projects()) { project, reposHash ->
-                    readProjectRepos(project, reposHash, current)
+                    readProjectRepos(project, reposHash, current)?.keys?.sorted()
                 }
             }, handedKeys = { handedCredentialKeys(it, current) }, keysChanged = keysChanged,
             certificates = identity.hostCertificates(log.genesisHash())::all, name = { id -> projectName(log, id) ?: name(id) })
@@ -1787,9 +1787,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun projectRepos() = MobileProjectRepos(station, { auth.custodyToken(owner) })
 
     /** Opened documents by project and digest, for this operation: a digest never names another text. */
-    private val openedRepos = mutableMapOf<Pair<String, String>, List<String>>()
+    private val openedRepos = mutableMapOf<Pair<String, String>, Map<String, String>>()
 
-    private suspend fun readProjectRepos(project: String, reposHash: String, current: () -> Boolean): List<String>? =
+    private suspend fun readProjectRepos(project: String, reposHash: String, current: () -> Boolean): Map<String, String>? =
         openedRepos[project to reposHash] ?: withList(current, managerRequired = false, refresh = false) { state, log ->
             val held = heldKeys(state, log)
             try { projectRepos().read(project, reposHash, held, log.genesisHash(), identity.deviceId) }

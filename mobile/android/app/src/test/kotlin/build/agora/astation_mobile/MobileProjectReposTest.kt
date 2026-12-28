@@ -20,7 +20,8 @@ class MobileProjectReposTest {
     private val time = 1_798_761_600_000L
     private val key = AccountKey("0123abcd", ByteArray(32) { 0x55 })
     private val spare = AccountKey("4567cdef", ByteArray(32) { 0x66 })
-    private val repos = listOf("github.com/agora-build/atem", "github.com/agora-build/astation")
+    /** As Git spells them. */
+    private val repos = listOf("github.com/agora-build/atem", "github.com/Agora-Build/Astation")
     private val core = Core()
     private val built = core.build(project, repos)
     private val sealed = core.seal(key.kid, key.k, built.document).toByteArray()
@@ -39,7 +40,7 @@ class MobileProjectReposTest {
 
         fun read(document: ByteArray): ProjectReposData {
             val lines = String(document).lines()
-            return ProjectReposData(lines.first(), lines.drop(1), document, MobileManagerCoding.hex(MobileManagerCoding.sha256(document)))
+            return ProjectReposData(lines.first(), lines.drop(1).map { it.lowercase() }.sorted(), lines.drop(1), document, MobileManagerCoding.hex(MobileManagerCoding.sha256(document)))
         }
 
         fun build(project: String, repos: List<String>): ProjectReposData {
@@ -109,7 +110,8 @@ class MobileProjectReposTest {
 
     @Test fun aReadOpensTheCopyWithTheKeyItNamesAndAcceptsIt() {
         LoopbackStation { 200 to sealed }.use { station ->
-            assertEquals(repos.sorted(), read(station, keys = listOf(spare, key)))
+            assertEquals(mapOf("github.com/agora-build/astation" to "github.com/Agora-Build/Astation",
+                "github.com/agora-build/atem" to "github.com/agora-build/atem"), read(station, keys = listOf(spare, key)))
 
             val call = station.calls.single()
             assertEquals("GET", call.method)
@@ -178,7 +180,7 @@ class MobileProjectReposTest {
         val text = core.seal(key.kid, key.k, full.document)
         assertEquals(MobileProjectRepos.MAXIMUM_SEALED, text.length)
         LoopbackStation { 200 to text.toByteArray() }.use { station ->
-            assertEquals(full.repos, read(station, reposHash = full.reposHash))
+            assertEquals(full.repos.toSet(), read(station, reposHash = full.reposHash)?.keys)
         }
     }
 

@@ -1684,7 +1684,8 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Account › Projects, in the page's JSON: the list's live projects with their repos, the hosts whose
-    /// messaging key is on the list, the names of the repos in the account's directory, and the head the read was made at.
+    /// messaging key is on the list, the repos in the account's directory, the repos' names, and the head the read was
+    /// made at.
     public func accountProjects(current: () -> Bool) async throws -> [String: Any] {
         try await accountProjects(station: transport.projectRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
             current: current)
@@ -1696,11 +1697,9 @@ public final class RemotePhoneEnrollment {
         // Any active device reads them. The Station gives the repos' names, from the hosts, only to a manager.
         let manages = try activeMemberRoles(in: log).contains("manage")
         let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        return try await RemotePhoneProjectPage.read(log, manages: manages, labels: { [self] in
-            guard manages else { return [:] }
-            // The page is whole without them: it shows a repo by its key.
-            repoLabels = (try? await rows(log).repoLabels()) ?? [:]
-            return repoLabels
+        let page = try await RemotePhoneProjectPage.read(log, manages: manages, labels: {
+            // The page is whole without them: it shows a repo as its project spells it.
+            manages ? (try? await rows(log).repoLabels()) ?? [:] : [:]
         }) { project, hash in
             // The Station keeps a document while a live project names it. A missing one fails the read: shown as
             // "no repos", the next save would sign the project without them.
@@ -1708,6 +1707,8 @@ public final class RemotePhoneEnrollment {
                 device: device) else { throw RemoteProjectReposError.refused(404) }
             return repos
         }
+        repoLabels = page["names"] as? [String: String] ?? [:]
+        return page
     }
 
     /// Account › Projects' save of the page's `project`, based on its read at `revision` (designs/projects §4.1):
@@ -1757,7 +1758,7 @@ public final class RemotePhoneEnrollment {
                 }, store: { [self] in
                     let kid = keyCurrentKid(log: log) ?? ""
                     guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
-                    return try await station.save(projectID: project.id, repos: repos, key: key, genesis: genesis,
+                    return try await station.save(projectID: project.id, labels: repos, key: key, genesis: genesis,
                         device: device, time: now().wallMs, sign: sign)
                 })
         }, set: { [self] project, head in
@@ -2524,7 +2525,7 @@ public final class RemotePhoneEnrollment {
         if let opened = openedRepos[id] { return opened }
         let log = try localMembership()
         let repos = try await station.read(projectID: project, reposHash: hash, keys: heldKeys(in: log),
-            genesis: log.genesisHash(), device: deviceID)
+            genesis: log.genesisHash(), device: deviceID)?.keys.sorted()
         openedRepos[id] = repos
         return repos
     }

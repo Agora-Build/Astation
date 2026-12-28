@@ -23,6 +23,14 @@ final class RemoteProjectRepoTests: XCTestCase {
         XCTAssertNil(RemoteProjectRepo.key(" Local:astation"))
     }
 
+    func testARepoSpelledTwoWaysHasOneNameByItsKey() {
+        XCTAssertEqual(RemoteProjectRepo.names([atem, "github.com/Agora-Build/Astation", "github.com/Agora-Build/Atem"]),
+            [astation: "github.com/Agora-Build/Astation", atem: "github.com/Agora-Build/Atem"])
+        // The core puts only A to Z in lowercase.
+        let accented = "git.example.com/ÉQUIPE/Tool"
+        XCTAssertEqual(RemoteProjectRepo.names([accented]), [RemoteProjectRepo.key(accented) ?? "": accented])
+    }
+
     func testCredentialsInARemoteNeverReachTheKey() {
         XCTAssertEqual(RemoteProjectRepo.key("https://user:TOKEN@github.com/Org/Repo.git"), "github.com/org/repo")
         XCTAssertNil(RemoteProjectRepo.key("user:TOKEN@github.com/org/repo.git"),

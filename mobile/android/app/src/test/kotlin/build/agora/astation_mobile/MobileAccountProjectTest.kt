@@ -20,7 +20,7 @@ class MobileAccountProjectTest {
     private val head = "12".repeat(32)
     private val kept = "ab".repeat(32)
     private val stored = "cd".repeat(32)
-    private val repos = listOf("github.com/agora-build/atem", "github.com/agora-build/astation")
+    private val repos = listOf("github.com/agora-build/atem", "github.com/Agora-Build/Astation")
     private val page = mapOf("id" to id, "name" to "Atem", "address" to "atem", "hosts" to listOf(mac, linux),
         "messaging" to true, "repos" to repos)
     private val project = requireNotNull(MobileAccountProject.parse(page))
@@ -42,7 +42,7 @@ class MobileAccountProjectTest {
                 list = list.copy(head = "34".repeat(32), keys = list.keys + key.host,
                     projects = projectsAfterKeys ?: list.projects)
             },
-            readRepos = { _, hash -> steps += "read $hash"; documents[hash] },
+            readRepos = { _, hash -> steps += "read $hash"; documents[hash]?.let(MobileProjectRepos::names) },
             saveRepos = { _, saved -> steps += "store"; documents[stored] = saved; stored },
             setProject = { steps += "project_set"; signed = it },
         )
@@ -111,25 +111,29 @@ class MobileAccountProjectTest {
     @Test fun thePageReadsEachProjectWithItsRepos() = runBlocking {
         val bare = ProjectInfo(other, "Notes", "notes", listOf(mac), false, null)
         val read = mutableListOf<Pair<String, String>>()
+        val portal = "github.com/agora-build/portal"
+        val atem = "github.com/agora-build/atem"
+        val astation = "github.com/agora-build/astation"
+        val seen = mapOf(portal to "github.com/Agora-Build/Portal", atem to "github.com/Agora-Build/Atem")
         val answer = MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept), bare), setOf(mac, linux)), true,
-            repoLabels = { mapOf("github.com/agora-build/portal" to "github.com/Agora-Build/Portal") }) { project, hash ->
+            repoLabels = { seen }) { project, hash ->
             read += project to hash
-            repos
+            MobileProjectRepos.names(repos)
         }
         assertEquals(listOf(id to kept), read)
         assertEquals(mapOf(
-            "projects" to listOf(project.copy(hosts = listOf(linux, mac)).json(),
+            "projects" to listOf(project.copy(hosts = listOf(linux, mac), repos = listOf(astation, atem)).json(),
                 mapOf("id" to other, "name" to "Notes", "address" to "notes", "hosts" to listOf(mac), "messaging" to false,
                     "repos" to emptyList<String>())),
-            "keys" to listOf(linux, mac), "repos" to mapOf("github.com/agora-build/portal" to "github.com/Agora-Build/Portal"),
-            "revision" to head), answer)
+            "keys" to listOf(linux, mac), "repos" to listOf(atem, portal),
+            "names" to seen + (astation to "github.com/Agora-Build/Astation"), "revision" to head), answer)
     }
 
     @Test fun thePageReadsWithoutTheHostsRepos() = runBlocking {
         val answer = MobileProjectsPage.read(MobileProjectList(head, emptyList(), emptySet()), true,
             repoLabels = { throw MobileRowsFailure(MobileRowsFailure.UNAVAILABLE) }) { _, _ -> null }
-        assertEquals(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(), "repos" to emptyMap<String, String>(),
-            "revision" to head), answer)
+        assertEquals(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(), "repos" to emptyList<String>(),
+            "names" to emptyMap<String, String>(), "revision" to head), answer)
     }
 
     @Test fun aProjectWhoseReposDocumentIsGoneFailsTheRead() {
@@ -208,6 +212,11 @@ class MobileAccountProjectTest {
         account.save(project.copy(repos = repos.take(1)))
         assertEquals(listOf("read $kept", "store", "project_set"), account.steps)
         assertEquals(project.copy(repos = repos.take(1)).info(stored), account.signed)
+
+        val respelled = Account(MobileProjectList(head, listOf(project.info(kept)), setOf(mac, linux)))
+        respelled.documents[kept] = repos.map { it.lowercase() }
+        respelled.save(project)
+        assertEquals("the same repos, spelled as Git does", repos, respelled.documents[stored])
 
         val emptied = Account(MobileProjectList(head, listOf(project.info(kept)), setOf(mac, linux)))
         emptied.save(project.copy(repos = emptyList()))

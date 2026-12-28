@@ -208,7 +208,7 @@ void main() {
       expect(AccountProject.shortName('gitlab.com/a/b'), 'gitlab.com/a/b');
     });
 
-    test('a read of the projects names the repos as Git spells them', () async {
+    test('the repos are read by key and saved as Git spells them', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       const channel = MethodChannel('build.agora.astation/mobile.v1');
       final messenger =
@@ -217,26 +217,45 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         AccountProject.repoLabels = const {};
       });
-      messenger.setMockMethodCallHandler(
-        channel,
-        (_) async => {
+      Object? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setAccountProject') {
+          sent = (call.arguments as Map)['project'];
+          return null;
+        }
+        return {
           'projects': [_project().toJson()],
           'keys': <String>[],
-          'repos': {
+          'repos': [_atem],
+          'names': {
             _atem: 'github.com/Agora-Build/Atem',
             _astation: 'github.com/Agora-Build/Astation',
           },
           'revision': 'r1',
-        },
-      );
+        };
+      });
       final read = await const NativeGateway().accountProjects('c', 'a');
       expect(AccountProject.shortName(_astation), 'Agora-Build/Astation');
       expect(
         AccountProject.shortName('github.com/agora-build/vox'),
         'agora-build/vox',
       );
-      expect(read.repos, [_astation, _atem]);
+      expect(read.repos, [_atem]);
       expect(read.projects.single.repos, [_astation]);
+
+      const vox = 'github.com/agora-build/vox';
+      final project = read.projects.single.copyWith(repos: [_astation, vox]);
+      await const NativeGateway().setAccountProject(
+        'c',
+        'a',
+        project,
+        'Change the repos',
+        read.revision,
+      );
+      expect(sent, {
+        ...project.toJson(),
+        'repos': ['github.com/Agora-Build/Astation', vox],
+      });
     });
 
     test('a repo key is what the gateway makes of a remote', () async {
