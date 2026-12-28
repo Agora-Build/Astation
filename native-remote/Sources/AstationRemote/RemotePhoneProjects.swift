@@ -11,12 +11,18 @@ public enum RemotePhoneProjectPage {
     /// `accountProjects`: `{projects: [...], keys, repos, revision}`. `keys` are the hosts whose messaging key is
     /// on the list and `revision` is the list's head. `repos` opens the document a project names. The page's own
     /// `repos` are the ones `labels` gives, the account's repo directory's: each one's name as Git spells it, by its key.
-    static func read(_ log: MembershipLog, labels: () async -> [String: String],
+    ///
+    /// A device that isn't a manager isn't given an account key made after it joined. A project whose repos need one
+    /// comes with null for them there; such a device saves nothing.
+    static func read(_ log: MembershipLog, manages: Bool, labels: () async -> [String: String],
         repos: (_ project: String, _ reposHash: String) async throws -> [String]) async throws -> [String: Any] {
         var projects: [[String: Any]] = []
         for project in log.projects().sorted(by: { ($0.name, $0.id) < ($1.name, $1.id) }) {
-            var listed: [String] = []
-            if let hash = project.reposHash { listed = try await repos(project.id, hash) }
+            var listed: Any = [String]()
+            if let hash = project.reposHash {
+                do { listed = try await repos(project.id, hash) }
+                catch RemoteProjectReposError.missingKey where !manages { listed = NSNull() }
+            }
             projects.append(["id": project.id, "name": project.name, "address": project.address, "hosts": project.hosts,
                 "messaging": project.messaging, "repos": listed])
         }

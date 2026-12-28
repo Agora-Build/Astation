@@ -368,12 +368,14 @@ public final class RemotePhoneEnrollment {
         ((try? keyRing(genesis: genesis))?.keys ?? []).map { AccountKey(kid: $0.kid, k: $0.k) }
     }
 
-    /// Every key of `log`'s newest `k_backup` this phone holds: its ring, its setup's first key, a handoff or its Kit.
+    /// Every key of `log`'s newest `k_backup` this phone holds: its ring, its setup's first key, the ones it joined
+    /// with, a handoff or its Kit.
     private func heldKeys(in log: MembershipLog) -> [AccountKey] {
         let listed = Set(keyListedKids(log: log))
         var found = ringKeys(genesis: log.genesisHash())
         if case .home(let home)? = try? saved(), let first = home.offBackup { found.append(first.accountKey) }
         if let handed = try? promotedAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(handed.keys) }
+        else if let device = try? enrolledDevice() { found += device.accountKeys }
         if let kit = try? kitAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(kit.keys) }
         var seen = Set<String>()
         return found.filter { key in
@@ -1691,9 +1693,11 @@ public final class RemotePhoneEnrollment {
     func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP,
         rows: (MembershipLog) throws -> RemoteRowsStore, current: () -> Bool) async throws -> [String: Any] {
         let log = try await currentMembership(current: current)
-        try requireHomeManager(in: log)
+        // Any active device reads them. The Station gives the repos' names, from the hosts, only to a manager.
+        let manages = try activeMemberRoles(in: log).contains("manage")
         let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        return try await RemotePhoneProjectPage.read(log, labels: { [self] in
+        return try await RemotePhoneProjectPage.read(log, manages: manages, labels: { [self] in
+            guard manages else { return [:] }
             // The page is whole without them: it shows a repo by its key.
             repoLabels = (try? await rows(log).repoLabels()) ?? [:]
             return repoLabels

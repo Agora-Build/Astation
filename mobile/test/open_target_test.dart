@@ -351,6 +351,8 @@ void main() {
   testWidgets('a target never lands over another sheet', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
     await launch(tester, gateway, 'paired-hosts');
+    await tester.ensureVisible(find.text('About Astation'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('About Astation'));
     await tester.pumpAndSettle();
     await loadList(tester, gateway);

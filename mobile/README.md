@@ -158,6 +158,11 @@ If a fresh invitation receives a device ID already used on the list, the
 manager can close that invitation immediately. A fresh invitation to the
 same ID cannot deliver keys missed after an earlier approval expired.
 
+A phone that isn't a manager shows **This phone isn't a manager** at the top of
+Account, with **Ask to be a manager**. It shows **Projects** to read, and can
+start an agent in one. After a device or host is removed, a project's repos
+can't be read there until the phone is a manager.
+
 On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
 safety codes, then confirm with your device credential. If the QR

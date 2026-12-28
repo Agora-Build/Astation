@@ -163,7 +163,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     return [
       if (manager)
         for (final request in state.managerRequests) ...[
-          _askCard(
+          AskCard(
             key: ValueKey('manager-request-${request.id}'),
             title: '${request.name} asks to be a manager',
             text: 'Type the code it shows to approve it.',
@@ -187,7 +187,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           target: asks || state.managerSetupPending
               ? OpenTarget.managerSetup
               : null,
-          child: _managerCard(state, asks),
+          child: ManagerAccessCard(controller: controller, state: state),
         ),
         const SizedBox(height: 12),
       ],
@@ -238,71 +238,6 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
   }
 
   /// A card that asks for something, with the button that answers it.
-  Widget _askCard({
-    Key? key,
-    required String title,
-    required String text,
-    Key? textKey,
-    Widget? button,
-  }) => QuietCard(
-    key: key,
-    color: AppColors.sage,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 9),
-        Text(
-          text,
-          key: textKey,
-          style: const TextStyle(
-            fontSize: 12,
-            height: 1.6,
-            color: AppColors.muted,
-          ),
-        ),
-        if (button != null) ...[const SizedBox(height: 12), button],
-      ],
-    ),
-  );
-
-  Widget _managerCard(WorkspaceSnapshot state, bool asks) {
-    final approved = state.managerRequestApproved;
-    final pending = state.managerSetupPending || approved;
-    final offered = state.managerOfferReceived && !pending;
-    const key = ValueKey('manager-access');
-    final ask = _idle ? () => controller.requestManagerAccess(state) : null;
-    return _askCard(
-      title: pending
-          ? 'Waiting for the account keys'
-          : 'This phone isn’t a manager',
-      text: pending
-          ? state.managerSetup == 'staleHandoff'
-                ? managerKeysChangedHelp
-                : managerKeysWaitingHelp
-          : offered
-          ? 'A manager offered this phone manager access.'
-          : managerOnlyHelp,
-      textKey: offered ? const ValueKey('manager-offer-received') : null,
-      button: !asks
-          ? null
-          : approved
-          // For an approval its manager never finishes.
-          ? OutlinedButton(
-              key: key,
-              onPressed: ask,
-              child: const Text('Ask again'),
-            )
-          : FilledButton(
-              key: key,
-              onPressed: ask,
-              child: Text(
-                offered ? 'Accept manager access' : 'Ask to be a manager',
-              ),
-            ),
-    );
-  }
-
   /// Station's name for the device when it gave one, else the device ID.
   String _nameOf(TrustedDevice device) =>
       device.name.isEmpty ? device.device : device.name;

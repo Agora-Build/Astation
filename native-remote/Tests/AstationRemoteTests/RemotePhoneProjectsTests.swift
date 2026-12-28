@@ -4,6 +4,18 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
+/// The checkpoint of a phone that joined through another device, in its synthesized Codable shape.
+private enum JoinedCheckpoint: Encodable {
+    case enrolled(Data)
+    struct Device: Encodable {
+        struct Key: Encodable { let kid: String; let k: String }
+        var version = 1
+        let issuer: String, owner: String, station: String, account: String, genesis: String, device: String
+        let auth: String, encryption: String, membership: String
+        let keys: [Key]
+    }
+}
+
 private let projectID = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b"
 private let otherID = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
 private let hashA = String(repeating: "a1", count: 32), hashB = String(repeating: "b2", count: 32)
@@ -54,7 +66,7 @@ final class RemotePhoneProjectsTests: XCTestCase {
         try list.set(list.project("Lab", id: otherID, hosts: [], messaging: false))
         var opened: [String] = []
         let labels = ["github.com/agora-build/vox": "github.com/Agora-Build/Vox"]
-        let page = try await RemotePhoneProjectPage.read(list.log, labels: { labels }) { project, hash in
+        let page = try await RemotePhoneProjectPage.read(list.log, manages: true, labels: { labels }) { project, hash in
             opened.append(project + " " + hash)
             return ["github.com/agora-build/astation", "github.com/agora-build/atem"]
         }
@@ -66,7 +78,7 @@ final class RemotePhoneProjectsTests: XCTestCase {
         ], "keys": ["host"], "repos": labels, "revision": list.log.head().hash] as NSDictionary)
 
         do {
-            _ = try await RemotePhoneProjectPage.read(list.log, labels: { [:] }) { _, _ in throw RemoteProjectReposError.refused(404) }
+            _ = try await RemotePhoneProjectPage.read(list.log, manages: true, labels: { [:] }) { _, _ in throw RemoteProjectReposError.refused(404) }
             XCTFail("a document that can't be opened fails the read")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
     }
@@ -449,6 +461,43 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
             _ = try await phone.accountProjects(station: station(ReposStation()), rows: rows, current: { true })
             XCTFail("the document is missing")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
+    }
+
+    /// Any phone on the list reads the projects. One that isn't a manager keeps the keys it joined with, so it can't
+    /// open repos sealed under a later one.
+    func testAPhoneThatIsNotAManagerReadsProjectsWithTheKeysItJoinedWith() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        try f.list.append(["action": "set_roles", "device_id": f.phoneID, "roles": ["control", "view"]])
+        let built = try projectReposBuild(projectId: projectID, repos: repos), state = ReposStation()
+        state.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
+        let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [], messaging: false,
+            reposHash: built.reposHash)
+        try f.list.append(fields(projectSetAction(project: project, signedAt: f.list.now.wallMs)))
+        f.station.entries = f.list.log.entries()
+        let device = f.identity.publicIdentity
+        f.checkpoint = try PropertyListEncoder().encode(JoinedCheckpoint.enrolled(PropertyListEncoder().encode(JoinedCheckpoint.Device(
+            issuer: "https://auth.dev.agora.build", owner: "account-a", station: f.origin, account: f.list.kit.accountID,
+            genesis: f.list.kit.genesisHash, device: device.deviceID, auth: RemoteEnrollmentCoding.text(device.authKey.raw),
+            encryption: RemoteEnrollmentCoding.text(device.encryptionKey.raw), membership: f.list.log.storedJson(),
+            keys: [.init(kid: f.key.kid, k: RemoteEnrollmentCoding.text(f.key.k))]))))
+
+        let phone = f.phone()
+        func read() async throws -> [String: Any] {
+            // The names of the repos on the hosts are a manager's to read, so the Station isn't asked for them.
+            try await phone.accountProjects(station: station(state), rows: { _ in throw RemoteRecoveryError.notCommitted },
+                current: { true })
+        }
+        let answer = try await read()
+        XCTAssertEqual(answer as NSDictionary, ["projects": [page(project, repos: repos)], "keys": [], "repos": [:],
+            "revision": f.list.log.head().hash] as NSDictionary)
+
+        state.keep(try projectReposSeal(kid: "0a0b0c0d", accountKey: Data(repeating: 7, count: 32), document: built.document),
+            as: built.reposHash)
+        let later = try await read()
+        let shown = try XCTUnwrap((later["projects"] as? [[String: Any]])?.first)
+        XCTAssertEqual(shown["name"] as? String, "Site")
+        XCTAssertTrue(shown["repos"] is NSNull)
     }
 
     /// The Station's verifier routes, in front of the fixture's list. `manager-a`, the account's other device,

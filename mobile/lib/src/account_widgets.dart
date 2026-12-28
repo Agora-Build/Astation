@@ -25,12 +25,16 @@ String get deviceCheck =>
 bool managesAccount(
   WorkspaceController controller,
   WorkspaceSnapshot reviewed,
-) {
+) =>
+    controller.snapshot?.managesDeviceList == true &&
+    onAccount(controller, reviewed);
+
+/// Still the phone and account [reviewed] was read on, a manager or not.
+bool onAccount(WorkspaceController controller, WorkspaceSnapshot reviewed) {
   final state = controller.snapshot;
   return controller.foreground &&
       state != null &&
       state.enrolled &&
-      state.managesDeviceList &&
       state.context == reviewed.context &&
       state.deviceId == reviewed.deviceId &&
       state.account?.id == reviewed.account?.id &&
@@ -138,9 +142,13 @@ class AccountSection extends StatelessWidget {
     super.key,
     required this.button,
     required this.onChange,
+    this.changeable = true,
   });
   final String text;
   final Key button;
+
+  /// Whether this phone may change it at all; the button is gone if not.
+  final bool changeable;
   final VoidCallback? onChange;
 
   @override
@@ -159,17 +167,20 @@ class AccountSection extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         const Expanded(child: Divider()),
-        TextButton(
-          key: button,
-          style: TextButton.styleFrom(
-            padding: const EdgeInsetsDirectional.only(start: 12),
-            minimumSize: const Size(44, 44),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            alignment: AlignmentDirectional.centerEnd,
-          ),
-          onPressed: onChange,
-          child: const Text('Change'),
-        ),
+        if (changeable)
+          TextButton(
+            key: button,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              minimumSize: const Size(44, 44),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              alignment: AlignmentDirectional.centerEnd,
+            ),
+            onPressed: onChange,
+            child: const Text('Change'),
+          )
+        else
+          const SizedBox(height: 44),
       ],
     ),
   );

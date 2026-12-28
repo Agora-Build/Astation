@@ -73,8 +73,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   WorkspaceController get controller => widget.controller;
 
-  /// Still the manager and account the page opened on.
-  bool get _current => mounted && managesAccount(controller, widget.reviewed);
+  /// Any phone on the account reads the projects; a manager changes them too,
+  /// and sees what their agents use and send.
+  bool get _manages => widget.reviewed.managesDeviceList;
+
+  /// Still the phone, role and account the page opened on.
+  bool get _current =>
+      mounted &&
+      onAccount(controller, widget.reviewed) &&
+      controller.snapshot?.managesDeviceList == _manages;
 
   bool get _idle => _current && !_busy && _problem == null;
 
@@ -382,7 +389,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                         ),
                       ),
                     ),
-                    if (project != null)
+                    if (project != null && _manages)
                       IconButton(
                         key: const ValueKey('project-more'),
                         tooltip: 'More for ${project.name}',
@@ -439,12 +446,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
           ),
       ],
     ),
-    const SizedBox(height: 14),
-    OutlinedButton(
-      key: const ValueKey('add-project'),
-      onPressed: _idle ? () => _add(loaded, hosts) : null,
-      child: const Text('Add project'),
-    ),
+    if (_manages) ...[
+      const SizedBox(height: 14),
+      OutlinedButton(
+        key: const ValueKey('add-project'),
+        onPressed: _idle ? () => _add(loaded, hosts) : null,
+        child: const Text('Add project'),
+      ),
+    ],
   ];
 
   List<Widget> _project(
@@ -508,7 +517,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ];
     }
     return [
-      ...tabs,
+      if (_manages) ...tabs,
       const SizedBox(height: 16),
       AccountCard(
         rows: [
@@ -517,7 +526,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
             title: 'Messaging',
             sub: ProjectRules.messaging(project, names),
             wrap: true,
-            trailing: project.messaging
+            trailing: !_manages
+                ? null
+                : project.messaging
                 ? TextButton(
                     key: const ValueKey('messaging-off'),
                     onPressed: _idle ? () => _turnOff(project) : null,
@@ -548,6 +559,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountSection(
         'Atem hosts',
         button: const ValueKey('change-hosts'),
+        changeable: _manages,
         onChange: _idle ? () => _changeHosts(project, loaded, hosts) : null,
       ),
       AccountCard(
@@ -571,6 +583,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountSection(
         'Git repos',
         button: const ValueKey('change-repos'),
+        changeable: _manages,
         onChange: !_idle
             ? null
             : () => _sheet(
@@ -584,7 +597,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
               ),
       ),
       AccountCard(
-        empty: 'No repos yet.',
+        empty: project.reposHidden ? ProjectRules.reposHidden : 'No repos yet.',
         rows: [
           for (final repo in project.repos)
             AccountRow(

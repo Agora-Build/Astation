@@ -2440,7 +2440,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val reason = if (saving) call.argument<String>("reason")?.takeIf { it.isNotBlank() } else null
         val revision = if (saving) call.argument<String>("revision") else null
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
-            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            !managerSetupAvailable || (saving && !managesList) || managerAccess != "enrolled" ||
             (removing && (removed == null || moveToGlobal == null)) ||
             (saving && ((project == null && !removing) || reason == null || revision == null || managerJob != null))) {
             result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return

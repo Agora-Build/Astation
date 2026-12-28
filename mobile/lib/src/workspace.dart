@@ -1449,7 +1449,7 @@ Future<void> showLaunchAgent(
   var touching = 0;
   var checking = false;
   // Without the projects the field stays away, and the host goes by the folder.
-  final projects = !managesAccount(controller, reviewed)
+  final projects = !onAccount(controller, reviewed)
       ? Future<List<AccountProject>?>.value()
       : controller.gateway
             .accountProjects(reviewed.context, reviewed.account!.id)
@@ -1463,7 +1463,7 @@ Future<void> showLaunchAgent(
   Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
     try {
       final own = await projects;
-      if (own == null) return null;
+      if (own == null || !managesAccount(controller, reviewed)) return null;
       final read = await controller.gateway.scopedItems(
         reviewed.context,
         reviewed.account!.id,
@@ -2476,15 +2476,23 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
               ],
             ),
+            // Once the device list is read: until then a manager isn't known as one.
+            if (state.enrolled &&
+                state.deviceListHead != null &&
+                !state.managesDeviceList) ...[
+              const SizedBox(height: 20),
+              ManagerAccessCard(controller: controller, state: state),
+            ],
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
-            if (state.enrolled && state.managesDeviceList) ...[
+            if (state.enrolled)
               _setting(
                 'Projects',
                 Icons.folder_outlined,
                 () => setState(() => _projects = state),
               ),
+            if (state.enrolled && state.managesDeviceList) ...[
               _setting(
                 'Credentials',
                 Icons.key_outlined,

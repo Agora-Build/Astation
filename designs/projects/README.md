@@ -88,7 +88,8 @@ A **project** is a named set of resources on the account:
 - **Credentials, memory and vaults** that belong to the project (section 2.1).
 
 **Where it lives.** A project is one signed entry in the account device list (section 7). Every manager
-(Mac, iPhone, Android) reads it from there. Station stores it but can't change it.
+(Mac, iPhone, Android) reads it from there. A phone that isn't a manager reads it too, and changes nothing
+(section 3.1). Station stores it but can't change it.
 
 **Addressing.** Senders address a project, a host in it, a repo, or one agent:
 
@@ -339,6 +340,11 @@ Phone:
 | Station: Host sending access, Messaging projects, Station servers | Gone, as on the Mac |
 
 If the keys can't arrive, the phone says what it's waiting for, such as "Open Astation on Truck".
+
+**A phone that isn't a manager** (the owner, 2026-12-28) says so in a card at the top of Account, with **Ask to be a
+manager**. It shows **Projects** to read: each project's name, hosts, repos and whether messaging is on, and New Agent
+offers them. It can't change them, and it has no Credentials, Memory, Vaults or Activity. It isn't given an account key
+made after it joined, so once a device or host is removed, a project there says its repos need a manager.
 
 ### 3.2 Agents
 

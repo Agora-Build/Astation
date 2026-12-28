@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/account_widgets.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/device_access.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/projects.dart';
@@ -13,7 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway;
+import 'open_target_test.dart' show ManagerGateway, launch, tapTab;
 
 const _truck = 'Truck-1a2b3c4d';
 const _genie = 'genie-preview';
@@ -287,6 +288,11 @@ void main() {
     test('reads back what it writes, and refuses anything else', () {
       final project = _project();
       expect(AccountProject.fromJson(project.toJson()), project);
+      final sealed = AccountProject.fromJson({
+        ...project.toJson(),
+        'repos': null,
+      });
+      expect((sealed.repos, sealed.reposHidden), (const <String>[], true));
       for (final bad in [
         {...project.toJson(), 'id': ''},
         {...project.toJson(), 'messaging': 'yes'},
@@ -639,6 +645,78 @@ void main() {
 
     await _tap(tester, _key('projects-back'));
     expect(_key('project-p1'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a phone that isn’t a manager reads projects and changes none', (
+    tester,
+  ) async {
+    final gateway = _gateway(
+      projects: [
+        _project(),
+        const AccountProject(
+          id: 'p2',
+          name: 'Portal',
+          address: 'Portal',
+          hosts: [_genie],
+          messaging: false,
+          reposHidden: true,
+        ),
+      ],
+    )..managesList = false;
+    await _open(tester, gateway);
+    expect(_key('add-project'), findsNothing);
+
+    await _tap(tester, _key('project-p1'));
+    expect(_in(_key('project-host-$_truck'), 'Truck'), findsOneWidget);
+    expect(_key('project-repo-$_astation'), findsOneWidget);
+    expect(_key('project-messaging'), findsOneWidget);
+    for (final change in const [
+      'project-more',
+      'messaging-off',
+      'change-hosts',
+      'change-repos',
+    ]) {
+      expect(_key(change), findsNothing);
+    }
+    expect(find.text('Credentials'), findsNothing);
+
+    await _tap(tester, _key('projects-back'));
+    await _tap(tester, _key('project-p2'));
+    expect(find.text(ProjectRules.reposHidden), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('Account says why a phone that isn’t a manager shows less', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()])
+      ..managesList = false
+      ..managerRequest = true
+      ..listLoaded = false;
+    await launch(tester, gateway, null);
+    await tapTab(tester, 'Account');
+    // Not known yet: a manager's list may still be on its way.
+    expect(find.byType(ManagerAccessCard), findsNothing);
+    gateway.listLoaded = true;
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(find.text('This phone isn’t a manager'), findsOneWidget);
+    expect(find.text('Credentials'), findsNothing);
+    expect(find.text('Connections'), findsNothing);
+    await _tap(tester, _key('manager-access'));
+    expect(gateway.actions, ['requestManagerAccess']);
+    await _tap(tester, find.text('Projects'));
+    expect(_key('project-p1'), findsOneWidget);
+
+    gateway.managesList = true;
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(find.text('Go back and open Projects again.'), findsOneWidget);
+    await _tap(tester, _key('projects-back'));
+    expect(find.byType(ManagerAccessCard), findsNothing);
+    expect(find.text('Credentials'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
 

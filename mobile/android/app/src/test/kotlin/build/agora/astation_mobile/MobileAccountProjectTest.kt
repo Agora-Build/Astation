@@ -111,7 +111,7 @@ class MobileAccountProjectTest {
     @Test fun thePageReadsEachProjectWithItsRepos() = runBlocking {
         val bare = ProjectInfo(other, "Notes", "notes", listOf(mac), false, null)
         val read = mutableListOf<Pair<String, String>>()
-        val answer = MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept), bare), setOf(mac, linux)),
+        val answer = MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept), bare), setOf(mac, linux)), true,
             repoLabels = { mapOf("github.com/agora-build/portal" to "github.com/Agora-Build/Portal") }) { project, hash ->
             read += project to hash
             repos
@@ -126,7 +126,7 @@ class MobileAccountProjectTest {
     }
 
     @Test fun thePageReadsWithoutTheHostsRepos() = runBlocking {
-        val answer = MobileProjectsPage.read(MobileProjectList(head, emptyList(), emptySet()),
+        val answer = MobileProjectsPage.read(MobileProjectList(head, emptyList(), emptySet()), true,
             repoLabels = { throw MobileRowsFailure(MobileRowsFailure.UNAVAILABLE) }) { _, _ -> null }
         assertEquals(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(), "repos" to emptyMap<String, String>(),
             "revision" to head), answer)
@@ -135,11 +135,23 @@ class MobileAccountProjectTest {
     @Test fun aProjectWhoseReposDocumentIsGoneFailsTheRead() {
         val failure = assertThrows(MobileProjectReposFailure::class.java) {
             runBlocking {
-                MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet()), { emptyMap() }) { _, _ -> null }
+                MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet()), true, { emptyMap() }) { _, _ -> null }
             }
         }
         assertEquals(MobileProjectsPage.UNAVAILABLE to "The Station didn’t give a project’s repos.",
             MobileProjectsPage.failure(failure, saving = false))
+    }
+
+    @Test fun onlyAManagersReadFailsWithoutTheNewestAccountKey() {
+        fun read(manages: Boolean) = runBlocking {
+            MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet()), manages, { emptyMap() }) { _, _ ->
+                throw MobileProjectReposFailure("missing_key", kid = "k2")
+            }
+        }
+        val shown = (read(manages = false)["projects"] as List<*>).single() as Map<*, *>
+        assertEquals("Atem", shown["name"])
+        assertTrue("repos" in shown && shown["repos"] == null)
+        assertThrows(MobileProjectReposFailure::class.java) { read(manages = true) }
     }
 
     @Test fun aSaveBasedOnAnOlderListSignsNothing() {

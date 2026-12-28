@@ -16,11 +16,99 @@ const removedDeviceMessage =
 const lostManagersHelp =
     'If every manager is lost, sign in on a replacement phone or Mac and use your Recovery Kit there.';
 const managerOnlyHelp =
-    'Only a manager can change devices, hosts, projects and credentials.';
+    'Only a manager can change devices, hosts and projects, and open Credentials, Connections and Integrations.';
 const managerKeysWaitingHelp =
     'They arrive by themselves once Astation is open on another manager.';
 const managerKeysChangedHelp =
     'The account keys changed. The new ones arrive by themselves once Astation is open on another manager.';
+
+/// Something that waits for the owner, or that this phone may ask for.
+class AskCard extends StatelessWidget {
+  const AskCard({
+    super.key,
+    required this.title,
+    required this.text,
+    this.textKey,
+    this.button,
+  });
+  final String title;
+  final String text;
+  final Key? textKey;
+  final Widget? button;
+
+  @override
+  Widget build(BuildContext context) => QuietCard(
+    color: AppColors.sage,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 9),
+        Text(
+          text,
+          key: textKey,
+          style: const TextStyle(
+            fontSize: 12,
+            height: 1.6,
+            color: AppColors.muted,
+          ),
+        ),
+        if (button case final button?) ...[const SizedBox(height: 12), button],
+      ],
+    ),
+  );
+}
+
+/// What a phone without manager access may do about it.
+class ManagerAccessCard extends StatelessWidget {
+  const ManagerAccessCard({
+    super.key,
+    required this.controller,
+    required this.state,
+  });
+  final WorkspaceController controller;
+  final WorkspaceSnapshot state;
+
+  @override
+  Widget build(BuildContext context) {
+    final approved = state.managerRequestApproved;
+    final pending = state.managerSetupPending || approved;
+    final offered = state.managerOfferReceived && !pending;
+    const key = ValueKey('manager-access');
+    final ask = controller.foreground && !controller.busy
+        ? () => controller.requestManagerAccess(state)
+        : null;
+    return AskCard(
+      title: pending
+          ? 'Waiting for the account keys'
+          : 'This phone isn’t a manager',
+      text: pending
+          ? state.managerSetup == 'staleHandoff'
+                ? managerKeysChangedHelp
+                : managerKeysWaitingHelp
+          : offered
+          ? 'A manager offered this phone manager access.'
+          : managerOnlyHelp,
+      textKey: offered ? const ValueKey('manager-offer-received') : null,
+      button: !state.managerRequestAvailable
+          ? null
+          : approved
+          // For an approval its manager never finishes.
+          ? OutlinedButton(
+              key: key,
+              onPressed: ask,
+              child: const Text('Ask again'),
+            )
+          : FilledButton(
+              key: key,
+              onPressed: ask,
+              child: Text(
+                offered ? 'Accept manager access' : 'Ask to be a manager',
+              ),
+            ),
+    );
+  }
+}
 
 /// What a phone that isn't on the account's device list says beside its setup button.
 String deviceSetupText(WorkspaceSnapshot state) => switch (state.access) {
