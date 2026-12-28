@@ -8,7 +8,6 @@ import 'device_access.dart';
 import 'manager_offer.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'theme.dart';
 import 'workspace.dart' show HostStatusDot, OpenTargetAnchor;
 
@@ -71,62 +70,47 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     final state = controller.snapshot!;
     final tab = controller.securityTab ?? SecurityTab.devices;
     // Built in full, not lazily, so an open target's section exists to take it.
-    return RevealNewContent(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                key: const ValueKey('back-to-account'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsetsDirectional.only(end: 12),
-                ),
-                onPressed: () => controller.showSecurity(null),
-                icon: const Icon(Icons.chevron_left),
-                label: const Text('Account'),
-              ),
-            ),
-            Text(
-              'Devices and Security',
-              key: _title,
-              style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-            ),
-            const SizedBox(height: 16),
-            SegmentedButton<SecurityTab>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                padding: WidgetStatePropertyAll(
-                  EdgeInsets.symmetric(horizontal: 6),
-                ),
-              ),
-              segments: [
-                for (final tab in SecurityTab.values)
-                  ButtonSegment(
-                    value: tab,
-                    // Four names fit one row at any text size.
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(tab.label, maxLines: 1),
-                    ),
-                  ),
-              ],
-              selected: {tab},
-              onSelectionChanged: (picked) =>
-                  controller.showSecurity(picked.first),
-            ),
-            const SizedBox(height: 18),
-            ...switch (tab) {
-              SecurityTab.devices => _devices(state),
-              SecurityTab.encryption => _encryption(state),
-              SecurityTab.recovery => _recovery(state),
-              SecurityTab.thisPhone => _thisPhone(state),
-            },
-          ],
+    return AccountPage(
+      controller: controller,
+      backKey: const ValueKey('back-to-account'),
+      back: 'Account',
+      onBack: () => controller.showSecurity(null),
+      children: [
+        Text(
+          'Devices and Security',
+          key: _title,
+          style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
         ),
-      ),
+        const SizedBox(height: 16),
+        SegmentedButton<SecurityTab>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 6),
+            ),
+          ),
+          segments: [
+            for (final tab in SecurityTab.values)
+              ButtonSegment(
+                value: tab,
+                // Four names fit one row at any text size.
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(tab.label, maxLines: 1),
+                ),
+              ),
+          ],
+          selected: {tab},
+          onSelectionChanged: (picked) => controller.showSecurity(picked.first),
+        ),
+        const SizedBox(height: 18),
+        ...switch (tab) {
+          SecurityTab.devices => _devices(state),
+          SecurityTab.encryption => _encryption(state),
+          SecurityTab.recovery => _recovery(state),
+          SecurityTab.thisPhone => _thisPhone(state),
+        },
+      ],
     );
   }
 

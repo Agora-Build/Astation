@@ -11,7 +11,6 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'theme.dart';
@@ -357,74 +356,58 @@ class _ProjectsPageState extends State<ProjectsPage> {
         final project = loaded?.projects
             .where((row) => row.id == _open)
             .firstOrNull;
-        return RevealNewContent(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        return AccountPage(
+          controller: controller,
+          page: project?.id,
+          backKey: const ValueKey('projects-back'),
+          back: project == null ? 'Account' : 'Projects',
+          onBack: project == null
+              ? widget.onBack
+              : () => setState(() => _open = null),
+          children: [
+            Row(
+              key: _title,
               children: [
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    key: const ValueKey('projects-back'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
+                Expanded(
+                  child: Text(
+                    project?.name ?? 'Projects',
+                    style: const TextStyle(
+                      fontFamily: 'PlexSerif',
+                      fontSize: 30,
                     ),
-                    onPressed: project == null
-                        ? widget.onBack
-                        : () => setState(() => _open = null),
-                    icon: const Icon(Icons.chevron_left),
-                    label: Text(project == null ? 'Account' : 'Projects'),
                   ),
                 ),
-                Row(
-                  key: _title,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        project?.name ?? 'Projects',
-                        style: const TextStyle(
-                          fontFamily: 'PlexSerif',
-                          fontSize: 30,
-                        ),
-                      ),
-                    ),
-                    if (project != null && _manages)
-                      IconButton(
-                        key: const ValueKey('project-more'),
-                        tooltip: 'More for ${project.name}',
-                        icon: const Icon(Icons.more_horiz),
-                        onPressed: _idle ? () => _more(project, loaded!) : null,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (!_current)
-                  const Text(
-                    'Go back and open Projects again.',
-                    style: mutedText,
-                  )
-                else ...[
-                  if (_problem case final problem?) ...[
-                    Text(problem, style: mutedText),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton(
-                        onPressed: _load,
-                        child: const Text('Try again'),
-                      ),
-                    ),
-                  ],
-                  if (loaded == null) ...[
-                    if (_problem == null) const LinearProgressIndicator(),
-                  ] else if (project == null)
-                    ..._list(loaded, hosts)
-                  else
-                    ..._project(project, loaded, hosts),
-                ],
+                if (project != null && _manages)
+                  IconButton(
+                    key: const ValueKey('project-more'),
+                    tooltip: 'More for ${project.name}',
+                    icon: const Icon(Icons.more_horiz),
+                    onPressed: _idle ? () => _more(project, loaded!) : null,
+                  ),
               ],
             ),
-          ),
+            const SizedBox(height: 8),
+            if (!_current)
+              const Text('Go back and open Projects again.', style: mutedText)
+            else ...[
+              if (_problem case final problem?) ...[
+                Text(problem, style: mutedText),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: _load,
+                    child: const Text('Try again'),
+                  ),
+                ),
+              ],
+              if (loaded == null) ...[
+                if (_problem == null) const LinearProgressIndicator(),
+              ] else if (project == null)
+                ..._list(loaded, hosts)
+              else
+                ..._project(project, loaded, hosts),
+            ],
+          ],
         );
       },
     ),

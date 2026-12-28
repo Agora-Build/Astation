@@ -11,7 +11,6 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'start_over.dart';
 import 'theme.dart';
 
@@ -227,65 +226,49 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       final item = connection?.shown
           .where((row) => row.id == _open?.item)
           .firstOrNull;
-      return RevealNewContent(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+      return AccountPage(
+        controller: controller,
+        page: item?.id,
+        backKey: const ValueKey('connections-back'),
+        back: item == null ? 'Account' : 'Connections',
+        onBack: item == null
+            ? widget.onBack
+            : () => setState(() => _open = null),
+        children: [
+          Text(
+            item == null ? 'Connections' : connection!.fullName(item),
+            key: _title,
+            style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+          ),
+          const SizedBox(height: 8),
+          if (!_current)
+            const Text('Go back and open Connections again.', style: mutedText)
+          else ...[
+            if (_problem != null && _lost)
+              StartOver(
+                controller: controller,
+                reviewed: widget.reviewed,
+                title: _title,
+                onDone: _load,
+              )
+            else if (_problem case final problem?) ...[
+              Text(problem, style: mutedText),
               Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  key: const ValueKey('connections-back'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsetsDirectional.only(end: 12),
-                  ),
-                  onPressed: item == null
-                      ? widget.onBack
-                      : () => setState(() => _open = null),
-                  icon: const Icon(Icons.chevron_left),
-                  label: Text(item == null ? 'Account' : 'Connections'),
+                child: TextButton(
+                  onPressed: _load,
+                  child: const Text('Try again'),
                 ),
               ),
-              Text(
-                item == null ? 'Connections' : connection!.fullName(item),
-                key: _title,
-                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-              ),
-              const SizedBox(height: 8),
-              if (!_current)
-                const Text(
-                  'Go back and open Connections again.',
-                  style: mutedText,
-                )
-              else ...[
-                if (_problem != null && _lost)
-                  StartOver(
-                    controller: controller,
-                    reviewed: widget.reviewed,
-                    title: _title,
-                    onDone: _load,
-                  )
-                else if (_problem case final problem?) ...[
-                  Text(problem, style: mutedText),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton(
-                      onPressed: _load,
-                      child: const Text('Try again'),
-                    ),
-                  ),
-                ],
-                if (loaded == null) ...[
-                  if (_problem == null) const LinearProgressIndicator(),
-                ] else if (item == null)
-                  ..._list(loaded, hosts)
-                else
-                  ..._item(connection!, item, loaded, hosts),
-              ],
             ],
-          ),
-        ),
+            if (loaded == null) ...[
+              if (_problem == null) const LinearProgressIndicator(),
+            ] else if (item == null)
+              ..._list(loaded, hosts)
+            else
+              ..._item(connection!, item, loaded, hosts),
+          ],
+        ],
       );
     },
   );

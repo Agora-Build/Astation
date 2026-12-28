@@ -21,6 +21,64 @@ const changedElsewhere =
 String get deviceCheck =>
     defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
 
+/// A page under Account, below its back link. Android's Back does the same as
+/// the link, once a chat open beside the page is closed. Each [page] of it
+/// opens at its top.
+class AccountPage extends StatelessWidget {
+  const AccountPage({
+    super.key,
+    required this.controller,
+    required this.backKey,
+    required this.back,
+    required this.onBack,
+    this.page,
+    required this.children,
+  });
+  final WorkspaceController controller;
+  final Key backKey;
+
+  /// The page [onBack] opens.
+  final String back;
+  final VoidCallback onBack;
+  final String? page;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = controller.selected != null;
+    return PopScope(
+      canPop: chat,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !chat) onBack();
+      },
+      child: RevealNewContent(
+        key: ValueKey(page),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: backKey,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsetsDirectional.only(end: 12),
+                  ),
+                  onPressed: onBack,
+                  icon: const Icon(Icons.chevron_left),
+                  label: Text(back),
+                ),
+              ),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Still the manager and account [reviewed] was read on.
 bool managesAccount(
   WorkspaceController controller,

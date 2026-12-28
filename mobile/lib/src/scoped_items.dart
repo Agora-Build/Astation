@@ -10,7 +10,6 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
-import 'reveal.dart';
 import 'scoped_item.dart';
 import 'session_access.dart';
 import 'session_accesses.dart';
@@ -93,64 +92,47 @@ class _CredentialsPageState extends State<CredentialsPage> {
       final hosts = {
         for (final host in paired) host.id: hostTitle(host, paired),
       };
-      return RevealNewContent(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+      return AccountPage(
+        controller: controller,
+        backKey: const ValueKey('credentials-back'),
+        back: 'Account',
+        onBack: widget.onBack,
+        children: [
+          Text(
+            'Credentials',
+            key: _title,
+            style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+          ),
+          const SizedBox(height: 8),
+          if (!_current)
+            const Text('Go back and open Credentials again.', style: mutedText)
+          else if (loaded == null) ...[
+            if (_problem case final problem?) ...[
+              Text(problem, style: mutedText),
               Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  key: const ValueKey('credentials-back'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsetsDirectional.only(end: 12),
-                  ),
-                  onPressed: widget.onBack,
-                  icon: const Icon(Icons.chevron_left),
-                  label: const Text('Account'),
+                child: TextButton(
+                  onPressed: _load,
+                  child: const Text('Try again'),
                 ),
               ),
-              Text(
-                'Credentials',
-                key: _title,
-                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-              ),
-              const SizedBox(height: 8),
-              if (!_current)
-                const Text(
-                  'Go back and open Credentials again.',
-                  style: mutedText,
-                )
-              else if (loaded == null) ...[
-                if (_problem case final problem?) ...[
-                  Text(problem, style: mutedText),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton(
-                      onPressed: _load,
-                      child: const Text('Try again'),
-                    ),
-                  ),
-                ] else
-                  const LinearProgressIndicator(),
-              ] else ...[
-                const Text(ScopedList.allCredentials, style: mutedText),
-                if (widget.sessions case final sessions?)
-                  _SessionRows(sessions: sessions, hosts: hosts, title: _title),
-                ScopedItems(
-                  controller: controller,
-                  reviewed: widget.reviewed,
-                  kind: ScopedKind.credential,
-                  loaded: loaded,
-                  hosts: hosts,
-                  title: _title,
-                  onConnection: widget.onConnection,
-                ),
-              ],
-            ],
-          ),
-        ),
+            ] else
+              const LinearProgressIndicator(),
+          ] else ...[
+            const Text(ScopedList.allCredentials, style: mutedText),
+            if (widget.sessions case final sessions?)
+              _SessionRows(sessions: sessions, hosts: hosts, title: _title),
+            ScopedItems(
+              controller: controller,
+              reviewed: widget.reviewed,
+              kind: ScopedKind.credential,
+              loaded: loaded,
+              hosts: hosts,
+              title: _title,
+              onConnection: widget.onConnection,
+            ),
+          ],
+        ],
       );
     },
   );

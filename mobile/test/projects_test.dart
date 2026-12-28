@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/account_widgets.dart';
+import 'package:astation_mobile/src/chat.dart' show ConversationPane;
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/device_access.dart';
 import 'package:astation_mobile/src/gateway.dart';
@@ -14,7 +15,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway, launch, tapTab;
+import 'open_target_test.dart'
+    show ManagerGateway, controllerOf, launch, tapTab;
+import 'support/preview_gateway.dart';
 
 const _truck = 'Truck-1a2b3c4d';
 const _genie = 'genie-preview';
@@ -716,6 +719,84 @@ void main() {
     await _tap(tester, _key('projects-back'));
     expect(find.byType(ManagerAccessCard), findsNothing);
     expect(find.text('Credentials'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('Back goes up one page, and each page opens at its top', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()]);
+    await launch(tester, gateway, null, size: const Size(390, 520));
+    await tapTab(tester, 'Account');
+    var left = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemNavigator.pop') left++;
+        return null;
+      },
+    );
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+
+    await _tap(tester, find.text('Projects'));
+    await tester.tap(_key('project-p1'));
+    await tester.pumpAndSettle();
+    final page = tester.state<ScrollableState>(
+      find
+          .ancestor(
+            of: _key('projects-back'),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(page.position.maxScrollExtent, greaterThan(0));
+    expect(page.position.pixels, 0);
+    expect(_key('projects-back').hitTestable(), findsOneWidget);
+    await back();
+    expect(_key('project-p1'), findsOneWidget);
+    await back();
+    expect(find.byType(ProjectsPage), findsNothing);
+
+    for (final (row, link) in const [
+      ('Credentials', 'credentials-back'),
+      ('Connections', 'connections-back'),
+      ('Devices and Security', 'back-to-account'),
+    ]) {
+      await _tap(tester, find.text(row));
+      expect(_key(link), findsOneWidget);
+      await back();
+      expect(_key(link), findsNothing);
+      expect(find.text('Account').hitTestable(), findsWidgets);
+    }
+    expect(left, 0);
+    await back();
+    expect(left, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('Back closes a chat beside a page first', (tester) async {
+    final gateway = _gateway(projects: [_project()]);
+    await launch(tester, gateway, null, size: const Size(1024, 768));
+    await tapTab(tester, 'Account');
+    await _tap(tester, find.text('Projects'));
+    final controller = controllerOf(tester);
+    unawaited(controller.selectConversation(PreviewGateway.claude));
+    // A chat being read animates, so nothing settles beside it.
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ConversationPane), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(ConversationPane), findsNothing);
+    expect(find.byType(ProjectsPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(ProjectsPage), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
