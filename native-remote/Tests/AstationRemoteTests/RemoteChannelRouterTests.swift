@@ -44,7 +44,7 @@ private final class RoutingHarness {
     let generation = UUID()
     var writes: [Data] = []
     var refuseWrites = false
-    lazy var router = RemoteChannelRouter(generation: generation, transport: .relay) { [unowned self] bytes in
+    lazy var router = RemoteChannelRouter(generation: generation) { [unowned self] bytes in
         if refuseWrites { throw RemoteChannelWriteError.busy }
         writes.append(bytes)
     }

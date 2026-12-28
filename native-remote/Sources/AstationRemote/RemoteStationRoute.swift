@@ -44,16 +44,15 @@ public enum RemoteStationRoute {
         public let atem: String
         public let session: String
         public let station: String
-        public let direct: Bool
         public let anchor: Anchor?
 
         public init(client: String, connection: String, transport: String, accountGeneration: UUID,
                     account: String, astation: String, atem: String, session: String, station: String,
-                    direct: Bool, anchor: Anchor?) {
+                    anchor: Anchor?) {
             self.client = client; self.connection = connection; self.transport = transport
             self.accountGeneration = accountGeneration; self.account = account; self.astation = astation
             self.atem = atem; self.session = session; self.station = station
-            self.direct = direct; self.anchor = anchor
+            self.anchor = anchor
         }
 
         func accepts(_ host: Host) -> Bool {

@@ -1,6 +1,6 @@
 # Astation r9 client
 
-Remote sessions on direct, LAN and relay connections require a pinned device
+Remote sessions require a pinned device
 list and an authenticated `atem-ch1` channel. The encrypted hello and welcome
 negotiate revision 9. Session, chat and terminal operations retain their
 existing formats inside that channel. Pairing and device verification use
@@ -32,7 +32,7 @@ context only. Durable membership advances commit before channel effects;
 uncertain storage, unknown/removed members, frozen accounts or unpinned hosts
 stop admission. Channel access needs active native view membership, not the
 manage role. The relay cannot establish identity, permissions or encryption
-state. Local port 8080 remains for same-machine transport and the opt-in API.
+state. Local port 8080 serves only the opt-in API.
 
 An authenticated newer membership head pauses operations. The coordinator
 fetches and verifies the chain, commits it and opens a fresh channel. A head

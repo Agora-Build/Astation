@@ -2,40 +2,7 @@ import Cocoa
 import Combine
 import Foundation
 import AstationRemote
-import NIO
 import CStationCore
-
-struct StartupFailureAlertContent: Equatable {
-    let title: String
-    let message: String
-
-    static func make(error: Error, port: Int) -> StartupFailureAlertContent {
-        if isAddressAlreadyInUse(error) {
-            return StartupFailureAlertContent(
-                title: "Astation Could Not Start",
-                message: "Port \(port) is already in use. Another Astation instance or application may already be running.\n\nClose it, then open Astation again."
-            )
-        }
-
-        return StartupFailureAlertContent(
-            title: "Astation Could Not Start",
-            message: "The local connection server could not start on port \(port).\n\n\(diagnosticDescription(for: error))"
-        )
-    }
-
-    private static func isAddressAlreadyInUse(_ error: Error) -> Bool {
-        if let ioError = error as? IOError {
-            return ioError.errnoCode == EADDRINUSE
-        }
-
-        let nsError = error as NSError
-        return nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EADDRINUSE)
-    }
-
-    private static func diagnosticDescription(for error: Error) -> String {
-        (error as? IOError)?.localizedDescription ?? error.localizedDescription
-    }
-}
 
 class AstationApp: NSObject, NSApplicationDelegate {
     static let relayOnlyTest: Bool = {
@@ -45,7 +12,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
         return CommandLine.arguments.contains("--relay-only-test")
     }()
     var statusBarController: StatusBarController!
-    var webSocketServer: AstationWebSocketServer!
     var hubManager: AstationHubManager!
     private var hotkeyManager: HotkeyManager?
     private var androidDeviceManager: AndroidDeviceManager?
@@ -56,9 +22,31 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var pausedTasks: AnyCancellable?
     private var managerRequestWatcher: ManagerRequestWatcher?
     private var certificateSync: CertificateSync?
+    private var localAPIServer: LocalAPIServer?
     
+    /// Two copies would both act as this Mac. The first holds a lock file until its process ends.
+    static func isOnlyCopy(in directory: URL) -> Bool {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let file = Darwin.open(directory.appendingPathComponent("running.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard file >= 0 else { return true }
+        return flock(file, LOCK_EX | LOCK_NB) == 0
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("Initializing Astation components...")
+
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if !Self.relayOnlyTest, !Self.isOnlyCopy(in: support.appendingPathComponent("Astation")) {
+            Log.error("Another copy of Astation is running")
+            let alert = NSAlert()
+            alert.messageText = "Astation Is Already Running"
+            alert.informativeText = "Quit the other copy, then open Astation again."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
 
         // Set up a main menu with Edit submenu so Cmd+C/V/X work in text fields.
         // Accessory apps don't get a default menu bar, so we create one manually.
@@ -76,21 +64,13 @@ class AstationApp: NSObject, NSApplicationDelegate {
         mainMenu.addItem(editMenuItem)
         NSApp.mainMenu = mainMenu
 
-        // Direct and relay transports must authenticate against the same devices.
-        let deviceSessionStore = SessionStore()
-        hubManager = AstationHubManager(deviceSessionStore: deviceSessionStore)
+        hubManager = AstationHubManager()
         // The hub is loading its projects already, so this is wired before they arrive.
         let certificates = CertificateSync(hub: hubManager)
         hubManager.projectsDidLoad = { [weak certificates] in certificates?.run() }
         certificates.start()
         certificateSync = certificates
 
-        // Initialize WebSocket server
-        webSocketServer = AstationWebSocketServer(
-            hubManager: hubManager,
-            sessionStore: deviceSessionStore
-        )
-        
         // Initialize status bar
         let androidDevices = AndroidDeviceManager()
         androidDeviceManager = androidDevices
@@ -125,46 +105,11 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 }
             })
         }
-        statusBarController = StatusBarController(hubManager: hubManager, webSocketServer: webSocketServer,
-                                                androidDeviceManager: androidDevices, hotkeyManager: shortcuts,
-                                                recordingManager: recorder)
+        statusBarController = StatusBarController(hubManager: hubManager, androidDeviceManager: androidDevices,
+                                                hotkeyManager: shortcuts, recordingManager: recorder)
         voiceDictationManager = statusBarController.dictationManager
         transcriptionToast?.attachDictation(statusBarController.dictationManager)
         
-        // One listener supports offline loopback and authenticated LAN clients concurrently.
-        if !Self.relayOnlyTest {
-            let webSocketPort = 8080
-            do {
-                try webSocketServer.start(host: "0.0.0.0", port: webSocketPort)
-                let localIP = getLocalNetworkIP() ?? "127.0.0.1"
-                Log.info("WebSocket server started on all interfaces (port \(webSocketPort))")
-                Log.info("  Local (same-user): ws://127.0.0.1:\(webSocketPort)/ws")
-                Log.info("  LAN (paired):      ws://\(localIP):\(webSocketPort)/ws")
-            } catch {
-                Log.error("Failed to start WebSocket server: \(error)")
-                showStartupFailure(error, port: webSocketPort)
-                return
-            }
-        }
-
-        // Wire send handler so hubManager can send to a specific Atem by client ID
-        hubManager.sendHandler = { [weak webSocketServer] message, clientId in
-            webSocketServer?.sendMessageToClient(message, clientId: clientId)
-        }
-        hubManager.sendDirectChannel = { [weak webSocketServer] bytes, clientId, completion in
-            guard let webSocketServer else { completion(CocoaError(.fileNoSuchFile)); return }
-            webSocketServer.sendChannel(bytes, clientID: clientId, completion: completion)
-        }
-        hubManager.disconnectDirectClient = { [weak webSocketServer] clientId in
-            webSocketServer?.disconnectClientForSessionReset(clientId)
-        }
-        hubManager.sessionsRemovedHandler = { [weak webSocketServer] sessionIds in
-            webSocketServer?.disconnectClients(authenticatedWith: sessionIds)
-        }
-
-        // Start network monitoring to detect IP changes
-        NetworkMonitor.shared.startMonitoring()
-
         // Connect the saved global shortcuts to voice and video actions.
         hotkeyManager?.onVoiceKeyDown = { [weak self] in
             let vcm = self?.voiceDictationManager
@@ -215,11 +160,12 @@ class AstationApp: NSObject, NSApplicationDelegate {
         approvalNotifications = notifications
         if let file = ProcessInfo.processInfo.environment["ASTATION_LOCAL_API_TOKEN_FILE"] {
             do {
-                let key = try LocalAPIKey(file: file)
-                webSocketServer.configureLocalControlAPI(hubManager.localControlAPI(key: key, inbox: notifications.inbox))
+                let server = LocalAPIServer(api: hubManager.localControlAPI(key: try LocalAPIKey(file: file), inbox: notifications.inbox))
+                try server.start()
+                localAPIServer = server
                 Log.info("[Local API] Authenticated loopback automation enabled")
             } catch {
-                Log.error("[Local API] Disabled: token file must be a same-user regular file with mode 0600 and a 32-byte hex token")
+                Log.error("[Local API] Disabled: \(error). It needs port 8080 and a token file that is a same-user regular file with mode 0600 and a 32-byte hex token")
             }
         }
         hubManager.approvalSessionDidChange = { [weak notifications] source, client, host in
@@ -258,67 +204,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
         Log.info("Log file: \(Log.logFile.path)")
     }
 
-    private func showStartupFailure(_ error: Error, port: Int) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.showStartupFailure(error, port: port)
-            }
-            return
-        }
-
-        let content = StartupFailureAlertContent.make(error: error, port: port)
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = content.title
-        alert.informativeText = content.message
-        alert.addButton(withTitle: "OK")
-
-        NSApp.activate(ignoringOtherApps: true)
-        alert.window.level = .floating
-        alert.runModal()
-        NSApp.terminate(nil)
-    }
-
-    /// Get the local network IP address (e.g., 192.168.1.5) for LAN connections.
-    private func getLocalNetworkIP() -> String? {
-        var address: String?
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-
-        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
-            return nil
-        }
-
-        defer { freeifaddrs(ifaddr) }
-
-        for ifptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
-            let interface = ifptr.pointee
-            let addrFamily = interface.ifa_addr.pointee.sa_family
-
-            // Check for IPv4
-            if addrFamily == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-
-                // Look for en0 (WiFi) or en1 (Ethernet) - skip loopback
-                if name == "en0" || name == "en1" {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(
-                        interface.ifa_addr,
-                        socklen_t(interface.ifa_addr.pointee.sa_len),
-                        &hostname,
-                        socklen_t(hostname.count),
-                        nil,
-                        socklen_t(0),
-                        NI_NUMERICHOST
-                    )
-                    address = String(cString: hostname)
-                    break
-                }
-            }
-        }
-
-        return address
-    }
-    
     /// Ends this Mac's manager presence at once, so phones are told without waiting for it to lapse.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let watcher = managerRequestWatcher, watcher.isPresent else { return .terminateNow }
@@ -336,7 +221,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager?.rtcManager.stopMicrophoneCapture()
         audioRecordingManager?.shutdown()
         androidDeviceManager?.shutdown()
-        webSocketServer?.stop()
+        localAPIServer?.stop()
         Log.info("Astation terminated")
     }
     

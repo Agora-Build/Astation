@@ -38,9 +38,8 @@ struct LocalAPIKey {
         digest = Data(SHA256.hash(data: token))
     }
 
-    func authorizes(_ request: HTTPRequestHead, peerAddress: String?) -> Bool {
-        guard DirectConnectionScope(peerAddress: peerAddress) == .loopback,
-              request.headers["origin"].isEmpty, request.headers["authorization"].count == 1,
+    func authorizes(_ request: HTTPRequestHead) -> Bool {
+        guard request.headers["origin"].isEmpty, request.headers["authorization"].count == 1,
               let value = request.headers["authorization"].first, value.hasPrefix("Bearer "),
               value.utf8.count == 71 else { return false }
         let candidate = Data(SHA256.hash(data: Data(value.dropFirst(7).utf8)))

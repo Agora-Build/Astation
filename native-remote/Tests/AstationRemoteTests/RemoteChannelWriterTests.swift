@@ -38,31 +38,29 @@ final class RemoteChannelWriterTests: XCTestCase {
 
     @MainActor
     func testOpenPrecedesFramesAndClosedHandlesAreNeverReused() throws {
-        for transport in [RemoteChannelTransport.direct, .relay] {
-            var sent: [Data] = []
-            let writer = RemoteChannelWriter(generation: UUID(), transport: transport) { sent.append($0) }
-            let first = try writer.open()
-            try writer.send(object, to: first)
-            writer.close(first)
-            let second = try writer.open()
-            XCTAssertNotEqual(first.handle, second.handle)
-            XCTAssertFalse(writer.contains(first))
-            XCTAssertTrue(writer.contains(second))
-            let packets = try sent.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
-            XCTAssertEqual(packets.compactMap { $0["event"] as? String }, ["open", "frame", "close", "open"])
-            XCTAssertEqual(packets[0]["transport"] as? String, transport.rawValue)
-            XCTAssertEqual(Set(packets[0].keys), ["type", "event", "channel", "transport"])
-            XCTAssertEqual(Set(packets[1].keys), ["type", "event", "channel", "frame"])
-        }
+        var sent: [Data] = []
+        let writer = RemoteChannelWriter(generation: UUID()) { sent.append($0) }
+        let first = try writer.open()
+        try writer.send(object, to: first)
+        writer.close(first)
+        let second = try writer.open()
+        XCTAssertNotEqual(first.handle, second.handle)
+        XCTAssertFalse(writer.contains(first))
+        XCTAssertTrue(writer.contains(second))
+        let packets = try sent.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        XCTAssertEqual(packets.compactMap { $0["event"] as? String }, ["open", "frame", "close", "open"])
+        XCTAssertEqual(packets[0]["transport"] as? String, "relay")
+        XCTAssertEqual(Set(packets[0].keys), ["type", "event", "channel", "transport"])
+        XCTAssertEqual(Set(packets[1].keys), ["type", "event", "channel", "frame"])
     }
 
     @MainActor
     func testOldGenerationCannotWriteOrCloseReplacementHandle() throws {
         var oldSent: [Data] = [], newSent: [Data] = []
-        let old = RemoteChannelWriter(generation: UUID(), transport: .relay) { oldSent.append($0) }
+        let old = RemoteChannelWriter(generation: UUID()) { oldSent.append($0) }
         let oldRoute = try old.open()
         old.linkLost()
-        let replacement = RemoteChannelWriter(generation: UUID(), transport: .relay) { newSent.append($0) }
+        let replacement = RemoteChannelWriter(generation: UUID()) { newSent.append($0) }
         let newRoute = try replacement.open()
         XCTAssertNotEqual(oldRoute.handle, newRoute.handle)
         XCTAssertThrowsError(try replacement.send(object, to: oldRoute))
@@ -78,10 +76,10 @@ final class RemoteChannelWriterTests: XCTestCase {
 
     @MainActor
     func testHandshakeAndChannelCountsAreBounded() throws {
-        let writer = RemoteChannelWriter(generation: UUID(), transport: .direct) { _ in }
+        let writer = RemoteChannelWriter(generation: UUID()) { _ in }
         for _ in 0..<16 { _ = try writer.open() }
         XCTAssertThrowsError(try writer.open()) { XCTAssertEqual($0 as? RemoteChannelWriteError, .busy) }
-        let ready = RemoteChannelWriter(generation: UUID(), transport: .relay) { _ in }
+        let ready = RemoteChannelWriter(generation: UUID()) { _ in }
         for _ in 0..<64 { try ready.welcomed(ready.open()) }
         XCTAssertThrowsError(try ready.open()) { XCTAssertEqual($0 as? RemoteChannelWriteError, .busy) }
         XCTAssertEqual(ready.count, 64)
@@ -90,7 +88,7 @@ final class RemoteChannelWriterTests: XCTestCase {
     @MainActor
     func testOversizeFrameClosesOnlyItsChannelBeforeForwarding() throws {
         var sent: [Data] = []
-        let writer = RemoteChannelWriter(generation: UUID(), transport: .relay) { sent.append($0) }
+        let writer = RemoteChannelWriter(generation: UUID()) { sent.append($0) }
         let first = try writer.open(), second = try writer.open()
         let tooLarge = Data(repeating: 32, count: RemoteChannelEnvelope.maximumBytes)
         XCTAssertThrowsError(try writer.send(tooLarge, to: first)) {
@@ -109,7 +107,7 @@ final class RemoteChannelWriterTests: XCTestCase {
     func testFailedWritesAndPeerClosesDoNotLoopOrAffectOtherChannels() throws {
         var sent: [Data] = []
         var failNext = false
-        let writer = RemoteChannelWriter(generation: UUID(), transport: .relay) {
+        let writer = RemoteChannelWriter(generation: UUID()) {
             if failNext { failNext = false; throw RemoteChannelWriteError.busy }
             sent.append($0)
         }
@@ -134,7 +132,7 @@ final class RemoteChannelWriterTests: XCTestCase {
     func testBlockedClosesStayBoundedAndFlushBeforeAnyNewOpen() throws {
         var blocked = false
         var sent: [Data] = []
-        let writer = RemoteChannelWriter(generation: UUID(), transport: .relay) {
+        let writer = RemoteChannelWriter(generation: UUID()) {
             if blocked { throw RemoteChannelWriteError.busy }
             sent.append($0)
         }
@@ -164,7 +162,7 @@ final class RemoteChannelWriterTests: XCTestCase {
     func testPeerCloseAndLinkLossCancelQueuedClosesWithoutReply() throws {
         var blocked = false
         var sent: [Data] = []
-        let writer = RemoteChannelWriter(generation: UUID(), transport: .direct) {
+        let writer = RemoteChannelWriter(generation: UUID()) {
             if blocked { throw RemoteChannelWriteError.busy }
             sent.append($0)
         }
@@ -186,7 +184,7 @@ final class RemoteChannelWriterTests: XCTestCase {
         var writer: RemoteChannelWriter!
         var sent: [Data] = []
         var onWrite: (() -> Void)?
-        writer = RemoteChannelWriter(generation: UUID(), transport: .direct) {
+        writer = RemoteChannelWriter(generation: UUID()) {
             sent.append($0)
             onWrite?()
         }
@@ -206,7 +204,7 @@ final class RemoteChannelWriterTests: XCTestCase {
         var blocked = false
         var loseLink = false
         var sent: [Data] = []
-        writer = RemoteChannelWriter(generation: UUID(), transport: .relay) {
+        writer = RemoteChannelWriter(generation: UUID()) {
             if blocked { throw RemoteChannelWriteError.busy }
             sent.append($0)
             if loseLink { writer.linkLost() }

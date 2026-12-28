@@ -65,7 +65,7 @@ swift build -c release
 
 ## How It Works
 
-Astation runs as a macOS menubar app with direct and relay WebSocket transports. Multiple Atem instances can use loopback, LAN, and relay connections concurrently, and the hub routes work to the focused (or first available) authenticated Atem.
+Astation runs as a macOS menubar app. Every Atem host connects to it through the Station, including one on the same Mac, and the hub routes work to the focused (or first available) authenticated Atem.
 
 ### Agents
 
@@ -75,15 +75,7 @@ who paired it, connects to it, and can revoke it from your account. The Agents e
 online Atem count; the popout does not repeat the client list or a separate
 "Status: ... clients connected" row.
 
-| Atem location | Transport | First connection | Offline behavior |
-|---------------|-----------|------------------|------------------|
-| Same Mac | `ws://127.0.0.1:8080/ws` | Transparent same-user proof | Works with all radios disabled |
-| Another LAN machine | `ws://<astation-ip>:8080/ws` | User-approved pairing | Works without internet or relay |
-| Remote network | Public `wss://` relay | User-approved pairing | Requires internet and relay |
-
-Loopback is identified from the socket peer address, not from a client-supplied header. LAN and relay clients receive a random challenge and must prove possession of their saved session token with HMAC-SHA256 before Astation registers the client or sends credentials.
-
-Direct LAN transport is currently plaintext WebSocket. The authentication protocol prevents session-ID-only impersonation, but LAN deployment is not production-ready until WSS certificate pinning is implemented. See [`docs/specs/2026-07-21-device-authentication-v2.md`](docs/specs/2026-07-21-device-authentication-v2.md).
+Pair a host with the code that `atem pair` shows; pairing and every later connection need internet access. Astation sends each connecting host a random challenge, and the host must prove possession of its saved session token with HMAC-SHA256 before Astation registers it. See [`docs/specs/2026-07-21-device-authentication-v2.md`](docs/specs/2026-07-21-device-authentication-v2.md).
 
 ### Token Tools
 
@@ -221,11 +213,10 @@ tools cannot all be detected.
 
 ### Device Authentication
 
-1. Astation sends `auth_required` with its identity, connection scope, protocol version, and a fresh challenge.
-2. Same-Mac Atems prove access to the `0600` bootstrap secret without an interactive prompt.
-3. Paired LAN and relay Atems send `session_id`, `atem_id`, and an HMAC proof. The session token itself is never sent during reconnect.
-4. An unknown device displays an eight-digit code and waits for explicit approval in Astation.
-5. Astation processes application messages and sends account credentials only after authentication succeeds.
+1. Astation sends `auth_required` with its identity, protocol version, and a fresh challenge.
+2. A paired Atem sends `session_id`, `atem_id`, and an HMAC proof. The session token itself is never sent during reconnect.
+3. An unknown device pairs with the code that `atem pair` shows and waits for explicit approval in Astation.
+4. Astation processes application messages and sends account credentials only after authentication succeeds.
 
 ### Remote Agent Control
 
@@ -380,7 +371,7 @@ Sources/
     AstationApp.swift      # App lifecycle, wiring handlers
     AstationHubManager.swift   # Business logic, Atem connections and sessions
     AstationMessage.swift      # Codable message types (encode/decode)
-    AstationWebSocketServer.swift  # NIO WebSocket server
+    LocalAPIServer.swift       # Opt-in local control API on 127.0.0.1:8080
     AstationAccountAuth.swift  # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift           # Agora RTC audio management
     HotkeyManager.swift        # Configurable global voice/video shortcuts
@@ -398,7 +389,7 @@ relay-server/
 
 ### Dependencies
 
-- **Swift Package Manager**: WebSocketKit, SwiftNIO, AgoraRtcEngine_macOS (auto-downloaded)
+- **Swift Package Manager**: SwiftNIO, AgoraRtcEngine_macOS (auto-downloaded)
 - **C++ Core**: CMake, Agora RTC SDK (auto-downloaded from SPM distribution on macOS)
 - **Rust Server**: Axum, Tokio
 

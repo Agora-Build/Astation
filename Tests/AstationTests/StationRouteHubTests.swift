@@ -8,37 +8,30 @@ final class StationRouteHubTests: XCTestCase {
         let codec = HubRouteCodec()
         let f = try TerminalHubFixture(stationRouteCodec: codec.value,
             loadStationRouteAnchor: { _ in throw RemoteChannelError.invalidInput })
-        let direct = UUID().uuidString
-        var sent: [Data] = []
-        f.hub.sendDirectChannel = { bytes, _, completion in sent.append(bytes); completion(nil) }
-        f.hub.addClient(ConnectedClient(id: direct, clientType: "Atem", connectedAt: Date(),
-            atemId: f.deviceId, authenticationSessionId: f.session.id))
-        await f.drain()
-        f.hub.receiveStationRoute(try request(f), clientID: direct, connectionID: direct)
+        try await f.start(); try await f.authenticate()
+        let before = f.socket.sent.count
+        f.hub.receiveStationRoute(try request(f), clientID: f.clientId, connectionID: f.generation)
         await f.drain()
         XCTAssertTrue(codec.origins.isEmpty)
-        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(f.socket.sent.count, before)
     }
 
-    func testPairingLinkOffersTheSelectedStationAndKeepsTheLinkAfterItsAcceptance() async throws {
+    func testRelayLinkOffersTheSelectedStationAndStaysAfterItsAcceptance() async throws {
         let codec = HubRouteCodec()
         let f = try TerminalHubFixture(stationRouteCodec: codec.value)
-        let direct = UUID().uuidString
-        var sent: [Data] = [], disconnected: [String] = []
-        f.hub.sendDirectChannel = { bytes, _, completion in sent.append(bytes); completion(nil) }
-        f.hub.disconnectDirectClient = { disconnected.append($0) }
-        f.hub.addClient(ConnectedClient(id: direct, clientType: "Atem", connectedAt: Date(),
-            atemId: f.deviceId, authenticationSessionId: f.session.id))
-        await f.drain()
-        f.hub.receiveStationRoute(try request(f), clientID: direct, connectionID: direct)
-        let staged = try XCTUnwrap(sent.last)
+        try await f.start(); try await f.authenticate()
+        f.hub.receiveStationRoute(try request(f), clientID: f.clientId, connectionID: f.generation)
+        let envelope = try XCTUnwrap(f.socket.sent.last)
+        XCTAssertEqual(envelope["atem_id"] as? String, f.deviceId)
+        XCTAssertEqual(envelope["connection_id"] as? String, f.generation)
+        let staged = try JSONSerialization.data(withJSONObject: XCTUnwrap(envelope["payload"]))
         XCTAssertEqual(try offer(staged)["relay_url"] as? String, f.hub.stationRelayUrl)
         XCTAssertEqual(codec.origins, [f.hub.stationRelayUrl])
-        let offered = sent.count
-        f.hub.receiveStationRoute(try accepted(staged), clientID: direct, connectionID: direct)
+        let offered = f.socket.sent.count
+        f.hub.receiveStationRoute(try accepted(staged), clientID: f.clientId, connectionID: f.generation)
         await f.drain()
-        XCTAssertEqual(sent.count, offered, "An accepted selection needs no further routing message")
-        XCTAssertTrue(disconnected.isEmpty)
+        XCTAssertEqual(f.socket.sent.count, offered, "An accepted selection needs no further routing message")
+        XCTAssertEqual(f.socket.cancelCount, 0)
         XCTAssertNotNil(f.hub.deviceSessionStore.get(sessionId: f.session.id))
     }
 

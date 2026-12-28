@@ -25,7 +25,7 @@ private final class NativeChannelFixture {
             signatures += 1
             return try identity.signChannel(request, keyID: "manager-a", expectedPublicKey: crypto.signing.publicKey.x963Representation)
         })
-    lazy var router = RemoteChannelRouter(generation: generation, transport: .direct) { [unowned self] in writes.append($0) }
+    lazy var router = RemoteChannelRouter(generation: generation) { [unowned self] in writes.append($0) }
 
     static func json(_ object: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self) }
     static func base64(_ bytes: Data) -> String {

@@ -116,61 +116,6 @@ final class DeviceAuthenticationTests: XCTestCase {
         ))
     }
 
-    func testBootstrapSecretIsStableAndPrivate() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AstationBootstrapTests-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let first = try LocalBootstrapStore(directory: directory)
-        let second = try LocalBootstrapStore(directory: directory)
-        XCTAssertEqual(first.token, second.token)
-        XCTAssertEqual(first.token.count, 64)
-
-        let directoryMode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber
-        let fileMode = try FileManager.default.attributesOfItem(atPath: first.fileURL.path)[.posixPermissions] as? NSNumber
-        XCTAssertEqual(directoryMode?.intValue, 0o700)
-        XCTAssertEqual(fileMode?.intValue, 0o600)
-    }
-
-    func testBootstrapSecretRotatesWhenPermissionsAreInsecure() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AstationBootstrapPermissionTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let exposedToken = String(repeating: "a", count: 64)
-        let tokenURL = directory.appendingPathComponent(LocalBootstrapStore.filename)
-        try Data((exposedToken + "\n").utf8).write(to: tokenURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tokenURL.path)
-
-        let store = try LocalBootstrapStore(directory: directory)
-        let mode = try FileManager.default.attributesOfItem(atPath: tokenURL.path)[.posixPermissions] as? NSNumber
-        XCTAssertNotEqual(store.token, exposedToken)
-        XCTAssertEqual(mode?.intValue, 0o600)
-    }
-
-    func testBootstrapSecretReplacesSymbolicLinkWithoutTouchingTarget() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AstationBootstrapSymlinkTests-\(UUID().uuidString)")
-        let directory = root.appendingPathComponent("store")
-        let target = root.appendingPathComponent("target")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let exposedToken = String(repeating: "b", count: 64)
-        try Data((exposedToken + "\n").utf8).write(to: target)
-        let tokenURL = directory.appendingPathComponent(LocalBootstrapStore.filename)
-        try FileManager.default.createSymbolicLink(at: tokenURL, withDestinationURL: target)
-
-        let store = try LocalBootstrapStore(directory: directory)
-        let targetContents = try String(contentsOf: target, encoding: .utf8)
-        let tokenValues = try tokenURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        XCTAssertNotEqual(store.token, exposedToken)
-        XCTAssertEqual(targetContents, exposedToken + "\n")
-        XCTAssertEqual(tokenValues.isRegularFile, true)
-        XCTAssertNotEqual(tokenValues.isSymbolicLink, true)
-    }
-
     func testRelayAuthenticationChallengesAreBoundedAndExpire() {
         let now = Date(timeIntervalSince1970: 1_000)
         var store = RelayAuthenticationChallengeStore(maxPending: 2, lifetime: 10)

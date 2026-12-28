@@ -1,9 +1,5 @@
 import Foundation
 
-public enum RemoteChannelTransport: String, Sendable {
-    case relay, direct
-}
-
 public enum RemoteChannelWriteError: Error, Equatable {
     case tooLarge
     case malformedFrame
@@ -22,8 +18,8 @@ public enum RemoteChannelCloseReason: String, Sendable {
 public enum RemoteChannelEnvelope {
     public static let maximumBytes = 2_097_152
 
-    public static func open(route: RemoteChannelRoute, transport: RemoteChannelTransport) -> Data {
-        Data("{\"type\":\"channel\",\"event\":\"open\",\"channel\":\"\(route.handle)\",\"transport\":\"\(transport.rawValue)\"}".utf8)
+    public static func open(route: RemoteChannelRoute) -> Data {
+        Data("{\"type\":\"channel\",\"event\":\"open\",\"channel\":\"\(route.handle)\",\"transport\":\"relay\"}".utf8)
     }
 
     public static func frame(_ frame: Data, route: RemoteChannelRoute) throws -> Data {
@@ -51,7 +47,6 @@ public enum RemoteChannelEnvelope {
 @MainActor
 public final class RemoteChannelWriter {
     public let generation: UUID
-    public let transport: RemoteChannelTransport
     public private(set) var isConnected = true
     public var count: Int { channels.count }
     public var pendingCloseCount: Int { pendingCloses.count }
@@ -61,9 +56,8 @@ public final class RemoteChannelWriter {
     private var isFlushing = false
     private var nextHandle: UInt64 = 0
 
-    public init(generation: UUID, transport: RemoteChannelTransport, write: @escaping (Data) throws -> Void) {
+    public init(generation: UUID, write: @escaping (Data) throws -> Void) {
         self.generation = generation
-        self.transport = transport
         self.write = write
     }
 
@@ -80,7 +74,7 @@ public final class RemoteChannelWriter {
         let route = try RemoteChannelRoute(linkGeneration: generation, handle: "native_\(namespace)_\(nextHandle)")
         channels[route.handle] = false
         do {
-            try write(RemoteChannelEnvelope.open(route: route, transport: transport))
+            try write(RemoteChannelEnvelope.open(route: route))
             guard contains(route) else { throw RemoteChannelError.staleLink }
             return route
         } catch {

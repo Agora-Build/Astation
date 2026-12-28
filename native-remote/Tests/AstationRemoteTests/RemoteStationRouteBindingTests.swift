@@ -118,7 +118,7 @@ private final class BindingRouteFixture {
         let host = try XCTUnwrap(((offer["request"] as? [String: Any])?["context"]) as? [String: Any])
         context = RemoteStationRoute.Context(client: "test-client", connection: "test-connection", transport: "test-transport",
             accountGeneration: UUID(), account: "account-test", astation: "astation-test", atem: "atem-test", session: "session-test",
-            station: try station ?? XCTUnwrap(offer["relay_url"] as? String), direct: false,
+            station: try station ?? XCTUnwrap(offer["relay_url"] as? String),
             anchor: .init(account: "account-test", genesis: String(repeating: "12", count: 32),
                 host: try XCTUnwrap(host["host_device_id"] as? String), trust: 15))
     }

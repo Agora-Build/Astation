@@ -8,8 +8,8 @@ public final class RemoteChannelRouter {
     public var count: Int { channels.count }
     private var channels: [String: RemoteAgentChannel] = [:]
 
-    public init(generation: UUID, transport: RemoteChannelTransport, write: @escaping (Data) throws -> Void) {
-        writer = RemoteChannelWriter(generation: generation, transport: transport, write: write)
+    public init(generation: UUID, write: @escaping (Data) throws -> Void) {
+        writer = RemoteChannelWriter(generation: generation, write: write)
     }
 
     public func open(hostID: String, identity: ClientIdentity, log: MembershipLog, needBefore: UInt64? = nil,

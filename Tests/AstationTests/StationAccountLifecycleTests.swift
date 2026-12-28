@@ -327,8 +327,6 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         let socket = try await connected(fixture)
         socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
         try await fixture.hub.prepareAccountSecurityAccess()
-        var agentTargets: [String] = []
-        fixture.hub.sendHandler = { _, clientID in agentTargets.append(clientID) }
         fixture.hub.connectToRelay(code: "ABCD-2345")
         try await waitUntil { fixture.hub.pairingState == .waitingForHost }
         XCTAssertEqual(fixture.pairingURLs.first?.host, "station-tests.example")
@@ -343,8 +341,6 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         }
         XCTAssertTrue(fixture.hub.connectedClients.isEmpty)
         XCTAssertEqual(fixture.hub.deviceSessionStore.getAllActive().count, 1, "Introduction cannot enroll a host")
-        fixture.hub.sendHandler?(.statusUpdate(status: "test", data: [:]), "existing-agent")
-        XCTAssertEqual(agentTargets, ["existing-agent"], "Pairing cannot replace the agent transport handler")
     }
 
     func testPairingWaitingForRegistrationIsCancelledOnSignOut() async throws {

@@ -52,7 +52,7 @@ extension AstationHubManager {
     /// Every paired host, as Connections and Credentials list them.
     var pairedHosts: [ProjectHost] {
         let rows = AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(supportedAtemClients, preferredClientId: pinnedClientId),
+            online: AtemClientListModel.onlineClients(supportedAtemClients),
             listed: needsAccountSignIn ? [] : listedHostIDs,
             displayName: stationHostName, pairedOn: pairedOnLabel(host:), status: hostStatus(clientID:))
         return ProjectHost.hosts(rows, name: { host in

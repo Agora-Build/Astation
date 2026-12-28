@@ -64,7 +64,7 @@ final class TerminalHubFixture {
     let deviceSigning = Curve25519.Signing.PrivateKey()
     let unlockSigning = Curve25519.Signing.PrivateKey()
     var session: SessionInfo
-    let deviceId = "selected-host"
+    private(set) var deviceId = "selected-host"
     var generation = UUID().uuidString
     var clientId: String { "relay-" + deviceId }
     var terminalFrames: [[String: Any]] {
@@ -93,16 +93,7 @@ final class TerminalHubFixture {
         let manager = RelayIdentityKeyManager(loadKey: { _ in key }, perform: { $0() }, deliver: { $0() }, schedule: { _, _ in })
         let sockets = self.sockets
         identity = AtemE2EIdentity(storage: identityStorage, crypto: TestAtemCryptography())
-        if verified {
-            let keys = try identity.verificationKeys(nonce: Data(repeating: 1, count: 32))
-            try identity.markRecoverySaved(signingPublicKey: keys.signPub)
-            _ = try identity.completeVerification(account: AstationIdentity.shared.id, deviceId: deviceId,
-                reveal: AtemVerifyReveal(devicePub: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
-                    deviceSignPub: deviceSigning.publicKey.rawRepresentation,
-                    unlockAuthPub: unlockSigning.publicKey.rawRepresentation,
-                    nonce: Data(repeating: 2, count: 32)),
-                transcript: Data(repeating: 3, count: 32), expectedSigningKey: keys.signPub, keys: nil)
-        }
+        if verified { try Self.verify(deviceId, identity, signing: deviceSigning, unlock: unlockSigning) }
         let journal = AtemSessionJournal()
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
             relayIdentityKeyManager: manager, relayIdentityRepairDefaults: defaults,
@@ -110,6 +101,26 @@ final class TerminalHubFixture {
             makePairingRelayTask: { _ in sockets.pairing }, workspaceNotifications: workspaceNotifications,
             screenNotifications: screenNotifications, prepareR9Channel: prepareR9Channel, stationRouteCodec: stationRouteCodec, loadStationRouteAnchor: loadStationRouteAnchor,
             stationConnector: stationConnector)
+    }
+
+    private static func verify(_ deviceId: String, _ identity: AtemE2EIdentity, signing: Curve25519.Signing.PrivateKey,
+                               unlock: Curve25519.Signing.PrivateKey) throws {
+        let keys = try identity.verificationKeys(nonce: Data(repeating: 1, count: 32))
+        try identity.markRecoverySaved(signingPublicKey: keys.signPub)
+        _ = try identity.completeVerification(account: AstationIdentity.shared.id, deviceId: deviceId,
+            reveal: AtemVerifyReveal(devicePub: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
+                deviceSignPub: signing.publicKey.rawRepresentation,
+                unlockAuthPub: unlock.publicKey.rawRepresentation,
+                nonce: Data(repeating: 2, count: 32)),
+            transcript: Data(repeating: 3, count: 32), expectedSigningKey: keys.signPub, keys: nil)
+    }
+
+    /// Later calls act as another paired host on the same relay socket.
+    func selectHost(_ id: String, verified: Bool = true) throws {
+        deviceId = id
+        generation = UUID().uuidString
+        session = hub.deviceSessionStore.create(hostname: "Host", atemId: id)
+        if verified { try Self.verify(id, identity, signing: deviceSigning, unlock: unlockSigning) }
     }
 
     func drain() async {
@@ -245,10 +256,8 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertTrue(f.sessionFrames.isEmpty)
     }
 
-    func testSignedOutPairingCannotReplaceAgentTransportOrCreateAnOnlineAtem() async throws {
+    func testSignedOutPairingNeverCreatesAnOnlineAtem() async throws {
         let f = try TerminalHubFixture()
-        var forwarded: [String] = []
-        f.hub.sendHandler = { _, id in forwarded.append(id) }
         f.hub.connectToRelay(code: "ABCD-2345")
         await f.drain()
         XCTAssertTrue(f.hub.connectedClients.isEmpty)
@@ -256,8 +265,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertTrue(f.hub.sessionStatusByClientId.isEmpty)
         XCTAssertEqual(f.hub.pairingState, .failed("Sign in to Agora.Build before pairing Atem."))
         XCTAssertTrue(f.socket.sent.isEmpty)
-        f.hub.sendHandler?(.statusUpdate(status: "test", data: [:]), "actual-host")
-        XCTAssertEqual(forwarded, ["actual-host"])
         XCTAssertTrue(f.sessionFrames.isEmpty)
         f.socket.fail()
         await f.drain()
@@ -358,24 +365,17 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertEqual(f.sessionFrames.count, before)
     }
 
-    func testDirectRetryClosesOnlySelectedSocketAndDiscardsAttachment() async throws {
+    func testRetryAfterARefusalAuthenticatesOnAFreshRelaySocket() async throws {
         let f = try TerminalHubFixture()
-        f.hub.connectedClients = ["direct-one", "direct-two"].map {
-            ConnectedClient(id: $0, clientType: "Atem", connectedAt: Date(), hostname: "Host",
-                atemId: f.deviceId, authenticationSessionId: f.session.id)
-        }
-        var sent: [AtemSessionMessage] = []
-        var closed: [String] = []
-        f.hub.sendHandler = { message, _ in if case .session(let frame) = message { sent.append(frame) } }
-        f.hub.disconnectDirectClient = { closed.append($0) }
-        let client = try XCTUnwrap(f.hub.sessionClient(for: "direct-one"))
+        try await f.start(); try await f.authenticate()
+        let old = f.socket
+        let client = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
         var refusal = AtemSessionMessage(op: "error"); refusal.code = "unauthorized"
-        client.receive(refusal, from: try XCTUnwrap(f.hub.sessionContext(for: "direct-one")).route)
+        client.receive(refusal, from: try XCTUnwrap(f.hub.sessionContext(for: f.clientId)).route)
         client.refresh(); await f.drain()
-        XCTAssertEqual(closed, ["direct-one"])
-        XCTAssertTrue(sent.isEmpty)
-        XCTAssertNil(f.hub.sessionContext(for: "direct-one"))
-        XCTAssertNotNil(f.hub.sessionContext(for: "direct-two"))
+        XCTAssertEqual(old.cancelCount, 1)
+        XCTAssertEqual(f.sockets.identity.count, 2)
+        XCTAssertNil(f.hub.sessionContext(for: f.clientId))
     }
 
     func testDelayedSessionMessagesRecheckPairingAndVerificationBeforeDispatch() async throws {
@@ -524,10 +524,10 @@ final class RemoteTerminalHubTests: XCTestCase {
         let f = try TerminalHubFixture()
         try await f.start(); try await f.authenticate()
         let before = f.socket.sent.count
-        let send = try XCTUnwrap(f.hub.sendHandler)
-        send(.session(AtemSessionMessage(op: "error")), f.clientId)
-        send(.agentChat(AgentChatWire(op: "open", conversationId: "conversation", agentId: "agent")), f.clientId)
-        send(.terminal(.list), f.clientId)
+        f.hub.sendToRelayClient(.session(AtemSessionMessage(op: "error")), clientId: f.clientId)
+        f.hub.sendToRelayClient(.agentChat(AgentChatWire(op: "open", conversationId: "conversation", agentId: "agent")),
+            clientId: f.clientId)
+        f.hub.sendToRelayClient(.terminal(.list), clientId: f.clientId)
         XCTAssertEqual(f.socket.sent.count, before)
     }
 
@@ -643,19 +643,5 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertNil(f.hub.terminalConnection(for: f.clientId))
         XCTAssertFalse(f.hub.sendTerminalMessage(.list, to: route))
         XCTAssertTrue(f.terminalFrames.isEmpty)
-    }
-
-    func testLANReconnectStaysBoundToSameDeviceAndTransport() throws {
-        let f = try TerminalHubFixture()
-        f.hub.connectedClients = [ConnectedClient(id: "direct-old", clientType: "Atem", connectedAt: Date(),
-            hostname: "Host", atemId: f.deviceId, authenticationSessionId: f.session.id)]
-        let old = try XCTUnwrap(f.hub.terminalConnection(for: "direct-old", atemId: f.deviceId))
-        f.hub.connectedClients = [ConnectedClient(id: "direct-new", clientType: "Atem", connectedAt: Date(),
-            hostname: "Host", atemId: f.deviceId, authenticationSessionId: f.session.id)]
-        let new = try XCTUnwrap(f.hub.terminalConnection(for: "direct-old", atemId: f.deviceId))
-        XCTAssertNotEqual(old, new)
-        XCTAssertEqual(new.clientId, "direct-new")
-        XCTAssertNil(f.hub.terminalConnection(for: "direct-old", atemId: "different-device"))
-        XCTAssertNil(f.hub.terminalConnection(for: "relay-old", atemId: f.deviceId))
     }
 }

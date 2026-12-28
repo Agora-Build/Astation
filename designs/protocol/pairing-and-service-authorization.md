@@ -203,13 +203,9 @@ an online Atem row. Pairing, login reload, connection and activity no longer
 automatically trigger legacy service credential sharing; explicit service
 authorization remains a separate responsibility.
 
-This introduction replaces the relay room's bootstrap. Same-user loopback
-connections retain their existing local bootstrap proof and learn the native
-routing identity from the existing authentication challenge. Atem must remove
-the service-credential prerequisite from that local pairing path too. Local
-authentication does not replace safety-code/device verification, account
-membership or feature authorization. This change does not remove local
-WebSocket access or create a second device identity for a local process.
+This introduction replaces the relay room's bootstrap. A host on the same Mac
+pairs and connects the same way, through the Station; there is no local
+connection to Astation.
 
 ### Selected-relay handoff
 

@@ -282,8 +282,8 @@ matching profile with `bash scripts/package-dev-app.sh --sandboxed`. Set
 test manager its own Application Support directory, and its bundle ID selects
 its own protected Keychain group. The sandbox entitlements cover connections
 to Station, the loopback sign-in listener and the Recovery Kit save panel.
-Launch that bundle with `--relay-only-test` so the regular manager can keep
-serving local Atem clients on port 8080.
+Launch that bundle with `--relay-only-test` so it leaves the global hotkeys to
+the regular manager.
 
 To exercise the Release configuration on the same Mac, run
 `swift build -c release --product astation`, then package it with

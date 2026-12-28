@@ -4,64 +4,64 @@ import XCTest
 
 @MainActor
 final class AgentInputRoutingTests: XCTestCase {
-    func testVerifiedInputUsesScopedControllerInsteadOfLegacyWireMessage() throws {
-        let f = try ScopedInputFixture()
+    func testVerifiedInputUsesScopedControllerInsteadOfLegacyWireMessage() async throws {
+        let f = try await ScopedInputFixture()
         var captured: [(RemoteTerminalConnection, String?, String, String)] = []
         f.hub.remoteAgentInputHandler = { route, agentId, kind, value in
             captured.append((route, agentId, kind, value))
             return true
         }
-        f.hub.sendAgentText("inspect logs", agentId: "agent-9", clientId: "direct-two")
-        f.hub.sendAgentKey("ctrl-c", agentId: "agent-9", clientId: "direct-two")
-        XCTAssertEqual(captured.map { $0.0.clientId }, ["direct-two", "direct-two"])
+        f.hub.sendAgentText("inspect logs", agentId: "agent-9", clientId: f.second)
+        f.hub.sendAgentKey("ctrl-c", agentId: "agent-9", clientId: f.second)
+        XCTAssertEqual(captured.map { $0.0.clientId }, [f.second, f.second])
         XCTAssertEqual(captured.map { $0.1 }, ["agent-9", "agent-9"])
         XCTAssertEqual(captured.map { $0.2 }, ["text", "key"])
         XCTAssertEqual(captured.map { $0.3 }, ["inspect logs", "ctrl-c"])
-        XCTAssertTrue(f.sent.isEmpty, "legacy lease-less mutations must never be sent")
+        XCTAssertTrue(f.sent.isEmpty, "Input without a lease must never be sent")
         XCTAssertNil(f.hub.remoteInputStatusMessage)
     }
 
-    func testPinnedTargetUsesTheSameVerifiedScopedRoute() throws {
-        let f = try ScopedInputFixture()
-        f.hub.pinnedClientId = "direct-two"
+    func testPinnedTargetUsesTheSameVerifiedScopedRoute() async throws {
+        let f = try await ScopedInputFixture()
+        f.hub.pinnedClientId = f.second
         var target: RemoteTerminalConnection?
         f.hub.remoteAgentInputHandler = { route, _, _, _ in target = route; return true }
         f.hub.sendAgentText("route me")
-        XCTAssertEqual(target?.clientId, "direct-two")
+        XCTAssertEqual(target?.clientId, f.second)
     }
 
-    func testVerifiedHostWithoutHeldControllerFailsWithActionableHint() throws {
-        let f = try ScopedInputFixture()
+    func testVerifiedHostWithoutHeldControllerFailsWithActionableHint() async throws {
+        let f = try await ScopedInputFixture()
         f.hub.remoteAgentInputHandler = { _, _, _, _ in false }
-        f.hub.sendAgentText("do not send", clientId: "direct-one")
+        f.hub.sendAgentText("do not send", clientId: f.first)
         XCTAssertTrue(f.sent.isEmpty)
         XCTAssertTrue(f.hub.remoteInputStatusMessage?.contains("Take Control") == true)
     }
 
-    func testUnverifiedHostNeverInvokesControllerAndDoesNotSend() throws {
-        let f = try ScopedInputFixture(verified: false)
+    func testUnverifiedHostNeverInvokesControllerAndDoesNotSend() async throws {
+        let f = try await ScopedInputFixture(verified: false)
         var invoked = false
         f.hub.remoteAgentInputHandler = { _, _, _, _ in invoked = true; return true }
-        f.hub.sendAgentText("do not send", clientId: "direct-one")
-        f.hub.sendAgentKey("ctrl-c", clientId: "direct-one")
+        f.hub.sendAgentText("do not send", clientId: f.first)
+        f.hub.sendAgentKey("ctrl-c", clientId: f.first)
         XCTAssertFalse(invoked)
         XCTAssertTrue(f.sent.isEmpty)
         XCTAssertTrue(f.hub.remoteInputStatusMessage?.contains("atem pair verify") == true)
     }
 
-    func testRevokedPairingCannotReuseScopedController() throws {
-        let f = try ScopedInputFixture()
+    func testRevokedPairingCannotReuseScopedController() async throws {
+        let f = try await ScopedInputFixture()
         var invoked = false
         f.hub.remoteAgentInputHandler = { _, _, _, _ in invoked = true; return true }
-        let sessionId = try XCTUnwrap(f.hub.connectedClients.first?.authenticationSessionId)
+        let sessionId = try XCTUnwrap(f.hub.client(withId: f.first)?.authenticationSessionId)
         f.hub.deviceSessionStore.delete(sessionId: sessionId)
-        f.hub.sendAgentText("do not send", clientId: "direct-one")
+        f.hub.sendAgentText("do not send", clientId: f.first)
         XCTAssertFalse(invoked)
         XCTAssertTrue(f.sent.isEmpty)
     }
 
-    func testOfflineExplicitTargetDoesNotFallbackToAnotherHost() throws {
-        let f = try ScopedInputFixture()
+    func testOfflineExplicitTargetDoesNotFallbackToAnotherHost() async throws {
+        let f = try await ScopedInputFixture()
         var invoked = false
         f.hub.remoteAgentInputHandler = { _, _, _, _ in invoked = true; return true }
         f.hub.sendAgentText("do not send", agentId: "agent", clientId: "offline")
@@ -71,34 +71,23 @@ final class AgentInputRoutingTests: XCTestCase {
     }
 }
 
+/// Two paired hosts, authenticated on the Mac's relay socket.
 @MainActor
 private final class ScopedInputFixture {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let hub: AstationHubManager
-    var sent: [AstationMessage] = []
+    private let terminal: TerminalHubFixture
+    private let before: Int
+    let first: String, second: String
+    var hub: AstationHubManager { terminal.hub }
+    var sent: ArraySlice<[String: Any]> { terminal.socket.sent.dropFirst(before) }
 
-    init(verified: Bool = true) throws {
-        let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography())
-        let sessions = SessionStore(storageURL: directory.appendingPathComponent("sessions.json"))
-        if verified {
-            let keys = try identity.verificationKeys(nonce: Data(repeating: 1, count: 32))
-            try identity.markRecoverySaved(signingPublicKey: keys.signPub)
-            _ = try identity.completeVerification(account: AstationIdentity.shared.id, deviceId: "host",
-                reveal: AtemVerifyReveal(devicePub: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
-                    deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
-                    unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
-                    nonce: Data(repeating: 2, count: 32)), transcript: Data(repeating: 3, count: 32),
-                expectedSigningKey: keys.signPub, keys: nil)
-        }
-        hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
-            atemE2EIdentity: identity, sessionJournal: AtemSessionJournal())
-        hub.connectedClients = ["direct-one", "direct-two"].map { clientId in
-            let session = sessions.create(hostname: "Host", atemId: "host")
-            return ConnectedClient(id: clientId, clientType: "Atem", connectedAt: Date(),
-                atemId: "host", authenticationSessionId: session.id)
-        }
-        hub.sendHandler = { [weak self] message, _ in self?.sent.append(message) }
+    init(verified: Bool = true) async throws {
+        terminal = try TerminalHubFixture(verified: verified)
+        try await terminal.start(); try await terminal.authenticate()
+        first = terminal.clientId
+        try terminal.selectHost("second-host", verified: verified)
+        try await terminal.authenticate()
+        second = terminal.clientId
+        XCTAssertEqual(terminal.hub.connectedClients.map(\.id), [first, second])
+        before = terminal.socket.sent.count
     }
-
-    deinit { try? FileManager.default.removeItem(at: directory) }
 }

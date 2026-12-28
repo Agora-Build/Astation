@@ -90,7 +90,7 @@ Only after `registered` or `verified`, Astation may send:
 ```
 
 `relaySessions` resynchronizes all active sessions after each successful
-verification (at most 1,000 IDs). Grant hooks bind relay, LAN, and loopback
+verification (at most 1,000 IDs). Grant hooks bind
 sessions; removal and expiry hooks unbind them. Postgres bindings survive
 relay restarts and slide on use for seven days.
 

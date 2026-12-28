@@ -40,7 +40,6 @@ final class HostStatusTests: XCTestCase {
         XCTAssertEqual(RemoteHostStatus.allCases.map(\.rank), [0, 1, 2, 3, 4])
         XCTAssertEqual(HostRoute.of(clientID: StationHostSessions.clientID("host-a")), .station)
         XCTAssertEqual(HostRoute.of(clientID: "relay-host-a"), .relay)
-        XCTAssertEqual(HostRoute.of(clientID: "socket-1"), .thisMac)
     }
 
     func testThePairingIsNamedAsStationNamesThatAstation() {
