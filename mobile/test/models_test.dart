@@ -997,6 +997,40 @@ void main() {
       expect(known.updatedBy(verifying).report?.signIn?.state, 'verifying');
     });
   });
+  test('a chat leaves out what Claude Code adds to its prompts', () {
+    List<String> shown(List<String> sent, {String role = 'user'}) =>
+        Conversation.fromJson({
+          'target': target(),
+          'messages': [
+            for (final (index, text) in sent.indexed)
+              {
+                'id': '$index',
+                'role': role,
+                'markdown': text,
+                'createdAt': '2026-12-25T06:00:00Z',
+                'tools': [],
+              },
+          ],
+          'loading': false,
+          'canLoadEarlier': false,
+        }).messages.map((message) => message.markdown).toList();
+
+    const done =
+        '<task-notification>\n<task-id>b1</task-id>\n</task-notification>';
+    expect(
+      shown([
+        done,
+        '<system-reminder>\n[NOT USER INPUT]\n$done\n</system-reminder>',
+        '<system-reminder>\ncut short by Atem',
+        '[Image: original 1080x2460, displayed at 878x2000. Multiply by 1.23.]',
+        '<system-reminder>\nnote\n</system-reminder>\nIs it done?',
+        '\n\n<pasted_content id="4d50">\nPasted\n</pasted_content id="4d50">\n',
+        'Why does <system-reminder> show up?',
+      ]),
+      ['Is it done?', 'Pasted', 'Why does <system-reminder> show up?'],
+    );
+    expect(shown([done], role: 'assistant'), [done]);
+  });
   group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset
     // host-work-prompt-framing-v1.json (sha256 69858f60…).
@@ -1064,22 +1098,17 @@ void main() {
       expect(recovered, greaterThanOrEqualTo(exact.length));
     });
 
-    test('names the sender of a message, also inside Claude\'s paste lines', () {
-      const message =
-          '[atem ABAB-RYEP-CREZ] Atem message b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
-          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from host:genie\n'
-          '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time\n'
-          '[atem ABAB-RYEP-CREZ] end prompt\n'
-          '[atem ABAB-RYEP-CREZ] Answer with: atem message reply b7e20b49';
-      for (final text in [
-        message,
-        '\n\n<pasted_content id="4d50">\n$message\n</pasted_content id="4d50">\n',
-      ]) {
-        final framed = FramedPrompt.parse(text);
-        expect(framed?.isTask, isFalse);
-        expect(framed?.sender, 'host:genie');
-        expect(framed?.text, 'Tell me time');
-      }
+    test('names the sender of a message', () {
+      final framed = FramedPrompt.parse(
+        '[atem ABAB-RYEP-CREZ] Atem message b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+        '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from host:genie\n'
+        '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time\n'
+        '[atem ABAB-RYEP-CREZ] end prompt\n'
+        '[atem ABAB-RYEP-CREZ] Answer with: atem message reply b7e20b49',
+      );
+      expect(framed?.isTask, isFalse);
+      expect(framed?.sender, 'host:genie');
+      expect(framed?.text, 'Tell me time');
     });
 
     test('leaves other messages alone', () {

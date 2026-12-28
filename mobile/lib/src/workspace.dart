@@ -2206,7 +2206,6 @@ class ManagerRequestNotices extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = controller.snapshot!;
-    final dates = MaterialLocalizations.of(context);
     final enabled = controller.foreground && !controller.busy;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2251,7 +2250,7 @@ class ManagerRequestNotices extends StatelessWidget {
                   const SizedBox(height: 9),
                   Text(
                     'Asks to manage this account. Code expires at '
-                    '${dates.formatTimeOfDay(TimeOfDay.fromDateTime(request.expires.toLocal()))}.',
+                    '${clockTime(context, request.expires)}.',
                     style: const TextStyle(
                       fontSize: 12,
                       height: 1.6,

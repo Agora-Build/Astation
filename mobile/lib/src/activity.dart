@@ -16,10 +16,14 @@ import 'theme.dart';
 String activityTime(
   DateTime created,
   DateTime now,
-  MaterialLocalizations dates,
-) {
+  MaterialLocalizations dates, {
+  bool use24Hour = false,
+}) {
   final local = created.toLocal();
-  final time = dates.formatTimeOfDay(TimeOfDay.fromDateTime(local));
+  final time = dates.formatTimeOfDay(
+    TimeOfDay.fromDateTime(local),
+    alwaysUse24HourFormat: use24Hour,
+  );
   return DateUtils.isSameDay(local, now)
       ? time
       : '${dates.formatShortMonthDay(local)} · $time';
@@ -266,7 +270,12 @@ class _ProjectActivityState extends State<ProjectActivity> {
                   entry: entry,
                   route: entry.route(hosts),
                   line: entry.line(hosts),
-                  time: activityTime(entry.createdAt, now, dates),
+                  time: activityTime(
+                    entry.createdAt,
+                    now,
+                    dates,
+                    use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+                  ),
                   onAction: _idle ? (action) => _perform(action, entry) : null,
                 ),
             ],

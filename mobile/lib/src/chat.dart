@@ -925,6 +925,7 @@ class _TaskThread extends StatelessWidget {
     final framed = conversation.framedTasks;
     final now = DateTime.now();
     final dates = MaterialLocalizations.of(context);
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
     return _ChatTimeline(
       children: [
         const SizedBox(height: 8),
@@ -937,7 +938,7 @@ class _TaskThread extends StatelessWidget {
             words: task.prompt ?? framed[task.id],
             origin:
                 '${task.sender(hosts)} · '
-                '${activityTime(task.entry.createdAt, now, dates)}',
+                '${activityTime(task.entry.createdAt, now, dates, use24Hour: use24Hour)}',
             reason: task.entry.shownReason(hosts),
             onAsk: onAsk,
           ),
@@ -1600,7 +1601,12 @@ class _AgentLine extends StatelessWidget {
       if (time case final time?) ...[
         const SizedBox(width: 8),
         Text(
-          activityTime(time, DateTime.now(), MaterialLocalizations.of(context)),
+          activityTime(
+            time,
+            DateTime.now(),
+            MaterialLocalizations.of(context),
+            use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+          ),
           style: const TextStyle(fontSize: 12, color: AppColors.muted),
         ),
       ],
