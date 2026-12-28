@@ -1727,7 +1727,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let failure = RemoteHostItems.failure(error)
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }
-      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id else {
+      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id, agents.online else {
         otherHostActivity(call.method, args, reply: reply); return
       }
       if call.method == "projectActivity" {
