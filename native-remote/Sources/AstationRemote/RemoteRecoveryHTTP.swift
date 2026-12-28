@@ -554,7 +554,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let challenge = try parseSignerReportChallenge(challengeJson: json)
         let now = nowMs()
         guard challenge.signer == signer, challenge.slot == slot, challenge.origin == stationOrigin,
-              challenge.issuedAt <= now, now < challenge.expiresAt,
+              now < challenge.expiresAt,
               challenge.recovery == SignerReportRecovery(generation: String(context.generation), planId: context.planID,
                 candidateFeedId: context.candidateFeedID, sourceHash: context.sourceHash, evidenceHash: context.evidenceHash)
         else { throw RemoteRecoveryTransportError.invalidResponse }

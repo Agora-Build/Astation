@@ -59,7 +59,8 @@ final class SharedMicrophoneTests: XCTestCase {
         native.feed([0.1, 0.2, 0.3], time: 12345)
         var data: (samples: [Float], time: UInt64) = ([], 0)
         try await waitUntil { data = self.pop(first); return !data.samples.isEmpty }
-        let other = pop(second)
+        var other: (samples: [Float], time: UInt64) = ([], 0)
+        try await waitUntil { other = self.pop(second); return !other.samples.isEmpty }
         XCTAssertEqual(data.samples, other.samples); XCTAssertEqual(data.time, 12345); XCTAssertEqual(other.time, 12345)
         XCTAssertEqual(first.format.sampleRate, 44_100); XCTAssertEqual(first.format.channelCount, 3)
         XCTAssertEqual(Array(data.samples.prefix(6)), [0.1, 0.2, 0.3, 0.1, 0.2, 0.3])

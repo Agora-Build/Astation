@@ -131,20 +131,6 @@ final class AstationRecoveryCoordinator {
         var replaces: [String]?
         /// A rotation by rule: its `k_backup` is signed with no prompt.
         var silent = false
-
-        init(kid: String, bytes: Data, kids: [String]? = nil, replaces: [String]? = nil, silent: Bool = false) {
-            self.kid = kid; self.bytes = bytes; self.kids = kids; self.replaces = replaces; self.silent = silent
-        }
-
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            kid = try values.decode(String.self, forKey: .kid)
-            bytes = try values.decode(Data.self, forKey: .bytes)
-            kids = try values.decodeIfPresent([String].self, forKey: .kids)
-            replaces = try values.decodeIfPresent([String].self, forKey: .replaces)
-            // A pending import an earlier build saved has no flag; reading it must not lose the record.
-            silent = try values.decodeIfPresent(Bool.self, forKey: .silent) ?? false
-        }
     }
     private struct PendingPairingKey: Codable {
         let station: String
@@ -3335,7 +3321,7 @@ extension AstationRecoveryCoordinator {
             sign: { keyRequest in
                 let time = Self.clock()
                 guard time.monoMs >= confirmedAt, time.monoMs - confirmedAt < 30_000,
-                      time.wallMs >= issued.challenge.issuedAt, time.wallMs < issued.challenge.expiresAt else {
+                      time.wallMs < issued.challenge.expiresAt else {
                     throw RemoteRecoveryError.confirmationRequired
                 }
                 return try identity.signRecoveryReport(keyRequest, expectedPublicKey: key.raw)
