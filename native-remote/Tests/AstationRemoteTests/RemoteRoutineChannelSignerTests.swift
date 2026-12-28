@@ -82,6 +82,68 @@ final class RemoteRoutineChannelSignerTests: XCTestCase {
         XCTAssertEqual(prompts, 3)
     }
 
+    /// Several hosts opened together ask the owner once, whatever the answer. A prompt from before a lock is nobody's
+    /// answer any more.
+    @MainActor
+    func testSignersThatNeedAConfirmationTogetherShareOnePrompt() async throws {
+        var now: UInt64 = 100, answers: [CheckedContinuation<Bool, Never>] = [], prompts = 0
+        let shared = RemoteRoutineConfirmation()
+        func signer() -> RemoteRoutineChannelSigner {
+            RemoteRoutineChannelSigner(keyID: "device-key", now: { now }, active: { true }, confirmation: shared,
+                confirm: { prompts += 1; return await withCheckedContinuation { answers.append($0) } },
+                sign: { _ in Data("signature".utf8) })
+        }
+        func prepare(_ current: @escaping () -> Bool = { true }) -> Task<RemoteOwnerAuthenticationError?, Never> {
+            let signer = signer()
+            return Task {
+                do { try await signer.prepare(isCurrent: current); return nil }
+                catch { return error as? RemoteOwnerAuthenticationError ?? .invalidated }
+            }
+        }
+        func settle() async { for _ in 0..<20 { await Task.yield() } }
+        func results(_ tasks: [Task<RemoteOwnerAuthenticationError?, Never>]) async -> [RemoteOwnerAuthenticationError?] {
+            var out: [RemoteOwnerAuthenticationError?] = []
+            for task in tasks { out.append(await task.value) }
+            return out
+        }
+
+        let refused = [prepare(), prepare(), prepare()]
+        await settle()
+        XCTAssertEqual(prompts, 1)
+        answers.removeFirst().resume(returning: false)
+        let declined = await results(refused)
+        XCTAssertEqual(declined, [.denied, .denied, .denied])
+
+        // Asked again later, with one host closed while the owner is asked: the others still connect.
+        var open = true
+        let allowed = [prepare({ open }), prepare(), prepare()]
+        await settle()
+        XCTAssertEqual(prompts, 2)
+        open = false
+        now += 5
+        answers.removeFirst().resume(returning: true)
+        let accepted = await results(allowed)
+        XCTAssertEqual(accepted, [.staleContext, nil, nil])
+        let covered = await quietly(signer())
+        XCTAssertNil(covered)
+
+        shared.end()
+        let before = prepare()
+        await settle()
+        shared.end()
+        let after = prepare()
+        await settle()
+        XCTAssertEqual(prompts, 4, "the lock ended the first prompt")
+        answers.removeFirst().resume(returning: true)
+        let fenced = await before.value
+        XCTAssertEqual(fenced, .invalidated)
+        let uncovered = await quietly(signer())
+        XCTAssertEqual(uncovered, .expired)
+        answers.removeFirst().resume(returning: true)
+        let fresh = await after.value
+        XCTAssertNil(fresh)
+    }
+
     /// An unlock's handshake is signed with nobody asked. It never counts as the owner's confirmation, and neither
     /// needs, starts, extends nor ends one.
     @MainActor

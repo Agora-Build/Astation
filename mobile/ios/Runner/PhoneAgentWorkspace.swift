@@ -1,7 +1,6 @@
 import AstationRemote
 import AtemClient
 import Foundation
-import LocalAuthentication
 import UIKit
 
 enum PhoneAgentRequestError: LocalizedError {
@@ -64,14 +63,13 @@ final class PhoneRecentChats {
   }
 }
 
-/// One foreground member channel. The UI names the login subject. Only the signed
+/// One host's foreground member channel. The UI names the login subject. Only the signed
 /// membership and welcome supply the protocol's account, host and attachment.
 @MainActor
 final class PhoneAgentWorkspace {
   let owner: String
   let host: RemoteWorkHost
-  typealias OpenLink = (@escaping () -> Bool, @escaping () async -> Bool,
-                        @escaping (RemoteAgentChannel.Event) -> Void) async throws -> PhoneAgentLink
+  typealias OpenLink = (@escaping () -> Bool, @escaping (RemoteAgentChannel.Event) -> Void) async throws -> PhoneAgentLink
   private let deviceID: String
   private let membership: () throws -> MembershipLog
   private let openLink: OpenLink
@@ -80,11 +78,12 @@ final class PhoneAgentWorkspace {
   private var relay: PhoneAgentLink?
   private var operation: Task<Void, Never>?
   private var deadline: Task<Void, Never>?
-  private var authentication: LAContext?
   private(set) var welcome: WelcomeInfo?
   private(set) var notice: String? = "Connecting to host..."
   /// The attempt failed or its session ended with an error. Not when the owner didn't confirm, or this app closed it.
   private(set) var failed = false
+  /// The owner said No to the prompt that every opening host shares.
+  var declined: (() -> Void)?
   /// The host's own word on its lock: from its welcome, then each `cred_changed`.
   var credReported: ((CredState?) -> Void)?
   /// The channel is ready, and then each change of the host's messages and tasks, and of its agents.
@@ -166,28 +165,29 @@ final class PhoneAgentWorkspace {
     operation = Task { [weak self] in
       guard let self else { return }
       do {
-        let link = try await openLink({ [weak self] in self?.isCurrent == true },
-          { [weak self] in
-            guard let self, isCurrent else { return false }
-            let auth = LAContext()
-            authentication = auth
-            defer { authentication = nil }
-            return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-              localizedReason: "Connect to agents on " + host.atem_device_id + ".")) == true && isCurrent
-          }, { [weak self] event in self?.receive(event) })
+        let link = try await openLink({ [weak self] in self?.isCurrent == true }, { [weak self] event in self?.receive(event) })
         guard isCurrent else { link.disconnect(); return }
         relay = link
         try startSessionClientIfReady()
+      } catch let error as RemoteOwnerAuthenticationError {
+        guard isCurrent else { return }
+        cancelled()
+        if error == .denied { declined?() }
       } catch {
-        if isCurrent { fail(error.localizedDescription, failed: !(error is RemoteOwnerAuthenticationError)) }
+        if isCurrent { fail(error.localizedDescription) }
       }
     }
   }
 
+  /// Ends a host that hasn't opened yet: the owner declined.
+  func decline() {
+    if isCurrent, relay == nil { cancelled() }
+  }
+
+  private func cancelled() { fail("Connection cancelled. Select the host to try again.", failed: false) }
+
   func close() {
     closed = true
-    authentication?.invalidate()
-    authentication = nil
     operation?.cancel()
     operation = nil
     deadline?.cancel()
@@ -623,6 +623,7 @@ final class PhoneAgentWorkspace {
   }
 
   var openedConversation: PhoneRecentChat? { selected.flatMap(recentChat) }
+  var hasOpenChat: Bool { selected != nil }
 
   func watch(_ input: [String: Any], earlier: Bool) throws {
     let target = try checkedTarget(input)
@@ -650,9 +651,14 @@ final class PhoneAgentWorkspace {
 
   func leave(_ input: [String: Any]) {
     guard let selected, let target = try? checkedTarget(input), target == selected else { return }
+    leaveChat()
+  }
+
+  func leaveChat() {
+    guard let selected else { return }
     self.selected = nil
     earlierPage = nil
-    sessionClient?.leaveChat(target)
+    sessionClient?.leaveChat(selected)
     changed()
   }
 

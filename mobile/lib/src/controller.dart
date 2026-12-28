@@ -51,6 +51,9 @@ enum OpenTarget {
   }
 }
 
+/// How many hosts the phone's bridge keeps connected at once.
+const openHosts = 5;
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -99,9 +102,10 @@ class WorkspaceController extends ChangeNotifier {
   /// Each host's lock as it last reported it in this run. Only for its
   /// sheet's line: nothing says what an offline host's lock is now.
   final Map<String, HostLock> reportedLocks = {};
-  String? _lastOnline;
+  // The hosts connected last.
+  List<String> _lastOnline = const [];
   // A launch or return owes one reconnect, retried as state arrives until
-  // the sign-in and saved chats are there to choose a host.
+  // the sign-in and the hosts are there.
   bool _owesReconnect = true;
   // The reconnect waits for Station to say which hosts it reaches.
   bool _reconnectWaits = false;
@@ -252,7 +256,7 @@ class WorkspaceController extends ChangeNotifier {
       _drafts.clear();
       _clearTaskChoices();
       _previews.clear();
-      _lastOnline = null;
+      _lastOnline = const [];
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -272,9 +276,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     _showOpenTarget();
     if (host(selectedHost) == null) selectedHost = null;
-    for (final machine in next.hosts) {
-      if (machine.status == HostStatus.connected) _lastOnline = machine.id;
-    }
+    final online = [
+      for (final machine in next.hosts)
+        if (machine.status == HostStatus.connected) machine.id,
+    ];
+    if (online.isNotEmpty) _lastOnline = online;
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -415,7 +421,7 @@ class WorkspaceController extends ChangeNotifier {
     _clearTaskChoices();
     _previews.clear();
     reportedLocks.clear();
-    _lastOnline = null;
+    _lastOnline = const [];
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
@@ -1908,10 +1914,11 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  /// Leaving the app closes the host connection, and a launch starts
-  /// without one. Bring back the host chosen in Agents, else the last one
-  /// connected, else the newest chat's, so nothing needs Reconnect. A host
-  /// Station doesn't reach is passed over: confirming it would be in vain.
+  /// Leaving the app closes the host connections, and a launch starts
+  /// without any. Bring back up to [openHosts], so nothing needs Reconnect:
+  /// the host chosen in Agents, the last ones connected, the newest chats',
+  /// then the rest. A host Station doesn't reach is passed over: confirming
+  /// it would be in vain.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
@@ -1924,16 +1931,17 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null) {
       return;
     }
-    // One host connects at a time: never displace one that is up.
     bool up(HostSummary item) =>
         item.status == HostStatus.connected ||
         item.status == HostStatus.connecting;
-    HostSummary? machine;
+    final room = openHosts - state.hosts.where(up).length;
+    final wanted = <HostSummary>[];
     var listed = false;
     for (final id in {
       ?chosen,
-      ?_lastOnline,
+      ..._lastOnline,
       for (final chat in recentChats) chat.target.host,
+      for (final item in state.hosts) item.id,
     }) {
       final candidate = host(id);
       if (candidate == null || candidate.trustGeneration == null) continue;
@@ -1942,28 +1950,31 @@ class WorkspaceController extends ChangeNotifier {
         _waitForPresence(true);
         return;
       }
-      if (candidate.status == HostStatus.offline) continue;
-      machine = candidate;
-      break;
+      if (candidate.status == HostStatus.offline || up(candidate)) continue;
+      if (wanted.length < room) wanted.add(candidate);
     }
     if (!listed) return;
     _owesReconnect = false;
     _waitForPresence(false);
-    if (machine == null ||
-        up(machine) ||
-        (machine.id != chosen && state.hosts.any(up))) {
-      return;
-    }
-    final id = machine.id;
-    try {
-      await gateway.connectHost(state.context, id, machine.trustGeneration!);
-    } catch (failure) {
-      // Only a host the user chose reports here; a chat card shows the rest.
-      if (!_disposed &&
-          snapshot?.context == state.context &&
-          selectedHost == id) {
-        error = _message(failure);
-        notifyListeners();
+    // The first choice last: a sixth host closes the one used longest ago.
+    for (final machine in wanted.reversed) {
+      if (_disposed || !foreground || snapshot?.context != state.context) {
+        return;
+      }
+      try {
+        await gateway.connectHost(
+          state.context,
+          machine.id,
+          machine.trustGeneration!,
+        );
+      } catch (failure) {
+        // Only a host the user chose reports here; a chat card shows the rest.
+        if (!_disposed &&
+            snapshot?.context == state.context &&
+            selectedHost == machine.id) {
+          error = _message(failure);
+          notifyListeners();
+        }
       }
     }
   }

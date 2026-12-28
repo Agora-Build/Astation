@@ -15,18 +15,21 @@ public enum RemoteOwnerAuthenticationStage: Equatable {
     case afterConfirmation
 }
 
-/// One owner confirmation shared by routine channel signers: it covers each of them for five minutes.
-/// Ending it (lock, background) also fences any of their prompts still in flight.
+/// One owner confirmation shared by routine channel signers: it covers each of them for five minutes, and those that
+/// need it at the same time wait for the same prompt. Ending it (lock, background) also fences a prompt still in flight.
 @MainActor
 public final class RemoteRoutineConfirmation {
     fileprivate var confirmedAt: UInt64?
     fileprivate var generation = UUID()
+    fileprivate var pending: (id: UUID, task: Task<UInt64?, Never>)?
 
     public nonisolated init() {}
 
     public func end() {
         generation = UUID()
         confirmedAt = nil
+        pending?.task.cancel()
+        pending = nil
     }
 }
 
@@ -40,7 +43,6 @@ public final class RemoteRoutineChannelSigner {
     private let confirm: () async -> Bool
     private let primitive: (SignRequest) throws -> Data
     private let shared: RemoteRoutineConfirmation
-    private var pending: (id: UUID, task: Task<UInt64?, Never>)?
     private var confirmedAt: UInt64? {
         get { shared.confirmedAt }
         set { shared.confirmedAt = newValue }
@@ -106,13 +108,13 @@ public final class RemoteRoutineChannelSigner {
         if confirmedAt.map({ time >= $0 && time - $0 < 300_000 }) != true {
             if quietly { throw RemoteOwnerAuthenticationError.expired }
             let confirmation: (id: UUID, task: Task<UInt64?, Never>)
-            if let pending { confirmation = pending }
+            if let pending = shared.pending { confirmation = pending }
             else {
                 confirmation = (UUID(), Task { [confirm, now] in await confirm() ? now() : nil })
-                pending = confirmation
+                shared.pending = confirmation
             }
             let acceptedAt = await confirmation.task.value
-            defer { if pending?.id == confirmation.id { pending = nil } }
+            defer { if shared.pending?.id == confirmation.id { shared.pending = nil } }
             guard generation == context else { throw RemoteOwnerAuthenticationError.invalidated }
             guard let acceptedAt else { throw RemoteOwnerAuthenticationError.denied }
             try await requireForeground(context: context, isCurrent: isCurrent, stage: .afterConfirmation)
@@ -149,9 +151,5 @@ public final class RemoteRoutineChannelSigner {
     }
 
     /// Ends the shared confirmation, for every signer holding it.
-    public func invalidate() {
-        shared.end()
-        pending?.task.cancel()
-        pending = nil
-    }
+    public func invalidate() { shared.end() }
 }

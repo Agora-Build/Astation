@@ -80,8 +80,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var hostSigners: (head: String, by: [String: String])?
   private var custody: RemotePhoneCustody?
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
-  /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
-  private var custodyOwnerUnavailable = false
+  /// The hosts' last shared confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
+  private var hostsOwnerUnavailable = false
   /// Other devices' manager requests due on this manager phone, for the account and context it polls for.
   private var managerNotices: (owner: String, context: String, notices: RemotePhoneManagerNotices)?
   /// A manager's open offer to this phone, seen at the last refresh for this account and context.
@@ -91,7 +91,12 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// already asked the owner, so a declined prompt doesn't come back until the app is opened again.
   private var managerKeys: (owner: String, applicant: RemotePhoneEnrollment)?
   private var managerKeysAsked = false
-  private var agents: PhoneAgentWorkspace?
+  /// How many hosts are open at once.
+  private static let openHosts = 5
+  /// Each host's connection, the one used longest ago first. One that ended stays for its notice.
+  private var agents: [PhoneAgentWorkspace] = []
+  /// One for all hosts, since each save writes the whole store.
+  private var agentJournal: (scope: String, journal: AtemSessionJournal)?
   /// Each host's tasks since the app started, for this context.
   private var agentTasks: [RemoteWorkHost: RemoteAgentTasks] = [:]
   private var recentChatStore: PhoneRecentChats?
@@ -214,7 +219,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var managerRequests: [[String: Any]] = []
     var managerOffer: [String: Any]?
     var managerOfferReceived = false
-    var live: PhoneAgentWorkspace?
+    var live: [PhoneAgentWorkspace] = []
     var present: RemoteHostPresence?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
@@ -270,20 +275,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           deviceListGenesis = membership.genesisHash()
           deviceListHead = membership.head().hash
-          if let agents, agents.owner == owner {
-            if agents.matches(membership) {
-              live = agents
-              if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
-            } else { disconnectAgents() }
-          }
+          for workspace in agents where workspace.owner == owner && !workspace.matches(membership) { closeAgents(workspace) }
           present = hostPresence(login: login, owner: owner, genesis: membership.genesisHash())
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
           let head = membership.head().hash
           if hostSigners?.head != head { hostSigners = (head, HostPairing.signers(entries: membership.entries())) }
           let hostNames = HostNameCache()
+          live = roster.compactMap { host in agents.first { $0.owner == owner && $0.host == host } }
+          let permissions = live.compactMap(\.welcome?.permissions)
+          if !permissions.isEmpty { access = permissions.contains { $0.contains("control") } ? "control" : "view" }
           hosts = roster.map { host in
-            if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
-            let session = live?.host == host ? live : nil
+            let session = live.first { $0.host == host }
+            if let welcome = session?.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
               "platform": "Atem host", "trustGeneration": host.host_trust_gen]
             // No status until Station first answers; with no poller, no host is present.
@@ -316,16 +319,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let target = chat.target
               guard target.account_id == membership.accountId(),
                     membership.host(hostId: target.atem_device_id)?.hostTrustGen == target.host_trust_gen else { return nil }
-              if let live, live.online, live.host.atem_device_id == target.atem_device_id { return live.recentChat(target) }
+              if let open = live.first(where: { $0.online && $0.host.atem_device_id == target.atem_device_id }) {
+                return open.recentChat(target)
+              }
               return chat
             }
             savedChats = current.map { $0.presentation(owner: owner) }
             do { try store.save(current) } catch { recentChatStore = nil }
           }
-        } else if agents != nil { disconnectAgents() }
+        } else if !agents.isEmpty { disconnectAgents() }
       } catch {
         disconnectAgents()
-        live = nil
+        live = []
         present = nil
         access = "unavailable"
         if error as? RemoteDeviceEnrollmentError == .removed {
@@ -373,10 +378,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "keyStatus": keyStatus?.presentation as Any? ?? NSNull(), "recoveryKeyStale": recoveryKeyStale,
-     "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
+     "hosts": hosts, "agents": live.flatMap(\.agents), "approvals": live.flatMap(\.approvals), "profiles": live.flatMap(\.profiles),
+     "recoveryRequests": recoveries,
      "managerRequests": managerRequests,
      "savedChats": savedChats,
-     "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
+     "conversations": live.flatMap(\.conversations), "rules": live.flatMap(\.rules),
      "notice": status as Any? ?? NSNull()]
     return base.merging(custodyPresentation()) { $1 }
   }
@@ -442,7 +448,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     integrationAction = nil
     verifierGeneration = UUID()
     verifierCheck = nil
-    if agents != nil {
+    if !agents.isEmpty {
       disconnectAgents()
       revision += 1
       sink?(snapshot())
@@ -603,7 +609,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         do {
           return try await applicant.openUnlockChannel(host: host, signer: custodySigner(applicant), current: current,
             observe: events)
-        } catch RemoteOwnerAuthenticationError.denied where custodyOwnerUnavailable {
+        } catch RemoteOwnerAuthenticationError.denied where hostsOwnerUnavailable {
           throw RemoteOwnerAuthenticationError.notForeground
         }
       },
@@ -641,8 +647,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         })
       },
       hostName: { [weak self] host in
-        guard let agents = self?.agents, agents.host.atem_device_id == host else { return HostNameCache().name(for: host) }
-        return agents.welcome?.displayName
+        guard let welcome = self?.connection(host)?.welcome else { return HostNameCache().name(for: host) }
+        return welcome.displayName
       },
       bridge: { [weak self] log in try Self.custodyApplicant(self).custodyBridge(in: log) },
       bridgeTaken: { [weak self] log in try Self.custodyApplicant(self).custodyBridgeTaken(in: log) },
@@ -654,11 +660,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       releaseOldKey: { [weak self] host, stale in await self?.confirmOldKey(host, stale) ?? false },
       inFront: { UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable },
       sendLock: { [weak self] host, lock in
-        if let agents = self?.agents, agents.host.atem_device_id == host { agents.sendHostLock(lock) }
+        self?.connection(host)?.sendHostLock(lock)
       },
       requests: .init(
-        items: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.requestItems : nil } },
-        agents: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.sessionAgents : nil } },
+        items: { [weak self] host in self?.connection(host)?.requestItems },
+        agents: { [weak self] host in self?.connection(host)?.sessionAgents },
         store: { [weak self] in RemoteCredentialStore(try Self.custodyApplicant(self).credentials()) },
         connections: { [weak self] in try await Self.agoraPage(self).connections },
         key: { [weak self] id in try await Self.agoraPage(self).key(id) }),
@@ -681,7 +687,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         revision += 1
         sink?(snapshot())
       },
-      taskHinted: { [weak self] hint in self?.agents?.taskHinted(hint) }))
+      taskHinted: { [weak self] hint in self?.connection(hint.host.atem_device_id)?.taskHinted(hint) }))
     custody = made
     return made
   }
@@ -855,14 +861,26 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }, confirm: { [weak self] in
       guard let self else { return false }
       let generation = homeGeneration
-      let answer = await askOwner(OwnerCheck.running?.reason ?? "Connect to your Atem hosts.", current: { [weak self] in
+      return await confirmHosts(OwnerCheck.running?.reason ?? "Connect to your Atem hosts.", current: { [weak self] in
         self?.homeGeneration == generation
       })
-      custodyOwnerUnavailable = answer == .unavailable
-      return answer == .allowed
     })
     custodySigner = (ObjectIdentifier(applicant), signer)
     return signer
+  }
+
+  private func confirmHosts(_ reason: String, current: () -> Bool) async -> Bool {
+    let answer = await askOwner(reason, current: current)
+    hostsOwnerUnavailable = answer == .unavailable
+    return answer == .allowed
+  }
+
+  /// The one prompt for every host being opened.
+  private func confirmAgents(_ generation: UUID) async -> Bool {
+    let current = { [weak self] in self?.agentGeneration == generation }
+    // Another question, such as accepting manager access, is answered first.
+    while managerPrompt != nil, current(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+    return await confirmHosts("Connect to your agents.", current: current)
   }
 
   /// A manager phone's home link challenges each host on connecting, and the
@@ -970,7 +988,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let existing = self.activeApplicant(owner)
         let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
-        if state != .notEnrolled && self.agents?.connecting != true {
+        if state != .notEnrolled && !self.agents.contains(where: \.connecting) {
           let applicant = try existing ?? login.phoneEnrollment()
           do {
             let current = {
@@ -985,8 +1003,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             if let offered = try? await applicant.hasManagerOffer(current: current), current() {
               self.managerOfferSeen = offered ? (owner, epoch) : nil
             }
-            if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
-               let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
+            if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner {
+              let log = try applicant.localMembership()
+              for agents in self.agents where agents.matches(log) { agents.refreshHostDetails() }
+            }
           } catch RemoteRecoveryError.busy {
             // An active manager operation is already refreshing this same protected list.
           } catch RemoteDeviceEnrollmentError.removed {
@@ -1522,14 +1542,16 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       do {
         let applicant = try activeApplicant(owner) ?? login.phoneEnrollment()
-        if let previous = agents, previous.owner != owner || previous.host.atem_device_id != id
-            || previous.host.host_trust_gen != trust { disconnectAgents() }
+        if agents.contains(where: { $0.owner != owner }) { disconnectAgents() }
         let host = try applicant.savedHosts().first { $0.atem_device_id == id && $0.host_trust_gen == trust }
         guard let host else { throw RemoteDeviceEnrollmentError.wrongContext }
-        if let agents, agents.host == host && agents.owner == owner && !agents.profileReconnectRequired && (agents.online || agents.connecting) {
-          reply(nil); return
+        if let open = connection(id) {
+          if open.host == host && !open.profileReconnectRequired && (open.online || open.connecting) { reply(nil); return }
+          closeAgents(open)
         }
-        disconnectAgents()
+        let open = agents.filter { $0.online || $0.connecting }
+        // One chat is followed at a time, so another host is always free to close.
+        if open.count >= Self.openHosts, let unused = open.first(where: { !$0.hasOpenChat }) { closeAgents(unused) }
         let generation = agentGeneration
         let epoch = contextID
         let membership = try applicant.localMembership()
@@ -1541,20 +1563,27 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let tasks = agentTasks[host] ?? RemoteAgentTasks(host: host)
         agentTasks[host] = tasks
         let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks,
-          membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
+          membership: applicant.localMembership,
+          openJournal: { [weak self] log, device in
+            guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
+            return try sharedJournal(log, device)
+          },
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
-          openLink: { [weak self] current, confirm, observe in
+          openLink: { [weak self] current, observe in
             if manager { await self?.homeSettled(host.atem_device_id, current: current) }
-            return try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
+            return try await applicant.connect(to: host, current: current, confirm: { [weak self] in
+              await self?.confirmAgents(generation) == true
+            }, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
         }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
+        workspace.declined = { [weak self] in self?.agents.forEach { $0.decline() } }
         workspace.credReported = { [weak self] cred in self?.custody?.credReported(cred, host: host.atem_device_id) }
         workspace.channelReady = { [weak self] in self?.custody?.channelReady(host.atem_device_id) }
         workspace.activityChanged = { [weak self] entry in self?.custody?.activity(entry, host: host.atem_device_id) }
         workspace.agentsChanged = { [weak self] in self?.custody?.agentsChanged(host.atem_device_id) }
-        agents = workspace
+        agents.append(workspace)
         agentApplicant = applicant
         publish()
         workspace.connect()
@@ -1564,8 +1593,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
     case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch", "signInStart", "signInCode", "signInCancel":
-      guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
-            args["host"] as? String == agents.host.atem_device_id,
+      guard args["context"] as? String == contextID, let agents = connection(args["host"]), agents.owner == accountLogin?.subject,
             PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
             let applicant = agentApplicant,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -1586,7 +1614,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           folder = (root, path)
         }
         agents.readWorkspaces(folder: folder) { [weak self, weak agents] answer in
-          guard let self, let agents, self.agents === agents, agents.online, self.contextID == args["context"] as? String,
+          guard let self, let agents, agents.online, self.contextID == args["context"] as? String,
                 agents.owner == self.accountLogin?.subject, agents.welcome?.attachmentGen == welcome.attachmentGen,
                 let current = try? applicant.localMembership(), agents.matches(current), current.head().hash == head else {
             reply(FlutterError(code: "workspace_changed", message: "Reconnect to the host.", details: nil)); return
@@ -1641,17 +1669,21 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(receipt)
     case "leaveConversation":
       if args["context"] as? String == contextID, let target = args["target"] as? [String: Any] {
-        agents?.leave(target)
+        connection(target["host"])?.leave(target)
       }
       reply(nil)
     case "watchConversation", "loadEarlier":
-      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+      guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
+            let agents = connection(target["host"]),
             // A host can connect while the Face ID sheet is still closing, when the app is only inactive.
             UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to open this chat.", details: nil)); return
       }
       do {
         try agents.watch(target, earlier: call.method == "loadEarlier")
+        // One chat is followed at a time, on whichever host.
+        for other in self.agents where other !== agents { other.leaveChat() }
+        used(agents)
         if call.method == "watchConversation", let opened = agents.openedConversation, let login = accountLogin,
            let applicant = agentApplicant, let log = try? applicant.localMembership(), agents.matches(log) {
           do { try chatStore(login: login, owner: agents.owner, log: log, device: applicant.deviceID).remember(opened) }
@@ -1660,7 +1692,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(nil)
       } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
     case "markApprovalSeen":
-      if args["context"] as? String == contextID, let agents, UIApplication.shared.isProtectedDataAvailable,
+      if args["context"] as? String == contextID, let agents = connection((args["target"] as? [String: Any])?["host"]),
+         UIApplication.shared.isProtectedDataAvailable,
          UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).contains(where: {
            $0.activationState == .foregroundActive && $0.keyWindow?.rootViewController is FlutterViewController &&
              $0.keyWindow?.rootViewController?.presentedViewController == nil
@@ -1670,7 +1703,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
          "setModel", "sendTask", "removeTask":
-      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+      guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
+            let agents = connection(target["host"]),
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
       }
@@ -1721,7 +1755,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let failure = RemoteHostItems.failure(error)
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }
-      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id, agents.online else {
+      guard let agents = connection(args["host"]), agents.owner == owner, agents.online else {
         otherHostActivity(call.method, args, reply: reply); return
       }
       if call.method == "projectActivity" {
@@ -1898,7 +1932,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
     if let enrollment, enrollment.isCurrent { return enrollment.applicant }
     if homeOwner == owner, let homeApplicant { return homeApplicant }
-    if agents?.owner == owner, let agentApplicant { return agentApplicant }
+    if agents.first?.owner == owner, let agentApplicant { return agentApplicant }
     if let managerKeys, managerKeys.owner == owner { return managerKeys.applicant }
     // A phone that isn't a manager keeps none: share the one a running check or the closing setup screen still uses.
     guard let accountLogin, accountLogin.subject == owner else { return nil }
@@ -1946,13 +1980,38 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  private func connection(_ host: Any?) -> PhoneAgentWorkspace? {
+    guard let host = host as? String else { return nil }
+    return agents.first { $0.host.atem_device_id == host }
+  }
+
+  private func used(_ workspace: PhoneAgentWorkspace) {
+    guard let index = agents.firstIndex(where: { $0 === workspace }) else { return }
+    agents.append(agents.remove(at: index))
+  }
+
+  private func closeAgents(_ workspace: PhoneAgentWorkspace) {
+    workspace.close()
+    agents.removeAll { $0 === workspace }
+    if agents.isEmpty { disconnectAgents() }
+  }
+
   private func disconnectAgents() {
     agentGeneration = UUID()
     agentUpdate?.cancel()
     agentUpdate = nil
-    agents?.close()
-    agents = nil
+    for workspace in agents { workspace.close() }
+    agents = []
+    agentJournal = nil
     agentApplicant = nil
+  }
+
+  private func sharedJournal(_ log: MembershipLog, _ device: String) throws -> AtemSessionJournal {
+    let scope = [log.accountId(), log.genesisHash(), device].joined(separator: "\n")
+    if let agentJournal, agentJournal.scope == scope, !agentJournal.journal.loadFailed { return agentJournal.journal }
+    let journal = try PhoneAgentWorkspace.protectedJournal(log, device)
+    agentJournal = (scope, journal)
+    return journal
   }
 
   private func scheduleAgentUpdate(_ generation: UUID) {
