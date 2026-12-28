@@ -228,7 +228,7 @@ required work:
   current Atem implementation before treating the original feature list as
   missing work.
 - **Credential service:** built. Settings > Credentials keeps named values
-  end-to-end encrypted on the Station, each in one scope (Git repo, project,
+  end-to-end encrypted on the Station, each in one scope (Git repo, group,
   host or Global), and a host reads them with `atem cred get`. Hosts are not
   granted by hand. See [credentials](credentials.md). Keep values out of memory,
   skills and handoffs; the shared-notes vault is separate.

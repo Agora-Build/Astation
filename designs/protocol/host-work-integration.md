@@ -78,7 +78,7 @@ these scopes requires the `host-work-api` build.
 | Method / suffix | Body | Token scope |
 | --- | --- | --- |
 | GET `profiles` | none | `agent.launch` |
-| POST `launches` | host, request_id, profile_id, profile_revision, workspace, expires_at, optional project_id | `agent.launch` |
+| POST `launches` | host, request_id, profile_id, profile_revision, workspace, expires_at, optional group_id | `agent.launch` |
 | POST `launches/:request_id` | host | `agent.launch` |
 | POST `messages` | host, immutable message with one `target` | `agent.message` + `agent.notify` + `agent.prompt` |
 | POST `messages/:message_id` | host | `agent.message` |

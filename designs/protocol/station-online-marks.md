@@ -40,7 +40,7 @@ cancellation. No mutation is automatically retried.
 
 Bearer scope: `agent.prompt`. Chisel also uses `agent.view` for target lookup.
 The signed service grant needs `view`, `message`, `notify` and `prompt` within
-the selected host/session/project scope. Atem must advertise `host.attachments`
+the selected host/session/group scope. Atem must advertise `host.attachments`
 and `host.work`. The endpoint never launches an agent, takes over control or
 resolves approvals.
 

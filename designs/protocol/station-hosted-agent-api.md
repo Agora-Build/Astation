@@ -69,7 +69,7 @@ See [the public command result](https://github.com/Agora-Build/Portal/issues/21#
    **Set Up Account Security** opens Settings > Devices and Security > Recovery
    for explicit owner
    confirmation and Recovery Kit saving. Return and reload requests afterward.
-3. Select the owned request, allowed hosts and optional session/project
+3. Select the owned request, allowed hosts and optional session/group
    restrictions. At least one verified host must be explicitly selected before
    Review Access is enabled. An empty host list means a host must first be
    paired and verified into this account's signed membership log; account
@@ -78,13 +78,13 @@ See [the public command result](https://github.com/Agora-Build/Portal/issues/21#
    Review Access requests the exact canonical draft from
    `POST /agora-build/v1/integrations/:id/provision`. Its camelCase body is
    `{genesisHash, managerId, expectedHead:{seq,hash}, signedAt, hosts,
-   sessions?, projects?}`. The server verifies owner policy, anchored root,
+   sessions?, groups?}`. The server verifies owner policy, anchored root,
    current manager/head, scope and time; it never signs membership.
    After the owner extends an enrolled integration in the Portal, the same
    endpoint accepts `{genesisHash, managerId, expectedHead, signedAt, renewal:true}`.
    It loads the existing protected key and signed service and drafts an
    expiry-only `set_roles` using the shared SDK. The signed scope supplies the
-   hosts, sessions, projects and operations. The SDK permits renewal 24 hours
+   hosts, sessions, groups and operations. The SDK permits renewal 24 hours
    after the last grant and returns `service_renewal_too_soon` through the
    Station before that time. The draft still requires independent native
    verification, owner confirmation and signed publication.

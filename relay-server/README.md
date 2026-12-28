@@ -319,7 +319,7 @@ also carries the device's signature
 asks for none.
 
 ### Host lock (Atem v0.20.0)
-[`host-lock-station.md`](../designs/projects/host-lock-station.md) is the contract
+[`host-lock-station.md`](../designs/groups/host-lock-station.md) is the contract
 (migration 0067). Under `/api/remote/v1`, with `Authorization: Bearer <access token>`
 of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
 
@@ -391,7 +391,7 @@ at an older head carries the log page instead.
 
 ### Fresh start (Atem v0.20.0)
 Migration 0068 ends every earlier device list with all that hung on one or was
-sealed under its account key ([the design](../designs/projects/README.md),
+sealed under its account key ([the design](../designs/groups/README.md),
 section 8). Nothing is converted, and only the ended lists' hashes are kept, in
 `ended_device_lists`: every device and host pairs once more. Sign-in
 registrations, relay identity keys, push addresses, the Station's own keys and
