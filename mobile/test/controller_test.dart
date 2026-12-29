@@ -255,12 +255,17 @@ void main() {
   test('unsafe links never reach the native browser', () async {
     for (final uri in [
       'javascript:alert(1)',
-      'http://example.org',
+      'file:///etc/passwd',
       'https://user:pass@example.org',
     ]) {
       await controller.openExternal(Uri.parse(uri));
     }
     expect(gateway.lastExternal, isNull);
+    await controller.openExternal(Uri.parse('http://10.0.0.5:8080'));
+    expect(gateway.lastExternal?.host, '10.0.0.5');
+    await controller.openSignIn(Uri.parse('http://example.org'));
+    expect(gateway.lastExternal?.host, '10.0.0.5');
+    expect(controller.error, 'This link cannot be opened safely.');
     await controller.openExternal(Uri.parse('https://vox.agora.build'));
     expect(gateway.lastExternal?.host, 'vox.agora.build');
   });

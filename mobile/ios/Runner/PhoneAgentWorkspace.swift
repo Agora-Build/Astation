@@ -949,11 +949,11 @@ final class PhoneAgentWorkspace {
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     let failed = snapshot.closed || snapshot.error != nil
+    let hasEarlier = welcome?.features.contains("chat.history") == true && snapshot.loaded && !failed
+      && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500 && !messages.isEmpty
     var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages, "canRetryChat": failed,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
-      "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !failed
-        && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
-        && reply?.pending != true && !messages.isEmpty]
+      "earlier": !hasEarlier ? "none" : reply?.pending == true ? "loading" : reply?.error != nil ? "failed" : "available"]
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
@@ -962,7 +962,6 @@ final class PhoneAgentWorkspace {
     }
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
-    else if reply?.error != nil { result["notice"] = "Could not load earlier messages." }
     return [result]
   }
 }

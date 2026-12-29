@@ -692,6 +692,11 @@ class PreviewGateway implements AstationGateway {
   String? lastDecision;
   String? lastRule;
   Uri? lastExternal;
+
+  /// What stands above Codex's messages, and the older ones already loaded.
+  EarlierMessages earlier = EarlierMessages.none;
+  List<ChatMessage> older = [];
+  int earlierAsks = 0;
   Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
 
@@ -962,7 +967,9 @@ class PreviewGateway implements AstationGateway {
                 canSendTask: canSendTask,
                 taskNotice: taskNotice,
                 tasks: tasks,
+                earlier: earlier,
                 messages: [
+                  ...older,
                   ChatMessage(
                     id: 'codex-1',
                     role: MessageRole.user,
@@ -1352,7 +1359,12 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> loadEarlier(String context, AgentTarget target) async {}
+  Future<void> loadEarlier(String context, AgentTarget target) async {
+    earlierAsks++;
+    earlier = EarlierMessages.loading;
+    emit();
+  }
+
   @override
   Future<CommandResult> sendPrompt(
     String context,

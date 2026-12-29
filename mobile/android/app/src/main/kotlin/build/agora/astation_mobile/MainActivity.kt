@@ -639,7 +639,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             // page may open in the browser like any other link.
             "openExternal", "openSignIn" -> {
                 val uri = call.argument<String>("url")?.let(Uri::parse)
-                if (uri == null || uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
+                val web = uri?.scheme == "https" || (uri?.scheme == "http" && call.method == "openExternal")
+                if (uri == null || !web || uri.host.isNullOrEmpty() || uri.userInfo != null) {
                     result.error("invalid_url", "This link cannot be opened safely.", null)
                     return
                 }

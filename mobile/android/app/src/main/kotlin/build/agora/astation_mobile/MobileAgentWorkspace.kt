@@ -452,7 +452,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         if (earlier) {
             val active = requireNotNull(chat)
             require(active.session == item.sessionId && active.process == item.processGen && welcome?.features?.contains("chat.history") == true)
-            active.earlier()
+            active.loadEarlier()
         } else {
             chat?.close()
             val connection = requireNotNull(core)

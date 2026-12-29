@@ -6,15 +6,20 @@ struct AgentChatView: View {
     @ObservedObject var hub: AstationHubManager
     let clientID: String
     let target: AtemSessionTarget
-    @State private var historyPageID: String?
-    @State private var historyBefore: String?
-    @State private var historyNext: String?
-
-    private var client: AtemSessionClient? { hub.sessionClient(for: clientID, at: target) }
 
     var body: some View {
-        let _ = hub.hostWorkRevision
-        let client = self.client
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, revision: hub.hostWorkRevision)
+    }
+}
+
+struct AgentChatTimeline: View {
+    let client: AtemSessionClient?
+    let target: AtemSessionTarget
+    /// Counts what the client received, so its news shows.
+    let revision: UInt64
+    @State private var historyPageID: String?
+
+    var body: some View {
         let snapshot = client?.activitySnapshot(target)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 9) {
@@ -27,49 +32,54 @@ struct AgentChatView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
+            .background(PlaceKeeper(first: snapshot?.messages.first(where: \.isShown)?.rowID))
         }
+        // A chat opens at its newest message and follows new ones from there.
+        .defaultScrollAnchor(.bottom)
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
         }
-        .onChange(of: snapshot?.chat_id) { _, _ in
-            historyPageID = nil; historyBefore = nil; historyNext = nil
-        }
+        .onChange(of: snapshot?.chat_id) { _, _ in historyPageID = nil }
     }
 
     @ViewBuilder
     private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?) -> some View {
         let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
         if let snapshot {
-            if let detail = snapshot.status?.detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
             historyNotice(snapshot)
             if !snapshot.loaded && !snapshot.closed {
                 ProgressView("Loading messages...")
             }
-            if snapshot.loaded, client.features.contains("chat.history"),
+            if snapshot.loaded, !snapshot.closed, client.features.contains("chat.history"),
                let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated,
                snapshot.messages.count < 500,
                history?.page?.end != true,
                !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
-                Button(history?.error == nil ? "Load Earlier Messages" : "Retry Earlier Messages") {
+                Group {
                     if history?.error == nil {
-                        historyNext = history?.page?.next
-                        historyBefore = historyNext == nil ? first : nil
+                        ProgressView().controlSize(.small)
+                            .task(id: history?.pending) {
+                                // First a moment for the reader's place to come back: then this row may be out of sight again.
+                                while (try? await Task.sleep(for: .milliseconds(100))) != nil, !loadOlder(client, before: first) {}
+                            }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text("Couldn't load older messages.").font(.caption).foregroundStyle(.secondary)
+                            Button("Retry") { _ = loadOlder(client, before: first) }.controlSize(.small)
+                        }
                     }
-                    historyPageID = client.chatHistory(target, before: historyBefore, next: historyNext)
-                }.disabled(history?.pending == true || snapshot.closed)
+                }
+                .frame(maxWidth: .infinity)
+                .id("older than " + first)
             }
-            if history?.pending == true { ProgressView().controlSize(.small) }
-            if let error = history?.error {
-                Text("Earlier messages are unavailable: \(error.replacingOccurrences(of: "_", with: " ")).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(snapshot.messages, id: \.messageId) { message in
+            ForEach(snapshot.messages.filter(\.isShown), id: \.rowID) { message in
                 AgentActivityMessageView(message: message).equatable()
             }
             if snapshot.loaded && snapshot.messages.isEmpty {
                 Text("No messages yet.").foregroundStyle(.secondary)
+            }
+            if let detail = snapshot.status?.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             if let error = snapshot.error {
                 Text("Chat: \(error.replacingOccurrences(of: "_", with: " ")).")
@@ -79,6 +89,16 @@ struct AgentChatView: View {
             Text("Chat isn't available for this agent. Use its terminal.")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// False when it has to be asked again.
+    private func loadOlder(_ client: AtemSessionClient, before first: String) -> Bool {
+        let last = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
+        guard last?.pending != true else { return true }
+        let next = last?.page?.next
+        guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next, replacing: historyPageID) else { return false }
+        historyPageID = page
+        return true
     }
 
     @ViewBuilder
@@ -101,6 +121,39 @@ struct AgentChatView: View {
     }
 }
 
+/// Keeps what one reads in place when older messages load above it. SwiftUI's own scroll position does so only
+/// while nobody scrolls, and can pull the reader back later.
+private struct PlaceKeeper: NSViewRepresentable {
+    /// The oldest message shown.
+    let first: String?
+
+    func makeNSView(context: Context) -> Keeper { Keeper() }
+
+    func updateNSView(_ view: Keeper, context: Context) {
+        if view.first != nil, view.first != first { view.hold() }
+        view.first = first
+    }
+
+    final class Keeper: NSView {
+        var first: String?
+        private var fromEnd: CGFloat?
+
+        /// The new rows aren't laid out yet.
+        func hold() {
+            guard let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            fromEnd = content.frame.height - scroll.contentView.bounds.minY
+        }
+
+        override func setFrameSize(_ size: NSSize) {
+            super.setFrameSize(size)
+            guard let fromEnd, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            self.fromEnd = nil
+            scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: content.frame.height - fromEnd))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+}
+
 extension AstationHubManager {
     /// The host's session client while it still lists this process of the agent.
     func sessionClient(for clientID: String, at target: AtemSessionTarget) -> AtemSessionClient? {
@@ -110,36 +163,84 @@ extension AstationHubManager {
     }
 }
 
-private extension AgentChatWire {
+extension AgentChatWire {
     /// A task Atem framed for the agent shows the sender's words, not the framing.
-    var framed: FramedTask? {
+    fileprivate var framed: FramedTask? {
         guard role == "user", let parts, !parts.isEmpty, parts.allSatisfy({ $0.kind == "text" }) else { return nil }
         return FramedTask.parse(parts.compactMap(\.markdown).joined())
     }
+
+    /// The parts somebody sent, and a line for each note Claude Code put among them.
+    var shown: (parts: [AgentChatPart], notes: [PromptNote]) {
+        guard role == "user" else { return (parts ?? [], []) }
+        var notes: [PromptNote] = []
+        let parts = (parts ?? []).compactMap { part -> AgentChatPart? in
+            guard part.kind == "text", let markdown = part.markdown else { return part }
+            let split = PromptNote.split(markdown)
+            notes += split.notes
+            var part = part
+            part.markdown = split.words
+            return split.words.isEmpty ? nil : part
+        }
+        return (parts, notes)
+    }
+
+    fileprivate var rowID: String { messageId ?? "" }
+
+    fileprivate var isShown: Bool {
+        let shown = shown
+        return role != "user" || !shown.parts.isEmpty || !shown.notes.isEmpty
+    }
+}
+
+enum ChatText {
+    private static let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Web addresses are links even inside code. Only addresses written in full count: README.md isn't one.
+    static func styled(_ markdown: String) -> AttributedString {
+        var text = (try? AttributedString(markdown: markdown,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
+        let plain = String(text.characters)
+        for match in links.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+            guard let url = match.url, let found = Range(match.range, in: plain), plain[found].lowercased().hasPrefix("http"),
+                  let range = Range(found, in: text), text[range].runs.allSatisfy({ $0.link == nil }) else { continue }
+            text[range].link = url
+        }
+        for run in text.runs where run.link != nil { text[run.range].underlineStyle = .single }
+        return text
+    }
+
+    /// An agent's link opens a web page and nothing else on this Mac.
+    static func opens(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased()) && url.host?.isEmpty == false }
 }
 
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
 
-    private func markdownText(_ markdown: String) -> Text {
-        Text((try? AttributedString(markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown))
-    }
-
     var body: some View {
         let framed = message.framed, own = message.role == "user"
+        let (parts, notes) = framed == nil ? message.shown : ([], [])
+        VStack(spacing: 9) {
+            ForEach(Array(notes.enumerated()), id: \.offset) { note($0.element) }
+            if framed != nil || !parts.isEmpty { bubble(framed, parts, own: own) }
+        }
+    }
+
+    private func bubble(_ framed: FramedTask?, _ parts: [AgentChatPart], own: Bool) -> some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 8) {
                 if let framed {
                     Label("Task", systemImage: "checklist").font(.caption.weight(.semibold)).help("Task " + framed.taskID)
-                    markdownText(framed.prompt)
+                    Text(ChatText.styled(framed.prompt))
                 }
-                ForEach(framed == nil ? message.parts ?? [] : [], id: \.id) { part in
-                    if part.kind == "text", let markdown = part.markdown { markdownText(markdown) } else { tool(part) }
+                ForEach(parts, id: \.id) { part in
+                    if part.kind == "text", let markdown = part.markdown { Text(ChatText.styled(markdown)) } else { tool(part) }
                 }
             }
             .padding(.horizontal, 11).padding(.vertical, 7)
             .foregroundStyle(own ? Color.white : Color.primary)
+            .tint(own ? .white : nil)
+            .environment(\.openURL, OpenURLAction { ChatText.opens($0) ? .systemAction : .discarded })
             .background(Color(own ? WindowLook.chosenItem : WindowLook.card), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(own ? .clear : Color(WindowLook.line)))
             if own, let date = message.createdAt?.date {
@@ -149,6 +250,22 @@ private struct AgentActivityMessageView: View, Equatable {
         .textSelection(.enabled)
         .padding(own ? .leading : .trailing, 90)
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
+    }
+
+    private func note(_ note: PromptNote) -> some View {
+        let (symbol, label) = switch note.outcome {
+        case .done: ("checkmark", "Completed")
+        case .failed: ("xmark", "Failed")
+        case .news: ("bell", "Update")
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol).accessibilityLabel(label)
+            Text(note.summary + (message.createdAt?.date.map { " · " + ActivityListView.when($0) } ?? ""))
+                .lineLimit(3).help(note.summary).textSelection(.enabled)
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(.horizontal, 60)
+        .frame(maxWidth: .infinity)
     }
 
     private func tool(_ part: AgentChatPart) -> some View {

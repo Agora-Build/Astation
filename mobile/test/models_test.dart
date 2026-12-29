@@ -157,7 +157,7 @@ void main() {
         },
       ],
       'loading': false,
-      'canLoadEarlier': false,
+      'earlier': 'none',
       'canSendTask': true,
       'tasks': [
         {
@@ -220,7 +220,7 @@ void main() {
       'target': target(),
       'messages': [],
       'loading': false,
-      'canLoadEarlier': false,
+      'earlier': 'none',
       'taskNotice': 'Tasks need control access on this phone.',
     });
     expect(plain.canSendTask, isFalse);
@@ -234,7 +234,7 @@ void main() {
         'target': target(),
         'messages': [],
         'loading': false,
-        'canLoadEarlier': false,
+        'earlier': 'none',
         'tasks': [
           {'id': 'task-a', 'state': 'queued'},
         ],
@@ -349,7 +349,7 @@ void main() {
               'target': stale,
               'messages': [],
               'loading': false,
-              'canLoadEarlier': false,
+              'earlier': 'none',
             },
           },
         ];
@@ -1007,7 +1007,7 @@ void main() {
     });
   });
   test('a chat leaves out what Claude Code adds to its prompts', () {
-    List<String> shown(List<String> sent, {String role = 'user'}) =>
+    List<ChatMessage> read(List<String> sent, {String role = 'user'}) =>
         Conversation.fromJson({
           'target': target(),
           'messages': [
@@ -1021,8 +1021,10 @@ void main() {
               },
           ],
           'loading': false,
-          'canLoadEarlier': false,
-        }).messages.map((message) => message.markdown).toList();
+          'earlier': 'none',
+        }).messages;
+    List<String> shown(List<String> sent, {String role = 'user'}) =>
+        read(sent, role: role).map((message) => message.markdown).toList();
 
     const done =
         '<task-notification>\n<task-id>b1</task-id>\n</task-notification>';
@@ -1035,10 +1037,40 @@ void main() {
         '<system-reminder>\nnote\n</system-reminder>\nIs it done?',
         '\n\n<pasted_content id="4d50">\nPasted\n</pasted_content id="4d50">\n',
         'Why does <system-reminder> show up?',
+        'Why?\n<command-palette open />\nTell me',
       ]),
-      ['Is it done?', 'Pasted', 'Why does <system-reminder> show up?'],
+      [
+        'Is it done?',
+        'Pasted',
+        'Why does <system-reminder> show up?',
+        'Why?\n<command-palette open />\nTell me',
+      ],
     );
+    final started = DateTime.now();
+    shown([
+      '<task-notification>\n${'<summary>\n' * 25000}',
+      '<system-reminder\n' * 15000,
+    ]);
+    expect(DateTime.now().difference(started).inSeconds, lessThan(2));
     expect(shown([done], role: 'assistant'), [done]);
+
+    String note(String status) =>
+        '<task-notification>\n<task-id>b1</task-id>\n'
+        '<output-file>/tmp/b1.output</output-file>\n$status'
+        '<summary>Background command "Wait"\nended</summary>\n'
+        '</task-notification>';
+    final noted = read([
+      '${note('<status>completed</status>\n')}\n'
+          '${note('<status>failed</status>\n')}',
+      '${note('')}\nIs it done?',
+    ]);
+    expect(noted.map((message) => message.markdown), ['', 'Is it done?']);
+    expect(noted.first.notes.map((note) => note.outcome), [
+      NoteOutcome.done,
+      NoteOutcome.failed,
+    ]);
+    expect(noted.last.notes.single.outcome, NoteOutcome.news);
+    expect(noted.last.notes.single.summary, 'Background command "Wait" ended');
   });
   group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset
