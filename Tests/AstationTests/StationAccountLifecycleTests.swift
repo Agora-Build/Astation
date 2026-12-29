@@ -885,12 +885,10 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(try shown(offer), ["Offer declined", "tablet declined the offer.", "Refresh", "Close"])
 
         let request = ManagerAccessWindowController(hub: fixture.hub)
-        request.showReview(name: "iPad", expires: Date(timeIntervalSince1970: 0), choice: false)
+        request.showReview(name: "iPad", expires: 0, choice: false)
         let review = try shown(request)
-        XCTAssertEqual(review.first, "Make iPad a manager?")
-        XCTAssertTrue(review.contains("iPad asked for this. Type the six-digit code it shows, so you know it’s the device in front of you."))
-        XCTAssertEqual(review.suffix(2), ["Deny", "Approve with Touch ID"])
-        XCTAssertFalse(review.contains("Refresh"), "nothing to look for while one asks")
+        XCTAssertEqual(review, ["Make iPad a manager?", "Enter the code shown on iPad.", "Expires in 0:00", "Deny",
+            "Approve with Touch ID"], "nothing to refresh while one asks")
     }
 
     func testDevicesAndSecurityHasFourTabsAndShowsOneAtATime() throws {
