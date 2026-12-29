@@ -36,15 +36,15 @@ final class AstationChannelSigner {
         routine = RemoteRoutineChannelSigner(keyID: keyID,
             now: { RemoteSystemClock.now().monoMs }, active: foreground,
             waitForForeground: { stage in
-                if stage == .afterConfirmation {
+                guard stage == .afterConfirmation else { return try await Self.waitForForeground(active: foreground) }
+                try await Self.waitForForeground(active: foreground, restore: {
                     Log.info("[R9] Restoring Astation focus after successful owner authentication")
                     if let restoreForeground { restoreForeground() }
                     else if !hadAuthenticationWindow || authenticationWindow?.isVisible == true {
                         authenticationWindow?.makeKeyAndOrderFront(nil)
                         NSApplication.shared.activate(ignoringOtherApps: true)
                     }
-                }
-                try await Self.waitForForeground(active: foreground)
+                })
             },
             confirm: {
                 authenticationWindow = Self.presentationWindow(keyWindow: NSApp?.keyWindow, mainWindow: NSApp?.mainWindow)
@@ -127,13 +127,17 @@ final class AstationChannelSigner {
     }
 
     /// AppKit may restore activation after the system authentication callback.
-    /// No channel traffic starts during this bounded, cancellable wait.
-    static func waitForForeground(active: () -> Bool, timeout: Duration = .seconds(2)) async throws {
+    /// No channel traffic starts during this bounded, cancellable wait. `restore` runs at once and once more: as its
+    /// prompt closes, macOS can put another app in front just after the first.
+    static func waitForForeground(active: () -> Bool, timeout: Duration = .seconds(2), restore: (() -> Void)? = nil) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
+        let deadline = clock.now.advanced(by: timeout), second = clock.now.advanced(by: .milliseconds(300))
+        restore?()
+        var restore = restore
         while !active() {
             guard !Task.isCancelled else { throw RemoteOwnerAuthenticationError.cancelled }
             guard clock.now < deadline else { throw RemoteOwnerAuthenticationError.notForeground }
+            if clock.now >= second { restore?(); restore = nil }
             try await Task.sleep(for: .milliseconds(25))
         }
     }

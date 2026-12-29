@@ -486,12 +486,16 @@ mixin SheetSaving<T extends StatefulWidget> on State<T> {
   String? problem;
   bool saving = false;
 
+  /// An edit may put right what the last save was refused for.
+  @override
+  void setState(VoidCallback fn) => super.setState(() {
+    problem = null;
+    fn();
+  });
+
   /// [change] gives null once saved, else why not.
   Future<void> run(Future<String?> Function() change) async {
-    setState(() {
-      saving = true;
-      problem = null;
-    });
+    setState(() => saving = true);
     // A drag closes a sheet past its PopScope, so no touch gets through
     // until the save ends.
     final shield = OverlayEntry(

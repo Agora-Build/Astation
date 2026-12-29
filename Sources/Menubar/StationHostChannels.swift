@@ -2,6 +2,15 @@ import AtemClient
 import AstationRemote
 import Foundation
 
+enum StationHostChannelsError: LocalizedError, Equatable {
+    /// The owner confirmed, and then Astation wasn't in front or this Mac was locked.
+    case notInFront
+
+    var errorDescription: String? {
+        "Another app came in front of Astation right after you confirmed, so this didn’t finish. Try again."
+    }
+}
+
 /// r9 channels this Mac opens through Station to listed hosts it holds no other channel to, such as hosts
 /// paired from a phone (#334). Station only routes; each host authorizes this Mac by its signed device list.
 @MainActor
@@ -112,7 +121,8 @@ final class StationHostChannels {
             switch error {
             case .denied where confirm != nil: throw CancellationError()
             case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
-            default: throw AccountLoginError.changed
+            case .notForeground, .invalidated: throw StationHostChannelsError.notInFront
+            case .staleContext: throw AccountLoginError.changed
             }
         }
         return signer

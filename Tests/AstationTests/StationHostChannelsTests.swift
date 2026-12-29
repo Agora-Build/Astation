@@ -241,6 +241,32 @@ final class StationHostChannelsTests: XCTestCase {
         XCTAssertEqual(f.confirmations, 0)
     }
 
+    /// Another app comes in front as Touch ID closes. Astation asks for the front a second time before it gives up.
+    func testAnotherAppInFrontAfterTheConfirmationIsNotAChangedAccount() async throws {
+        for returns in [true, false] {
+            let f = try ListedHostsFixture(hosts: ["phone-a"])
+            var front = true, restores = 0
+            let signer = try AstationChannelSigner(identity: f.identity, keyID: "manager-a", active: { front },
+                confirm: { front = false; return true },
+                restoreForeground: { restores += 1; if returns, restores == 2 { front = true } })
+            let channels = StationHostChannels(connector: { _, _ in f.connects += 1; return { _ in TerminalHubSocket() } },
+                signer: { signer }, identity: {
+                    ClientIdentity(kind: .native, deviceId: "manager-a", keyId: "manager-a", grantJson: nil)
+                })
+            channels.retain()
+            defer { channels.release() }
+            do {
+                try await f.open(channels)
+                XCTAssertTrue(returns)
+            } catch {
+                XCTAssertFalse(returns)
+                XCTAssertEqual(error as? StationHostChannelsError, .notInFront)
+            }
+            XCTAssertEqual(restores, 2)
+            XCTAssertEqual(f.connects, returns ? 1 : 0)
+        }
+    }
+
     func testDeclinedOwnerConfirmationOpensNothing() async throws {
         let f = try ListedHostsFixture(hosts: ["phone-a"])
         f.confirm = false

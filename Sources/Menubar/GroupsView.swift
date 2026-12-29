@@ -722,6 +722,11 @@ struct GroupAddSheet: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
         }
+        // What it refused may be put right by now.
+        .onChange(of: name) { refusal = nil }
+        .onChange(of: ticked) { refusal = nil }
+        .onChange(of: repos) { refusal = nil }
+        .onChange(of: messaging) { refusal = nil }
     }
 
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -855,5 +860,6 @@ struct GroupRenameSheet: View {
             .keyboardShortcut(.defaultAction)
             .disabled(trimmed.isEmpty || trimmed == group.name)
         }
+        .onChange(of: name) { refusal = nil }
     }
 }
