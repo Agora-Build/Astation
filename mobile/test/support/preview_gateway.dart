@@ -679,6 +679,9 @@ class PreviewGateway implements AstationGateway {
   final _changes = StreamController<WorkspaceSnapshot>.broadcast();
   bool signedIn;
   bool foreground = true;
+
+  /// The newest entry of the device list.
+  String listHead = '2' * 64;
   bool genieOnline = true;
   DeviceAccess access = DeviceAccess.control;
   int revision = 0;
@@ -858,7 +861,7 @@ class PreviewGateway implements AstationGateway {
     deviceId: 'preview-device',
     savedChats: signedIn ? savedChats : const [],
     deviceListGenesis: signedIn ? '1' * 64 : null,
-    deviceListHead: signedIn ? '2' * 64 : null,
+    deviceListHead: signedIn ? listHead : null,
     loginAvailable: true,
     preview: true,
     hosts: !signedIn

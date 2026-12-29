@@ -462,6 +462,19 @@ final class RemotePhoneGroupCallsTests: XCTestCase {
         try await expect(["github.com/agora-build/atem": "github.com/Agora-Build/Atem",
             "github.com/agora-build/vox": "github.com/Agora-Build/Vox"])
 
+        // Another use of the list, here one that asks the owner, only holds the page up.
+        var answer: CheckedContinuation<Bool, Never>?
+        let other = Task { @MainActor in
+            try await phone.exportedRecoveryKit(genesis: f.list.kit.genesisHash, current: { true },
+                confirm: { await withCheckedContinuation { answer = $0 } })
+        }
+        while answer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let held = Task { @MainActor in try await expect(seen.names) }
+        try await Task.sleep(for: .milliseconds(50))
+        answer?.resume(returning: false)
+        try await held.value
+        _ = await other.result
+
         // The Station lost the copy: the page fails, never showing the group without its repos.
         let fresh = f.phone()
         do {
