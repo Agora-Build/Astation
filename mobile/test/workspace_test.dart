@@ -321,6 +321,73 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('older messages load as the reader nears them, in place', (
+    tester,
+  ) async {
+    List<ChatMessage> page(int from) => [
+      for (var index = from; index < from + 20; index++)
+        ChatMessage(
+          id: 'old-$index',
+          role: MessageRole.user,
+          markdown: 'Older message $index',
+          createdAt: DateTime.utc(2026, 12, 13),
+        ),
+    ];
+    final gateway = await openCodex(
+      tester,
+      (g) => g
+        ..older = page(40)
+        ..earlier = EarlierMessages.available,
+    );
+    final chat = find.byKey(const ValueKey('chat-thread'));
+    final spinner = find.bySemanticsLabel('Loading older messages');
+    expect(find.textContaining('Astation project'), findsOneWidget);
+    expect(gateway.earlierAsks, 0, reason: 'the chat opens at its latest');
+
+    Future<void> up(bool Function() until) async {
+      for (var i = 0; i < 40 && !until(); i++) {
+        await tester.timedDrag(
+          chat,
+          const Offset(0, 200),
+          const Duration(milliseconds: 100),
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+    }
+
+    await up(() => gateway.earlierAsks > 0);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(gateway.earlierAsks, 1);
+    expect(spinner, findsOneWidget);
+    expect(find.text('Load earlier messages'), findsNothing);
+
+    final place = tester.getTopLeft(find.text('Older message 40'));
+    gateway
+      ..older = [...page(20), ...gateway.older]
+      ..earlier = EarlierMessages.available
+      ..emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.getTopLeft(find.text('Older message 40')), place);
+    expect(gateway.earlierAsks, 1, reason: 'the next page waits its turn');
+
+    await up(() => gateway.earlierAsks > 1);
+    expect(gateway.earlierAsks, 2);
+    gateway
+      ..earlier = EarlierMessages.failed
+      ..emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await up(() => find.text('Retry').hitTestable().evaluate().isNotEmpty);
+    expect(gateway.earlierAsks, 2, reason: 'a failed page waits for Retry');
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(gateway.earlierAsks, 3);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('a task the agent received reads as the task in Chat', (
     tester,
   ) async {

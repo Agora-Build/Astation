@@ -427,6 +427,16 @@ class ToolActivity {
   );
 }
 
+enum NoteOutcome { done, failed, news }
+
+/// The line Claude Code gives a finished background command, agent or monitor.
+@immutable
+class ChatNote {
+  const ChatNote(this.summary, this.outcome);
+  final String summary;
+  final NoteOutcome outcome;
+}
+
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -435,36 +445,59 @@ class ChatMessage {
     required this.markdown,
     required this.createdAt,
     this.tools = const [],
+    this.notes = const [],
   });
   final String id;
   final MessageRole role;
   final String markdown;
   final DateTime createdAt;
   final List<ToolActivity> tools;
+  final List<ChatNote> notes;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
-  // of each picture, and the lines it puts around pasted text.
+  // of each picture, and the lines it puts around pasted text. The Mac's twin is
+  // `PromptNote.split`.
   static final _notes = RegExp(
     r'^<(system-reminder|task-notification|agent-message|'
     r'local-command-[a-z]+|command-[a-z]+)\b[^>]*>'
     // Atem may have cut a long one short.
-    r'[\s\S]*?(?:</\1>|(?![\s\S]))'
+    r'([\s\S]*?)(?:</\1>|(?![\s\S]))'
     r'|^\[Image: (?:original|source)[^\n]*\]$'
     r'|^</?pasted_content[^>\n]*>$',
     multiLine: true,
   );
 
-  /// The message as its sender wrote it, or null when nobody did.
+  static final _summary = RegExp(r'<summary>([\s\S]*?)</summary>');
+  static final _status = RegExp(r'<status>([a-z_]+)</status>');
+
+  static ChatNote? _note(Match match) {
+    if (match[1] != 'task-notification') return null;
+    final summary = _summary
+        .firstMatch(match[2]!)?[1]
+        ?.trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+    if (summary == null || summary.isEmpty) return null;
+    return ChatNote(summary, switch (_status.firstMatch(match[2]!)?[1]) {
+      'completed' => NoteOutcome.done,
+      'failed' => NoteOutcome.failed,
+      _ => NoteOutcome.news,
+    });
+  }
+
+  /// The words its sender wrote and a line for each note that has one, or null
+  /// when that leaves nothing.
   ChatMessage? get withoutNotes {
     if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
     final words = markdown.replaceAll(_notes, '').trim();
-    if (words.isEmpty && tools.isEmpty) return null;
+    final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
+    if (words.isEmpty && tools.isEmpty && notes.isEmpty) return null;
     return ChatMessage(
       id: id,
       role: role,
       markdown: words,
       createdAt: createdAt,
       tools: tools,
+      notes: notes,
     );
   }
 
@@ -583,6 +616,9 @@ class AgentTask {
   );
 }
 
+/// What stands above the oldest message the chat shows.
+enum EarlierMessages { none, available, loading, failed }
+
 @immutable
 class Conversation {
   const Conversation({
@@ -590,7 +626,7 @@ class Conversation {
     this.messages = const [],
     this.requests = const [],
     this.loading = false,
-    this.canLoadEarlier = false,
+    this.earlier = EarlierMessages.none,
     this.canRetryChat = false,
     this.controlLease,
     this.requestControlAttachment,
@@ -604,7 +640,7 @@ class Conversation {
   final List<ChatMessage> messages;
   final List<ChatRequestStatus> requests;
   final bool loading;
-  final bool canLoadEarlier;
+  final EarlierMessages earlier;
   final bool canRetryChat;
   final String? controlLease;
   final String? requestControlAttachment;
@@ -642,7 +678,7 @@ class Conversation {
       maximum: 16,
     ),
     loading: _bool(json, 'loading'),
-    canLoadEarlier: _bool(json, 'canLoadEarlier'),
+    earlier: _enum(json, 'earlier', EarlierMessages.values),
     canRetryChat:
         json.containsKey('canRetryChat') && _bool(json, 'canRetryChat'),
     controlLease: json['controlLease'] as String?,

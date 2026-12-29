@@ -2,6 +2,7 @@ import XCTest
 import NIOHTTP1
 import CryptoKit
 import AstationRemote
+import SwiftUI
 @testable import Menubar
 
 private let sessionID = "ses-aaaaaaaaaaaa"
@@ -2330,6 +2331,117 @@ final class AtemR9PresentationTests: XCTestCase {
         try event(f, "error", 11, fields: ["page_id": lookup, "code": "stale_target"])
         XCTAssertEqual(f.client.chatPage(f.target, pageID: lookup)?.error, "stale_target")
         XCTAssertEqual(f.client.chatSnapshot(f.target)?.closed, false)
+    }
+
+    /// The chat opens at its newest message, loads older ones as the reader nears the top without moving what
+    /// they read, and follows new ones only from the bottom.
+    @MainActor
+    func testTheChatOpensAtTheNewestMessageAndLoadsOlderOnesInPlace() throws {
+        final class Model: ObservableObject { @Published var revision: UInt64 = 0 }
+        struct Page: View {
+            @ObservedObject var model: Model
+            let client: AtemSessionClient, target: AtemSessionTarget
+            var body: some View { AgentChatTimeline(client: client, target: target, revision: model.revision) }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let model = Model()
+        let hosting = NSHostingView(rootView: Page(model: model, client: f.client, target: f.target))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ done: () -> Bool = { false }) {
+            for _ in 0..<20 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        }
+        var sequence: UInt64 = 1
+        func add(_ ids: ClosedRange<Int>, page pageID: String? = nil, history: Bool = true) throws {
+            for index in ids {
+                var fields = message("m\(index)", text: "Message \(index) " + String(repeating: "with more to read ", count: index * 7 % 11), history: history)
+                fields["page_id"] = pageID
+                try event(f, "message", sequence, fields: fields); sequence += 1
+            }
+        }
+        func end(_ count: Int, page pageID: String? = nil, more: Bool) throws {
+            var page = page(count, selector: pageID == nil ? "newest" : "before")
+            page["end"] = !more; page["next"] = more ? "cursor-\(sequence)" : nil
+            var fields: [String: Any] = ["page": page]; fields["page_id"] = pageID
+            try event(f, "history_end", sequence, fields: fields); sequence += 1
+            model.revision += 1
+        }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func scroll() throws -> NSScrollView { try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first) }
+        func below() throws -> CGFloat { let scroll = try scroll(); return (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY }
+        func turn(_ lines: Int32, until done: () throws -> Bool) throws {
+            for _ in 0..<200 where try !done() {
+                let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0))
+                try scroll().scrollWheel(with: XCTUnwrap(NSEvent(cgEvent: wheel)))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        var asked: [AgentChatWire] { f.chats.filter { $0.op == "history" } }
+
+        settle { !f.chats.isEmpty }
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        try add(101...150); try end(50, more: true)
+        settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2, "opens at the newest message")
+        XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 400)
+        XCTAssertEqual(asked.count, 0, "older messages wait until the reader nears them")
+
+        try add(151...151, history: false); model.revision += 1; settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2, "follows a new message from the bottom")
+
+        try turn(200) { !asked.isEmpty }
+        XCTAssertEqual(asked.map(\.before), ["m101"])
+        settle()
+        XCTAssertEqual(asked.count, 1, "one page at a time")
+        let gap = try below()
+        try add(152...152, history: false); model.revision += 1; settle()
+        XCTAssertGreaterThan(try below(), gap, "a new message doesn't move a reader further up")
+
+        let pageID = try XCTUnwrap(asked.last?.page_id), distance = try below()
+        try add(51...100, page: pageID); try end(50, page: pageID, more: true)
+        settle()
+        XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 1000, "older messages load above")
+        XCTAssertEqual(try below(), distance, accuracy: 120, "and what they read stays in place")
+
+        try turn(400) { asked.count > 1 }
+        XCTAssertNotNil(asked.last?.next)
+        let failed = try XCTUnwrap(asked.last?.page_id)
+        try event(f, "error", sequence, fields: ["page_id": failed, "code": "busy"]); sequence += 1; model.revision += 1
+        settle()
+        XCTAssertEqual(asked.count, 2, "a failed page waits for Retry")
+
+        try turn(-600) { try below() < 1 }
+        settle()
+        try add(153...153, history: false); model.revision += 1; settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
+    }
+
+    func testChatTextOpensWebAddressesOnly() throws {
+        let text = ChatText.styled("See https://example.org/a_b, `http://10.0.0.5:8080/x?y=1` and [the page](https://example.org/p). README.md isn't one.")
+        XCTAssertEqual(text.runs.compactMap(\.link).map(\.absoluteString),
+            ["https://example.org/a_b", "http://10.0.0.5:8080/x?y=1", "https://example.org/p"])
+        XCTAssertTrue(ChatText.opens(try XCTUnwrap(URL(string: "http://10.0.0.5:8080/x"))))
+        for other in ["file:///etc/passwd", "ssh://host", "mailto:a@example.org", "https:///x"] {
+            XCTAssertFalse(ChatText.opens(try XCTUnwrap(URL(string: other))), other)
+        }
+    }
+
+    func testANoteFromClaudeCodeIsNotTheOwnersMessage() throws {
+        func sent(_ parts: [String], role: String = "user") throws -> (parts: [String?], notes: [String]) {
+            let data: [String: Any] = ["v": 1, "op": "message", "conversationId": "c", "agentId": "a", "messageId": "m", "role": role,
+                "parts": parts.enumerated().map { ["id": "p\($0.offset)", "kind": "text", "markdown": $0.element] }]
+            let shown = try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data)).shown
+            return (shown.parts.map(\.markdown), shown.notes.map(\.summary))
+        }
+        let note = "<task-notification>\n<status>completed</status>\n<summary>CI is done</summary>\n</task-notification>"
+        XCTAssertEqual(try sent([note]).parts, [])
+        XCTAssertEqual(try sent([note]).notes, ["CI is done"])
+        XCTAssertEqual(try sent([note + "\nMerge it", "please"]).parts, ["Merge it", "please"])
+        XCTAssertEqual(try sent(["<system-reminder>\nfor the agent\n</system-reminder>"]).parts, [])
+        XCTAssertEqual(try sent([note], role: "assistant").parts, [note])
     }
 
     func testOverlappingAndRepeatedMiddleHistoryPreservesTheNewestSnapshot() throws {

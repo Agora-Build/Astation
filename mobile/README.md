@@ -267,10 +267,11 @@ receipt.
 
 On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
 and choose a running agent to read its chat. The chat opens at the latest reply
-and follows new output. Scroll up to read earlier messages in place, or tap
-**Load earlier messages** when the host retains more history. Scroll to the
-bottom to follow replies again. Reading leaves the current controller
-in place. With control access on either phone, type a prompt and tap **Send**. If another
+and follows new output. Scroll up to read older messages; they load by themselves
+and what you are reading stays in place. **Retry** shows only when loading fails.
+Scroll to the bottom to follow replies again. A thin line shows when one of
+Claude Code's background commands or agents finished. Tap a web address to open it
+in the browser. Reading leaves the current controller in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. To hand control
 to another device while keeping the chat open, tap **Conversation details → Release control**.
 To control a running agent before sending a message, open **Conversation details → Request control**.

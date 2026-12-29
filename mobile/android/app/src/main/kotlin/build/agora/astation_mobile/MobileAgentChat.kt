@@ -40,9 +40,16 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private fun emit(data: JSONObject) = send(JSONObject().put("type", "agentChat").put("data", data).toString())
     fun open() { emit(packet("open")); deadline = now() + 10_000 }
     fun close() = emit(packet("close"))
-    val canLoadEarlier get() = loaded && !ended && !truncated && notice == null && page == null && order.isNotEmpty() && messages.size < 500
-    fun earlier() {
-        check(canLoadEarlier)
+    /** What stands above the oldest message: `none`, `available`, `loading` or `failed`. */
+    val earlier get() = when {
+        !loaded || ended || truncated || notice != null || order.isEmpty() || messages.size >= 500 -> "none"
+        page != null -> "loading"
+        pageFailed -> "failed"
+        else -> "available"
+    }
+    fun loadEarlier() {
+        if (earlier == "loading") return
+        check(earlier != "none")
         val id = UUID.randomUUID().toString()
         val command = packet("history").put("page_id", id).put("generation", process)
         if (next == null) command.put("before", order.first()) else command.put("next", next)
@@ -249,7 +256,6 @@ internal class MobileAgentChat(val session: String, val process: String, private
 
     fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,
         "messages" to order.mapNotNull { messages[it]?.value }, "loading" to (!loaded && notice == null),
-        "canLoadEarlier" to (history && canLoadEarlier), "canRetryChat" to (notice != null),
-        "notice" to (notice ?: if (pageFailed) "Could not load earlier messages." else null))
+        "earlier" to (if (history) earlier else "none"), "canRetryChat" to (notice != null), "notice" to notice)
 }
 private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

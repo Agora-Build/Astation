@@ -1284,8 +1284,16 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> loadEarlier(AgentTarget target) =>
-      _perform(() => gateway.loadEarlier(snapshot!.context, target));
+  /// The chat asks by itself as the reader nears its top, so nothing else waits
+  /// for it. False when the host couldn't be asked.
+  Future<bool> loadEarlier(AgentTarget target) async {
+    try {
+      await gateway.loadEarlier(snapshot!.context, target);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> retryChat(AgentTarget target) async {
     if (!foreground ||
@@ -1969,14 +1977,21 @@ class WorkspaceController extends ChangeNotifier {
         () =>
             gateway.lookupReceipt(snapshot!.context, target, requestId.trim()),
       );
-  Future<void> openExternal(Uri uri) => _open(uri, gateway.openExternal);
+  Future<void> openExternal(Uri uri) =>
+      _open(uri, gateway.openExternal, schemes: const ['https', 'http']);
 
   /// Opens over the app where the platform allows: a phone that leaves the
   /// app closes the connection the host's sign-in waits on.
   Future<void> openSignIn(Uri uri) => _open(uri, gateway.openSignIn);
 
-  Future<void> _open(Uri uri, Future<void> Function(Uri) open) async {
-    if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+  Future<void> _open(
+    Uri uri,
+    Future<void> Function(Uri) open, {
+    List<String> schemes = const ['https'],
+  }) async {
+    if (!schemes.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       error = 'This link cannot be opened safely.';
       notifyListeners();
       return;

@@ -3,6 +3,7 @@ import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
@@ -23,9 +24,11 @@ ChatMessage _message(
 /// Shows [messages] as one chat; the answer closes it.
 Future<Future<void> Function()> _show(
   WidgetTester tester,
-  List<ChatMessage> messages,
-) async {
+  List<ChatMessage> messages, {
+  void Function(PreviewGateway gateway)? onGateway,
+}) async {
   final gateway = PreviewGateway(signedIn: true);
+  onGateway?.call(gateway);
   final controller = WorkspaceController(gateway);
   await controller.start();
   await tester.pumpWidget(
@@ -104,6 +107,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('…/src/chat.dart'), findsOneWidget);
     await close();
+  });
+
+  testWidgets('a note from Claude Code is a line, not the owner\'s message', (
+    tester,
+  ) async {
+    ChatMessage note(String id, String words) => _message(
+      id,
+      MessageRole.user,
+      '<task-notification>\n<task-id>b4e36numz</task-id>\n'
+      '<status>completed</status>\n<summary>CI is done</summary>\n'
+      '</task-notification>$words',
+    ).withoutNotes!;
+    final close = await _show(tester, [
+      note('n', ''),
+      note('m', '\nMerge it'),
+      _message('a', MessageRole.assistant, 'Merged.'),
+    ]);
+    expect(find.textContaining('CI is done · '), findsNWidgets(2));
+    expect(find.bySemanticsLabel('Completed'), findsNWidgets(2));
+    expect(find.textContaining('b4e36numz'), findsNothing);
+    // Only the words somebody wrote stand in a bubble.
+    expect(find.byType(MarkdownBody), findsNWidgets(2));
+    expect(find.text('Merge it'), findsOneWidget);
+    expect(find.text('Claude'), findsOneWidget);
+    await close();
+  });
+
+  testWidgets('a tapped address opens, one behind other words is shown first', (
+    tester,
+  ) async {
+    Future<Uri?> tap(String markdown, String words, {String? confirm}) async {
+      late PreviewGateway gateway;
+      final close = await _show(tester, [
+        _message('a', MessageRole.assistant, markdown),
+      ], onGateway: (value) => gateway = value);
+      await tester.tap(find.text(words, findRichText: true).first);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Open in browser?'),
+        confirm == null ? findsNothing : findsOneWidget,
+      );
+      if (confirm != null) {
+        expect(gateway.lastExternal, isNull);
+        expect(find.text(confirm), findsOneWidget);
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+      }
+      await close();
+      return gateway.lastExternal;
+    }
+
+    const page = 'https://example.org/a_b';
+    const lan = 'http://10.0.0.5:8080/x?y=1';
+    expect(await tap(page, page), Uri.parse(page));
+    expect(await tap('`$lan`', lan), Uri.parse(lan));
+    expect(await tap('[a file](file:///etc/passwd)', 'a file'), isNull);
+    expect(
+      await tap('[the page]($page)', 'the page', confirm: page),
+      Uri.parse(page),
+    );
   });
 
   testWidgets('a long message starts folded', (tester) async {

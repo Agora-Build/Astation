@@ -1201,7 +1201,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       selectServer(environment: environment, station: station, reply: reply)
     case "openExternal", "openSignIn":
       guard let text = args["url"] as? String, let url = URL(string: text),
-            url.scheme == "https", let host = url.host, !host.isEmpty,
+            url.scheme == "https" || (url.scheme == "http" && call.method == "openExternal"),
+            let host = url.host, !host.isEmpty,
             url.user == nil, url.password == nil else {
         reply(FlutterError(code: "invalid_url", message: "This link cannot be opened safely.", details: nil))
         return

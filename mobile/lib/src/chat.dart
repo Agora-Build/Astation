@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:markdown/markdown.dart' as md;
 
 import 'account_widgets.dart';
 import 'activity.dart';
@@ -295,13 +296,13 @@ class _ConversationPaneState extends State<ConversationPane> {
                       : _ChatTimeline(
                           key: const ValueKey('chat-thread'),
                           children: [
-                            if (conversation?.canLoadEarlier ?? false)
-                              TextButton(
-                                onPressed: controller.busy
-                                    ? null
-                                    : () =>
-                                          controller.loadEarlier(agent.target),
-                                child: const Text('Load earlier messages'),
+                            if (conversation != null &&
+                                conversation.earlier != EarlierMessages.none)
+                              _EarlierMessages(
+                                state: conversation.earlier,
+                                oldest: messages.firstOrNull?.id,
+                                load: () =>
+                                    controller.loadEarlier(agent.target),
                               ),
                             if (conversation?.notice case final String notice)
                               Padding(
@@ -1230,6 +1231,86 @@ class EmptyConversation extends StatelessWidget {
   );
 }
 
+/// The chat's top row. The list builds it as the reader comes near, and it asks
+/// for the page before [oldest] by itself; Retry shows only after a failure.
+class _EarlierMessages extends StatefulWidget {
+  const _EarlierMessages({
+    required this.state,
+    required this.oldest,
+    required this.load,
+  });
+  final EarlierMessages state;
+  final String? oldest;
+  final Future<bool> Function() load;
+
+  @override
+  State<_EarlierMessages> createState() => _EarlierMessagesState();
+}
+
+class _EarlierMessagesState extends State<_EarlierMessages> {
+  bool asked = false;
+  bool refused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _next();
+  }
+
+  @override
+  void didUpdateWidget(_EarlierMessages old) {
+    super.didUpdateWidget(old);
+    if (widget.state != EarlierMessages.available ||
+        widget.oldest != old.oldest) {
+      asked = refused = false;
+    }
+    _next();
+  }
+
+  void _next() {
+    if (asked || widget.state != EarlierMessages.available) return;
+    // A page that just came may have moved this row out of reach.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !asked) _load();
+    });
+  }
+
+  Future<void> _load() async {
+    asked = true;
+    if (refused) setState(() => refused = false);
+    final loaded = await widget.load();
+    if (mounted && !loaded) setState(() => refused = true);
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12),
+    child: Center(
+      child: refused || widget.state == EarlierMessages.failed
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Flexible(
+                  child: Text(
+                    "Couldn't load older messages.",
+                    style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  ),
+                ),
+                TextButton(onPressed: _load, child: const Text('Retry')),
+              ],
+            )
+          : const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                semanticsLabel: 'Loading older messages',
+              ),
+            ),
+    ),
+  );
+}
+
 class _ChatTimeline extends StatefulWidget {
   const _ChatTimeline({super.key, required this.children});
   final List<Widget> children;
@@ -1455,8 +1536,17 @@ class MessageView extends StatelessWidget {
     );
   }
 
-  /// What the owner or another agent sent this one.
-  Widget _sent(BuildContext context) {
+  /// Claude Code's own notes as lines, then what the owner or another agent
+  /// sent this one.
+  Widget _sent(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final note in message.notes) _NoteLine(note, message.createdAt),
+      if (message.notes.isEmpty || !_wordless(message)) _bubble(context),
+    ],
+  );
+
+  Widget _bubble(BuildContext context) {
     final framed = FramedPrompt.parse(message.markdown);
     final body = _LongText(
       framed?.text ?? message.markdown,
@@ -1571,6 +1661,60 @@ class MessageView extends StatelessWidget {
   }
 }
 
+String _time(BuildContext context, DateTime time) => activityTime(
+  time,
+  DateTime.now(),
+  MaterialLocalizations.of(context),
+  use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+);
+
+/// What a background command, agent or monitor of Claude Code came to.
+class _NoteLine extends StatelessWidget {
+  const _NoteLine(this.note, this.time);
+  final ChatNote note;
+  final DateTime time;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, label) = switch (note.outcome) {
+      NoteOutcome.done => (Icons.check_rounded, 'Completed'),
+      NoteOutcome.failed => (Icons.close_rounded, 'Failed'),
+      NoteOutcome.news => (Icons.notifications_none_rounded, 'Update'),
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              icon,
+              size: 14,
+              color: AppColors.muted,
+              semanticLabel: label,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '${note.summary} · ${_time(context, time)}',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: AppColors.muted,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Who replies, and since when.
 class _AgentLine extends StatelessWidget {
   const _AgentLine({required this.provider, this.time});
@@ -1591,17 +1735,25 @@ class _AgentLine extends StatelessWidget {
       if (time case final time?) ...[
         const SizedBox(width: 8),
         Text(
-          activityTime(
-            time,
-            DateTime.now(),
-            MaterialLocalizations.of(context),
-            use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
-          ),
+          _time(context, time),
           style: const TextStyle(fontSize: 12, color: AppColors.muted),
         ),
       ],
     ],
   );
+}
+
+/// Agents often put an address in code marks; it's a link all the same.
+class _CodeLink extends md.InlineSyntax {
+  _CodeLink() : super(r'`(https?://[^\s`]+)`', startCharacter: 0x60);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    parser.addNode(
+      md.Element.text('a', match[1]!)..attributes['href'] = match[1]!,
+    );
+    return true;
+  }
 }
 
 /// [whole]: the message a folded [text] is part of.
@@ -1636,7 +1788,8 @@ Widget _markdown(
         fontStyle: FontStyle.italic,
       ),
     ),
-    onTapLink: (_, href, _) => _openLink(context, controller, href),
+    inlineSyntaxes: [_CodeLink()],
+    onTapLink: (shown, href, _) => _openLink(context, controller, shown, href),
     styleSheet: MarkdownStyleSheet(
       p: const TextStyle(fontSize: 15.5, height: 1.5, color: AppColors.ink),
       pPadding: EdgeInsets.zero,
@@ -2062,18 +2215,21 @@ class _AgentWorking extends StatelessWidget {
   );
 }
 
+/// Opens the address the reader tapped. One behind other words is shown first.
 Future<void> _openLink(
   BuildContext context,
   WorkspaceController controller,
+  String shown,
   String? href,
 ) async {
   final uri = Uri.tryParse(href ?? '');
   if (uri == null ||
-      uri.scheme != 'https' ||
+      !const ['https', 'http'].contains(uri.scheme) ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty) {
     return;
   }
+  if (Uri.tryParse(shown) == uri) return controller.openExternal(uri);
   final open = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -2628,15 +2784,16 @@ Future<void> _activity(
                   const SizedBox(height: 20),
                   for (final message
                       in conversation?.messages ?? <ChatMessage>[])
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        message.markdown,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, height: 1.6),
+                    if (message.markdown.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          message.markdown,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, height: 1.6),
+                        ),
                       ),
-                    ),
                   if (conversation?.requests.isNotEmpty == true) ...[
                     const SectionLabel('Recent requests'),
                     for (final item in conversation!.requests)
