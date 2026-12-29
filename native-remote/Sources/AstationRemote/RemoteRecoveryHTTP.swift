@@ -400,12 +400,11 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return (connected, copies)
     }
 
-    /// "Reply with AI" and "Explain with AI": what the Station's AI writes about `message`, the one chat message the
-    /// owner tapped. A `RemoteStationRefusal` says why there is nothing.
-    public func askAI(_ action: String, about message: String, language: String) async throws -> String {
+    /// What the Station's AI writes. A `RemoteStationRefusal` says why there is nothing.
+    public func askAI(_ ask: RemoteAIAsk) async throws -> String {
         guard let origin = URL(string: stationOrigin) else { throw RemoteChannelError.invalidInput }
         let (_, data) = try await perform(url: origin.appendingPathComponent("api/remote/v1/message-ai"), method: "POST",
-            body: Self.encode(["action": action, "message": message, "language": language]), refusals: true, timeout: 30)
+            body: Self.encode(JSONSerialization.jsonObject(with: JSONEncoder().encode(ask))), refusals: true, timeout: 30)
         guard let text = try Self.dictionary(data)["text"] as? String, !text.isEmpty else {
             throw RemoteRecoveryTransportError.invalidResponse
         }

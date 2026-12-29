@@ -20,9 +20,8 @@ Package.resolved
 # Local environment
 .env
 .env.local
-relay-server/.env
-relay-server/.env.local
-relay-server/.env.production
+relay-server/.env*
+!relay-server/.env.example
 
 # Claude state
 .claude/

@@ -402,23 +402,31 @@ Portal's policy stay. An app asking for an earlier list gets
 ### AI for chat messages
 
 `POST /api/remote/v1/message-ai` with the account's access token:
-`{"action":"reply"|"explain","message":"…","language":"en-US"}` →
+`{"action":"reply"|"explain"|"polish","message":"…","language":"en-US"}` →
 `{"text":"…"}`. `reply` drafts the owner's answer to an agent's message;
-`explain` says in plain words, in `language`, what the message means.
+`explain` says in plain words, in `language`, what the message means; `polish`
+tidies words spoken into a phone. Optional:
 
-The phone sends only the one message its owner tapped, and only then. That
-text leaves the encrypted chat: the Station passes it to the AI set with
-`STATION_AI_*` and neither stores nor logs it. An account gets 200 answers a
+| Field | With | What |
+|---|---|---|
+| `before` | `reply`, `explain` | Up to 5 messages before it, oldest first: `[{"from":"person"\|"agent","text":"…"}]` |
+| `words` | `explain` | The selected part to explain |
+| `question` | `explain` | The next question about the message |
+| `asked` | `reply`, `explain` with `question` | Up to 50 earlier rounds: `[{"question":"…","answer":"…"}]` |
+
+The app sends these only when its owner chooses the action. That text leaves
+the encrypted chat: the Station passes it to the AI set with `STATION_AI_*`
+and neither stores nor logs it. An account gets 200 answers a
 day from each replica.
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `invalid_message` | Empty message, or not a language tag |
-| 413 | `message_too_long` | Over 100,000 bytes |
+| 400 | `invalid_message` | Empty text, not a language tag, or a field its action doesn't take |
+| 413 | `message_too_long` | Over 100,000 bytes in all |
 | 429 | `ai_daily_limit` | The account's day is used up |
 | 502 | `ai_no_answer` | The AI refused or stopped early |
 | 502 | `ai_unavailable` | It couldn't be reached or answered with an error |
-| 503 | `ai_not_set_up` | No `STATION_AI_KEY` |
+| 503 | `ai_not_set_up` | `STATION_AI_*` isn't set |
 
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
@@ -517,9 +525,8 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `ACCOUNT_OIDC_AUDIENCE` | _(unset)_ | Exact registered Station origin (no trailing slash), the sole audience accepted in ES256 `at+jwt` access tokens. Must equal `PUBLIC_BASE_URL` when set and the native app's requested resource. |
 | `ACCOUNT_OIDC_REQUIRED_SCOPE` | _(unset)_ | Registered API scope required for account registration and recovery storage. Matching issuer/subject pairs receive durable isolated login principals. |
 | `STATION_REGISTRATION_CHALLENGE` | _(unset)_ | Public 1-256 character base64url proof supplied by Portal for a custom Station. `GET /.well-known/agora-build-station` returns the exact plain text with `no-store`. Default relay or unset proof returns 404. This proves origin control, never native membership or activation. |
-| `STATION_AI_KEY` | _(unset)_ | Key for the Station's own AI, which "Reply with AI" and "Explain with AI" in the phones' chats use. Unset: they say AI isn't set up. |
-| `STATION_AI_BASE_URL` | `https://api.anthropic.com` | Where that AI answers; the Station posts to `<address>/v1/messages` in the Claude Messages format. HTTPS, or HTTP on the same machine. |
-| `STATION_AI_MODEL` | `claude-opus-5-6` | The model it asks for: Claude 4.6 or later. |
+| `STATION_AI_BASE_URL`, `STATION_AI_KEY`, `STATION_AI_MODEL` | _(unset)_ | The Station's own AI, which Reply with AI, Explain with AI and Polish in the apps use. Set the three together; unset, the apps say AI isn't set up. The Station posts to `<address>/chat/completions` in the OpenAI format and reads a streamed answer. HTTPS, or HTTP on the same machine. |
+| `STATION_AI_MODEL_REASONING_EFFORT` | _(unset)_ | Sent as `reasoning_effort` when set. The apps wait 30 seconds. |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | _(unset)_ | Configure together for APNs; the key is a read-only mounted PKCS#8 `.p8` file. Topic must match the app's signed bundle id. |
 | `FCM_SERVICE_ACCOUNT_FILE` | _(unset)_ | Read-only mounted Firebase service-account JSON for FCM HTTP v1. |
 
