@@ -242,30 +242,44 @@ Empty, refused, truncated, malformed, or nonempty thinking-block responses are n
 used. An empty leading Qwen thinking-mode marker is removed before using the text.
 Provider retention policies and charges still apply.
 
+**Show the words first, to edit or polish** (default on, in **Use result**) opens the
+words in a small window in the captions' place before they are typed. The app you were
+in stays in front.
+
+- Edit the words as in any text box. Return inserts them, Shift-Return starts a new
+  line, and Esc drops them.
+- Hold the push-to-talk shortcut to say more. New words go in at the cursor or over
+  the selection, so you can select a mistake and say it again.
+- **Polish** corrects the words in the window with the selected model. Turning it off
+  brings your own words back, and Command-Z undoes any change.
+- If no text box can take the words, the window comes back with them and says why.
+
+With the window off, words go straight into the text box. With file saving on, every
+dictation is saved as soon as it is recognized (or polished), even if you then discard
+it, and without the corrections you make in the window.
+
 Choose independent outputs in **Use result**:
 
-- **Type in active text field** (default on): requires Accessibility access.
-  Astation captures the original editable non-password field and verifies its focus,
-  contents, and cursor before replacing its selected text. It never presses Return,
-  pastes via the clipboard, or sends keystrokes. Missing permission or an unsupported
-  or changed field keeps captions available and does not block selected Atem delivery.
-- **Send to active Atem** (default off): send a final `voice_command` only if the original
-  target is still connected and active. A focus change never reroutes a late result.
-  Failed or unavailable Atem delivery does not block typing.
+- **Type in active text field** (default on): the text box that has the keyboard, in
+  Astation (its agent terminal included) or any other app. Other apps need the
+  Accessibility permission. Where an app lets Accessibility replace the selected text,
+  Astation does that and checks that the text changed. Elsewhere, such as in terminals,
+  it types the words as key presses, without the clipboard. It never presses Return,
+  a new line becomes a space there, and password boxes are always left out. With the
+  window off, the box you started in must still have the keyboard.
 - **Save dictation to files** (default off): save final text as TXT and JSONL in
   separate session folders, with `session.json` identifying dictation. Default:
   `~/Documents/Astation/Dictation`. Choose another folder or show saved files in
   settings. Files/folders use private permissions. Saving failures do not block
-  selected typing/Atem outputs, and those outputs' failures do not block files.
+  typing, and typing failures do not block files.
 
 Enable any combination, including files only; polishing runs once before delivery
-to the selected outputs. Floating captions always receive the result. Turn all three
-outputs off for captions only, without typing, sending, or saving. Existing
-saved single-destination preferences migrate to matching switches without opting
-users into another output. Changing outputs during dictation cancels pending delivery.
+to the selected outputs. Floating captions always receive the result. Turn both
+outputs off for captions only, without typing or saving. Changing outputs during dictation cancels pending delivery.
 
-Polishing failure retains raw captions locally and reports the error; raw text is
-never automatically typed/sent as a fallback. If file saving is selected, that raw
+Polishing failure retains raw captions locally and reports the error (in the window,
+when it is on, with your own words to correct); raw text is never automatically
+typed as a fallback. If file saving is selected, that raw
 text is retained in the local dictation files as well. Hands-Free polishing is serialized
 and bounded to 16 waiting utterances; overload cancels dictation instead of growing
 memory without limit. Dictation captions share the floating 20-second history but
@@ -429,8 +443,8 @@ Dictation tests cover PTT final aggregation, Hands-Free ordered/deduplicated del
 dictation priority across all sources, suspension/resumption and late-result rejection,
 rapid source changes, key release during setup, raw versus polished
 text, all provider request schemas/limits, endpoint-bound consent and Keychain isolation,
-failure without external fallback, late-result cancellation, original Atem/text-field
-target protection, independent file/typing/Atem combinations and failure handling,
+failure without external fallback, late-result cancellation, original text-field
+target protection, independent file/typing combinations and failure handling,
 source-bound upload consent, synchronized Polish controls, and settings/panel snapshots.
 Shared-microphone tests cover native sample/rate/channel/timestamp preservation,
 reference-counted leases, drop/error propagation, bounded recovery, preview format

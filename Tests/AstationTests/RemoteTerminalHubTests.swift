@@ -450,8 +450,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         f.hub.terminalMessageHandler = { _, _ in delivered = true }
         try f.emit(.terminal(.sessions([])))
         let before = f.socket.sent.count
-        f.hub.sendAgentText("private prompt", clientId: f.clientId)
-        f.hub.sendAgentKey("ctrl-c", clientId: f.clientId)
         f.hub.requestAgentList(from: f.clientId)
         await f.drain()
         XCTAssertFalse(delivered)

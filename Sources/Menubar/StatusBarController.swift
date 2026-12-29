@@ -39,11 +39,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         self.androidDeviceManager = androidDeviceManager
         self.hotkeyManager = hotkeyManager
         self.recordingManager = recordingManager
-        self.dictationManager = dictationManager ?? VoiceDictationManager(transcription: recordingManager.transcription,
-            resolveTarget: { [weak hubManager] in hubManager?.routeToFocusedAtem() },
-            sendText: { [weak hubManager] text, target in
-                hubManager?.sendAgentText(text, clientId: target) ?? false
-            })
+        self.dictationManager = dictationManager ?? VoiceDictationManager(transcription: recordingManager.transcription)
         hubManager.rtcManager.microphoneDeviceUID = { [weak recordingManager] in recordingManager?.settings.microphoneUID }
         super.init()
         setupStatusBar()

@@ -2111,11 +2111,9 @@ final class AtemSessionTerminalTests: XCTestCase {
             guard case .bound(_, let binding) = message else { return XCTFail("Unbound terminal request") }
             XCTAssertEqual(binding.target, f.protocolFixture.target)
         }
-        XCTAssertTrue(f.terminal.sendScopedInput(kind: "text", value: "run tests"))
-        XCTAssertTrue(f.terminal.sendScopedInput(kind: "key", value: "ctrl-c"))
         f.terminal.stop()
-        XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["prompt", "interrupt", "stop"])
-        XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 3)
+        XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["stop"])
+        XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 1)
         XCTAssertFalse(f.sent.contains { if case .control = $0 { return true }; if case .stop = $0 { return true }; return false })
     }
 
@@ -2149,7 +2147,6 @@ final class AtemSessionTerminalTests: XCTestCase {
             let count = f.sent.count
             f.terminal.input(Data("late queued key".utf8))
             XCTAssertFalse(f.terminal.canInput)
-            XCTAssertFalse(f.terminal.sendScopedInput(kind: "text", value: "late voice"))
             XCTAssertEqual(f.sent.count, count)
         }
     }

@@ -27,10 +27,10 @@ final class DictationPolishingTests: XCTestCase {
         settings.consentEndpoint = settings.endpoint
         return settings
     }
-    func testDefaultsAndRoundTripEnableTypingButNotPolishingOrAtem() throws {
+    func testDefaultsAndRoundTripEnableTypingButNotPolishing() throws {
         let defaults = DictationSettings()
         XCTAssertFalse(defaults.polishing); XCTAssertEqual(defaults.provider, .local)
-        XCTAssertTrue(defaults.typeInActiveTextField); XCTAssertFalse(defaults.sendToAtem)
+        XCTAssertTrue(defaults.typeInActiveTextField)
         XCTAssertEqual(try JSONDecoder().decode(DictationSettings.self, from: JSONEncoder().encode(defaults)), defaults)
         XCTAssertEqual(DictationLLMProvider.allCases.count, 4)
     }

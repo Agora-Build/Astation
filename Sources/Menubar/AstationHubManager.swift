@@ -1436,7 +1436,6 @@ class AstationHubManager: ObservableObject {
     private var approvalPushRegistration: ApprovalPushRegistration?
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
-    var remoteAgentInputHandler: ((RemoteTerminalConnection, String?, String, String) -> Bool)?
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
@@ -3200,32 +3199,6 @@ class AstationHubManager: ObservableObject {
         case .agentChat(let payload): nativeSessionClients[context.route.clientId]?.receiveChat(payload, from: context.route)
         default: break
         }
-    }
-
-    /// Input without the exact process target and current control lease is refused, never sent unscoped.
-    @discardableResult
-    func sendAgentText(_ text: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
-        sendScopedAgentInput(clientId: clientId ?? routeToFocusedAtem(), agentId: agentId, kind: "text", value: text)
-    }
-
-    @discardableResult
-    func sendAgentKey(_ key: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
-        sendScopedAgentInput(clientId: clientId ?? routeToFocusedAtem(), agentId: agentId, kind: "key", value: key)
-    }
-
-    @discardableResult
-    private func sendScopedAgentInput(clientId: String?, agentId: String?, kind: String, value: String) -> Bool {
-        dispatchPrecondition(condition: .onQueue(.main))
-        if let clientId, let route = terminalConnection(for: clientId),
-           remoteAgentInputHandler?(route, agentId, kind, value) == true {
-            remoteInputStatusMessage = nil
-            return true
-        }
-        remoteInputStatusMessage = clientId.flatMap { remoteAccessBlockReason(for: $0)?.localizedDescription }
-            ?? "Open the agent in the Agents window and choose Take Control in its Terminal before sending voice or shortcut input."
-        if clientId == nil { remoteInputStatusMessage = RemoteAccessBlockReason.offline.localizedDescription }
-        Log.info("[AgentInput] Rejected input without a session control lease")
-        return false
     }
 
     // MARK: - Local RTC Dev Commands

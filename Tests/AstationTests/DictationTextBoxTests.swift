@@ -2,11 +2,17 @@ import SwiftUI
 import XCTest
 @testable import Menubar
 
+/// Test windows never take the real keyboard.
+final class KeyWindow: NSWindow {
+    var hasKeyboard = true
+    override var isKeyWindow: Bool { hasKeyboard }
+}
+
 @MainActor
 final class DictationTextBoxTests: XCTestCase {
-    private func window(_ content: NSView) -> NSWindow {
+    private func window(_ content: NSView) -> KeyWindow {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = content
         addTeardownBlock { @MainActor in window.close() }
         return window
@@ -17,6 +23,11 @@ final class DictationTextBoxTests: XCTestCase {
         window.contentView?.addSubview(text); window.makeFirstResponder(text)
         text.string = "Please merge today"; text.setSelectedRange(NSRange(location: 13, length: 5))
         try XCTUnwrap(OwnTextBox(window)).insert("it tomorrow")
+        XCTAssertEqual(text.string, "Please merge it tomorrow")
+
+        let box = try XCTUnwrap(OwnTextBox(window))
+        window.hasKeyboard = false
+        XCTAssertThrowsError(try box.insert("late"), "another window or app has the keyboard")
         XCTAssertEqual(text.string, "Please merge it tomorrow")
 
         text.isEditable = false

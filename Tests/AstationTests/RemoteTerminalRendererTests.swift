@@ -7,8 +7,8 @@ import XCTest
 final class RemoteTerminalRendererTests: XCTestCase {
     private func host(_ renderer: RemoteTerminalRenderer) -> NSWindow {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 550),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 550),
+                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = renderer.webView
         window.contentView?.layoutSubtreeIfNeeded()

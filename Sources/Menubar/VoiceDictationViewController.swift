@@ -4,7 +4,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
     private let manager: VoiceDictationManager
     let polishKnob = PolishKnob(frame: .zero)
     private let typeInActiveTextField = NSButton(checkboxWithTitle: "Type in active text field", target: nil, action: nil)
-    private let sendToAtem = NSButton(checkboxWithTitle: "Send to active Atem", target: nil, action: nil)
+    private let reviewFirst = NSButton(checkboxWithTitle: "Show the words first, to edit or polish", target: nil, action: nil)
     private let saveToFiles = NSButton(checkboxWithTitle: "Save dictation to files", target: nil, action: nil)
     private let fileControls = NSStackView()
     private let folder = NSTextField(wrappingLabelWithString: "")
@@ -37,7 +37,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
             let button = NSButton(title: title, target: self, action: action); button.bezelStyle = .rounded
             return button
         }
-        for control in [typeInActiveTextField, sendToAtem, saveToFiles] {
+        for control in [reviewFirst, typeInActiveTextField, saveToFiles] {
             control.target = self; control.action = #selector(changeOutputs)
             control.setAccessibilityLabel(control.title)
         }
@@ -65,14 +65,14 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
             SettingsPage.row("Typing", detail: SettingsPage.note("Needs macOS's Accessibility permission."),
                 button("Allow Accessibility for Typing...", #selector(allowAccessibility)))
         ])
-        let use = SettingsPage.note("Choose any combination, including files only. Typing never presses Return. Results also appear in floating captions. Atem delivery requires the original Atem to remain active and connected. File saving is independent of live transcription saving.")
+        let use = SettingsPage.note("Choose any combination, including files only. Showing the words first lets you correct them before they are typed. Typing never presses Return. Results also appear in floating captions. File saving is independent of live transcription saving.")
         SettingsPage.add([
             SettingsPage.title("Voice Dictation"),
             SettingsPage.note("Push-to-talk captures while you hold the shortcut; release to finish. Hands-Free listens continuously until you stop it. Both use only your local microphone."),
             status,
             speech,
             SettingsPage.heading("Use result"),
-            RowCard([typeInActiveTextField, sendToAtem, saveToFiles, fileControls]),
+            RowCard([typeInActiveTextField, reviewFirst, saveToFiles, fileControls]),
             use,
             SettingsPage.heading("Polish"),
             RowCard([
@@ -80,7 +80,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
                 SettingsPage.row("Polishing LLM", detail: details, provider),
                 remoteControls
             ]),
-            SettingsPage.note("Polishing is optional and defaults off. If the selected model fails, raw ASR stays in captions; nothing is typed or sent as a fallback. The knob on floating captions controls this same setting.")
+            SettingsPage.note("Polishing is optional and defaults off. If the selected model fails, raw ASR stays in captions; nothing is typed as a fallback. The knob on floating captions controls this same setting.")
         ], to: page)
         for part in [speech, use] { page.setCustomSpacing(20, after: part) }
         observer = NotificationCenter.default.addObserver(forName: .voiceDictationChanged, object: manager, queue: .main) { [weak self] _ in self?.refresh() }
@@ -91,8 +91,8 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
         guard isViewLoaded else { return }
         let settings = manager.settings
         polishKnob.state = settings.polishing ? .on : .off
+        reviewFirst.state = settings.reviewFirst ? .on : .off
         typeInActiveTextField.state = settings.typeInActiveTextField ? .on : .off
-        sendToAtem.state = settings.sendToAtem ? .on : .off
         saveToFiles.state = settings.saveToFiles ? .on : .off
         fileControls.isHidden = !settings.saveToFiles
         folder.stringValue = (settings.folderPath as NSString).abbreviatingWithTildeInPath
@@ -130,8 +130,8 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
     @objc private func togglePolish() { manager.setPolishing(polishKnob.state == .on) }
     @objc private func changeOutputs() {
         var settings = manager.settings
+        settings.reviewFirst = reviewFirst.state == .on
         settings.typeInActiveTextField = typeInActiveTextField.state == .on
-        settings.sendToAtem = sendToAtem.state == .on
         settings.saveToFiles = saveToFiles.state == .on
         manager.updateSettings(settings)
     }

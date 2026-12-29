@@ -9,7 +9,7 @@ protocol DictationTextTarget: AnyObject {
 /// The text box that has the keyboard, in Astation or any other app. Words go nowhere else, never into a password
 /// box, and Return is never pressed.
 enum DictationTextBox {
-    static let none = DictationError.message("Click in a text box first, then dictate. Password boxes are left out.")
+    static let none = DictationError.message("Click in a text box first. Password boxes are left out.")
     static let changed = DictationError.message("Another text box has the keyboard now, so nothing was typed. The words are kept in captions.")
 
     static func requestPermission() {
@@ -45,7 +45,7 @@ final class OwnTextBox: DictationTextTarget {
     }
 
     func insert(_ text: String) throws {
-        guard let box, box.window?.firstResponder === box, Self.owner(box) === owner, box.takesDictation else { throw DictationTextBox.changed }
+        guard let box, box.window?.isKeyWindow == true, box.window?.firstResponder === box, Self.owner(box) === owner, box.takesDictation else { throw DictationTextBox.changed }
         box.insertDictation(text)
     }
 
@@ -124,19 +124,30 @@ final class OtherAppTextBox: DictationTextTarget {
 /// Text as key presses, sent to one app only: if the reader changes apps meanwhile, the rest doesn't follow.
 enum DictationKeys {
     private static let queue = DispatchQueue(label: "build.agora.astation.dictation-keys")
+    private static var typing = 0
+    /// Pinyin and the like would take the letters as their own, so it steps aside until the last one is typed.
+    private static var method: TISInputSource?
 
     static func type(_ text: String, into pid: pid_t) {
-        // Pinyin and the like would take the letters as their own.
-        let method = inputMethod()
-        if method != nil { TISSelectInputSource(TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue()) }
+        typing += 1
+        if let now = inputMethod() {
+            method = now
+            TISSelectInputSource(TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue())
+        }
+        let pause: UInt32 = method == nil ? 0 : 150_000
         queue.async {
-            if method != nil { usleep(150_000) }
+            usleep(pause)
             for event in events(text) { event.postToPid(pid); usleep(1_000) }
-            guard let method else { return }
-            usleep(150_000)
-            DispatchQueue.main.async { TISSelectInputSource(method) }
+            usleep(pause)
+            DispatchQueue.main.async {
+                typing -= 1
+                guard typing == 0, let before = method else { return }
+                TISSelectInputSource(before); method = nil
+            }
         }
     }
+
+    static func whenDone(_ then: @escaping () -> Void) { queue.async { DispatchQueue.main.async(execute: then) } }
 
     /// A line break is a space here: Return would send.
     static func line(_ text: String) -> String {
