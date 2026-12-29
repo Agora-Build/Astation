@@ -1707,6 +1707,8 @@ public final class RemotePhoneEnrollment {
     }
 
     func accountGroups(station: @autoclosure () throws -> RemoteGroupReposHTTP, current: () -> Bool) async throws -> [String: Any] {
+        // The page opens while the phone still settles its hosts and keys: it waits for them, and doesn't fail.
+        try await waitForListTurn(current: current)
         let log = try await currentMembership(current: current), station = try station()
         // Any active device reads them.
         return try await RemotePhoneGroupPage.read(log, manages: activeMemberRoles(in: log).contains("manage"),

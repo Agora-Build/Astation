@@ -1011,15 +1011,14 @@ class _AgentsHomeState extends State<AgentsHome> {
   }
 
   /// Reads the groups when the tab first shows, when the device list changes
-  /// and when the app is back. A group's page reads them itself.
+  /// and when the app is back, also under a group's open page.
   void _follow() {
     final state = controller.snapshot, head = state?.deviceListHead;
     if (!controller.foreground) _read = null;
     if (!controller.foreground ||
         head == null ||
         head == _read ||
-        !state!.enrolled ||
-        controller.agentsPages.lastOrNull?.group != null) {
+        !state!.enrolled) {
       return;
     }
     _read = head;

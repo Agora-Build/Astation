@@ -828,6 +828,35 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets("a group's open page follows the other devices", (tester) async {
+    final gateway = _gateway(groups: [_group()]);
+    await launch(tester, gateway, 'agents');
+    gateway.groupReadFailure = 'Another change is in progress.';
+    await _tap(tester, _key('group-p1'));
+    expect(find.text('Another change is in progress.'), findsOneWidget);
+    TextButton turnOff() => tester.widget(_key('messaging-off'));
+    expect(turnOff().onPressed, isNull);
+
+    // A failed read is made again once the app is back.
+    gateway.groupReadFailure = null;
+    final controller = controllerOf(tester);
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Another change is in progress.'), findsNothing);
+    expect(turnOff().onPressed, isNotNull);
+
+    // Another device saves the group.
+    gateway
+      ..repoLabels = {_astation: 'github.com/Agora-Build/Astation'}
+      ..listHead = '3' * 64
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(find.text('Agora-Build/Astation'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('a group deleted on another device says so', (tester) async {
     final gateway = _gateway(groups: [_group()]);
     await launch(tester, gateway, 'agents');
