@@ -565,15 +565,20 @@ final class AtemSessionClient {
         return journal.snapshot.requests.filter { $0.target == target }.reversed()
     }
 
+    func hasChat(_ target: AtemSessionTarget) -> Bool {
+        features.contains("chat.history_end") && registry[target.session_id]?.state == "running"
+            && registry[target.session_id]?.capabilities.contains("chat-v1") == true
+    }
+
     func readChat(_ target: AtemSessionTarget, retryFailed: Bool = false) -> AtemSessionChat.Snapshot? {
-        guard features.contains("chat.history_end"), registry[target.session_id]?.state == "running",
-              registry[target.session_id]?.capabilities.contains("chat-v1") == true,
-              let binding = binding(for: target, mutation: false) else { return nil }
+        guard hasChat(target), let binding = binding(for: target, mutation: false) else { return nil }
         if !observeAllChats && selectedChat != target {
             chat.reset()
             selectedChat = target
         }
+        let isNew = chat.snapshot(target) == nil
         chat.requestView(binding, retryFailed: retryFailed)
+        if isNew { changed() }
         return chat.snapshot(target)
     }
 

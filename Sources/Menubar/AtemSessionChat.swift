@@ -51,6 +51,9 @@ final class AtemSessionChat {
     }
     private var views: [String: View] = [:]
     private var requested: [String: TimeInterval] = [:]
+    /// Chats behind the opened one. A host sends a page message by message, so together they would hold it up.
+    private var waiting: [AtemSessionBinding] = []
+    private var waitingSince: TimeInterval?
     private let send: (AgentChatWire) -> Bool
     private let now: () -> TimeInterval
     private let makeID: () -> String
@@ -75,7 +78,7 @@ final class AtemSessionChat {
     func reset(sendClose: Bool = true) {
         if sendClose { for view in views.values { close(view.snapshot) } }
         views = [:]
-        requested = [:]
+        waiting = []; waitingSince = nil
     }
 
     func sync(_ bindings: [AtemSessionBinding]) {
@@ -88,7 +91,16 @@ final class AtemSessionChat {
         for (id, view) in views where !bindings.contains(view.snapshot.binding) {
             close(view.snapshot); views.removeValue(forKey: id)
         }
-        for binding in bindings where views[binding.target.session_id] == nil { open(binding) }
+        waiting = bindings; waitingSince = waitingSince ?? now()
+        if let first = bindings.first, bindings.count == 1 || requested[first.target.session_id] != nil { open(first) }
+    }
+
+    /// One at a time, once the opened chat has its page, or after 10 seconds with none opened.
+    private func openWaiting() {
+        guard let next = waiting.first(where: { views[$0.target.session_id] == nil }),
+              !views.values.contains(where: { !$0.snapshot.loaded && !$0.snapshot.closed }),
+              !requested.isEmpty || now() - (waitingSince ?? now()) >= 10 else { return }
+        open(next)
     }
 
     func requestView(_ binding: AtemSessionBinding, retryFailed: Bool = false) {
@@ -206,6 +218,7 @@ final class AtemSessionChat {
             }
             views[id] = view
         }
+        openWaiting()
         return changed
     }
 
