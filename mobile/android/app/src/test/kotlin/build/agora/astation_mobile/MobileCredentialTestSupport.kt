@@ -200,14 +200,14 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     override fun commit(log: MembershipLog, input: CredCommitInput, changes: List<CredChange>, keyId: String): CredCommitInterface =
         Commit(input, changes, keyId)
 
-    /** Global's key to every host, a host's to that host, a project's and its repos' to the project's hosts. */
+    /** Global's key to every host, a host's to that host, a group's and its repos' to the group's hosts. */
     override fun keysCalledFor(view: CredListView, scopes: List<CredScope>) = view.hosts.map { host ->
         CredHostKeys(host, scopes.filter { scope ->
             when (scope.kind) {
                 CredScopeKind.GLOBAL -> true
                 CredScopeKind.HOST -> scope.id == host
-                CredScopeKind.PROJECT -> view.projects.any { it.projectId == scope.id && host in it.hosts }
-                CredScopeKind.REPO -> view.projects.any { scope.id in it.repos && host in it.hosts }
+                CredScopeKind.GROUP -> view.groups.any { it.groupId == scope.id && host in it.hosts }
+                CredScopeKind.REPO -> view.groups.any { scope.id in it.repos && host in it.hosts }
             }
         })
     }
@@ -223,12 +223,12 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun takesManage(log: MembershipLog, place: Int, now: HostClock) = entries[place].takesManage
 
-    /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or project's own scope goes. */
+    /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or group's own scope goes. */
     override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>): CredKeyChanges {
         val deleted = scopes.filter { scope ->
             when (scope.kind) {
                 CredScopeKind.HOST -> scope.id in before.hosts && scope.id !in after.hosts
-                CredScopeKind.PROJECT -> before.projects.any { it.projectId == scope.id } && after.projects.none { it.projectId == scope.id }
+                CredScopeKind.GROUP -> before.groups.any { it.groupId == scope.id } && after.groups.none { it.groupId == scope.id }
                 else -> false
             }
         }

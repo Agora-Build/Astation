@@ -2,7 +2,7 @@
 
 Before Astation signs a device-list change that an older app, host or Station
 could misread, it checks that every one of them can read it
-([Projects, section 5.2](../projects/README.md#52-astation-checks-your-devices-by-itself-agreed)).
+([Groups, section 5.2](../groups/README.md#52-astation-checks-your-devices-by-itself-agreed)).
 A host answers in each welcome and another member device in a signed report. A
 Station answers for its own replicas and carries the signed reports. A bearer
 allows carriage only: it proves no membership, process, freshness or

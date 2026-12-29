@@ -30,7 +30,7 @@ import uniffi.atem_client_ffi.CredGrantType
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
 import uniffi.atem_client_ffi.CredManifest
 import uniffi.atem_client_ffi.CredManifestEntry
 import uniffi.atem_client_ffi.CredNamesList
@@ -71,12 +71,12 @@ import uniffi.atem_client_ffi.verifyCredStatement
 class MobileCredentialCustodianDeviceTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().context
     private val dialf = "github.com/agora-build/dialf"
-    private val projectId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    private val groupId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private val openRouter = "OpenRouter:work"
     private val global = MobileCredentialScope.global
     private val repo = MobileCredentialScope.repo(dialf)
-    /** dev-1 in the vectors' project, which holds the vectors' repo. */
-    private val projectView = CredListView(listOf("dev-1"), listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf))))
+    /** dev-1 in the vectors' group, which holds the vectors' repo. */
+    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf))))
 
     private lateinit var vectors: JSONObject
     private lateinit var account: String
@@ -151,7 +151,8 @@ class MobileCredentialCustodianDeviceTest {
 
     /** A vector's scope, `{"scope": kind, "id": id}`. */
     private fun scope(value: Any): CredScope = (value as JSONObject).let {
-        checkNotNull(MobileCredentialScope.of(it.getString("scope"), if (it.isNull("id")) null else it.getString("id")))
+        val kind = it.getString("scope")
+        checkNotNull(MobileCredentialScope.of(if (kind == "group") "group" else kind, if (it.isNull("id")) null else it.getString("id")))
     }
 
     /** A vector's content, read by the core as the sealed JSON it is. */
@@ -477,7 +478,7 @@ class MobileCredentialCustodianDeviceTest {
     @Test fun theFirstWriteInGlobalAndARepoScopeIsReadByTheHostTheListGivesThemTo() = run {
         val station = certified()
         val signer = Signer()
-        val custodian = custodian(station, signer = signer, view = { projectView })
+        val custodian = custodian(station, signer = signer, view = { groupView })
         val empty = custodian.overview()
         assertEquals(MobileCredentialOverview.Status.Empty, empty.status)
         assertEquals(CredNamesList(emptyList(), emptyList()), empty.names)
@@ -522,7 +523,7 @@ class MobileCredentialCustodianDeviceTest {
         val station = certified()
         val signer = Signer()
         val feed = KeyFeed()
-        val custodian = custodian(station, signer = signer, view = { projectView }, random = feed::next)
+        val custodian = custodian(station, signer = signer, view = { groupView }, random = feed::next)
         var written = 0
         var lastList = CredNamesList(emptyList(), emptyList())
         for (vector in objects(commits.getJSONArray("cases"))) {
@@ -640,7 +641,7 @@ class MobileCredentialCustodianDeviceTest {
             storage.write(MobileCredentialKeystore(account, genesis, "mgr-1", index = index,
                 scopes = given.mapValues { MobileCredentialScopeRecord(scope(it.value.get("scope")), key(it.value)) }).encode())
             val feed = KeyFeed()
-            val custodian = custodian(station, storage, view = { projectView }, random = feed::next)
+            val custodian = custodian(station, storage, view = { groupView }, random = feed::next)
             custodian.apply(objects(vector.getJSONArray("changes")).map { change ->
                 if (change.has("key")) feed.push(change)
                 when (change.getString("change")) {
@@ -662,26 +663,26 @@ class MobileCredentialCustodianDeviceTest {
 
     @Test fun aRemovedHostsKeysAreReplacedInOneCommitAlsoAfterAStop() = run {
         val otherId = "9d2a41e7-5c38-4f06-8b1d-70c4e6a95f12"
-        val project = MobileCredentialScope.project(projectId)
-        val other = MobileCredentialScope.project(otherId)
+        val group = MobileCredentialScope.group(groupId)
+        val other = MobileCredentialScope.group(otherId)
         val gone = MobileCredentialScope.host("dev-1")
         val stays = MobileCredentialScope.host("dev-2")
         val secrets = listOf("dev-2", "dev-3").associateWith(::addHost)
-        // dev-1 and dev-2 share a project with the repo; dev-2 and dev-3 share the other one.
+        // dev-1 and dev-2 share a group with the repo; dev-2 and dev-3 share the other one.
         val view = { list: MembershipLog ->
             val hosts = MobileCredentialHostCheck.hosts(list)
-            CredListView(hosts, listOf(CredLiveProject(projectId, hosts - "dev-3", listOf(dialf)), CredLiveProject(otherId, hosts - "dev-1", emptyList())))
+            CredListView(hosts, listOf(CredLiveGroup(groupId, hosts - "dev-3", listOf(dialf)), CredLiveGroup(otherId, hosts - "dev-1", emptyList())))
         }
         val station = certified()
         val storage = Storage()
         val signer = Signer()
         val custodian = custodian(station, storage, signer, view)
         for ((device, secret) in secrets) custodian.uploadCertificate(device, certificate(device, X25519.publicFromPrivate(secret)))
-        val values = mapOf("TOKEN" to global, "PROJECT_KEY" to project, "REPO_TOKEN" to repo, "OTHER_KEY" to other, "STAYS" to stays)
+        val values = mapOf("TOKEN" to global, "GROUP_KEY" to group, "REPO_TOKEN" to repo, "OTHER_KEY" to other, "STAYS" to stays)
         custodian.save("TOKEN", "first")
         for ((name, scope) in values + ("GONE" to gone)) custodian.save(name, name, scope)
         assertEquals("GONE", station.hostValue("GONE", gone))
-        assertEquals("PROJECT_KEY", station.hostValue("PROJECT_KEY", project))
+        assertEquals("GROUP_KEY", station.hostValue("GROUP_KEY", group))
         val before = custodian.overview()
         val index = checkNotNull(station.directoryStatement).indexKid
         val commits = station.commitBodies.size
@@ -706,8 +707,8 @@ class MobileCredentialCustodianDeviceTest {
             val signed = MobileCredentialSigned.parse(wire.get("signed"))
             verifyCredGrantAnyDevice(log, signed.statement, signed.signature).deviceId
         }
-        assertEquals("the index key, global, both projects' keys, the repo's and its own", 6, granted.count { it == "dev-2" })
-        assertEquals("the index key, global and the other project's", 3, granted.count { it == "dev-3" })
+        assertEquals("the index key, global, both groups' keys, the repo's and its own", 6, granted.count { it == "dev-2" })
+        assertEquals("the index key, global and the other group's", 3, granted.count { it == "dev-3" })
         assertEquals(9, granted.size)
         assertEquals("nothing was left to grant after it", uploads, station.grantUploads)
 
@@ -881,7 +882,7 @@ class MobileCredentialCustodianDeviceTest {
     /** mgr-2 with every key of [first]. */
     private suspend fun secondManager(first: MobileCredentialCustodian, station: Station, key: PrivateKey): MobileCredentialCustodian {
         val handed = checkNotNull(first.handing()).keys
-        return custodian(station, signer = Signer("mgr-2-key", key), view = { projectView }, device = "mgr-2", handedKeys = { listOf(handed) })
+        return custodian(station, signer = Signer("mgr-2-key", key), view = { groupView }, device = "mgr-2", handedKeys = { listOf(handed) })
     }
 
     /** mgr-2 signed the directory, both manifests and both rows; [entry] then takes `manage` from it. */
@@ -889,7 +890,7 @@ class MobileCredentialCustodianDeviceTest {
         val key = addManager("mgr-2")
         val station = certified()
         val signer = Signer()
-        val first = custodian(station, signer = signer, view = { projectView })
+        val first = custodian(station, signer = signer, view = { groupView })
         first.save("TOKEN", "one")
         first.save("REPO_TOKEN", "one", repo)
         val second = secondManager(first, station, key)
@@ -931,7 +932,7 @@ class MobileCredentialCustodianDeviceTest {
         val key = addManager("mgr-2")
         val station = certified()
         val signer = Signer()
-        val first = custodian(station, signer = signer, view = { projectView })
+        val first = custodian(station, signer = signer, view = { groupView })
         first.save("TOKEN", "one")
         val second = secondManager(first, station, key)
         suspend fun signsAgain(): Int {
@@ -958,7 +959,7 @@ class MobileCredentialCustodianDeviceTest {
     @Test fun signingAgainStartsOverAfterAnotherWriteAndThrowsOnAFailure() = run {
         val key = addManager("mgr-2")
         val station = certified()
-        val first = custodian(station, view = { projectView })
+        val first = custodian(station, view = { groupView })
         first.save("TOKEN", "one")
         val second = secondManager(first, station, key)
         second.save("TOKEN", "two")
@@ -968,7 +969,7 @@ class MobileCredentialCustodianDeviceTest {
         assertTrue(MobileCredentialFollow.holdsBack(offline))
         assertEquals("mgr-2", station.directoryStatement?.signer)
 
-        val waiting = assertThrows(MobileCredentialFailure::class.java) { run { custodian(station, view = { projectView }).signAgain("mgr-2") } }
+        val waiting = assertThrows(MobileCredentialFailure::class.java) { run { custodian(station, view = { groupView }).signAgain("mgr-2") } }
         assertEquals(MobileCredentialFailure.WAITING_FOR_KEYS to false, waiting.reason to MobileCredentialFollow.holdsBack(waiting))
 
         second.save("TOKEN", "three")
@@ -1011,7 +1012,7 @@ class MobileCredentialCustodianDeviceTest {
         val key = addManager("mgr-2")
         val station = certified()
         val signer = Signer()
-        val first = custodian(station, signer = signer, view = { projectView })
+        val first = custodian(station, signer = signer, view = { groupView })
         first.save("TOKEN", "one")
         val held = checkNotNull(station.directoryStatement)
         val scope = held.entries.single().scopeHmac
@@ -1050,7 +1051,7 @@ class MobileCredentialCustodianDeviceTest {
             setUp()
             val key = addManager("mgr-2")
             val station = certified()
-            val first = custodian(station, view = { projectView })
+            val first = custodian(station, view = { groupView })
             first.save("TOKEN", "one")
             first.save("REPO_TOKEN", "one", repo)
             secondManager(first, station, key).save(if (scope == repo) "REPO_TOKEN" else "TOKEN", "two", scope)
@@ -1068,10 +1069,10 @@ class MobileCredentialCustodianDeviceTest {
         for (applied in listOf(null, true, false)) {
             setUp()
             val station = certified()
-            custodian(station, view = { projectView }).save("TOKEN", "one")
+            custodian(station, view = { groupView }).save("TOKEN", "one")
             val storage = Storage()
             val signer = Signer()
-            val fresh = custodian(station, storage, signer, view = { projectView })
+            val fresh = custodian(station, storage, signer, view = { groupView })
             lost(fresh)
             val commits = station.commitBodies.size
             station.loseApplied = applied
@@ -1093,13 +1094,13 @@ class MobileCredentialCustodianDeviceTest {
     @Test fun credentialsThatCanStillBeOpenedAreNotStartedOver() = run {
         val key = addManager("mgr-2")
         val station = certified()
-        val first = custodian(station, view = { projectView })
+        val first = custodian(station, view = { groupView })
         assertThrows(MobileCredentialStaleRevision::class.java) { run { first.startOver() } }
         first.save("TOKEN", "one")
         val directory = station.directory
         assertThrows(MobileCredentialStaleRevision::class.java) { run { first.startOver() } }
         // mgr-1 can still hand the keys over.
-        val second = custodian(station, signer = Signer("mgr-2-key", key), view = { projectView }, device = "mgr-2")
+        val second = custodian(station, signer = Signer("mgr-2-key", key), view = { groupView }, device = "mgr-2")
         assertEquals(MobileCredentialFailure.WAITING_FOR_KEYS,
             assertThrows(MobileCredentialFailure::class.java) { run { second.startOver() } }.reason)
         assertSame(directory, station.directory)
@@ -1110,7 +1111,7 @@ class MobileCredentialCustodianDeviceTest {
     @Test fun theStoreWritesThePagesChangesAsCommitsTheHostReads() = run {
         val station = certified()
         val signer = Signer()
-        val custodian = custodian(station, signer = signer, view = { projectView })
+        val custodian = custodian(station, signer = signer, view = { groupView })
         val store = MobileCredentialStore(custodian)
         suspend fun read() = store.items { "at ${it / 1000}" }
         val added = MobileScopedItem(kind = MobileScopedItem.Kind.CREDENTIAL, name = "FISH_AUDIO_API_KEY",
@@ -1142,13 +1143,13 @@ class MobileCredentialCustodianDeviceTest {
     @Test fun anApprovalForOneSessionIsConfirmedOnceAndTakenAwayRoutinely() = run {
         val station = certified()
         val signer = Signer()
-        val custodian = custodian(station, signer = signer, view = { projectView })
+        val custodian = custodian(station, signer = signer, view = { groupView })
         val store = MobileCredentialStore(custodian)
         val host = MobileCredentialScope.host("dev-1")
         val sessions = listOf("ses-abcdefghij23", "ses-zyxwvutsrq76")
         custodian.save("NPM_TOKEN", "npm-1", repo)
         suspend fun approve(session: String, answer: CredAnswer) = store.approve(CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", "npm_token",
-            "Publish the test package", session, projectId, dialf, 1_800_000_000_000uL, 1_800_086_400_000uL), "dev-1", answer,
+            "Publish the test package", session, groupId, dialf, 1_800_000_000_000uL, 1_800_086_400_000uL), "dev-1", answer,
             { null }) { throw AssertionError("a named value needs no service") }
         val asked = signer.summaries.size
         for (session in sessions) approve(session, CredAnswer.SESSION)
@@ -1163,8 +1164,8 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals("nobody was asked", asked + 2, signer.summaries.size)
         assertEquals(emptyList<Any>(), store.sessionAccesses())
 
-        approve(sessions[0], CredAnswer.PROJECT)
-        assertEquals("npm-1", station.hostValue("NPM_TOKEN", MobileCredentialScope.project(projectId)))
+        approve(sessions[0], CredAnswer.GROUP)
+        assertEquals("npm-1", station.hostValue("NPM_TOKEN", MobileCredentialScope.group(groupId)))
     }
 
     /** What a host's `credentials` launch mode refuses, by the core's own rules for a base URL and a key. */

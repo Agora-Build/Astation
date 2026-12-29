@@ -4,10 +4,10 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-/// The repos document's two Station calls (relay-server/src/project_repos.rs), with the pinned core's document.
-final class RemoteProjectReposTests: XCTestCase {
-    private let host = "project-repos.station.invalid"
-    private let project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+/// The repos document's two Station calls (relay-server/src/group_repos.rs), with the pinned core's document.
+final class RemoteGroupReposTests: XCTestCase {
+    private let host = "group-repos.station.invalid"
+    private let group = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private let other = "7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
     private let genesis = String(repeating: "12", count: 32)
     private let device = "dev-mac"
@@ -45,7 +45,7 @@ final class RemoteProjectReposTests: XCTestCase {
         }
     }
 
-    private func client(_ seen: Seen = Seen(), answer: @escaping RecoveryHTTPStub.Handler) throws -> RemoteProjectReposHTTP {
+    private func client(_ seen: Seen = Seen(), answer: @escaping RecoveryHTTPStub.Handler) throws -> RemoteGroupReposHTTP {
         RecoveryHTTPStub.install(host: host) { request in
             seen.add(request)
             return try answer(request)
@@ -53,7 +53,7 @@ final class RemoteProjectReposTests: XCTestCase {
         addTeardownBlock { [host] in RecoveryHTTPStub.remove(host: host) }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryHTTPStub.self]
-        return try RemoteProjectReposHTTP(relayURL: "wss://\(host)/ws", configuration: config,
+        return try RemoteGroupReposHTTP(relayURL: "wss://\(host)/ws", configuration: config,
             accessToken: { "synthetic-test-token" })
     }
 
@@ -68,7 +68,7 @@ final class RemoteProjectReposTests: XCTestCase {
     /// What a save of `labels` sends: the hash it returns and the sealed body.
     private func saved() async throws -> (hash: String, sealed: Data) {
         let seen = Seen()
-        let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: project, labels: labels, key: key,
+        let hash = try await client(seen) { _ in (204, Data()) }.save(groupID: group, labels: labels, key: key,
             genesis: genesis, device: device, time: time, sign: sign)
         return (hash, try XCTUnwrap(seen.calls.first).body)
     }
@@ -89,25 +89,25 @@ final class RemoteProjectReposTests: XCTestCase {
     /// Before a new account key goes on: the same bytes under the new key, at the same digest.
     func testAResealStoresTheSameDocumentUnderTheNewKey() async throws {
         let (hash, sealed) = try await saved()
-        let before = try projectReposOpen(kid: key.kid, accountKey: key.k, projectId: project,
+        let before = try groupReposOpen(kid: key.kid, accountKey: key.k, groupId: group,
             text: XCTUnwrap(String(data: sealed, encoding: .utf8)))
         let seen = Seen()
         let station = try client(seen) { request in request.httpMethod == "GET" ? (200, sealed) : (204, Data()) }
-        let done = try await station.reseal(projectID: project, reposHash: hash, keys: [spare, key], under: spare,
+        let done = try await station.reseal(groupID: group, reposHash: hash, keys: [spare, key], under: spare,
             genesis: genesis, device: device, time: time, sign: sign)
         XCTAssertTrue(done)
         XCTAssertEqual(seen.calls.map { $0.request.httpMethod }, ["GET", "PUT"])
         let put = try XCTUnwrap(seen.calls.last)
-        XCTAssertEqual(try Self.target(put.request), "/api/project-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
+        XCTAssertEqual(try Self.target(put.request), "/api/group-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
         XCTAssertNotNil(put.request.value(forHTTPHeaderField: "Astation-Device-Signature"))
         let text = try XCTUnwrap(String(data: put.body, encoding: .utf8))
         XCTAssertEqual(try fieldKid(text: text), spare.kid)
-        XCTAssertEqual(try projectReposOpen(kid: spare.kid, accountKey: spare.k, projectId: project, text: text), before,
+        XCTAssertEqual(try groupReposOpen(kid: spare.kid, accountKey: spare.k, groupId: group, text: text), before,
             "the plaintext, and so the digest, is unchanged")
 
         // No copy: nothing to seal again, and nothing is sent after the read.
         let none = Seen()
-        let missing = try await client(none) { _ in (404, Data()) }.reseal(projectID: project, reposHash: hash,
+        let missing = try await client(none) { _ in (404, Data()) }.reseal(groupID: group, reposHash: hash,
             keys: [key], under: spare, genesis: genesis, device: device, time: time, sign: sign)
         XCTAssertFalse(missing)
         XCTAssertEqual(none.calls.map { $0.request.httpMethod }, ["GET"])
@@ -117,26 +117,26 @@ final class RemoteProjectReposTests: XCTestCase {
         let digest = String(repeating: "ab", count: 32)
         let error = await thrown {
             try await self.client(wrong) { request in request.httpMethod == "GET" ? (200, sealed) : (204, Data()) }
-                .reseal(projectID: self.project, reposHash: digest, keys: [self.key], under: self.spare,
+                .reseal(groupID: self.group, reposHash: digest, keys: [self.key], under: self.spare,
                     genesis: self.genesis, device: self.device, time: self.time, sign: self.sign)
         }
         XCTAssertEqual(Self.core(error), "repos digest_mismatch")
         XCTAssertEqual(wrong.calls.map { $0.request.httpMethod }, ["GET"])
     }
 
-    /// Every live project with repos, each once; the first that can't be stored ends it.
-    func testAResealOfTheListStoresEveryProjectsDocumentUnderTheNewKey() async throws {
+    /// Every live group with repos, each once; the first that can't be stored ends it.
+    func testAResealOfTheListStoresEveryGroupsDocumentUnderTheNewKey() async throws {
         let (log, genesis, now) = try CredVectors.list()
         var documents: [String: Data] = [:]
-        for (id, name, labels) in [(project, "Web", self.labels), (other, "Api", ["github.com/agora-build/dialf"])] {
+        for (id, name, labels) in [(group, "Web", self.labels), (other, "Api", ["github.com/agora-build/dialf"])] {
             let seen = Seen()
-            let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: id, labels: labels, key: key,
+            let hash = try await client(seen) { _ in (204, Data()) }.save(groupID: id, labels: labels, key: key,
                 genesis: genesis, device: device, time: time, sign: sign)
             documents[hash] = try XCTUnwrap(seen.calls.first).body
-            try CredVectors.setProject(ProjectInfo(id: id, name: name, address: name, hosts: ["dev-1"], messaging: false,
+            try CredVectors.setGroup(GroupInfo(id: id, name: name, address: name, hosts: ["dev-1"], messaging: false,
                 reposHash: hash), to: log, now: now)
         }
-        try CredVectors.setProject(ProjectInfo(id: "9c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", name: "Bare", address: "Bare", hosts: ["dev-1"],
+        try CredVectors.setGroup(GroupInfo(id: "9c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", name: "Bare", address: "Bare", hosts: ["dev-1"],
             messaging: false, reposHash: nil), to: log, now: now)
         func reseal(_ seen: Seen, keys: [AccountKey]? = nil, keeps: @escaping (String) -> Bool = { _ in true },
             put: Int = 204) async throws {
@@ -158,19 +158,19 @@ final class RemoteProjectReposTests: XCTestCase {
 
         seen = Seen()
         var error = await thrown { try await reseal(seen, put: 503) }
-        XCTAssertEqual(error as? RemoteProjectReposError, .unavailable)
+        XCTAssertEqual(error as? RemoteGroupReposError, .unavailable)
         XCTAssertEqual(seen.calls.map { $0.request.httpMethod }, ["GET", "PUT"], "ended at the first")
 
         seen = Seen()
         error = await thrown { try await reseal(seen, keeps: { _ in false }) }
-        XCTAssertEqual(error as? RemoteProjectReposError, .refused(404), "no copy to seal again")
+        XCTAssertEqual(error as? RemoteGroupReposError, .refused(404), "no copy to seal again")
 
         seen = Seen()
         error = await thrown { try await reseal(seen, keys: [self.key]) }
-        XCTAssertEqual(error as? RemoteProjectReposError, .missingKey(spare.kid))
+        XCTAssertEqual(error as? RemoteGroupReposError, .missingKey(spare.kid))
         XCTAssertEqual(seen.calls.count, 0)
 
-        // A list whose projects have no repos asks the Station nothing.
+        // A list whose groups have no repos asks the Station nothing.
         let (bare, _, _) = try CredVectors.list()
         seen = Seen()
         try await client(seen) { _ in (404, Data()) }.resealAll(in: bare, keys: [], under: spare.kid, device: device, sign: sign)
@@ -181,7 +181,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let seen = Seen()
         var signed: [Data] = []
         let station = try client(seen) { _ in (204, Data()) }
-        let hash = try await station.save(projectID: project, labels: labels, key: key, genesis: genesis,
+        let hash = try await station.save(groupID: group, labels: labels, key: key, genesis: genesis,
             device: device, time: time) { input in
             signed.append(input)
             return try self.sign(input)
@@ -191,7 +191,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let call = try XCTUnwrap(seen.calls.first)
         let target = try Self.target(call.request)
         XCTAssertEqual(call.request.httpMethod, "PUT")
-        XCTAssertEqual(target, "/api/project-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
+        XCTAssertEqual(target, "/api/group-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
         XCTAssertEqual(call.request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-test-token")
         XCTAssertEqual(call.request.value(forHTTPHeaderField: "Astation-Device-Time"), "1798761600000")
 
@@ -206,9 +206,9 @@ final class RemoteProjectReposTests: XCTestCase {
         // The body is the sealed text of the document the hash names.
         let text = try XCTUnwrap(String(data: call.body, encoding: .utf8))
         XCTAssertEqual(try fieldKid(text: text), key.kid)
-        let document = try projectReposOpen(kid: key.kid, accountKey: key.k, projectId: project, text: text)
+        let document = try groupReposOpen(kid: key.kid, accountKey: key.k, groupId: group, text: text)
         XCTAssertEqual(hash, SHA256.hash(data: document).map { String(format: "%02x", $0) }.joined())
-        let stored = try projectReposAccept(document: document, reposHash: hash, projectId: project)
+        let stored = try groupReposAccept(document: document, reposHash: hash, groupId: group)
         XCTAssertEqual(stored.repos, sorted)
         XCTAssertEqual(Set(stored.labels), Set(labels), "spelled as they were given")
     }
@@ -217,7 +217,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let (hash, sealed) = try await saved()
         let seen = Seen()
         let station = try client(seen) { _ in (200, sealed) }
-        let read = try await station.read(projectID: project, reposHash: hash, keys: [spare, key], genesis: genesis,
+        let read = try await station.read(groupID: group, reposHash: hash, keys: [spare, key], genesis: genesis,
             device: device)
         XCTAssertEqual(read, ["github.com/agora-build/astation": "github.com/Agora-Build/Astation",
             "github.com/agora-build/atem": "github.com/agora-build/atem"])
@@ -225,67 +225,67 @@ final class RemoteProjectReposTests: XCTestCase {
         XCTAssertEqual(seen.calls.count, 1)
         let request = try XCTUnwrap(seen.calls.first).request
         XCTAssertEqual(request.httpMethod, "GET")
-        XCTAssertEqual(try Self.target(request), "/api/project-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
+        XCTAssertEqual(try Self.target(request), "/api/group-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-test-token")
         XCTAssertNil(request.value(forHTTPHeaderField: "Astation-Device-Signature"), "the Station asks none of a read")
     }
 
     func testEachReadFailureIsItsOwnResult() async throws {
         let (hash, sealed) = try await saved()
-        func read(_ status: Int, _ body: Data, project: String? = nil, hash asked: String? = nil,
+        func read(_ status: Int, _ body: Data, group: String? = nil, hash asked: String? = nil,
             keys: [AccountKey]? = nil) async throws -> [String: String]? {
-            try await client { _ in (status, body) }.read(projectID: project ?? self.project,
+            try await client { _ in (status, body) }.read(groupID: group ?? self.group,
                 reposHash: asked ?? hash, keys: keys ?? [key], genesis: genesis, device: device)
         }
 
         let missing = try await read(404, Data(#"{"error":"repos document not found"}"#.utf8))
         XCTAssertNil(missing, "the Station keeps no copy")
 
-        var error = await thrown { try await read(200, sealed, project: other) }
-        XCTAssertEqual(Self.core(error), "field auth_failed", "sealed for another project")
+        var error = await thrown { try await read(200, sealed, group: other) }
+        XCTAssertEqual(Self.core(error), "field auth_failed", "sealed for another group")
 
-        // This project's seal around a document that names another one.
-        let document = try projectReposOpen(kid: key.kid, accountKey: key.k, projectId: project,
+        // This group's seal around a document that names another one.
+        let document = try groupReposOpen(kid: key.kid, accountKey: key.k, groupId: group,
             text: XCTUnwrap(String(data: sealed, encoding: .utf8)))
-        let moved = try fieldSeal(kid: key.kid, accountKey: key.k, record: other, field: "atem-project-repos-v1",
+        let moved = try fieldSeal(kid: key.kid, accountKey: key.k, record: other, field: "atem-group-repos-v1",
             plain: document)
-        error = await thrown { try await read(200, Data(moved.utf8), project: other) }
-        XCTAssertEqual(Self.core(error), "repos wrong_project")
+        error = await thrown { try await read(200, Data(moved.utf8), group: other) }
+        XCTAssertEqual(Self.core(error), "repos wrong_group")
 
         error = await thrown { try await read(200, sealed, hash: String(repeating: "ab", count: 32)) }
         XCTAssertEqual(Self.core(error), "repos digest_mismatch", "not the document asked for")
 
         error = await thrown { try await read(200, sealed, keys: [spare]) }
-        XCTAssertEqual(error as? RemoteProjectReposError, .missingKey("0123abcd"))
+        XCTAssertEqual(error as? RemoteGroupReposError, .missingKey("0123abcd"))
 
-        let answers: [(Int, Data, RemoteProjectReposError)] = [
+        let answers: [(Int, Data, RemoteGroupReposError)] = [
             (500, Data(#"{"error":"temporarily unavailable"}"#.utf8), .unavailable),
             (503, Data(#"{"error":"temporarily unavailable"}"#.utf8), .unavailable),
             (401, Data(#"{"error":"account login required"}"#.utf8), .unauthorized),
             (403, Data(#"{"error":"this login's device list doesn't name this device"}"#.utf8), .refused(403)),
             (200, Data("not a sealed text".utf8), .invalidResponse),
             (200, Data([0xff, 0xfe]), .invalidResponse),
-            (200, Data(repeating: 0x41, count: RemoteProjectReposHTTP.maxSealed + 1), .invalidResponse),
+            (200, Data(repeating: 0x41, count: RemoteGroupReposHTTP.maxSealed + 1), .invalidResponse),
             (204, Data(), .invalidResponse)
         ]
         for (status, body, expected) in answers {
             error = await thrown { try await read(status, body) }
-            XCTAssertEqual(error as? RemoteProjectReposError, expected, "\(status)")
+            XCTAssertEqual(error as? RemoteGroupReposError, expected, "\(status)")
         }
 
         let offline = try client { _ in throw URLError(.notConnectedToInternet) }
         error = await thrown {
-            try await offline.read(projectID: self.project, reposHash: hash, keys: [self.key], genesis: self.genesis,
+            try await offline.read(groupID: self.group, reposHash: hash, keys: [self.key], genesis: self.genesis,
                 device: self.device)
         }
-        XCTAssertEqual(error as? RemoteProjectReposError, .unavailable)
+        XCTAssertEqual(error as? RemoteGroupReposError, .unavailable)
 
         // A hash or device id that would change the signed path is never sent.
         let seen = Seen()
         let station = try client(seen) { _ in (200, sealed) }
         for (asked, device) in [(String(repeating: "AB", count: 32), device), (hash, "dev-mac&id=dev-phone")] {
             error = await thrown {
-                try await station.read(projectID: self.project, reposHash: asked, keys: [self.key],
+                try await station.read(groupID: self.group, reposHash: asked, keys: [self.key],
                     genesis: self.genesis, device: device)
             }
             XCTAssertEqual(error as? RemoteChannelError, .invalidInput)
@@ -294,19 +294,19 @@ final class RemoteProjectReposTests: XCTestCase {
     }
 
     func testASaveMapsTheStationsRefusals() async throws {
-        let answers: [(Int, RemoteProjectReposError)] = [
+        let answers: [(Int, RemoteGroupReposError)] = [
             (403, .refused(403)), (413, .refused(413)), (401, .unauthorized), (500, .unavailable),
             (200, .invalidResponse)
         ]
         for (status, expected) in answers {
             let station = try client { _ in (status, Data(#"{"error":"words"}"#.utf8)) }
             let error = await thrown {
-                try await station.save(projectID: self.project, labels: self.labels, key: self.key,
+                try await station.save(groupID: self.group, labels: self.labels, key: self.key,
                     genesis: self.genesis, device: self.device, time: self.time, sign: self.sign)
             }
-            XCTAssertEqual(error as? RemoteProjectReposError, expected, "\(status)")
+            XCTAssertEqual(error as? RemoteGroupReposError, expected, "\(status)")
         }
-        XCTAssertThrowsError(try RemoteProjectReposHTTP(relayURL: "http://station.invalid", accessToken: { "t" }))
+        XCTAssertThrowsError(try RemoteGroupReposHTTP(relayURL: "http://station.invalid", accessToken: { "t" }))
     }
 
     func testAnEmptyRepoListIsRefusedBeforeAnyCall() async throws {
@@ -314,7 +314,7 @@ final class RemoteProjectReposTests: XCTestCase {
         let station = try client(seen) { _ in (204, Data()) }
         var signatures = 0
         let error = await thrown {
-            try await station.save(projectID: self.project, labels: [], key: self.key, genesis: self.genesis,
+            try await station.save(groupID: self.group, labels: [], key: self.key, genesis: self.genesis,
                 device: self.device, time: self.time) { input in
                 signatures += 1
                 return try self.sign(input)

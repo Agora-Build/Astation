@@ -406,7 +406,7 @@ convergence/24-hour-boundary checks remain required before activation.
 The apps read and resolve no unknown outcomes. A task that needs a decision is
 a paused task. The Mac offers Try Again or Resume, Mark Done and Cancel
 (`work_resume`, `work_done`, `work_cancel`) on its agent's page, its host's page
-and its project's Activity, the phones on its project's Activity, from the
+and its group's Activity, the phones on its group's Activity, from the
 entries hosts give in `activity_list` and `activity_changed`.
 
 ## Reporting recovery

@@ -366,7 +366,7 @@ Atem operate without that Mac online. A reachable Atem host remains necessary.
 
 1. Sign in to Agora.Build and choose Discord or Custom App / API.
 2. Name the integration and select the R9 account/root, hosts, optional supported
-   project/session constraints, operations and expiry. Default to minimal access.
+   group/session constraints, operations and expiry. Default to minimal access.
    Proposed expiry default: 30 days; the agreed service maximum is 90 days.
 3. Identify the selected Station endpoint. For API access, its agent module
    generates a dedicated service identity and retains its private key in
@@ -484,11 +484,8 @@ Map selections to the core's actual signed scope representation; do not invent
 another scope language on the relay.
 
 Session scopes bind actual process/session IDs and stop matching after agent
-relaunch; never silently widen them. Project scopes use existing `h1.<kid>.`
-hashes produced by a trusted native manager or host. Do not give account `K` to
-the agent module to compute them. A locked host credential agent leaves project
-comparison unavailable and affected sessions out of scope. Key rotation and
-retained-generation behavior need explicit coverage before offering that filter.
+relaunch; never silently widen them. Group scopes hold group IDs from the signed
+device list. Each agent's group comes from its host.
 
 Every request is limited by the intersection of the caller credential, current
 integration policy and host-verified R9 authorization. An API token cannot widen
@@ -705,7 +702,7 @@ additional retained copy. The credential-export prohibition still applies.
 ### Explicit opt-in
 
 This feature is off by default. The user explicitly enables it and selects
-accounts/projects/sessions, source categories, context retention and the local
+accounts/groups/sessions, source categories, context retention and the local
 or cloud providers that may receive context/audio. Account login, pairing,
 agent API access or ordinary screen sharing does not enable context collection
 or assistant/model access.
@@ -728,7 +725,7 @@ explicit choice rather than silently widening the existing opt-in.
 Atem can capture more than a terminal transcript: current session/process state,
 agent activity, prompts/responses, tool outcomes, durable receipts, project
 documents and approved memory/vault context. Design the export with source IDs,
-account/project/session scope, timestamps, versions and provenance so retrieval
+account/group/session scope, timestamps, versions and provenance so retrieval
 can explain where a fact came from and whether it may be stale. Do not assume
 all these sources are exposed by the current API.
 
@@ -801,7 +798,7 @@ same path, including the existing confirmation rules for sensitive operations.
 | 5. More clients/context | Extend mobile/Discord and additional approved sources/tools. | Review new source/secret permissions and provider disclosures individually; no blanket account-context access. |
 
 Future acceptance includes disabled/no-consent refusal, changed/revoked opt-in,
-cross-account/project retrieval isolation, stale or removed context, duplicate
+cross-account/group retrieval isolation, stale or removed context, duplicate
 ingestion, credential payloads never decrypted/exported, model/tool
 prompt injection, denied/taken-over actions, uncertain receipts and voice/text
 parity. These are future-phase tests, not evidence of implemented capabilities.
@@ -820,7 +817,7 @@ or request an R9 change.
   approvals while attached; it cannot rely on native push delivery to wake it.
 - Shipped bindings exclude `SoftwareKeyStore`. A hosted client needs its own
   protected key provider or the existing deferred-signature path. Typed service
-  member/scope builders and a project-hash helper are absent; use the verifier's
+  member/scope builders are absent; use the verifier's
   schema checks, never another wire/signature implementation. Station's Rust
   module should use the existing crate directly with protected per-integration
   keys; the FFI limitation remains relevant to external SDK clients. No new
@@ -853,7 +850,7 @@ or request an R9 change.
 | Agora.Build / Portal | Integration management UI/API, permitted metadata and Discord installation/consent; direct setup with chosen Station runtime without proxying/storing private content or user vault credentials. |
 | Agora.Build / Auth | Implement D1-D4/D15/D17: dynamic clients, private-key assertions/client-credentials, registered Station resources/accounts, signed owner/service binding, rotation and browser exchange. Publish byte-level fingerprint vectors and dev interoperability evidence. Native PKCE exists. |
 | Agora.Build / Stoa | RTC/meeting/screen-sharing application, media APIs and provider integration, separate from Station's agent/data transport. |
-| Astation native | Exact manager-confirmed service enrollment, trusted project-scope preparation and protected local state. |
+| Astation native | Exact manager-confirmed service enrollment, trusted group-scope preparation and protected local state. |
 | Station server / Astation team | Unified transport/storage/runtime handlers, Auth credential validation, protected per-integration R9 service keys, authenticated management-change application, receipt persistence, tenant/route isolation and Discord runtime delivery. No account/credential issuer or RTC application. |
 | Atem | Confirm service/client operations against the current contract, provide agreed missing helpers/fixtures and review service conformance. No wire change is assumed. |
 

@@ -35,9 +35,9 @@ final class AgentAuthTextTests: XCTestCase {
         XCTAssertFalse(texts.contains("The host refused this launch."))
         XCTAssertEqual(AgentAuthText.launchRefusal("busy"), "Launch refused: busy")
         XCTAssertEqual(AgentAuthText.launchRefusal("forbidden"), "Launch refused: forbidden")
-        XCTAssertEqual(AgentAuthText.launchRefusal("several_projects"), "Several projects hold this folder’s repo. Choose the one to use.")
-        XCTAssertEqual(AgentAuthText.launchRefusal("other_project"),
-            "This folder’s repo isn’t in that project. Choose another project or folder.")
+        XCTAssertEqual(AgentAuthText.launchRefusal("several_groups"), "Several groups hold this folder’s repo. Choose the one to use.")
+        XCTAssertEqual(AgentAuthText.launchRefusal("other_group"),
+            "This folder’s repo isn’t in that group. Choose another group or folder.")
     }
 
     func testCredentialsTextsNameTheProvidersKey() {

@@ -96,27 +96,39 @@ struct ConnectionsView: View {
 
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
+    @ObservedObject var pages: CredentialPages
+    @ObservedObject var groups: AccountGroups
     var onPairHost: () -> Void = {}
-    var onShowProjects: () -> Void = {}
+    var showConnections: () -> Void = {}
+    @StateObject private var work = GroupWork()
+    @State private var addingGroup = false
     /// Which client's agents are shown on the right panel.
     private var selectedClientId: String? { terminal.selectedClientId }
+
+    /// The group whose page is open, while the account has it.
+    private var group: AccountGroup? { groups.groups.first { $0.id == terminal.selectedGroup } }
 
     var body: some View {
         HStack(spacing: 0) {
             ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
-                activity: hubManager.activity, selectedClientId: $terminal.selectedClientId, onPairHost: onPairHost)
+                activity: hubManager.activity, groups: groups, terminal: terminal, group: group?.id,
+                onNewGroup: { addingGroup = true }, onPairHost: onPairHost)
                 .frame(width: 262)
             Rectangle().fill(Color(WindowLook.line)).frame(width: 1)
 
             Group {
-                if let opened = terminal.opened, opened.clientID == selectedClientId {
+                if let group {
+                    GroupsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks, pages: pages,
+                        groups: groups, work: work, group: group,
+                        showHost: { terminal.select(client: hubManager.clientID(host: $0)) }, showConnections: showConnections)
+                } else if let opened = terminal.opened, opened.clientID == selectedClientId {
                     AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
-                        projects: hubManager.accountProjects, opened: opened)
+                        groups: groups, opened: opened)
                 } else {
-                    AgentListPanel(hubManager: hubManager, activity: hubManager.activity, projects: hubManager.accountProjects,
+                    AgentListPanel(hubManager: hubManager, activity: hubManager.activity, groups: groups,
                         clientId: selectedClientId,
                         onOpenAgent: { client, agent, tab in terminal.open(clientId: client, agent: agent, tab: tab) },
-                        onShowProjects: onShowProjects)
+                        onShowGroup: { terminal.selectedGroup = $0 })
                 }
             }
                 .frame(minWidth: 520, maxWidth: .infinity)
@@ -125,17 +137,29 @@ struct ConnectionsView: View {
         .background(Color(WindowLook.page))
         .overlay(alignment: .top) { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
         .modifier(HostLockWindow(hubManager: hubManager, locks: hubManager.hostLocks))
+        .sheet(isPresented: $addingGroup) {
+            GroupAddSheet(hosts: GroupPage.offered(hubManager.pairedHosts(keys: groups.hostKeys)), repoSeen: hubManager.seenRepos,
+                existing: groups.groups) { group, reason in
+                addingGroup = false
+                work.run(groups.saving) { try await groups.saving.set(group, reason); terminal.selectedGroup = group.id }
+            }
+            .groupBoxStyle(CardGroupBoxStyle())
+            .onAppear { hubManager.seenReposShown(true) }
+            .onDisappear { hubManager.seenReposShown(group != nil) }
+        }
+        .modifier(GroupFailureAlert(work: work))
         // The page belongs to its host's row: another row, or none, leaves the agent.
         .onChange(of: selectedClientId) { _, selected in
             if terminal.opened?.clientID != selected { terminal.close() }
         }
+        .onChange(of: terminal.selectedGroup) { _, group in if group != nil { terminal.close() } }
         .onAppear {
             hubManager.loadListedHosts()
             hubManager.hostListVisible(true)
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
-        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await hubManager.accountProjects.refresh() }
+        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await groups.refresh() }
         .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
         .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in
@@ -177,7 +201,11 @@ private struct ClientListPanel: View {
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var locks: HostLocks
     @ObservedObject var activity: ActivityModel
-    @Binding var selectedClientId: String?
+    @ObservedObject var groups: AccountGroups
+    @ObservedObject var terminal: AgentTerminalController
+    /// The group whose page is open.
+    let group: String?
+    let onNewGroup: () -> Void
     let onPairHost: () -> Void
 
     private var rows: [AtemClientListModel.HostRow] {
@@ -206,16 +234,33 @@ private struct ClientListPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if rows.isEmpty {
+            if rows.isEmpty, groups.groups.isEmpty {
                 emptyState
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if groups.revision != nil || groups.unread != nil {
+                            heading("Groups")
+                            ForEach(groups.groups) { item in
+                                GroupRowView(group: item, isSelected: group == item.id) { terminal.selectedGroup = item.id }
+                            }
+                            if let unread = groups.unread {
+                                Text(unread).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.bottom, 6)
+                            } else {
+                                Button(action: onNewGroup) {
+                                    Label("New Group…", systemImage: "plus").labelStyle(.titleAndIcon)
+                                        .padding(.leading, 24).padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                            }
+                            heading("Hosts")
+                        }
                         ForEach(rows) { row in
                             HostRowView(
                                 row: row,
                                 status: status(row),
-                                isSelected: selectedClientId == row.id,
+                                isSelected: group == nil && terminal.selectedClientId == row.id,
                                 isPinned: hubManager.pinnedClientId == row.id,
                                 onSelect: { select(row) },
                                 onTogglePin: row.route == .station ? nil : {
@@ -240,6 +285,12 @@ private struct ClientListPanel: View {
         .background(Color(WindowLook.sidebar))
     }
 
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).tracking(0.6).textCase(.uppercase).foregroundStyle(.secondary)
+            .padding(.horizontal, 9).padding(.top, title == "Groups" ? 3 : 10).padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     /// "Connected · Locked"
     private func status(_ row: AtemClientListModel.HostRow) -> String {
         row.pairing == nil ? row.status?.label ?? "" : locks.status(hubManager.lockHost(row.atemId))
@@ -247,7 +298,7 @@ private struct ClientListPanel: View {
 
     /// A Station row opens its session when it can; an offline host is only shown.
     private func select(_ row: AtemClientListModel.HostRow) {
-        selectedClientId = row.id
+        terminal.select(client: row.id)
         if row.route == .station, row.status == .available { hubManager.openStationHost(row.atemId) }
     }
 
@@ -259,13 +310,42 @@ private struct ClientListPanel: View {
             Text("No Atem hosts")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text("Run atem pair on a machine, then choose Pair Host.")
+            Text("Run atem pair on a host, then choose Pair Host.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
+    }
+}
+
+// MARK: - Group row
+
+private struct GroupRowView: View {
+    let group: AccountGroup
+    let isSelected: Bool
+    let onSelect: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(nsImage: SettingsWindowController.sidebarIcon("groups")).padding(.leading, -5).padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.name).fontWeight(.semibold).lineLimit(2)
+                    Text(group.summary).font(.callout).foregroundColor(isSelected ? .white.opacity(0.84) : .secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .padding(.horizontal, 9).padding(.vertical, 8)
+            .background(Color(isSelected ? WindowLook.chosenItem : hovered ? WindowLook.hover : .clear), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

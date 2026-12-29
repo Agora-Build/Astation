@@ -1,4 +1,4 @@
-# Projects, messages and tasks: a simpler design
+# Groups, messages and tasks: a simpler design
 
 Agreed with the owner, 2026-12-23. Atem's answers of 2026-12-24 (Agora-Build/Atem #320) are folded in. The host's side is in
 [atem-connections.md](atem-connections.md) (credentials) and [atem-commands.md](atem-commands.md) (every
@@ -23,7 +23,7 @@ Getting this far took many steps that make sense only to us:
 This design keeps end-to-end encryption and the signed device list. It changes what the user sees
 and does:
 
-- One **Project** holds hosts and repos.
+- One **Group** holds hosts and repos.
 - One sheet and one Touch ID turn messaging on.
 - One status line covers both messages and tasks.
 
@@ -35,12 +35,12 @@ Messages and tasks share one lifecycle. A task continues past the point where a 
 |---|---|---|---|
 | 1 | **Sent** | The sender's Atem recorded it (the task is set). It has an ID and can be cancelled. | Sender's Atem |
 | 2 | **Relayed** | Station holds the encrypted envelope in the target host's mailbox. | Station |
-| 3 | **Delivered** | The target host fetched and decrypted it, and checked the sender and project. | Target Atem |
+| 3 | **Delivered** | The target host fetched and decrypted it, and checked the sender and group. | Target Atem |
 | 4 | **Consumed** | An agent on the target host took it into a turn. A message ends here. | Target Atem |
 | 5 | **Working** | Task only: the agent's turn is running. | Target Atem |
 | 6 | **Paused** | Task only: stopped before finishing. It needs input or approval, was interrupted, or its agent exited or **failed** and the outcome isn't known. | Target Atem |
 | 7 | **Completed** | Task only: the agent's turn ended, with its answer. | Target Atem |
-| — | **Cancelled** | Either kind: cancelled by the sender, expired, or its sender left the project or was removed. | Whoever saw it last |
+| — | **Cancelled** | Either kind: cancelled by the sender, expired, or its sender left the group or was removed. | Whoever saw it last |
 
 How it works:
 
@@ -78,20 +78,20 @@ How it works:
 | `cancelled`, `expired` | Cancelled · by sender / expired |
 | `skipped: no encryption key` | Can't happen: only hosts with messaging on can be picked |
 
-## 2. Projects
+## 2. Groups
 
-A **project** is a named set of resources on the account:
+A **group** is a named set of resources on the account:
 
 - **Atem hosts:** any number of paired hosts.
 - **Git repos:** any number, as canonical remotes (`github.com/Agora-Build/Astation`).
-- **Messaging:** on or off. When it's on, the project's hosts can send each other messages and tasks.
-- **Credentials, memory and vaults** that belong to the project (section 2.1).
+- **Messaging:** on or off. When it's on, the group's hosts can send each other messages and tasks.
+- **Credentials, memory and vaults** that belong to the group (section 2.1).
 
-**Where it lives.** A project is one signed entry in the account device list (section 7). Every manager
+**Where it lives.** A group is one signed entry in the account device list (section 7). Every manager
 (Mac, iPhone, Android) reads it from there. A phone that isn't a manager reads it too, and changes nothing
 (section 3.1). Station stores it but can't change it.
 
-**Addressing.** Senders address a project, a host in it, a repo, or one agent:
+**Addressing.** Senders address a group, a host in it, a repo, or one agent:
 
 - `--to truck-genie`
 - `--to truck-genie/Genie`
@@ -100,7 +100,7 @@ A **project** is a named set of resources on the account:
 
 | Part | What it is |
 |---|---|
-| Project | The project's address: 1 to 32 letters, digits and hyphens. Astation makes it from the name, and it's unique on the account, ignoring case. `astation` is reserved for messages to Astation |
+| Group | The group's address: 1 to 32 letters, digits and hyphens. Astation makes it from the name, and it's unique on the account, ignoring case. `astation` is reserved for messages to Astation |
 | Host | The host's ID, or any start of it that only one host has (`Genie`) |
 | Repo | The repo's short name, or its full name when two share one |
 | Agent | A session ID, for one agent |
@@ -113,25 +113,25 @@ checkout inside its allowed folders, so `runtime.toml` routes go away (section 6
 **A message never starts an agent** (agreed with Atem, 2026-12-24). With no agent running there, the item
 stays Delivered with its reason. Agents are started from Astation or a terminal.
 
-### 2.1 Scopes: Git repo, project, host, global
+### 2.1 Scopes: Git repo, group, host, global
 
 **Decided by the owner, 2026-12-23:** credentials, memory and vaults all have the same four scopes from the
-first version: Git repo, project, host and global. Whoever adds something picks its scope. Agents can add
+first version: Git repo, group, host and global. Whoever adds something picks its scope. Agents can add
 memory and vaults. Credentials are managed only in Astation.
 
 | Scope | Use it for | Example |
 |---|---|---|
-| **Git repo** | Things true of one repo, in every project that includes it | "Relay tests need Valkey on :56379" |
-| **Project** | Things shared by the project's hosts and repos | The Station deploy token for truck-genie |
+| **Git repo** | Things true of one repo, in every group that includes it | "Relay tests need Valkey on :56379" |
+| **Group** | Things shared by the group's hosts and repos | The Station deploy token for truck-genie |
 | **Host** | Things true of one Atem host | "Node is under ~/.local/bin on Genie" |
 | **Global** | Things true everywhere on the account | "Run tests before committing" |
 
 **Choosing a scope.** The same choice is offered in Astation and in Atem:
 
-- **Project** is offered only when the host is in a project. Being in the project is all it takes; there's
+- **Group** is offered only when the host is in a group. Being in the group is all it takes; there's
   no separate switch, and messaging can be off. Otherwise Atem refuses and says what to do: `This host isn't
-  in a project. Add it in Astation › Settings › Projects, or use --scope host.`
-- **The default** is the project when there is one, and otherwise the host. Global is never the default, so
+  in a group. Add it in Astation › Agents, or use --scope host.`
+- **The default** is the group when there is one, and otherwise the host. Global is never the default, so
   nothing reaches every host by accident.
 
 **Who can add what:**
@@ -141,18 +141,18 @@ memory and vaults. Credentials are managed only in Astation.
 | **Memory, vaults** | Saved at once | Saved at once, labelled with the host that saved it |
 | **Credentials** | Touch ID to add, change, move or delete | Not allowed. They see the names, and can ask (section 2.2) |
 
-**What an agent gets.** An agent works in one repo, in one project, on one host:
+**What an agent gets.** An agent works in one repo, in one group, on one host:
 
-- **Credentials:** the closest scope wins. Atem looks for the name in the repo, then the project, then the
+- **Credentials:** the closest scope wins. Atem looks for the name in the repo, then the group, then the
   host, then Global, and stops at the first match.
 - **Memory and vaults:** the agent sees every scope that applies, each labelled.
 
 **Who can read it.** Nobody ticks hosts per credential any more. Access follows the scope:
 
-| | Git repo | Project | Host | Global |
+| | Git repo | Group | Host | Global |
 |---|---|---|---|---|
-| **Credentials** | Hosts of any project with that repo | The project's hosts | That host | Every paired host |
-| **Memory, vaults** | Every paired host; shown to agents in that repo | The project's hosts | That host | Every paired host |
+| **Credentials** | Hosts of any group with that repo | The group's hosts | That host | Every paired host |
+| **Memory, vaults** | Every paired host; shown to agents in that repo | The group's hosts | That host | Every paired host |
 
 - **Credentials are separated by encryption.** Each scope has its own key, given only to its hosts, as Git
   repo and Global do today.
@@ -162,39 +162,40 @@ memory and vaults. Credentials are managed only in Astation.
 
 **When things change**, the same Touch ID covers access:
 
-- **Adding a host to a project** gives it the project's credentials, memory and vaults.
-- **Removing a host from a project** gives the project's credentials a new key and lists the ones that host
-  could read, so they can be changed at the provider. Atem removes the project's memory and vaults from that
+- **Adding a host to a group** gives it the group's credentials, memory and vaults.
+- **Removing a host from a group** gives the group's credentials a new key and lists the ones that host
+  could read, so they can be changed at the provider. Atem removes the group's memory and vaults from that
   host. What's in the host's own scope stays with it.
 - **Revoking a host** also deletes what's in its own scope.
 - **Removing a manager,** or taking Manage away from a device, gives every credential a new key. What that
   manager signed is signed again first, so the credentials stay readable. Only a declined confirmation or a
   Station that can't be reached stops the removal there. Otherwise it goes ahead, and if the credentials can't
   be opened after it, you start over with them (section 3).
-- **Deleting a project** deletes its credentials. Astation asks whether its memory and vaults move to
+- **Deleting a group** deletes its credentials. Astation asks whether its memory and vaults move to
   Global or are deleted too.
 
 **Change Scope and Copy To.** Each item's ⋯ menu has both, and both open the same scope picker. Change Scope
 moves the item. Copy To leaves it where it is and makes a separate copy in the scope you pick, which can be any
-Git repo, project, host or Global. Changing one later doesn't change the other. For a credential, either one
+Git repo, group, host or Global. Changing one later doesn't change the other. For a credential, either one
 needs Touch ID.
 
 **Change Value.** A credential's ⋯ menu also has **Change Value…**, which replaces the value where it is, for
 example after a key was rotated. It needs Touch ID. A value can have several lines, such as a PEM key or a JSON
 key file (the owner, 2026-12-25).
 
-**One repo in two projects.** A session belongs to one project. If the host and repo match only one, Atem
-picks it. If they match several, a launch from Astation names the project, and in a terminal Atem asks
-for `--project` instead of guessing.
+**One repo in two groups.** A session belongs to one group. If the host and repo match only one, Atem
+picks it. If they match several, a launch from Astation names the group, and in a terminal Atem asks
+for `--group` instead of guessing.
 
 **Naming.** The owner chose some of Atem's command names on 2026-12-23 ([atem-commands.md](atem-commands.md)).
-Atem says "project" today when it means a Git repo. That becomes "repo" (agreed):
+Atem 0.12 said "project" for a Git repo, and this design first used it for what is now a group (section 3.6). Since
+2026-12-28 "project" is left for Agora Console projects:
 
-| Today | v0.20.0 |
+| Atem 0.12 | v0.20.0 |
 |---|---|
-| `atem cred get NAME` (this Git project, then global) | Same command: repo, project, host, then global. No question while the host is unlocked |
-| `atem cred get NAME --project <git remote>` | `--repo <git remote>`; `--project <name>` now means a project |
-| `atem memory add --scope project` (the Git repo) or `machine` | `--scope repo` or `host`; `--scope project` is the new one |
+| `atem cred get NAME` (this Git project, then global) | Same command: repo, group, host, then global. No question while the host is unlocked |
+| `atem cred get NAME --project <git remote>` | `--repo <git remote>`; `--group <name>` means a group |
+| `atem memory add --scope project` (the Git repo) or `machine` | `--scope repo` or `host`; `--scope group` is new |
 | `atem vault new --summary …` (whole account) | Adds the same `--scope` |
 
 `atem project` itself means a third thing today, an Agora Console project. It's removed (the owner, 2026-12-23). The full command
@@ -236,55 +237,55 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
 - **On the Mac,** a banner at the top of Credentials or Connections, a count in the sidebar, and Approval Notifications in
   the menu bar.
 - **On the phones,** a card in the approvals deck in Chats, with the same arrows and Show all. Only managers see them.
-- **Asking by name:** Review… shows who asks, on which host, and why. You pick this session, this repo, this project, this
+- **Asking by name:** Review… shows who asks, on which host, and why. You pick this session, this repo, this group, this
   host or every host. This session is picked for you, and ends when that agent stops. Then Approve with Touch ID, or Deny.
 - **Something new:** Add Credential…, or Reply…, which goes to the agent's chat.
 - **The agent is told the answer** either way, and goes on with other work until then.
 
 ## 3. Mac UI
 
-**Settings › Projects** is a new sidebar item between Account and Integrations.
+**Groups** are the first section of the list in the Agents window (section 3.2).
 
-- **Project list:** each project shows its name and a summary such as "2 hosts · Messaging on".
-  **Add Project** sits at the bottom of the list.
-- **Project page**, with five tabs: Overview, Credentials, Memory, Vault and Activity. Overview holds
+- **Group list:** each group shows its name and a summary such as "2 hosts · 1 repo · Messaging on".
+  **New Group…** sits at the end of the list, above the hosts.
+- **Group page**, with five tabs: Overview, Credentials, Memory, Vault and Activity. Overview holds
   the hosts, messaging and repos.
   - **Atem hosts.** Hosts show as Connected, Connecting…, Available or Disconnected, with the same
     meanings as everywhere else. Offline hosts stay behind a "Show offline hosts" link unless they're
-    already in the project. Removed hosts are never shown. A Disconnected host is still online (only
+    already in the group. Removed hosts are never shown. A Disconnected host is still online (only
     this Mac's last session with it failed), so messages between hosts reach it. Each row has a checkbox,
-    "Paired on <device>" and a ⋯ menu with **Remove from Project** and **Revoke Host from
-    Account…**.
+    "Paired on <device>" and a ⋯ menu with **Remove from Group** and **Revoke Host from
+    Account…**. Clicking a host's name opens its page.
   - **Messaging.** **Enable Messaging…** opens one sheet that lists the ticked hosts, then asks for
     one Touch ID. Once messaging is on, the section says so and offers **Turn Off…**.
   - **Git repositories.** Suggestions come from the workspaces your hosts list and the repos they have used;
     **Add Repository…** takes any remote.
-  - **Activity.** Recent messages and tasks between the project's hosts, each with a status bar
+  - **Activity.** Recent messages and tasks between the group's hosts, each with a status bar
     and **Cancel**.
-  - **Credentials, Memory, Vault.** Each tab lists everything this project's agents can use, grouped by
-    Git repo, Project, Host and Global. Adding something asks for its scope and says which hosts will
+  - **Credentials, Memory, Vault.** Each tab lists everything this group's agents can use, by
+    Git repo, Group, Host and Global. Adding something asks for its scope and says which hosts will
     get it. A credential that a closer scope overrides is marked. Only credentials need Touch ID.
 - **Settings › Credentials** stays as the list of every credential in every scope. Its **Host access**
   checkboxes go away. When every device that could open the saved ones is gone, Credentials and Connections
-  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys. A project's Credentials
+  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys. A group's Credentials
   tab only says that they are gone.
-- **Add Project** opens a sheet with a name, a list of hosts to tick, a list of repos to tick, and
+- **New Group** opens a sheet with a name, a list of hosts to tick, a list of repos to tick, and
   an "Enable messaging between these hosts" checkbox. **Create with Touch ID** finishes it.
 - **Security loses its Host Sending Access section** (decided by the owner, 2026-12-23), with **Manage Host
   Senders** and **Review Control Activity**. It goes in the same release that
-  brings Projects.
+  brings Groups.
 
   | Today | Instead |
   |---|---|
-  | Confirm Messaging Key, Create, Edit or Remove Project | The project page and Enable Messaging |
-  | Revoke or Readmit a sender | Untick or tick the host in the project, or revoke the host |
+  | Confirm Messaging Key, Create, Edit or Remove Project | The group page and Enable Messaging |
+  | Revoke or Readmit a sender | Untick or tick the host in the group, or revoke the host |
   | Interrupt a sender's earlier work | Automatic when the host is removed. **Cancel** in Activity stops one item |
   | Review Station Servers, Review Member Processes, Check Live Processes | Automatic (section 5.2) |
   | Review Control Activity | Stops are retried automatically, as today. If one needs you, the alert that already exists opens it |
 
-- **⋯ on the project page:** Rename Project… and Delete Project….
+- **⋯ on the group page:** Rename Group… and Delete Group….
 
-The phones have the same project page (section 3.5).
+The phones have the same group page (section 3.6).
 
 ### 3.1 Devices and Security: four tabs
 
@@ -342,31 +343,31 @@ Phone:
 If the keys can't arrive, the phone says what it's waiting for, such as "Open Astation on Truck".
 
 **A phone that isn't a manager** (the owner, 2026-12-28) says so in a card at the top of Account, with **Ask to be a
-manager**. It shows **Projects** to read: each project's name, hosts, repos and whether messaging is on, and New Agent
-offers them. It can't change them, and it has no Credentials, Memory, Vaults or Activity. It isn't given an account key
-made after it joined, so once a device or host is removed, a project there says its repos need a manager.
+manager**. It shows the groups in Agents to read: each group's name, hosts, repos and whether messaging is on, and New
+Agent offers them. It can't change them, and it has no Credentials, Memory, Vaults or Activity. It isn't given an account key
+made after it joined, so once a device or host is removed, a group there says its repos need a manager.
 
 ### 3.2 Agents
 
 The Connections window is renamed **Agents**, like the phones' tab for the same machines and agents (decided by the
-owner, 2026-12-23). The menu's Agents group opens it, and has Pair Host. It shows hosts and agents only, with no tabs.
+owner, 2026-12-23). The menu's Agents group opens it, and has Pair Host. It shows groups, hosts and agents, with no tabs.
 
 - **Host list.** The same five statuses and "Paired on <device>" as today, best status first. A host shows
   how many agents are running, or that one **needs you**: it's waiting for approval, or has a paused task.
   Removed hosts never show, and removing one drops only its row (Astation #416).
 - **Locked or Unlocked** shows beside the status (section 3.4). A host that asks to be unlocked shows a banner with **Review Request…**, where you unlock it
   for that session or until locked. The ⋯ menu has **Lock Host…**, **Unlock Host…** and **Unlock Automatically**.
-- **Host page.** Its projects, the folder agents start in (read-only here), its agents, and any paused task
+- **Host page.** Its groups (a click opens one), the folder agents start in (read-only here), its agents, and any paused task
   with **Review**. Available and Disconnected hosts show one button, Connect or Try Again. The ⋯ menu has
   **Revoke Host from Account…**, which the Mac lacks today.
 - **Agent page.** Chat, Tasks and Terminal on one page. The phones have Chat and Tasks. It replaces the separate Remote
   Terminal window, its prompt field and its Activity sheet. An approval request appears in the chat with
   Allow Once, Always Allow for This Agent and Deny. **Stop Agent…** stays.
-- **New Agent.** One sheet: project, workspace, agent, sign-in and model. It says which scope the key comes
+- **New Agent.** One sheet: group, workspace, agent, sign-in and model. It says which scope the key comes
   from. There are no profiles to approve first (section 6).
-- **Pair Host.** Enter the code from `atem pair`, compare the safety codes, choose a project if you want
+- **Pair Host.** Enter the code from `atem pair`, compare the safety codes, choose a group if you want
   one, then Touch ID.
-- **Outcomes goes away.** A task that needs a decision is a paused task, on its agent and in the project's
+- **Outcomes goes away.** A task that needs a decision is a paused task, on its agent and in the group's
   Activity tab.
 
 ### 3.3 Device Sharing
@@ -395,9 +396,9 @@ name (the owner, 2026-12-23: "we want to use connections to bring more capabilit
   Every host sees the name and description of everything ticked, and never a value. What isn't ticked stays in Astation, and no host or agent knows it exists.
   **Choose What Atem Sees…** lists every connection in one sheet, saved with one Touch ID.
 - **Each connection has its own access scope** (the owner, 2026-12-23: "we have mutiple connections, each connection should
-  has a access scope"). **Change Access…** opens one list to tick: every host, projects, hosts and Git repos.
+  has a access scope"). **Change Access…** opens one list to tick: every host, groups, hosts and Git repos.
 - **There can be several of one service.** One is the default, and agents that ask for the service without a name get it. **Make
-  Default…** sets it for the account or for one project, and the portal can change it too. On a host, `atem cred default` sets it for the project you're in,
+  Default…** sets it for the account or for one group, and the portal can change it too. On a host, `atem cred default` sets it for the group you're in,
   on that host only, with no approval from Astation. The closest one wins.
 - **Each has a description,** so agents can pick the right one. It comes from the backend when there is one, and
   **Edit Description…** changes it.
@@ -419,8 +420,8 @@ It's **Settings › Connections** on the Mac and **Account › Connections** on 
 ### 3.5 The same functions on the Mac and the phones
 
 Asked for by the owner, 2026-12-23: the phones and the Mac do the same things, and the phones keep their three
-tabs. **On the phones only Account is reorganized.** Chats, the chat page and Agents keep today's design, so what's
-new there goes under Account. Face ID or a fingerprint stands in for Touch ID. "New" means the app can't do it
+tabs. **On the phones Account is reorganized**, and Agents gets a row of groups (3.6). Chats and the chat page keep
+today's design. Anything else that's new goes under Account. Face ID or a fingerprint stands in for Touch ID. "New" means the app can't do it
 today.
 
 | Phone tab | Function | Mac | Phones |
@@ -429,12 +430,12 @@ today.
 | | Chat, approvals, Always Allow | **New** as a chat page; today a terminal window with a prompt field | Today |
 | | Tasks | Today in Host Outcomes; becomes a Tasks tab | Today |
 | | Stop Agent | Today | Today |
-| **Agents** | Pair Host, New Agent, Connect | Today | Today |
+| **Agents** | Groups: hosts, repos, messaging and activity (with Resume and Mark Done) | **New** | **New**, under the Find field |
+| | Pair Host, New Agent, Connect | Today | Today |
 | | Revoke a host | **New** | Today, under Account › Paired hosts |
 | | Unlock requests from hosts | Today | Today |
 | | Locked or Unlocked status, Lock Host, Unlock Automatically | **New** | **New**, under Account › Paired hosts |
-| **Account** | Projects, messaging and activity (with Resume and Mark Done) | **New** | **New** |
-| | Credentials | Today | **New** |
+| **Account** | Credentials | Today | **New** |
 | | Memory and vaults | **New** | **New** |
 | | Connections | **New** | **New** |
 | | Requests from agents for a credential or connection | **New** | **New**, in the approvals deck in Chats |
@@ -458,6 +459,24 @@ too, as developer tools.
 **Windows and Linux:** there's no Astation app for them today. A future one would follow the same table, without
 the Mac-only rows.
 
+### 3.6 Groups in Agents
+
+Asked for by the owner on 2026-12-28, in place of Settings › Projects on the Mac and Account › Projects on the phones.
+
+- **What a group is.** Hosts, Git repos, messaging, and shared credentials, memory, vaults and connections. A host can be
+  in several groups, and several groups can share a host and keep their agents apart by repo.
+- **Phones.** A row of cards in the Agents tab, under the Find field and above the hosts. Find looks for agents, groups
+  and hosts. The cards swipe sideways. Each shows the name, "2 hosts · 1 repo" and whether messaging is on. **New group**
+  is the last card, for managers. **Hiding:** tapping the GROUPS line folds the cards away and leaves only that line, with
+  the number of groups; tapping it again brings them back. The phone remembers it. A tap on a card opens the group's
+  page, with the Mac's five tabs. A host in it opens the host's page.
+- **Mac.** A Groups section above the hosts in the Agents window (sections 3 and 3.2).
+- **Each host names its groups,** on its card and on its page.
+- **Phones that aren't managers** see the groups, their hosts and their repos, and can't change them.
+- **Words.** The phones say "host", never "machine". "Group" is the word everywhere: on screens, in Atem's commands
+  (`--group`, `--scope group`), and in what's signed, stored and sent (section 7). "Project" is left for Agora Console
+  projects. Nothing reads the old names, so the device list starts fresh once more (section 8).
+
 ## 4. Flows
 
 ### 4.1 Enable messaging (one Touch ID)
@@ -474,14 +493,14 @@ Owner (Mac)        Astation (Mac)                Hosts (Truck, Genie)      Stati
                      one sheet: "Let Truck and Genie
                      message each other in truck-genie"
   Touch ID ─────────▶ sign ONE device-list change:
-                     add the missing host keys + project
+                     add the missing host keys + group
                      {hosts, repos, messaging: on} ──────────────────────────▶ store, publish head
                                                     follow the device list ◀─┘
                                                     learn the peers' public keys,
-                                                    open the project mailbox
+                                                    open the group mailbox
 ```
 
-Today this takes one signed change per key, plus a project change. Here it is a single batched
+Today this takes one signed change per key, plus a group change. Here it is a single batched
 change.
 
 ### 4.2 Send and track
@@ -492,7 +511,7 @@ Sender Atem                   Station                      Target Atem          
                  sign with the sender's host key ─▶ store in mailbox (Relayed)
                                                     receipt ─▶ sender
                                                     ─────────▶ fetch, decrypt,
-                                                               check sender+project
+                                                               check sender+group
                                                                (Delivered) ─ receipt
                                                                inject into agent ──▶ turn starts
                                                                (Consumed) ─ receipt
@@ -500,7 +519,7 @@ Sender Atem                   Station                      Target Atem          
 ```
 
 - Each receipt is small and sealed to the sender's public key, and the host that reached the step
-  signs it. Station sees only IDs, host IDs, the project ID, sizes and times.
+  signs it. Station sees only IDs, host IDs, the group ID, sizes and times.
 - **Receipts are numbered, not timed.** The target host numbers its receipts for each item (1, 2, 3…),
   and a reader keeps the highest number. No clocks are compared between hosts. Completed and Cancelled
   are final.
@@ -509,7 +528,7 @@ Sender Atem                   Station                      Target Atem          
 - The sender reads the newest status with `atem message status <id>`. Nobody needs a host terminal.
 - **Astation's Activity list asks the hosts.** Each host lists its own items, sent and received, with
   the newest status, reason and times, and no content. It pushes changes while a manager is connected.
-  A project's Activity connects to the project's online hosts when it opens, with one confirmation.
+  A group's Activity connects to the group's online hosts when it opens, with one confirmation.
   Either host of a pair has the whole picture of an item, so one of them online is enough. Station
   keeps no copy.
 - Queueing rules:
@@ -520,11 +539,11 @@ Sender Atem                   Station                      Target Atem          
 
 ### 4.3 Remove or revoke a host
 
-- **Remove from Project** takes one Touch ID. One signed change drops the host from the project. It
+- **Remove from Group** takes one Touch ID. One signed change drops the host from the group. It
   stays paired and keeps working for everything else. Once the other hosts follow the change, they stop
   accepting its messages and cancel its unfinished ones.
 - **Revoke Host from Account…** asks for confirmation, then Touch ID. The host is removed from every
-  project and from the account device list, and the account key rotates, as removal does today.
+  group and from the account device list, and the account key rotates, as removal does today.
   The Mac gets the same action the phones already have.
 - **Removing a manager, or its Manager role, changes every credential key,** under the same Touch ID (the owner, 2026-12-26).
   What it signed counts only while it's a manager, so Astation signs the credentials again just before the change. The
@@ -569,10 +588,10 @@ device is offline.
 | Lost or stolen | Remove it from the account. That never waits for any device |
 
 - **When it comes back,** the device reads every change it missed before it can do anything else.
-- **An offline host** keeps its place in the project. Messages to it stay at Relayed until it's back, or
+- **An offline host** keeps its place in the group. Messages to it stay at Relayed until it's back, or
   become Cancelled · expired when they run out of time (up to 24 hours today).
 - **Station servers** must still answer, because the change is saved there.
-- **Only some changes need the check at all:** messaging, projects, and integrations that may launch
+- **Only some changes need the check at all:** messaging, groups, and integrations that may launch
   agents or send messages. Pairing a host and removing a host or device don't.
 - **One case asks you to look:** two copies of the app answer for the same device. The alert says "Your
   iPhone 16 Pro answered from two app copies. Open Astation on it and try again, or remove it."
@@ -609,9 +628,9 @@ something needs it, then exits after 10 idle minutes.
 | `version = 2` | File format number | Gone |
 | `enabled` | Agent hosting on or off | Gone. Always on once the host is paired |
 | `[delegated] enabled` | Accept tasks that keep running after the phone leaves | Gone. Always on |
-| `[host_senders] enabled` | Accept messages from other hosts | Gone. The project in Astation decides |
-| `[collab] send` | Let this host's agents send | Gone. The project in Astation decides |
-| `[[routes]]` with `principals`, `labels`, `results` | Who may send to which agents, and whether replies return | Gone. The project says who, and receipts and replies always return |
+| `[host_senders] enabled` | Accept messages from other hosts | Gone. The group in Astation decides |
+| `[collab] send` | Let this host's agents send | Gone. The group in Astation decides |
+| `[[routes]]` with `principals`, `labels`, `results` | Who may send to which agents, and whether replies return | Gone. The group says who, and receipts and replies always return |
 | `[[profiles]]` | How to start an agent | Built in for Claude Code and Codex. Add one only to change arguments, model or environment |
 | `[workspaces] roots` | Folders agents may start in | Kept as `folders`. `atem pair` asks for it once |
 | `[[repos]]` and the workspace limits | Repos an agent may get a new worktree of | Kept as optional lines. Nothing else about workspaces changes |
@@ -636,8 +655,8 @@ folders = ["~/Dev/Agora.Build"]
 - **One mistake doesn't turn the host off.** Today any error in the file turns hosting off. Instead,
   Atem skips the bad line, and `atem status` and Astation show what's wrong.
 
-**How Astation controls messaging:** the project is signed with Touch ID, and hosts already follow the
-signed device list. A host accepts a message when the signed project lists both hosts and messaging is
+**How Astation controls messaging:** the group is signed with Touch ID, and hosts already follow the
+signed device list. A host accepts a message when the signed group lists both hosts and messaging is
 on. Turning it off in Astation, or removing a host, takes effect when each host follows that change.
 
 **What this gives up:**
@@ -646,17 +665,17 @@ on. Turning it off in Astation, or removing a host, takes effect when each host 
   until someone edits its file. With this change, any manager on the account can start agents there as
   that user, so `atem pair` must say so when it asks for the folder.
 - **The host no longer has a second check on messaging.** A manager device in the wrong hands could
-  add a host to a project. The protections left are Touch ID on every change and revoking that device.
+  add a host to a group. The protections left are Touch ID on every change and revoking that device.
 - **`folders` is not a sandbox.** It limits where agents start, not what they can read.
 
 ## 7. Data
 
-- **Project entry** (signed, in the device list), in the shape agreed with Atem on 2026-12-24:
-  `project_set {id, name, address, hosts, messaging, repos_hash?}` and `project_remove {project_id}`.
+- **Group entry** (signed, in the device list), in the shape agreed with Atem on 2026-12-24:
+  `group_set {id, name, address, hosts, messaging, repos_hash?}` and `group_remove {group_id}`.
 
   | Field | Rule |
   |---|---|
-  | `id` | A UUID that never changes. A `project_set` with a live ID replaces that project, a rename included |
+  | `id` | A UUID that never changes. A `group_set` with a live ID replaces that group, a rename included |
   | `name` | 1 to 64 characters, in any script |
   | `address` | What senders type (section 2). Astation makes it from the name; the list checks the rule and that it's unique |
   | `hosts` | 0 to 64 paired hosts |
@@ -664,26 +683,26 @@ on. Turning it off in Astation, or removing a host, takes effect when each host 
   | `repos_hash` | A salted SHA-256 of the repo list |
 
 - **Repo names stay hidden from Station,** as they are today for memory and vaults. The repo list is a small
-  document, `{v, project_id, salt, repos}`, encrypted with the account key: up to 256 repos as Git spells them
+  document, `{v, group_id, salt, repos}`, encrypted with the account key: up to 256 repos as Git spells them
   (`github.com/Org/Repo`), sorted, and compared in lowercase. The signed entry holds only its digest, so a host
-  can't add a repo to a project by itself. Station serves the document by its digest, so an entry and its list
-  can't be out of step. A host that can't fetch or open it treats the project as having no repos, says so in
-  `atem status`, and tries again. Station can see the project's name and hosts, as it does today.
-- **Blocking and readmitting a sender are gone,** with nothing in their place. Removing a host from a project,
+  can't add a repo to a group by itself. Station serves the document by its digest, so an entry and its list
+  can't be out of step. A host that can't fetch or open it treats the group as having no repos, says so in
+  `atem status`, and tries again. Station can see the group's name and hosts, as it does today.
+- **Blocking and readmitting a sender are gone,** with nothing in their place. Removing a host from a group,
   or turning messaging off, is the stop.
-- **Services** (integrations) are scoped by the signed device list alone. A service's projects are project
-  IDs, and reach the sessions that belong to those projects.
-- **Scope** on every credential, memory fact and vault: `global`, `host` with its ID, `project` with a
-  project ID, or `repo` with its canonical remote. It uses the project's ID, so renaming a project changes nothing else.
+- **Services** (integrations) are scoped by the signed device list alone. A service's groups are group
+  IDs, and reach the sessions that belong to those groups.
+- **Scope** on every credential, memory fact and vault: `global`, `host` with its ID, `group` with a
+  group ID, or `repo` with its canonical remote. It uses the group's ID, so renaming a group changes nothing else.
 - **Host key entry** (already exists): `{atem_id, enc_kid, public key}`, added automatically by the
   enable flow.
-- **Envelope** (Station mailbox): `{id, kind: message|task, project_id, from_host, to_host, target:
+- **Envelope** (Station mailbox): `{id, kind: message|task, group_id, from_host, to_host, target:
   host|repo|agent, created, expires, ciphertext}`.
 - **Receipt** (to the sender): `{id, status, reason?, at, n}`, signed by the reporting host and sealed to
   the sending host. `n` is the target host's counter for that item (section 4.2).
-- **Activity** (host to manager): one paged read on each host's channel, `activity_list {project_id?,
+- **Activity** (host to manager): one paged read on each host's channel, `activity_list {group_id?,
   after}`.
-- **Memory and vault rows by scope:** Station sends project and host rows only to their hosts, by IDs it
+- **Memory and vault rows by scope:** Station sends group and host rows only to their hosts, by IDs it
   already sees. A repo's rows go to every host, as today, and a host applies one only where that repo is
   checked out.
 - **Atem's local state:** an outbox (each item with its newest status) and an inbox. The
@@ -739,13 +758,13 @@ upgrade to the unified version", to keep the architecture clean.
 ## 9. Work split, once the design is agreed
 
 - **Astation:**
-  - Settings › Projects.
+  - Groups in the Agents window.
   - The batched enable change.
   - The automatic device check, answering from anywhere in the app, and remembering that each device
     confirmed (5.2).
   - The Activity list.
   - Phones finish manager setup by themselves, with no Finish Manager Setup button (section 3.1).
-  - Rename this Mac, as on the phones. It doesn't depend on Projects.
+  - Rename this Mac, as on the phones. It doesn't depend on Groups.
   - Mac host revoke.
   - Delete everything in section 8, and point Integrations at the automatic check, because they send people
     to Host Sending Access today.
@@ -757,35 +776,35 @@ upgrade to the unified version", to keep the architecture clean.
   - Showing the defaults that hosts set for themselves.
   - Change Scope, Copy To and Change Value.
   - The scopes in Credentials, and new Memory and Vault screens (Astation has neither today).
-  - Credential access that follows project membership, under the same Touch ID.
-  - Everything marked "New" for the phones in section 3.5: Projects, Credentials, Memory and Vault, and
-    changing the account key. All of it is under Account.
+  - Credential access that follows group membership, under the same Touch ID.
+  - Everything marked "New" for the phones in section 3.5: Groups, Credentials, Memory and Vault, and
+    changing the account key. Groups are in Agents, the rest is under Account.
   - The phones' Devices and Security page (section 3.1).
-  - Change Access… and project Rename and Delete on the Mac.
+  - Change Access… and group Rename and Delete on the Mac.
 - **Atem** (by issue request):
   - An offline device that confirmed before no longer blocks a change, and a change a version doesn't know
     stops that device until it's updated (section 5.2).
-  - The project entry: an ID, an address, up to 64 hosts, messaging on or off, and repos hidden from Station
+  - The group entry: an ID, an address, up to 64 hosts, messaging on or off, and repos hidden from Station
     (section 7).
   - Status receipts numbered by the target host, and a task that completes when its turn ends.
   - `activity_list` on each host's channel, for Astation's Activity list.
-  - Project, host, repo and agent addressing, with no route config.
+  - Group, host, repo and agent addressing, with no route config.
   - The one-line `runtime.toml`, with hosting and messaging always built in (section 6).
   - Start at boot, and no idle exit while paired.
-  - The project and host scopes for credentials, memory and vaults, and "repo" in place of today's
-    "project".
-  - One project per session, and asking when a repo is in several.
+  - The group and host scopes for credentials, memory and vaults, and "repo" for what Atem 0.12 called a
+    project.
+  - One group per session, and asking when a repo is in several.
   - Names every host can see, requests, defaults, env files, and connections for agents ([atem-connections.md](atem-connections.md)).
   - Locked and Unlocked reported to Astation, and unlocking for one session or until locked.
   - The new, merged and removed commands ([atem-commands.md](atem-commands.md)).
-  - Services scoped by the signed device list alone, by project IDs.
+  - Services scoped by the signed device list alone, by group IDs.
   - The script that copies memory, skills and vaults once.
   - The rule that the sender's own host is never a target.
   - No queueing of messages behind tasks.
   - Dropping exited sessions.
   - `Delivered · agent not ready` instead of stuck tasks.
   - Paused · failed, and Paused · needs a decision.
-- **Station:** the new project entry, each project's encrypted repo list served by its digest, a scope on vaults, sending project and host memory and vaults only to their hosts, delivering one credential to several scopes, relaying agents' requests, and serving the device list to a host it refuses. It keeps no copy of receipts or activity.
+- **Station:** the new group entry, each group's encrypted repo list served by its digest, a scope on vaults, sending group and host memory and vaults only to their hosts, delivering one credential to several scopes, relaying agents' requests, and serving the device list to a host it refuses. It keeps no copy of receipts or activity.
 
 **Atem's build order** (from #320): the contracts as short design documents first, then the shared core with
 an SDK pin as each part lands, the runtime, messages and tasks, credentials, memory and vault scopes with
@@ -794,7 +813,7 @@ the copy script, and last the command renames and docs.
 ## 10. Open questions
 
 - **Which service to connect after Agora Console** (section 3.4). It can wait.
-- **Memory and vaults outside any project.** They're reached through a project's tabs, so on both the Mac and the
-  phones there's no page for them when a host is in no project. Proposed: show a host's own ones on its host page.
+- **Memory and vaults outside any group.** They're reached through a group's tabs, so on both the Mac and the
+  phones there's no page for them when a host is in no group. Proposed: show a host's own ones on its host page.
 
 The request to Atem and its answers are in [Agora-Build/Atem #320](https://github.com/Agora-Build/Atem/issues/320).

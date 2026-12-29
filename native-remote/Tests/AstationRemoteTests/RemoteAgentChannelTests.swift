@@ -113,7 +113,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
-            .activityList(project: "project", after: 41),
+            .activityList(group: "group", after: 41),
             .workResume(task: "task", request: "decision"),
             .workDone(task: "task", request: "decision"),
             .workCancel(item: "item"),
@@ -153,7 +153,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .revokeRule(session: "s", request: "r", rule: "u"), .approvalSeen(session: "s", approval: "a"),
             .receipts(session: "s", requests: ["r"]), .unlockBegin, .hostLock(.init(statement: Data(), signature: Data())),
             .credRequests, .credAnswer(request: "r", answer: .global), .keyGet, .keyPut(state: nil, grants: []),
-            .activityList(project: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
+            .activityList(group: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
             .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m")]
         for operation in refused {
             XCTAssertThrowsError(try h.channel.perform(operation), "\(operation)") {
@@ -211,10 +211,10 @@ final class RemoteAgentChannelTests: XCTestCase {
             XCTAssertEqual(h.readyCount, 0)
             check.remember($0, in: f.log)
         }
-        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("host")])
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.groupChange, in: f.log, device: "manager"), [.hostSilent("host")])
         try await h.welcome()
         XCTAssertEqual(h.readyCount, 1)
-        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [])
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.groupChange, in: f.log, device: "manager"), [])
 
         func stands(_ member: String = "manager", host: String = "host") -> Bool {
             h.channel.authenticatedWelcome(hostID: host, member: member, log: f.log) != nil
@@ -229,7 +229,7 @@ final class RemoteAgentChannelTests: XCTestCase {
         try f.append(["action": "add_host", "host": ["host_id": "peer", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 9, count: 32))]]])
         XCTAssertFalse(stands(), "the list moved on")
-        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("peer")],
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.groupChange, in: f.log, device: "manager"), [.hostSilent("peer")],
             "the answer stays")
     }
 
@@ -420,9 +420,9 @@ final class RemoteHostRecoveryWaitTests: XCTestCase {
             #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
                 + #""re":"11111111-1111-4111-8111-111111111111","code":"\#(code)"\#(fields)}}"#
         }
-        let held = error("busy", #","unknown_action":{"seq":7,"action":"project_archive"}"#)
+        let held = error("busy", #","unknown_action":{"seq":7,"action":"group_archive"}"#)
         let next = try refusedNextStep(errorJson: held)
-        XCTAssertEqual(next, .hostNeedsUpdate(seq: 7, action: "project_archive"))
+        XCTAssertEqual(next, .hostNeedsUpdate(seq: 7, action: "group_archive"))
         let sentence = "truck-1 can't read the latest change on your device list. Update Atem on it, then reconnect."
         XCTAssertEqual(RemoteHostNeedsUpdate.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: held, next: next),
             host: "truck-1"), sentence)

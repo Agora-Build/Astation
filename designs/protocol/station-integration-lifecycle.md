@@ -37,7 +37,7 @@ a separate, default-off `host-work-api` gate. See
 verified owner account, genesis, selected custom HTTPS Station origin,
 exact canonical R9 add body and service-key
 fingerprint. Settings > Integrations shows the actual account/root, service key,
-host/session/project scope, operations, expiry and predecessor for native
+host/session/group scope, operations, expiry and predecessor for native
 manager approval. No extra fields are added to the signed R9 body.
 
 The manager must be an active native member with manage authority. The

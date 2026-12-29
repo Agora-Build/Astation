@@ -11,7 +11,7 @@ import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
 import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
@@ -24,13 +24,13 @@ private val genesis = "12".repeat(32)
 private val log = MembershipLog(NoHandle)
 private val now = HostClock(1_800_000_060_000uL, 1000uL, "boot-1")
 private const val dialf = "github.com/agora-build/dialf"
-private const val projectId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+private const val groupId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
 private val global = MobileCredentialScope.global
-private val project = MobileCredentialScope.project(projectId)
+private val group = MobileCredentialScope.group(groupId)
 private val repo = MobileCredentialScope.repo(dialf)
 private val host = MobileCredentialScope.host("dev-1")
 
-/** acct-1: mgr-1 manages it, and dev-1 is its host, in the project, which holds the repo. */
+/** acct-1: mgr-1 manages it, and dev-1 is its host, in the group, which holds the repo. */
 private class Account {
     val core = CredentialStandIn("acct-1")
     val station = CredentialMemoryStation(core)
@@ -39,13 +39,13 @@ private class Account {
     val store get() = MobileCredentialStore(custodian, core)
 
     init {
-        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf)))))
+        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf)))))
         runBlocking { custodian.uploadCertificate("dev-1", CredentialStandIn.certificate()) }
     }
 
     /** The list's next entry, signed on this phone, whose change of the credentials the owner declines. */
-    suspend fun miss(vararg projects: CredLiveProject) {
-        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), projects.toList()))
+    suspend fun miss(vararg groups: CredLiveGroup) {
+        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), groups.toList()))
         signer.cancel = true
         assertThrows(MobileCredentialFailure::class.java) { runBlocking { custodian.follow(core.entries.size - 1) } }
         signer.cancel = false
@@ -114,16 +114,16 @@ class MobileCredentialStoreTest {
         val store = account.store
         assertEquals(emptyList<MobileScopedItem>(), credentials(store))
 
-        store.save(add(item("NPM_TOKEN", project, description = "Publishes the npm packages"), "npm-1"))
+        store.save(add(item("NPM_TOKEN", group, description = "Publishes the npm packages"), "npm-1"))
         assertEquals("the row and the list of names in one commit", 1, account.commits)
         assertEquals("one confirmation", 1, account.asked)
-        assertEquals(CredNamesList(listOf(entry("NPM_TOKEN", listOf(project), description = "Publishes the npm packages")), emptyList()),
+        assertEquals(CredNamesList(listOf(entry("NPM_TOKEN", listOf(group), description = "Publishes the npm packages")), emptyList()),
             account.names())
 
-        assertEquals(listOf(MobileScopedItem("project $projectId npm_token", MobileScopedItem.Kind.CREDENTIAL, "NPM_TOKEN",
-            "Publishes the npm packages", "Version 1 · never fetched", place(project))), credentials(store))
+        assertEquals(listOf(MobileScopedItem("group $groupId npm_token", MobileScopedItem.Kind.CREDENTIAL, "NPM_TOKEN",
+            "Publishes the npm packages", "Version 1 · never fetched", place(group))), credentials(store))
 
-        assertEquals(namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals(namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
         assertNull("it is in one scope", account.hostRead(global, "NPM_TOKEN"))
         assertEquals(listOf("Version 1 · last used by dev-1 at 1800000000"), credentials(store).map { it.detail })
     }
@@ -158,62 +158,62 @@ class MobileCredentialStoreTest {
     @Test fun aSaveFirstMakesUpForWhatTheCredentialsMissed() = run {
         val account = Account()
         val store = account.store
-        store.save(add(item("NPM_TOKEN", project), "npm-1"))
+        store.save(add(item("NPM_TOKEN", group), "npm-1"))
         assertEquals(setOf("items"), store.read { "" }.keys)
 
-        // dev-1 leaves the project, and the credentials don't follow.
-        account.miss(CredLiveProject(projectId, emptyList(), listOf(dialf)))
+        // dev-1 leaves the group, and the credentials don't follow.
+        account.miss(CredLiveGroup(groupId, emptyList(), listOf(dialf)))
         assertEquals(true, store.read { "" }["unfinished"])
-        assertEquals("the host still reads", namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals("the host still reads", namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
 
         // When that can't be made up for, the save fails with it and nothing is saved.
         account.signer.cancel = true
-        assertThrows(MobileCredentialFailure::class.java) { runBlocking { store.save(changeValue(item("NPM_TOKEN", project), "npm-2")) } }
+        assertThrows(MobileCredentialFailure::class.java) { runBlocking { store.save(changeValue(item("NPM_TOKEN", group), "npm-2")) } }
         account.signer.cancel = false
-        assertEquals(namedValue("npm-1"), account.custodian.content(project, "NPM_TOKEN"))
+        assertEquals(namedValue("npm-1"), account.custodian.content(group, "NPM_TOKEN"))
 
-        store.save(changeValue(item("NPM_TOKEN", project), "npm-2"))
-        assertEquals(namedValue("npm-2"), account.custodian.content(project, "NPM_TOKEN"))
+        store.save(changeValue(item("NPM_TOKEN", group), "npm-2"))
+        assertEquals(namedValue("npm-2"), account.custodian.content(group, "NPM_TOKEN"))
         assertEquals("sealed under a key the host that left never gets", "no_scope_grant",
-            assertThrows(CredentialHostReadFailure::class.java) { account.hostRead(project, "NPM_TOKEN") }.code)
+            assertThrows(CredentialHostReadFailure::class.java) { account.hostRead(group, "NPM_TOKEN") }.code)
         assertEquals(setOf("items"), store.read { "" }.keys)
     }
 
     @Test fun changeValueReplacesTheValueWhereTheCredentialIs() = run {
         val account = Account()
         val store = account.store
-        val token = item("NPM_TOKEN", project, description = "Publishes the npm packages")
+        val token = item("NPM_TOKEN", group, description = "Publishes the npm packages")
         store.save(add(token, "npm-1"))
         val names = account.names()
 
         store.save(changeValue(token, "npm-2\nsecond line"))
         assertEquals(2, account.commits)
         assertEquals("a new value is confirmed", 2, account.asked)
-        assertEquals(namedValue("npm-2\nsecond line"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals(namedValue("npm-2\nsecond line"), account.hostRead(group, "NPM_TOKEN"))
         assertEquals("its scope, description, service and default stay", names, account.names())
         assertEquals(listOf("Version 2 · last used by dev-1 at 1800000000"), credentials(store).map { it.detail })
 
         // No value, or a credential that isn't there, writes nothing.
         failure(MobileCredentialFailure.INVALID_VALUE) { store.save(changeValue(token, null)) }
         failure(MobileCredentialFailure.NOT_FOUND) { store.save(changeValue(item("NPM_TOKEN", global), "npm-3")) }
-        failure(MobileCredentialFailure.NOT_FOUND) { store.save(changeValue(item("OTHER", project), "npm-3")) }
+        failure(MobileCredentialFailure.NOT_FOUND) { store.save(changeValue(item("OTHER", group), "npm-3")) }
         assertEquals(2, account.commits)
-        assertEquals(namedValue("npm-2\nsecond line"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals(namedValue("npm-2\nsecond line"), account.hostRead(group, "NPM_TOKEN"))
     }
 
     @Test fun changeScopeLeavesNoRowInTheOldScope() = run {
         val account = Account()
         val store = account.store
-        store.save(add(item("NPM_TOKEN", project, description = "Publishes the npm packages"), "npm-1"))
-        assertEquals(namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        store.save(add(item("NPM_TOKEN", group, description = "Publishes the npm packages"), "npm-1"))
+        assertEquals(namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
         val added = credentials(store)
 
         store.save(move(added.first(), repo))
         assertEquals("the new row, the old one's delete and the list in one commit", 2, account.commits)
         assertEquals(2, account.asked)
         assertEquals(namedValue("npm-1"), account.hostRead(repo, "NPM_TOKEN"))
-        assertNull(account.hostRead(project, "NPM_TOKEN"))
-        assertEquals(emptyList<String>(), account.rows(project))
+        assertNull(account.hostRead(group, "NPM_TOKEN"))
+        assertEquals(emptyList<String>(), account.rows(group))
         assertEquals(listOf("NPM_TOKEN v1"), account.rows(repo))
         assertEquals(listOf(entry("NPM_TOKEN", listOf(repo), description = "Publishes the npm packages")), account.names().entries)
         assertEquals(listOf(place(repo)), credentials(store).map { it.scope })
@@ -223,17 +223,17 @@ class MobileCredentialStoreTest {
         val account = Account()
         val store = account.store
         store.save(add(item("FISH_AUDIO_API_KEY", global, service = "Fish Audio", isDefault = true), "fa-1"))
-        store.save(add(item("FISH_AUDIO_DEMO_KEY", project, description = "Customer demos", service = "Fish Audio"), "fa-2"))
+        store.save(add(item("FISH_AUDIO_DEMO_KEY", group, description = "Customer demos", service = "Fish Audio"), "fa-2"))
         var read = credentials(store)
         val before = account.commits
 
         store.save(copy(read[1], host))
         assertEquals(before + 1, account.commits)
-        assertEquals("it stays where it was", namedValue("fa-2"), account.hostRead(project, "FISH_AUDIO_DEMO_KEY"))
+        assertEquals("it stays where it was", namedValue("fa-2"), account.hostRead(group, "FISH_AUDIO_DEMO_KEY"))
         assertEquals(namedValue("fa-2"), account.hostRead(host, "FISH_AUDIO_DEMO_KEY"))
         var names = account.names()
         assertEquals("its own entry, in its one scope", listOf(
-            entry("FISH_AUDIO_DEMO_KEY", listOf(project), service = "Fish Audio", description = "Customer demos"),
+            entry("FISH_AUDIO_DEMO_KEY", listOf(group), service = "Fish Audio", description = "Customer demos"),
             entry("FISH_AUDIO_DEMO_KEY", listOf(host), service = "Fish Audio", description = "Customer demos")), names.entries.takeLast(2))
         assertEquals(listOf(CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), names.defaults)
         read = credentials(store)
@@ -242,15 +242,15 @@ class MobileCredentialStoreTest {
 
         // Each goes alone.
         store.save(delete(read[1]))
-        assertNull(account.hostRead(project, "FISH_AUDIO_DEMO_KEY"))
+        assertNull(account.hostRead(group, "FISH_AUDIO_DEMO_KEY"))
         assertEquals(namedValue("fa-2"), account.hostRead(host, "FISH_AUDIO_DEMO_KEY"))
 
         // The list's default names a reference, not a scope: a copy of the default one adds no default, and its name is
         // that default in its own scope too.
-        store.save(copy(read[0], project))
+        store.save(copy(read[0], group))
         names = account.names()
         assertEquals(listOf(CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), names.defaults)
-        assertEquals(listOf("FISH_AUDIO_API_KEY global true", "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY project true"),
+        assertEquals(listOf("FISH_AUDIO_API_KEY global true", "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY group true"),
             credentials(store).map { "${it.name} ${it.scope.scope} ${it.isDefault}" })
     }
 
@@ -258,7 +258,7 @@ class MobileCredentialStoreTest {
         val account = Account()
         val store = account.store
         store.save(add(item("FISH_AUDIO_API_KEY", global, service = "Fish Audio", isDefault = true), "fa-1"))
-        store.save(add(item("FISH_AUDIO_DEMO_KEY", project, service = "Fish Audio"), "fa-2"))
+        store.save(add(item("FISH_AUDIO_DEMO_KEY", group, service = "Fish Audio"), "fa-2"))
         store.save(add(item("OPENAI_API_KEY", global, service = "OpenAI", isDefault = true), "sk-1"))
         val read = credentials(store)
         val entries = account.names().entries
@@ -274,7 +274,7 @@ class MobileCredentialStoreTest {
             CredListDefault("Fish Audio", "FISH_AUDIO_DEMO_KEY", null)), names.defaults)
         assertEquals(entries, names.entries)
         assertEquals("no row has a new version", rows, account.custodian.overview().scopes)
-        assertEquals(namedValue("fa-2"), account.hostRead(project, "FISH_AUDIO_DEMO_KEY"))
+        assertEquals(namedValue("fa-2"), account.hostRead(group, "FISH_AUDIO_DEMO_KEY"))
         assertEquals(listOf(false, true, true), credentials(store).map { it.isDefault })
 
         // One with no service has no default to be.
@@ -285,21 +285,21 @@ class MobileCredentialStoreTest {
     @Test fun deleteRemovesTheRowItsEntryAndItsDefault() = run {
         val account = Account()
         val store = account.store
-        store.save(add(item("FISH_AUDIO_API_KEY", project, service = "Fish Audio", isDefault = true), "fa-1"))
-        store.save(add(item("NPM_TOKEN", project), "npm-1"))
-        assertEquals(namedValue("fa-1"), account.hostRead(project, "FISH_AUDIO_API_KEY"))
+        store.save(add(item("FISH_AUDIO_API_KEY", group, service = "Fish Audio", isDefault = true), "fa-1"))
+        store.save(add(item("NPM_TOKEN", group), "npm-1"))
+        assertEquals(namedValue("fa-1"), account.hostRead(group, "FISH_AUDIO_API_KEY"))
         val read = credentials(store)
 
         store.save(delete(read[0]))
         assertEquals(3, account.commits)
-        assertNull(account.hostRead(project, "FISH_AUDIO_API_KEY"))
-        assertEquals(namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
-        assertEquals(listOf("NPM_TOKEN v1"), account.rows(project))
-        assertEquals(CredNamesList(listOf(entry("NPM_TOKEN", listOf(project))), emptyList()), account.names())
+        assertNull(account.hostRead(group, "FISH_AUDIO_API_KEY"))
+        assertEquals(namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
+        assertEquals(listOf("NPM_TOKEN v1"), account.rows(group))
+        assertEquals(CredNamesList(listOf(entry("NPM_TOKEN", listOf(group))), emptyList()), account.names())
         assertEquals(listOf("NPM_TOKEN"), credentials(store).map { it.name })
 
         // One that is already gone is refused, and nothing is written.
-        failure(MobileCredentialFailure.NOT_FOUND) { store.save(delete(item("FISH_AUDIO_API_KEY", project))) }
+        failure(MobileCredentialFailure.NOT_FOUND) { store.save(delete(item("FISH_AUDIO_API_KEY", group))) }
         assertEquals(3, account.commits)
     }
 
@@ -308,12 +308,12 @@ class MobileCredentialStoreTest {
         val store = account.store
         store.save(add(item("FISH_AUDIO_API_KEY", global, service = "Fish Audio", isDefault = true), "fa-1"))
         var read = credentials(store)
-        store.save(copy(read[0], project))
+        store.save(copy(read[0], group))
         store.save(delete(read[0]))
-        assertEquals(CredNamesList(listOf(entry("FISH_AUDIO_API_KEY", listOf(project), service = "Fish Audio")),
+        assertEquals(CredNamesList(listOf(entry("FISH_AUDIO_API_KEY", listOf(group), service = "Fish Audio")),
             listOf(CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null))), account.names())
         assertNull(account.hostRead(global, "FISH_AUDIO_API_KEY"))
-        assertEquals(namedValue("fa-1"), account.hostRead(project, "FISH_AUDIO_API_KEY"))
+        assertEquals(namedValue("fa-1"), account.hostRead(group, "FISH_AUDIO_API_KEY"))
 
         read = credentials(store)
         store.save(delete(read[0]))
@@ -324,19 +324,19 @@ class MobileCredentialStoreTest {
         val account = Account()
         val store = account.store
         account.signer.cancel = true
-        failure(MobileCredentialFailure.CANCELLED) { store.save(add(item("NPM_TOKEN", project), "npm-1")) }
+        failure(MobileCredentialFailure.CANCELLED) { store.save(add(item("NPM_TOKEN", group), "npm-1")) }
         assertEquals(1, account.asked)
         assertEquals(0, account.commits)
 
         account.signer.cancel = false
-        store.save(add(item("NPM_TOKEN", project), "npm-1"))
+        store.save(add(item("NPM_TOKEN", group), "npm-1"))
         val read = credentials(store)
         account.signer.cancel = true
         for (change in listOf(delete(read[0]), move(read[0], global), copy(read[0], global), changeValue(read[0], "npm-2")))
             failure(MobileCredentialFailure.CANCELLED) { store.save(change) }
         assertEquals(1, account.commits)
-        assertEquals(listOf(entry("NPM_TOKEN", listOf(project))), account.names().entries)
-        assertEquals(namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals(listOf(entry("NPM_TOKEN", listOf(group))), account.names().entries)
+        assertEquals(namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
         assertNull(account.hostRead(global, "NPM_TOKEN"))
     }
 
@@ -357,8 +357,8 @@ class MobileCredentialStoreTest {
         store.save(add(item("ANTHROPIC_API_KEY", global), "sk-ant-1"))
         val both = "This scope already holds ANTHROPIC_API_KEY. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN."
         assertEquals(both, refused(add(item("ANTHROPIC_AUTH_TOKEN", global), "token")))
-        store.save(add(item("ANTHROPIC_AUTH_TOKEN", project), "token"))
-        assertEquals("another scope may hold it", namedValue("token"), account.hostRead(project, "ANTHROPIC_AUTH_TOKEN"))
+        store.save(add(item("ANTHROPIC_AUTH_TOKEN", group), "token"))
+        assertEquals("another scope may hold it", namedValue("token"), account.hostRead(group, "ANTHROPIC_AUTH_TOKEN"))
 
         // A move and a copy write the value in another scope, which holds one of the two as well.
         val token = credentials(store).first { it.name == "ANTHROPIC_AUTH_TOKEN" }
@@ -437,8 +437,8 @@ class MobileCredentialStoreTest {
             "Version 1 · never fetched", place(global))
         val json = mapOf("id" to "global  npm_token", "kind" to "credential", "name" to "NPM_TOKEN", "description" to "Publishes",
             "detail" to "Version 1 · never fetched", "scope" to mapOf("scope" to "global"), "service" to null, "isDefault" to false)
-        assertEquals(MobileScopedChange(MobileScopedChange.Op.MOVE, token, MobileConnectionPlace("project", "p1")),
-            MobileScopedChange.parse(mapOf("op" to "move", "item" to json, "to" to mapOf("scope" to "project", "id" to "p1"))))
+        assertEquals(MobileScopedChange(MobileScopedChange.Op.MOVE, token, MobileConnectionPlace("group", "p1")),
+            MobileScopedChange.parse(mapOf("op" to "move", "item" to json, "to" to mapOf("scope" to "group", "id" to "p1"))))
         assertEquals(add(item("FISH_AUDIO_API_KEY", host, service = "Fish Audio", isDefault = true), "fa-1"),
             MobileScopedChange.parse(mapOf("op" to "add", "value" to "fa-1", "item" to mapOf("id" to "", "kind" to "credential",
                 "name" to "FISH_AUDIO_API_KEY", "description" to "", "detail" to "", "scope" to mapOf("scope" to "host", "id" to "dev-1"),
@@ -536,7 +536,7 @@ class MobileCredentialStoreConnectionTest {
     private val dev = Item("0123456789abcdef0123456789abcdef", "Astation dev")
     /** An Agora project with no certificate. */
     private val playground = Item("fedcba9876543210fedcba9876543210", "Playground")
-    private val inProject = place(project)
+    private val inGroup = place(group)
     private val onHost = place(host)
     private val everywhere = place(global)
     private val devRef = "Agora:Astation dev"
@@ -602,41 +602,41 @@ class MobileCredentialStoreConnectionTest {
         }
 
     @Test fun anItemTickedInTwoPlacesHasTwoRowsWithOneContent() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject, onHost)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost)) } }
         assertEquals("both rows and the list of names in one commit", 1, account.commits)
         assertEquals("one confirmation", 1, account.asked)
         assertEquals("its certificate is fetched once", listOf(dev.id), fetched)
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
         assertEquals(key(dev), account.hostRead(host, devRef))
         assertNull(account.hostRead(global, devRef))
-        assertEquals(CredNamesList(listOf(entry(devRef, listOf(project, host))), emptyList()), account.names())
+        assertEquals(CredNamesList(listOf(entry(devRef, listOf(group, host))), emptyList()), account.names())
 
         assertEquals(setOf(dev.id), saved?.only)
-        assertEquals(listOf(listOf(inProject, onHost), emptyList()), saved?.items?.map { it.places })
+        assertEquals(listOf(listOf(inGroup, onHost), emptyList()), saved?.items?.map { it.places })
         assertEquals(listOf(devRef, playgroundRef), saved?.items?.map { it.ref })
         assertEquals("1", revision)
     }
 
     @Test fun untickingOnePlaceDeletesThatRowOnly() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject, onHost)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost)) } }
         assertEquals(key(dev), account.hostRead(host, devRef))
 
-        save { it.update(dev.id) { item -> item.copy(places = listOf(inProject)) } }
+        save { it.update(dev.id) { item -> item.copy(places = listOf(inGroup)) } }
         assertEquals(2, account.commits)
         assertNull(account.hostRead(host, devRef))
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
         assertEquals(emptyList<String>(), account.rows(host))
-        assertEquals("the row that stays isn't written again", listOf("$devRef v1"), account.rows(project))
+        assertEquals("the row that stays isn't written again", listOf("$devRef v1"), account.rows(group))
         assertEquals("taking access away fetches no certificate", listOf(dev.id), fetched)
-        assertEquals(listOf(entry(devRef, listOf(project))), account.names().entries)
+        assertEquals(listOf(entry(devRef, listOf(group))), account.names().entries)
     }
 
     @Test fun anItemThatGainsAPlaceIsWrittenInAllOfThem() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject)) } }
-        save { it.update(dev.id) { item -> item.copy(places = listOf(inProject, everywhere)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup)) } }
+        save { it.update(dev.id) { item -> item.copy(places = listOf(inGroup, everywhere)) } }
         assertEquals(key(dev), account.hostRead(global, devRef))
-        assertEquals(key(dev), account.hostRead(project, devRef))
-        assertEquals(listOf("$devRef v2"), account.rows(project))
+        assertEquals(key(dev), account.hostRead(group, devRef))
+        assertEquals(listOf("$devRef v2"), account.rows(group))
         assertEquals(listOf("$devRef v1"), account.rows(global))
         assertEquals(listOf(dev.id, dev.id), fetched)
     }
@@ -663,14 +663,14 @@ class MobileCredentialStoreConnectionTest {
     @Test fun hidingAnItemDeletesItsRowsItsEntryAndItsDefaults() = run {
         save {
             it.copy(only = setOf(dev.id, playground.id))
-                .update(dev.id) { item -> item.copy(places = listOf(inProject, onHost), isDefault = true) }
+                .update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost), isDefault = true) }
                 .update(playground.id) { item -> item.copy(places = listOf(everywhere)) }
         }
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
         assertEquals(listOf(CredListDefault("Agora", devRef, null)), account.names().defaults)
 
         save { it.copy(only = setOf(playground.id)) }
-        assertNull(account.hostRead(project, devRef))
+        assertNull(account.hostRead(group, devRef))
         assertNull(account.hostRead(host, devRef))
         assertEquals(key(playground), account.hostRead(global, playgroundRef))
         assertEquals(CredNamesList(listOf(entry(playgroundRef, listOf(global))), emptyList()), account.names())
@@ -695,24 +695,24 @@ class MobileCredentialStoreConnectionTest {
 
         save {
             it.copy(only = setOf(dev.id, playground.id)).update(dev.id) { item ->
-                item.copy(places = listOf(inProject), description = "Test calls for Astation", defaultIn = listOf(projectId))
+                item.copy(places = listOf(inGroup), description = "Test calls for Astation", defaultIn = listOf(groupId))
             }
         }
         var names = account.names()
-        assertEquals(listOf(entry(devRef, listOf(project), description = "Test calls for Astation"), entry(playgroundRef, emptyList()),
+        assertEquals(listOf(entry(devRef, listOf(group), description = "Test calls for Astation"), entry(playgroundRef, emptyList()),
             entry("FISH_AUDIO_API_KEY", listOf(global), service = "Fish Audio"), entry("AGORA_TEST_KEY", listOf(global), service = "agora")),
             names.entries)
-        assertEquals(listOf(CredListDefault("Agora", devRef, projectId), CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null),
+        assertEquals(listOf(CredListDefault("Agora", devRef, groupId), CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null),
             CredListDefault("agora", "AGORA_TEST_KEY", null)), names.defaults)
         assertEquals(namedValue("fa-1"), account.hostRead(global, "FISH_AUDIO_API_KEY"))
         assertEquals(listOf(false, false), saved?.items?.map { it.isDefault })
-        assertEquals(listOf(listOf(projectId), emptyList()), saved?.items?.map { it.defaultIn })
+        assertEquals(listOf(listOf(groupId), emptyList()), saved?.items?.map { it.defaultIn })
         assertEquals("Test calls for Astation", saved?.items?.first()?.description)
 
-        // A service has one default with no project, whether a named value or a connection has it.
+        // A service has one default with no group, whether a named value or a connection has it.
         save { it.update(playground.id) { item -> item.copy(isDefault = true) } }
         names = account.names()
-        assertEquals(listOf(CredListDefault("Agora", devRef, projectId), CredListDefault("Agora", playgroundRef, null),
+        assertEquals(listOf(CredListDefault("Agora", devRef, groupId), CredListDefault("Agora", playgroundRef, null),
             CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), names.defaults)
         assertEquals(listOf(false, true), saved?.items?.map { it.isDefault })
         assertEquals(listOf(true, false), store.items { "" }.map { it.isDefault })
@@ -727,16 +727,16 @@ class MobileCredentialStoreConnectionTest {
         save {
             it.copy(only = setOf(dev.id, playground.id))
                 .update(dev.id) { item ->
-                    item.copy(places = listOf(inProject, place(repo)), description = "Test calls for Astation", isDefault = true)
+                    item.copy(places = listOf(inGroup, place(repo)), description = "Test calls for Astation", isDefault = true)
                 }
-                .update(playground.id) { item -> item.copy(defaultIn = listOf(projectId)) }
+                .update(playground.id) { item -> item.copy(defaultIn = listOf(groupId)) }
         }
         // Another page of this device reads the same, whatever it showed before.
         val stale = agora.copy(only = setOf(dev.id, playground.id)).update(playground.id) { it.copy(places = listOf(everywhere)) }
         val read = MobileCredentialStore(account.custodian, account.core).read(stale)
         assertEquals(listOf(
-            Item(dev.id, "Astation dev", devRef, "Test calls for Astation", listOf(inProject, place(repo)), isDefault = true),
-            Item(playground.id, "Playground", playgroundRef, defaultIn = listOf(projectId))), read.first.items)
+            Item(dev.id, "Astation dev", devRef, "Test calls for Astation", listOf(inGroup, place(repo)), isDefault = true),
+            Item(playground.id, "Playground", playgroundRef, defaultIn = listOf(groupId))), read.first.items)
         assertEquals(setOf(dev.id, playground.id), read.first.only)
         assertEquals("1", read.second)
         assertEquals(saved, read.first)
@@ -753,7 +753,7 @@ class MobileCredentialStoreConnectionTest {
     }
 
     @Test fun aSaveOnAStaleRevisionThrowsAndWritesNothing() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup)) } }
         assertEquals("1", revision)
         // The account's credentials change elsewhere.
         add("NPM_TOKEN", "npm-1")
@@ -767,27 +767,27 @@ class MobileCredentialStoreConnectionTest {
         assertEquals("the owner isn't asked", asked, account.asked)
         assertEquals(names, account.names())
         assertNull(account.hostRead(global, devRef))
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
 
         // Read again, the same change goes through.
         refresh()
         assertEquals("2", revision)
         save { it.update(dev.id) { item -> item.copy(places = listOf(everywhere)) } }
         assertEquals(key(dev), account.hostRead(global, devRef))
-        assertNull(account.hostRead(project, devRef))
+        assertNull(account.hostRead(group, devRef))
         assertEquals("3", revision)
     }
 
     @Test fun aSaveDoesNotBringBackAPlaceThatWentWithWhatWasMissed() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject), isDefault = true,
-            defaultIn = listOf(projectId)) } }
-        // The project is removed, the credentials don't follow, and the page still shows the project's place.
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup), isDefault = true,
+            defaultIn = listOf(groupId)) } }
+        // The group is removed, the credentials don't follow, and the page still shows the group's place.
         account.miss()
         refresh()
-        assertEquals(listOf(inProject), saved?.items?.first()?.places)
-        save { it.update(dev.id) { item -> item.copy(places = listOf(inProject, onHost), description = "Test calls") } }
+        assertEquals(listOf(inGroup), saved?.items?.first()?.places)
+        save { it.update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost), description = "Test calls") } }
 
-        assertNull(account.rows(project))
+        assertNull(account.rows(group))
         assertEquals(key(dev), account.hostRead(host, devRef))
         assertEquals(listOf(entry(devRef, listOf(host), description = "Test calls")), account.names().entries)
         assertEquals(listOf(CredListDefault("Agora", devRef, null)), account.names().defaults)
@@ -797,7 +797,7 @@ class MobileCredentialStoreConnectionTest {
     @Test fun aRefusedConfirmationIsCancelledAndWritesNothing() = run {
         account.signer.cancel = true
         failure(MobileCredentialFailure.CANCELLED) {
-            save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject)) } }
+            save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup)) } }
         }
         assertEquals(1, account.asked)
         assertEquals(0, account.commits)
@@ -811,7 +811,7 @@ class MobileCredentialStoreConnectionTest {
         save {
             it.copy(only = setOf(dev.id, playground.id))
                 .update(dev.id) { item ->
-                    item.copy(places = listOf(inProject, onHost), description = "Test calls for Astation", isDefault = true)
+                    item.copy(places = listOf(inGroup, onHost), description = "Test calls for Astation", isDefault = true)
                 }
                 .update(playground.id) { item -> item.copy(places = listOf(everywhere)) }
         }
@@ -828,11 +828,11 @@ class MobileCredentialStoreConnectionTest {
         assertEquals("every changed row in one commit", commits + 1, account.commits)
         assertEquals("the owner isn't asked", asked, account.asked)
         assertEquals("three rows, their three manifests and the directory, each signed as routine", 7, account.signer.routine)
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
         assertEquals(key(dev), account.hostRead(host, devRef))
         assertEquals(key(playground), account.hostRead(global, playgroundRef))
-        assertEquals(agoraContent(dev.id, "ffeeddccbbaa99887766554433221100"), account.hostRead(project, devRef))
-        assertEquals(listOf("$devRef v2"), account.rows(project))
+        assertEquals(agoraContent(dev.id, "ffeeddccbbaa99887766554433221100"), account.hostRead(group, devRef))
+        assertEquals(listOf("$devRef v2"), account.rows(group))
         assertEquals(listOf("$devRef v2"), account.rows(host))
         assertEquals("who can use them, their descriptions and the defaults stay", names, account.names())
 
@@ -844,7 +844,7 @@ class MobileCredentialStoreConnectionTest {
     }
 
     @Test fun anUpdateWithNothingChangedMakesNoCommit() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject, onHost)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost)) } }
         val commits = account.commits
         val asked = account.asked
         fetched.clear()
@@ -853,7 +853,7 @@ class MobileCredentialStoreConnectionTest {
         assertEquals(commits, account.commits)
         assertEquals(asked, account.asked)
         assertEquals("nothing is signed", 0, account.signer.routine)
-        assertEquals(listOf("$devRef v1"), account.rows(project))
+        assertEquals(listOf("$devRef v1"), account.rows(group))
         refresh()
         assertEquals("1", revision)
     }
@@ -867,7 +867,7 @@ class MobileCredentialStoreConnectionTest {
     @Test fun aFetchThatFailsSkipsOnlyItsProject() = run {
         save {
             it.copy(only = setOf(dev.id, playground.id))
-                .update(dev.id) { item -> item.copy(places = listOf(inProject)) }
+                .update(dev.id) { item -> item.copy(places = listOf(inGroup)) }
                 .update(playground.id) { item -> item.copy(places = listOf(everywhere)) }
         }
         val first = key(dev)
@@ -879,8 +879,8 @@ class MobileCredentialStoreConnectionTest {
         assertEquals(1, update(failing = setOf(dev.id)))
         assertEquals(commits + 1, account.commits)
         assertEquals(key(playground), account.hostRead(global, playgroundRef))
-        assertEquals("the host goes on with the last one", first, account.hostRead(project, devRef))
-        assertEquals(listOf("$devRef v1"), account.rows(project))
+        assertEquals("the host goes on with the last one", first, account.hostRead(group, devRef))
+        assertEquals(listOf("$devRef v1"), account.rows(group))
 
         // Nothing can be fetched: nothing is written.
         assertEquals(0, update(failing = setOf(dev.id, playground.id)))
@@ -888,8 +888,8 @@ class MobileCredentialStoreConnectionTest {
 
         // Once it can be fetched again, it is saved.
         assertEquals(1, update())
-        assertEquals(key(dev), account.hostRead(project, devRef))
-        assertEquals(listOf("$devRef v2"), account.rows(project))
+        assertEquals(key(dev), account.hostRead(group, devRef))
+        assertEquals(listOf("$devRef v2"), account.rows(group))
         assertEquals(asked, account.asked)
     }
 
@@ -912,13 +912,13 @@ class MobileCredentialStoreConnectionTest {
     }
 
     @Test fun aSessionsRowGetsTheNewCertificateAndKeepsItsSessions() = run {
-        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject)) } }
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inGroup)) } }
         // Approved for two sessions on the host: a row there that the list doesn't name.
         val sessions = listOf("ses-abcdefghij23", "ses-zyxwvutsrq76")
         account.custodian.apply(listOf(MobileCredentialChange.Put(host, devRef, key(dev, sessions))))
         assertEquals(key(dev, sessions), account.hostRead(host, devRef))
         val names = account.names()
-        assertEquals(listOf(entry(devRef, listOf(project))), names.entries)
+        assertEquals(listOf(entry(devRef, listOf(group))), names.entries)
         val commits = account.commits
         val asked = account.asked
 
@@ -926,7 +926,7 @@ class MobileCredentialStoreConnectionTest {
         assertEquals("one entry, with both of its rows", 1, update())
         assertEquals(commits + 1, account.commits)
         assertEquals("the owner isn't asked", asked, account.asked)
-        assertEquals(key(dev), account.hostRead(project, devRef))
+        assertEquals(key(dev), account.hostRead(group, devRef))
         assertEquals(key(dev, sessions), account.hostRead(host, devRef))
         assertEquals(names, account.names())
     }
@@ -934,7 +934,7 @@ class MobileCredentialStoreConnectionTest {
     @Test fun anUpdateTheOwnerWouldConfirmThrowsAndWritesNothing() = run {
         save {
             it.copy(only = setOf(dev.id, playground.id))
-                .update(dev.id) { item -> item.copy(places = listOf(inProject, onHost)) }
+                .update(dev.id) { item -> item.copy(places = listOf(inGroup, onHost)) }
                 .update(playground.id) { item -> item.copy(places = listOf(everywhere)) }
         }
         val first = key(dev)
@@ -950,7 +950,7 @@ class MobileCredentialStoreConnectionTest {
         assertEquals("the owner isn't asked", asked, account.asked)
         assertEquals("nothing is signed", listOf(signed, 0), listOf(account.signer.signed, account.signer.routine))
         assertEquals(commits, account.commits)
-        assertEquals(first, account.hostRead(project, devRef))
+        assertEquals(first, account.hostRead(group, devRef))
         assertEquals(first, account.hostRead(host, devRef))
         assertEquals("nothing of the commit is written", agoraContent(playground.id, ""), account.hostRead(global, playgroundRef))
     }
@@ -999,7 +999,7 @@ class MobileCredentialStoreConnectionTest {
             listOf(MobileConnectionNames.Default("Agora", devRef, null), MobileConnectionNames.Default("Agora", devRef, "p1"))),
             MobileConnectionNames.parse(mapOf(
                 "entries" to listOf(mapOf("ref" to devRef, "description" to "Test calls", "scopes" to listOf(mapOf("scope" to "host", "id" to "dev-1")))),
-                "defaults" to listOf(mapOf("service" to "Agora", "ref" to devRef), mapOf("service" to "Agora", "ref" to devRef, "project_id" to "p1")))))
+                "defaults" to listOf(mapOf("service" to "Agora", "ref" to devRef), mapOf("service" to "Agora", "ref" to devRef, "group_id" to "p1")))))
 
         // Another shape is no connection, and no list of names.
         for (wrong in listOf<Any?>(null, "agora", json - "does", json + ("only" to listOf(1)), json + ("items" to listOf("a1")),
@@ -1007,7 +1007,7 @@ class MobileCredentialStoreConnectionTest {
             json + ("items" to listOf(first + ("places" to listOf(mapOf("id" to "p1")))))))
             assertNull(MobileAccountConnection.parse(wrong))
         for (wrong in listOf<Any?>(null, mapOf("entries" to emptyList<Any>()), mapOf("entries" to listOf(mapOf("ref" to devRef)), "defaults" to emptyList<Any>()),
-            mapOf("entries" to emptyList<Any>(), "defaults" to listOf(mapOf("service" to "Agora", "ref" to devRef, "project_id" to 1)))))
+            mapOf("entries" to emptyList<Any>(), "defaults" to listOf(mapOf("service" to "Agora", "ref" to devRef, "group_id" to 1)))))
             assertNull(MobileConnectionNames.parse(wrong))
     }
 }
@@ -1024,8 +1024,8 @@ class MobileCredentialStoreRequestTest {
 
     private fun run(block: suspend () -> Unit) = runBlocking { block() }
 
-    private fun request(reference: String, session: String? = this.session, projectId: String? = build.agora.astation_mobile.projectId,
-        repo: String? = dialf) = CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", reference, "Publish the test package", session, projectId,
+    private fun request(reference: String, session: String? = this.session, groupId: String? = build.agora.astation_mobile.groupId,
+        repo: String? = dialf) = CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", reference, "Publish the test package", session, groupId,
         repo, 1_800_000_000_000uL, 1_800_086_400_000uL)
 
     private suspend fun approve(request: CredRequest, answer: CredAnswer) =
@@ -1052,12 +1052,12 @@ class MobileCredentialStoreRequestTest {
     }
 
     @Test fun thisSessionIsARowOnTheAskingHostForItAlone() = run {
-        value("NPM_TOKEN", project, "npm-1")
+        value("NPM_TOKEN", group, "npm-1")
         val names = account.names()
         approve(request("npm_token"), CredAnswer.SESSION)
         assertEquals("one confirmation for the approval", 2, account.asked)
         assertEquals("under the name's own spelling", CredContent.Value("npm-1", listOf(session)), account.hostRead(host, "NPM_TOKEN"))
-        assertEquals("the project's stays", namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals("the group's stays", namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
         assertEquals("the list of names doesn't show it", names, account.names())
 
         approve(request("NPM_TOKEN", session = other), CredAnswer.SESSION)
@@ -1069,11 +1069,11 @@ class MobileCredentialStoreRequestTest {
 
     @Test fun aWiderScopeIsARowOfItsOwnInTheListOfNames() = run {
         value("NPM_TOKEN", host, "npm-1")
-        for ((answer, scope) in listOf(CredAnswer.REPO to repo, CredAnswer.PROJECT to project, CredAnswer.GLOBAL to global)) {
+        for ((answer, scope) in listOf(CredAnswer.REPO to repo, CredAnswer.GROUP to group, CredAnswer.GLOBAL to global)) {
             approve(request("NPM_TOKEN"), answer)
             assertEquals(namedValue("npm-1"), account.hostRead(scope, "NPM_TOKEN"))
         }
-        assertEquals(listOf(host, repo, project, global).map { entry("NPM_TOKEN", listOf(it), description = "Publishes") }, account.names().entries)
+        assertEquals(listOf(host, repo, group, global).map { entry("NPM_TOKEN", listOf(it), description = "Publishes") }, account.names().entries)
         val commits = account.commits
         approve(request("NPM_TOKEN"), CredAnswer.HOST)
         approve(request("NPM_TOKEN"), CredAnswer.SESSION)
@@ -1081,7 +1081,7 @@ class MobileCredentialStoreRequestTest {
     }
 
     @Test fun anApprovalForTheHostTakesTheSessionsOffItsRow() = run {
-        value("NPM_TOKEN", project, "npm-1")
+        value("NPM_TOKEN", group, "npm-1")
         approve(request("NPM_TOKEN"), CredAnswer.SESSION)
         approve(request("NPM_TOKEN", session = other), CredAnswer.HOST)
         assertEquals(namedValue("npm-1"), account.hostRead(host, "NPM_TOKEN"))
@@ -1089,37 +1089,37 @@ class MobileCredentialStoreRequestTest {
     }
 
     @Test fun aConnectionsRowsStayOneContent() = run {
-        connection(project)
+        connection(group)
         approve(request(devRef), CredAnswer.SESSION)
         assertEquals(agoraContent(devApp, "00112233445566778899aabbccddeeff", listOf(session)), account.hostRead(host, devRef))
         approve(request(devApp), CredAnswer.GLOBAL)
         assertEquals("an App ID means its project", key, account.hostRead(global, devRef))
-        assertEquals(key, account.hostRead(project, devRef))
-        assertEquals(listOf(entry(devRef, listOf(project, global))), account.names().entries)
+        assertEquals(key, account.hostRead(group, devRef))
+        assertEquals(listOf(entry(devRef, listOf(group, global))), account.names().entries)
         assertEquals("the saved key was enough", emptyList<String>(), fetched)
     }
 
     @Test fun aConnectionTickedNowhereGetsItsKeyFromTheService() = run {
         connection()
-        approve(request(devRef), CredAnswer.PROJECT)
+        approve(request(devRef), CredAnswer.GROUP)
         assertEquals(listOf(devRef), fetched)
-        assertEquals(key, account.hostRead(project, devRef))
+        assertEquals(key, account.hostRead(group, devRef))
     }
 
     @Test fun whatNobodyCanGiveIsRefusedAndWritesNothing() = run {
-        value("NPM_TOKEN", project, "npm-1")
+        value("NPM_TOKEN", group, "npm-1")
         value("NPM_TOKEN", global, "npm-2")
         val commits = account.commits
         val refusal = failure(MobileCredentialFailure.REFUSED) { approve(request("NPM_TOKEN"), CredAnswer.SESSION) }
         assertEquals("NPM_TOKEN has different values in different scopes. In Credentials, copy the one the agent needs.", refusal.detail)
         failure(MobileCredentialFailure.NOT_FOUND) { approve(request("Agora:Gone"), CredAnswer.HOST) }
         failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", session = null), CredAnswer.SESSION) }
-        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", projectId = null), CredAnswer.PROJECT) }
+        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", groupId = null), CredAnswer.GROUP) }
         failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", repo = null), CredAnswer.REPO) }
 
         assertEquals(commits, account.commits)
 
-        value("GITHUB_TOKEN", project, "gh-1")
+        value("GITHUB_TOKEN", group, "gh-1")
         account.signer.cancel = true
         failure(MobileCredentialFailure.CANCELLED) { approve(request("GITHUB_TOKEN"), CredAnswer.HOST) }
         assertEquals("the owner declined", commits + 1, account.commits)
@@ -1130,8 +1130,8 @@ class MobileCredentialStoreRequestTest {
     }
 
     @Test fun forOneSessionIsEveryRowWithSessionsAndEndsWithNobodyAsked() = run {
-        connection(project)
-        value("NPM_TOKEN", project, "npm-1")
+        connection(group)
+        value("NPM_TOKEN", group, "npm-1")
         value("GITHUB_TOKEN", host, "gh-1")
         approve(request("NPM_TOKEN"), CredAnswer.SESSION)
         approve(request("NPM_TOKEN", session = other), CredAnswer.SESSION)
@@ -1153,7 +1153,7 @@ class MobileCredentialStoreRequestTest {
         assertEquals(emptyList<Any>(), store.sessionAccesses())
         assertEquals("nobody is asked", asked, account.asked)
         assertEquals("what others have stays", listOf(namedValue("npm-1"), key, namedValue("gh-1")),
-            listOf(account.hostRead(project, "NPM_TOKEN"), account.hostRead(project, devRef), account.hostRead(host, "GITHUB_TOKEN")))
+            listOf(account.hostRead(group, "NPM_TOKEN"), account.hostRead(group, devRef), account.hostRead(host, "GITHUB_TOKEN")))
     }
 }
 

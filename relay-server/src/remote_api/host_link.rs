@@ -1,4 +1,4 @@
-//! The network check (designs/projects/host-lock-station.md, sections 2 and 3):
+//! The network check (designs/groups/host-lock-station.md, sections 2 and 3):
 //! the network a host's link comes from, as a keyed hash, compared with the one
 //! recorded at the last reported unlock. PostgreSQL only: the link may be on
 //! one replica and the read on the other.

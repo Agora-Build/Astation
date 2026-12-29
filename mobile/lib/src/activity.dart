@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
@@ -16,24 +16,28 @@ import 'theme.dart';
 String activityTime(
   DateTime created,
   DateTime now,
-  MaterialLocalizations dates,
-) {
+  MaterialLocalizations dates, {
+  bool use24Hour = false,
+}) {
   final local = created.toLocal();
-  final time = dates.formatTimeOfDay(TimeOfDay.fromDateTime(local));
+  final time = dates.formatTimeOfDay(
+    TimeOfDay.fromDateTime(local),
+    alwaysUse24HourFormat: use24Hour,
+  );
   return DateUtils.isSameDay(local, now)
       ? time
       : '${dates.formatShortMonthDay(local)} · $time';
 }
 
-/// A project's Activity: its messages and tasks, newest first, each with its
+/// A group's Activity: its messages and tasks, newest first, each with its
 /// step bar and the decisions that apply. Each host lists its own items, sent
 /// and received, so either host of a pair answers for an item.
-class ProjectActivity extends StatefulWidget {
-  const ProjectActivity({
+class GroupActivity extends StatefulWidget {
+  const GroupActivity({
     super.key,
     required this.controller,
     required this.reviewed,
-    required this.project,
+    required this.group,
     required this.hosts,
     required this.title,
   });
@@ -41,7 +45,7 @@ class ProjectActivity extends StatefulWidget {
 
   /// The manager's state the page opened on.
   final WorkspaceSnapshot reviewed;
-  final AccountProject project;
+  final AccountGroup group;
 
   /// Every paired host's name by its ID.
   final Map<String, String> hosts;
@@ -50,10 +54,10 @@ class ProjectActivity extends StatefulWidget {
   final GlobalKey title;
 
   @override
-  State<ProjectActivity> createState() => _ProjectActivityState();
+  State<GroupActivity> createState() => _GroupActivityState();
 }
 
-class _ProjectActivityState extends State<ProjectActivity> {
+class _GroupActivityState extends State<GroupActivity> {
   final _list = ActivityList();
 
   /// The `seq` each host has been read up to.
@@ -62,7 +66,7 @@ class _ProjectActivityState extends State<ProjectActivity> {
   /// What each host had told of its changes when it was last read.
   final _heard = <String, int>{};
 
-  /// A host has answered, or the project has none to ask.
+  /// A host has answered, or the group has none to ask.
   bool _read = false;
 
   /// The hosts that haven't answered since the page opened.
@@ -96,7 +100,7 @@ class _ProjectActivityState extends State<ProjectActivity> {
   void _follow() {
     if (!_idle) return;
     final changed = [
-      for (final host in widget.project.hosts)
+      for (final host in widget.group.hosts)
         if (_connected(host) && _changes(host) != (_heard[host] ?? 0)) host,
     ];
     if (changed.isEmpty) return;
@@ -110,7 +114,7 @@ class _ProjectActivityState extends State<ProjectActivity> {
   /// the read. After a decision only the host it went [to] is read with the
   /// connected ones, so nothing is asked for that. [changed]: only these.
   Future<void> _load({String? to, List<String>? changed}) async {
-    final hosts = widget.project.hosts;
+    final hosts = widget.group.hosts;
     final reading =
         changed ??
         [
@@ -150,11 +154,11 @@ class _ProjectActivityState extends State<ProjectActivity> {
       final after = _cursors[host] ?? 0;
       final ActivityAnswer answer;
       try {
-        answer = await widget.controller.gateway.projectActivity(
+        answer = await widget.controller.gateway.groupActivity(
           reviewed.context,
           reviewed.account!.id,
           host,
-          widget.project.id,
+          widget.group.id,
           after,
         );
       } on GatewayFailure catch (failure) {
@@ -256,7 +260,7 @@ class _ProjectActivityState extends State<ProjectActivity> {
         ],
         if (_read)
           AccountCard(
-            empty: widget.project.messaging
+            empty: widget.group.messaging
                 ? ActivityList.none
                 : ActivityList.messagingOff,
             rows: [
@@ -266,7 +270,12 @@ class _ProjectActivityState extends State<ProjectActivity> {
                   entry: entry,
                   route: entry.route(hosts),
                   line: entry.line(hosts),
-                  time: activityTime(entry.createdAt, now, dates),
+                  time: activityTime(
+                    entry.createdAt,
+                    now,
+                    dates,
+                    use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+                  ),
                   onAction: _idle ? (action) => _perform(action, entry) : null,
                 ),
             ],

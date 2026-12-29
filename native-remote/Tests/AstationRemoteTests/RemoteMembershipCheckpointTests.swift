@@ -79,7 +79,7 @@ final class RemoteMembershipCheckpointTests: XCTestCase {
         let host = try entry(2, after: root, ["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": StoredMembershipFixture.base64(f.keys.manager.publicKey.rawRepresentation)]]])
         let unknown = try entry(3, after: XCTUnwrap(signedObjectInfo(json: host).entryHash),
-            ["action": "project_archive", "project_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"])
+            ["action": "group_archive", "group_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"])
         let later = try entry(4, after: XCTUnwrap(signedObjectInfo(json: unknown).entryHash), ["action": "remove_host", "host_id": "host-a"])
         let station = NewerStation(stored: [genesis, host, unknown, later])
         let log = try MembershipLog.verify(accountId: "account-a", genesisHash: root, entries: [genesis], now: f.clock(hours: 0))
@@ -93,7 +93,7 @@ final class RemoteMembershipCheckpointTests: XCTestCase {
             } catch { XCTAssertEqual(error as? RemoteRecoveryError, .appNeedsUpdate) }
             XCTAssertEqual(log.head().seq, 2)
             XCTAssertNotNil(log.host(hostId: "host-a"))
-            XCTAssertEqual(log.unknownAction(), UnknownActionInfo(seq: 3, action: "project_archive"))
+            XCTAssertEqual(log.unknownAction(), UnknownActionInfo(seq: 3, action: "group_archive"))
             XCTAssertNil(log.frozen())
             XCTAssertEqual(committed.last, 2)
         }

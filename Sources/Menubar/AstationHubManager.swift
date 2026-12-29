@@ -731,7 +731,7 @@ class AstationHubManager: ObservableObject {
         guard let client = r9Connections(to: host).lazy.compactMap({ self.nativeSessionClients[$0.context.route.clientId] })
             .first(where: \.hasRegistrySnapshot) else { return nil }
         return client.registry.compactMapValues {
-            RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id, state: $0.state)
+            RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, group: $0.group_id, state: $0.state)
         }
     }
 
@@ -887,7 +887,7 @@ class AstationHubManager: ObservableObject {
             reseal: { [weak self, accountAuth, atemE2EIdentity] scope, log, kid, retired, count in
                 let keys = try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: scope.account).map { AccountKey(kid: $0.kid, k: $0.key) }
                 let signing = try atemE2EIdentity.remotePublicKeys(create: false).signing
-                try await RemoteProjectReposHTTP(relayURL: scope.station,
+                try await RemoteGroupReposHTTP(relayURL: scope.station,
                     accessToken: { try await accountAuth.accessToken(relayURL: scope.station) }).resealAll(in: log, keys: keys,
                         under: kid, device: scope.device, sign: { try atemE2EIdentity.signRowsRequest($0, expectedPublicKey: signing) })
                 guard let self else { throw RemoteChannelError.staleLink }
@@ -961,20 +961,20 @@ class AstationHubManager: ObservableObject {
     }
 
     /// A host as its lock's views name it. They don't ask for its messaging key.
-    @MainActor func lockHost(_ host: String) -> ProjectHost {
+    @MainActor func lockHost(_ host: String) -> GroupHost {
         let client = supportedAtemClients.first { $0.atemId == host }
         let name = client?.displayName ?? stationHostName(host)
-        return ProjectHost(id: host, name: HostDisplayName.read(name) ?? host, label: HostDisplayName.label(name: name, atemID: host),
+        return GroupHost(id: host, name: HostDisplayName.read(name) ?? host, label: HostDisplayName.label(name: name, atemID: host),
             pairing: pairedOnLabel(host: host), status: hostStatus(clientID: client?.id ?? StationHostSessions.clientID(host)), hasKey: false)
     }
 
     /// "Claude Code in Astation", for a session the host is unlocked for.
     @MainActor private func hostLockSession(_ id: String, host: String) -> HostLockSession? {
         let clients = r9Connections(to: host).map(\.context.route.clientId)
-        let project = sessionAgents(host)?[id]?.project
+        let group = sessionAgents(host)?[id]?.group
         return clients.compactMap { agentsByClientId[$0]?.first { $0.id == id } }.first.map {
             HostLockSession(id: id, name: $0.name == $0.kind ? $0.kind : "\($0.kind) in \($0.name)",
-                project: accountProjects.projects.first { $0.id == project }?.name)
+                group: accountGroups.groups.first { $0.id == group }?.name)
         }
     }
 
@@ -995,7 +995,7 @@ class AstationHubManager: ObservableObject {
 
     /// The connections whose keys a host holds, by reference. nil when they can't be read now.
     @MainActor func connections(heldBy host: String) async -> [String]? {
-        guard let places = try? await accountProjects.places(readBy: host),
+        guard let places = try? await accountGroups.places(readBy: host),
               let custodian = try? atemCredentials.custodian() else { return nil }
         return try? await RemoteCredentialStore(custodian).connections(in: places)
     }
@@ -1033,14 +1033,14 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// The project chosen on the safety-code sheet, saved as any project change once the host is paired. The pairing
+    /// The group chosen on the safety-code sheet, saved as any group change once the host is paired. The pairing
     /// stands when that fails, and the owner is told.
-    @MainActor private func addPairedHost(_ host: String, to project: ProjectInfo, confirmedAt: UInt64) {
+    @MainActor private func addPairedHost(_ host: String, to group: GroupInfo, confirmedAt: UInt64) {
         let account = e2eDataAccount, origin = stationRelayUrl, epoch = accountGeneration
         let current = { [weak self] in
             self?.e2eDataAccount == account && self?.stationRelayUrl == origin && self?.accountGeneration == epoch
         }
-        let name = lockHost(host).name, reason = "add \(name) to \(project.name)"
+        let name = lockHost(host).name, reason = "add \(name) to \(group.name)"
         let owner = OwnerConfirmation(at: confirmedAt)
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1050,11 +1050,11 @@ class AstationHubManager: ObservableObject {
                     self?.r9Connections(to: host).contains(where: \.isWelcomed) != false
                 }, confirm: { await owner.answer(reason: reason) != nil }, current: current)
                 guard current() else { return }
-                try await self.accountProjects.add(host, to: project.id, reason: reason, owner: owner)
+                try await self.accountGroups.add(host, to: group.id, reason: reason, owner: owner)
             } catch {
                 guard current() else { return }
-                Log.warn("[Projects] \(host) was paired and its project wasn't fully saved: \(error.localizedDescription)")
-                let notice = ProjectPage.notAdded(name, to: project.name, error)
+                Log.warn("[Groups] \(host) was paired and its group wasn't fully saved: \(error.localizedDescription)")
+                let notice = GroupPage.notAdded(name, to: group.name, error)
                 AtemVerificationUI.custodyNotice(title: notice.title, text: notice.text)
             }
         }
@@ -1302,7 +1302,7 @@ class AstationHubManager: ObservableObject {
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
                     let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
                         includeMessagingKey: await coordinator.stationOffersHostMessaging())
-                    let projects = ((try? coordinator.custodyMembership().projects()) ?? [])
+                    let groups = ((try? coordinator.custodyMembership().groups()) ?? [])
                         .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
@@ -1316,7 +1316,7 @@ class AstationHubManager: ObservableObject {
                     }, cancel: {
                         publishing?.cancel()
                         Task { @MainActor in coordinator.cancelUnsignedHost(request: approval.review.addHost) }
-                    }, projects: projects)))
+                    }, groups: groups)))
                 } catch { completion(.failure(error)) }
             }
         },
@@ -1327,8 +1327,8 @@ class AstationHubManager: ObservableObject {
                 self?.atemCustody.paired(host: host, account: account, genesis: genesis)
             }
         },
-        addToProject: { [weak self] route, project, confirmedAt in
-            MainActor.assumeIsolated { self?.addPairedHost(route.deviceId, to: project, confirmedAt: confirmedAt) }
+        addToGroup: { [weak self] route, group, confirmedAt in
+            MainActor.assumeIsolated { self?.addPairedHost(route.deviceId, to: group, confirmedAt: confirmedAt) }
         }
     )
     /// Atem credentials: the Credentials panel's writes and reads, as this Mac's manager.
@@ -1346,12 +1346,12 @@ class AstationHubManager: ObservableObject {
                 return try await self.accountAuth.accessToken(relayURL: relay)
             }
         },
-        repos: { [weak self] project, hash, log in
+        repos: { [weak self] group, hash, log in
             guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
-            return try await self.accountProjects.document(hash, of: project, in: log).keys.sorted()
+            return try await self.accountGroups.document(hash, of: group, in: log).keys.sorted()
         }, nameOf: { [weak self] in RepoLabels.shared.byKey[$0] ?? self?.name(of: $0) ?? $0 })
-    /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
-    @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
+    /// The account's groups. The credentials read the groups' repos through it, so each document is opened once.
+    @MainActor private(set) lazy var accountGroups = AccountGroups(hub: self)
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
     @MainActor private(set) lazy var atemKeys = AtemKeyController(environment: keyEnvironment())
 
@@ -1401,8 +1401,8 @@ class AstationHubManager: ObservableObject {
     @MainActor private var listedGenesis: String?
     private struct PresenceScope: Equatable { let owner: String, origin: String, genesis: String }
     @MainActor private var stationPresence: (scope: PresenceScope, presence: RemoteHostPresence)?
-    /// What shows the hosts now: the Agents window, and Settings › Projects.
-    @MainActor private var hostLists: Set<String> = []
+    /// What shows the hosts now: the Agents window.
+    @MainActor private var hostListShown = false
     private let injectedPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)?
     private lazy var hostNames = HostNameCache(defaults: accountDefaults)
     @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
@@ -2445,14 +2445,17 @@ class AstationHubManager: ObservableObject {
         return work
     }
 
-    /// The repos seen on the hosts, for the Projects page's suggestions.
+    /// The repos seen on the hosts, for the Groups page's suggestions.
     @Published private(set) var seenRepos = RemoteSeenRepos()
-    /// The attachment each open host was asked on since the Projects page opened.
+    /// The attachment each open host was asked on since a group's page opened.
     @MainActor private var reposAsked: [String: String] = [:]
+    @MainActor private var readsSeenRepos = false
 
-    /// The Projects page opened: the hosts with an open session say which repos they have, and the account's directory
-    /// names the ones the rest have used.
-    @MainActor private func readSeenRepos() {
+    /// While a group's page or New Group… is open, the hosts with an open session say which repos they have, and the
+    /// account's directory names the ones the rest have used.
+    @MainActor func seenReposShown(_ shown: Bool) {
+        readsSeenRepos = shown
+        guard shown else { return }
         reposAsked = [:]
         for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
         readRepoLabels()
@@ -2470,7 +2473,7 @@ class AstationHubManager: ObservableObject {
 
     /// A host lists its workspaces once its launch profiles are read.
     @MainActor private func readRepos(clientID: String) {
-        guard hostLists.contains("settings"), let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
+        guard readsSeenRepos, let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
               let attachment = work.workspaceAttachment, reposAsked[clientID] != attachment, !work.loadingProfiles, !work.profiles.isEmpty
         else { return }
         reposAsked[clientID] = attachment
@@ -2481,7 +2484,7 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// How a project's Activity list reads and decides: over each host's ready r9 channel on this account.
+    /// How a group's Activity list reads and decides: over each host's ready r9 channel on this account.
     @MainActor var activityReading: ActivityReading {
         .hosts { [weak self] host in
             guard let self else { return nil }
@@ -2495,17 +2498,17 @@ class AstationHubManager: ObservableObject {
         Set(r9Connections.values.filter { $0.isCurrent && $0.context.account == e2eDataAccount && $0.items != nil }
             .map(\.context.device))
     }
-    /// Connects to one of a project's hosts, for its Activity tab.
+    /// Connects to one of a group's hosts, for its Activity tab.
     @MainActor func connectForActivity(_ host: String, owner: OwnerConfirmation) async throws {
         guard !activityHosts.contains(host) else { return }
-        try await connect(host, reason: "read this project’s activity", owner: owner)
+        try await connect(host, reason: "read this group’s activity", owner: owner)
     }
     /// Each `activity_changed`, with the host it came from.
     let activityChanges = PassthroughSubject<(entry: ActivityEntry, host: String), Never>()
 
     /// The messages and tasks of every host this Mac has a channel to: its agents' tasks, and those that wait for the
     /// owner's decision.
-    @MainActor private(set) lazy var activity = ActivityModel(project: nil, hosts: [], reading: activityReading)
+    @MainActor private(set) lazy var activity = ActivityModel(group: nil, hosts: [], reading: activityReading)
 
     /// Reads on in what the reached hosts list.
     @MainActor func readActivity() async {
@@ -2544,9 +2547,9 @@ class AstationHubManager: ObservableObject {
         agentsByClientId[clientID]?.first { task.sessions.contains($0.id) }
     }
 
-    /// A message's or task's sender or target by name, as the project pages name it.
+    /// A message's or task's sender or target by name, as the group pages name it.
     @MainActor func activityName(_ principal: String) -> String {
-        guard principal.hasPrefix("host:") else { return ProjectActivityView.name(principal, names: [:]) }
+        guard principal.hasPrefix("host:") else { return GroupActivityView.name(principal, names: [:]) }
         return lockHost(String(principal.dropFirst("host:".count))).name
     }
 
@@ -2958,14 +2961,12 @@ class AstationHubManager: ObservableObject {
             macName: thisMacName)
     }
 
-    /// Station is asked which listed hosts it reaches only while a host list is on screen.
-    @MainActor func hostListVisible(_ visible: Bool, in list: String = "agents") {
+    /// Station is asked which listed hosts it reaches only while the host list is on screen.
+    @MainActor func hostListVisible(_ visible: Bool) {
         // Phones can rename themselves on Station, so reread the device names each time the list opens.
-        if visible, hostLists.isEmpty { requestRelayAccountState() }
-        let opened = visible && !hostLists.contains(list)
-        if visible { hostLists.insert(list) } else { hostLists.remove(list) }
+        if visible, !hostListShown { requestRelayAccountState() }
+        hostListShown = visible
         updateStationPresence()
-        if opened, list == "settings" { readSeenRepos() }
     }
 
     /// One presence per owner, Station and list, so an answer never outlives the sign-in or list it was asked for.
@@ -2977,7 +2978,7 @@ class AstationHubManager: ObservableObject {
             stationPresence?.presence.stop()
             stationPresence = scope.flatMap { scope in (try? makeStationPresence(scope)).map { (scope, $0) } }
         }
-        if !hostLists.isEmpty { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
+        if hostListShown { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
         publishStationPresence()
     }
 

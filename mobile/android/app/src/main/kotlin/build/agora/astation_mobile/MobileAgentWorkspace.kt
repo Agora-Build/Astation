@@ -56,6 +56,16 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
     }
 }
 
+/** How many hosts this phone keeps connected at once. */
+internal object MobileAgentLimit {
+    const val HOSTS = 5
+
+    /** The host to close before one more connects. [connected] starts with the one used longest ago; [chat] has the open
+     * chat and stays. Null while there is room. */
+    fun toClose(connected: List<String>, chat: String?): String? =
+        if (connected.size < HOSTS) null else connected.first { it != chat }
+}
+
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
     private val needs: MobileAgentNeeds,
@@ -222,7 +232,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     /** A running session as the pages name it. */
     fun sessionName(id: String): MobileSessionName? = sessions[id]?.takeIf { online }?.let {
-        MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.projectId)
+        MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.groupId)
     }
 
     fun runs(session: String) = session in sessions
@@ -260,10 +270,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         } finally { hostExchanges.remove(id) }
     }
 
-    /** One page of the host's activity list for `project`, as the gateway hands it over. */
-    suspend fun activity(project: String, after: Long): Map<String, Any> {
+    /** One page of the host's activity list for `group`, as the gateway hands it over. */
+    suspend fun activity(group: String, after: Long): Map<String, Any> {
         check(online)
-        return requireNotNull(items).activity(project, after)
+        return requireNotNull(items).activity(group, after)
     }
 
     /** The owner's `cancel`, `resume` or `done` on the item `id`. */
@@ -305,13 +315,13 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return true
     }
 
-    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, project: String?): Map<String, Any> {
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, group: String?): Map<String, Any> {
         val choices = requireNotNull(launchProfiles)
         require(online && !profileReconnectRequired &&
             profiles.any { it["id"] == profile && it["revision"] == revision })
         require(if (choices.agentOptions) choices.options(profile, revision)?.allows(auth, model) == true
             else auth == null && model == null)
-        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now(), project)
+        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now(), group)
         changed()
         return receipt.presentation(owner, host, trust)
     }
@@ -459,10 +469,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         if (!online) return
         val active = chat ?: return
         val row = sessions[active.session] ?: return
-        if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) {
-            prompts?.select(null, null)
-            chat = null; active.close(); changed()
-        }
+        if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) leaveChat()
+    }
+    /** Stops following the open chat, whichever it is. */
+    fun leaveChat() {
+        if (!online) return
+        val active = chat ?: return
+        prompts?.select(null, null)
+        chat = null; active.close(); changed()
     }
     suspend fun send(input: Map<*, *>, text: String, expected: Map<*, *>?): Map<String, Any?> {
         val row = checkTarget(input)

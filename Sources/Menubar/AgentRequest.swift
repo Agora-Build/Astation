@@ -14,7 +14,7 @@ struct AgentRequest: Equatable, Identifiable {
 
     /// The owner's answer, as Atem writes it.
     enum Answer: String, CaseIterable {
-        case session, repo, project, host, global, denied
+        case session, repo, group, host, global, denied
     }
 
     /// What the host says of an answer. `ended`: the request already had an answer, or it ended.
@@ -35,23 +35,23 @@ struct AgentRequest: Equatable, Identifiable {
     var session: String?
     /// The session's agent: "Claude Code".
     var agent: String?
-    /// The session's project and repo, when it has them.
-    var project: String?
+    /// The session's group and repo, when it has them.
+    var group: String?
     var repo: String?
     let createdAt: Date
     /// A day after it was made. A message has none.
     var expiresAt: Date?
 
     /// "Claude Code on Genie". From a terminal, the host alone.
-    func who(hosts: [ProjectHost]) -> String { Self.who(agent: agent, host: host, hosts: hosts) }
+    func who(hosts: [GroupHost]) -> String { Self.who(agent: agent, host: host, hosts: hosts) }
 
-    static func who(agent: String?, host: String, hosts: [ProjectHost]) -> String {
+    static func who(agent: String?, host: String, hosts: [GroupHost]) -> String {
         let host = hosts.first { $0.id == host }?.name ?? host
         return agent.map { "\($0) on \(host)" } ?? host
     }
 
     /// "Claude Code on Genie asks for NPM_TOKEN", "Claude Code on Truck needs something"
-    func title(hosts: [ProjectHost]) -> String {
+    func title(hosts: [GroupHost]) -> String {
         who(hosts: hosts) + (kind == .need ? " needs something" : " asks for \(ref)")
     }
 
@@ -66,7 +66,7 @@ struct AgentRequest: Equatable, Identifiable {
         switch answer {
         case .session: return session == nil ? nil : .host(host)
         case .repo: return repo.map { .repo($0) }
-        case .project: return project.map { .project($0) }
+        case .group: return group.map { .group($0) }
         case .host: return .host(host)
         case .global: return .global
         case .denied: return nil
@@ -196,31 +196,31 @@ struct AgentRequestReview: Equatable {
     /// This session is picked first. A request with no session waits for a choice.
     var initial: AgentRequest.Answer? { choices.first { $0.answer == .session }?.answer }
 
-    init(_ request: AgentRequest, projects: [AccountProject], hosts: [ProjectHost]) {
+    init(_ request: AgentRequest, groups: [AccountGroup], hosts: [GroupHost]) {
         let who = request.who(hosts: hosts), value = request.kind == .credential
-        let project = projects.first { $0.id == request.project }
+        let group = groups.first { $0.id == request.group }
         title = "Let agents use \(request.ref)?"
         self.who = who
-        text = who + " asks for it" + (project.map { " while working in \($0.name)" } ?? "") + ". In its words: \(request.quote)"
+        text = who + " asks for it" + (group.map { " while working in \($0.name)" } ?? "") + ". In its words: \(request.quote)"
         hint = (value ? "With access, an agent can also read the value. " : "Agents never see its key. ")
             + "With any other choice than this session, every agent there can use it until you remove it."
         choices = AgentRequest.Answer.allCases.compactMap { answer in
             guard let place = request.place(answer) else { return nil }
-            let name = ScopedList.name(place, projects: projects, hosts: hosts)
-            let detail = ScopedList.who(place, kind: .credential, projects: projects, hosts: hosts)
+            let name = ScopedList.name(place, groups: groups, hosts: hosts)
+            let detail = ScopedList.who(place, kind: .credential, groups: groups, hosts: hosts)
             let reason = "let agents use \(request.ref) in \(name)"
             switch answer {
             case .session:
                 return Choice(answer: answer, title: "This session", detail: "Only \(who), until it stops",
                     reason: "let \(who) use \(request.ref) until it stops")
             case .repo:
-                // A repo's key reaches a host only through a live project that holds the repo and that host.
-                guard projects.contains(where: { $0.repos.contains(place.id ?? "") && $0.hosts.contains(request.host) })
+                // A repo's key reaches a host only through a live group that holds the repo and that host.
+                guard groups.contains(where: { $0.repos.contains(place.id ?? "") && $0.hosts.contains(request.host) })
                 else { return nil }
                 return Choice(answer: answer, title: "This Git repo: \(name)", detail: detail, reason: reason)
-            case .project:
-                // A project this Mac doesn't have can't be named.
-                return project == nil ? nil : Choice(answer: answer, title: "This project: \(name)", detail: detail, reason: reason)
+            case .group:
+                // A group this Mac doesn't have can't be named.
+                return group == nil ? nil : Choice(answer: answer, title: "This group: \(name)", detail: detail, reason: reason)
             case .host: return Choice(answer: answer, title: "This host: \(name)", detail: detail, reason: reason)
             case .global: return Choice(answer: answer, title: "Every host", detail: detail, reason: reason)
             case .denied: return nil
@@ -236,7 +236,7 @@ enum AgentReply {
     static let empty = "Write a message first."
 
     /// "Reply to Claude Code on Truck"
-    static func title(_ request: AgentRequest, hosts: [ProjectHost]) -> String { "Reply to " + request.who(hosts: hosts) }
+    static func title(_ request: AgentRequest, hosts: [GroupHost]) -> String { "Reply to " + request.who(hosts: hosts) }
 
     /// The message to send. nil when nothing is written.
     static func text(_ input: String) -> String? {
@@ -244,13 +244,13 @@ enum AgentReply {
         return text.isEmpty ? nil : text
     }
 
-    /// What the agent is told once the credential it needed is saved: "DOCKER_HUB_TOKEN was added for the project
+    /// What the agent is told once the credential it needed is saved: "DOCKER_HUB_TOKEN was added for the group
     /// truck-genie".
-    static func added(_ item: ScopedItem, projects: [AccountProject], hosts: [ProjectHost]) -> String {
-        let name = ScopedList.name(item.scope, projects: projects, hosts: hosts)
+    static func added(_ item: ScopedItem, groups: [AccountGroup], hosts: [GroupHost]) -> String {
+        let name = ScopedList.name(item.scope, groups: groups, hosts: hosts)
         switch item.scope {
         case .repo: return "\(item.name) was added for the Git repo \(name)"
-        case .project: return "\(item.name) was added for the project \(name)"
+        case .group: return "\(item.name) was added for the group \(name)"
         case .host: return "\(item.name) was added for the host \(name)"
         case .global: return "\(item.name) was added for every host"
         }

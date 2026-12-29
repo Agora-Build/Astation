@@ -5,11 +5,11 @@ final class RemoteSeenReposTests: XCTestCase {
     private let atem = "github.com/agora-build/atem", astation = "github.com/agora-build/astation"
 
     /// `workspace_list`'s answer, as Atem's host-work.md writes it.
-    private func listing(_ projects: [String?], configured: [String] = []) -> [String: Any] {
+    private func listing(_ repos: [String?], configured: [String] = []) -> [String: Any] {
         ["kind": "workspaces", "roots": ["~/Dev"], "repos": configured.map { ["repo": $0, "refs": ["main"]] as [String: Any] },
-            "workspaces": projects.enumerated().map { index, project in
+            "workspaces": repos.enumerated().map { index, repo in
                 var workspace: [String: Any] = ["id": "ws-\(index)", "root": "~/Dev", "path": "folder\(index)", "state": "ready"]
-                workspace["project"] = project
+                workspace["repo"] = repo
                 return workspace
             }, "more": false]
     }

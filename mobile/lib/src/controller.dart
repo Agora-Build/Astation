@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
+import 'account_group.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -51,6 +53,12 @@ enum OpenTarget {
   }
 }
 
+/// A page over the Agents tab's list: a host's, or a group's.
+typedef AgentsPage = ({String? host, String? group});
+
+/// How many hosts the phone's bridge keeps connected at once.
+const openHosts = 5;
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -71,6 +79,20 @@ class WorkspaceController extends ChangeNotifier {
   bool _openTargetChecked = false;
   AgentTarget? selected;
   String? selectedHost;
+
+  /// The pages open in Agents, the one that shows last. They are kept here
+  /// because an open chat can take the tab's place on the screen.
+  final agentsPages = <AgentsPage>[];
+
+  /// The account's groups as last read. Null until a read succeeds.
+  AccountGroups? accountGroups;
+
+  /// Why the newest read of them failed.
+  String? groupsProblem;
+
+  /// The reads begun, and the newest one answered: an older one's answer
+  /// never replaces a newer one's.
+  int _groupReads = 0, _groupsRead = 0;
 
   /// Devices and Security is open inside Account, on this tab.
   SecurityTab? securityTab;
@@ -99,9 +121,10 @@ class WorkspaceController extends ChangeNotifier {
   /// Each host's lock as it last reported it in this run. Only for its
   /// sheet's line: nothing says what an offline host's lock is now.
   final Map<String, HostLock> reportedLocks = {};
-  String? _lastOnline;
+  // The hosts connected last.
+  List<String> _lastOnline = const [];
   // A launch or return owes one reconnect, retried as state arrives until
-  // the sign-in and saved chats are there to choose a host.
+  // the sign-in and the hosts are there.
   bool _owesReconnect = true;
   // The reconnect waits for Station to say which hosts it reaches.
   bool _reconnectWaits = false;
@@ -122,6 +145,13 @@ class WorkspaceController extends ChangeNotifier {
       final date = b.updatedAt.compareTo(a.updatedAt);
       return date == 0 ? a.target.key.compareTo(b.target.key) : date;
     });
+
+  /// "2 agents", as a connected host reports them.
+  String agentCount(String host) => AccountGroup.counted(
+    recentAgents.where((agent) => agent.target.host == host).length,
+    'agent',
+  );
+
   List<ApprovalRequest> get pendingApprovals =>
       snapshot?.approvals
           .where((request) => request.isPending(now()))
@@ -183,6 +213,63 @@ class WorkspaceController extends ChangeNotifier {
   String draft(AgentTarget target) => _drafts[target] ?? '';
   void saveDraft(AgentTarget target, String text) {
     _drafts[target] = text;
+  }
+
+  /// The message the Station's AI is drafting an answer to.
+  ({AgentTarget target, String message})? draftingReply;
+
+  /// "Reply with AI": puts a draft answer to [message] in [target]'s empty
+  /// message box. Answers why it didn't, null once done.
+  Future<String?> draftReply(AgentTarget target, ChatMessage message) async {
+    if (draftingReply != null) return null;
+    if (draft(target).trim().isNotEmpty) {
+      return 'Empty the message box to use Reply with AI.';
+    }
+    final generation = _generation;
+    draftingReply = (target: target, message: message.id);
+    notifyListeners();
+    final (:text, :problem) = await _askAi(AiAction.reply, message);
+    draftingReply = null;
+    if (_disposed || generation != _generation) return null;
+    final written = draft(target).trim().isNotEmpty;
+    if (text != null && !written) saveDraft(target, text);
+    notifyListeners();
+    return text != null && written
+        ? 'You started writing, so the AI’s reply wasn’t used.'
+        : problem;
+  }
+
+  /// "Explain with AI": what [message] says, in the phone's language.
+  Future<({String? text, String? problem})> explain(ChatMessage message) =>
+      _askAi(AiAction.explain, message);
+
+  Future<({String? text, String? problem})> _askAi(
+    AiAction action,
+    ChatMessage message,
+  ) async {
+    try {
+      final text = await gateway.askAi(
+        snapshot?.context ?? '',
+        action,
+        message.markdown,
+        language: WidgetsBinding.instance.platformDispatcher.locale
+            .toLanguageTag(),
+      );
+      return (text: text, problem: null);
+    } on GatewayFailure catch (failure) {
+      return (
+        text: null,
+        problem: switch (failure.code) {
+          'ai_not_set_up' => 'AI isn’t set up on your Station yet.',
+          'ai_daily_limit' =>
+            'You’ve used today’s AI answers. Try again tomorrow.',
+          'message_too_long' => 'This message is too long for the AI.',
+          'ai_no_answer' => 'The AI had no answer for this message.',
+          'sign_in_required' => 'Sign in to Agora.Build again.',
+          _ => 'The AI didn’t answer. Try again.',
+        },
+      );
+    }
   }
 
   bool canOperate(AgentTarget target) =>
@@ -252,11 +339,11 @@ class WorkspaceController extends ChangeNotifier {
       _drafts.clear();
       _clearTaskChoices();
       _previews.clear();
-      _lastOnline = null;
+      _lastOnline = const [];
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
-      selectedHost = null;
+      _clearAgents();
       if (changedAccount) {
         reportedLocks.clear();
         tab = WorkspaceTab.chats;
@@ -272,9 +359,14 @@ class WorkspaceController extends ChangeNotifier {
     }
     _showOpenTarget();
     if (host(selectedHost) == null) selectedHost = null;
-    for (final machine in next.hosts) {
-      if (machine.status == HostStatus.connected) _lastOnline = machine.id;
-    }
+    agentsPages.removeWhere(
+      (page) => page.host != null && host(page.host) == null,
+    );
+    final online = [
+      for (final machine in next.hosts)
+        if (machine.status == HostStatus.connected) machine.id,
+    ];
+    if (online.isNotEmpty) _lastOnline = online;
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -415,11 +507,11 @@ class WorkspaceController extends ChangeNotifier {
     _clearTaskChoices();
     _previews.clear();
     reportedLocks.clear();
-    _lastOnline = null;
+    _lastOnline = const [];
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
-    selectedHost = null;
+    _clearAgents();
     securityTab = null;
     snapshot = null;
     _answerDeviceChecks();
@@ -427,6 +519,15 @@ class WorkspaceController extends ChangeNotifier {
     await operation();
     _accept(await gateway.readState());
   }, supersede: true);
+
+  void _clearAgents() {
+    selectedHost = null;
+    agentsPages.clear();
+    accountGroups = null;
+    groupsProblem = null;
+    _groupsRead = ++_groupReads;
+  }
+
   bool get canEnroll =>
       foreground &&
       !busy &&
@@ -819,7 +920,10 @@ class WorkspaceController extends ChangeNotifier {
     addingCredential = false;
     tab = value;
     securityTab = null;
-    if (value == WorkspaceTab.agents) selectedHost = null;
+    if (value == WorkspaceTab.agents) {
+      selectedHost = null;
+      agentsPages.clear();
+    }
     _leaveSelected();
     notifyListeners();
   }
@@ -1066,6 +1170,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     selectedHost = id;
+    if (agentsPages.lastOrNull?.host != id) {
+      agentsPages.add((host: id, group: null));
+    }
     _leaveSelected();
     notifyListeners();
     final trust = machine.trustGeneration;
@@ -1084,10 +1191,52 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void openGroup(String id) {
+    agentsPages.add((host: null, group: id));
+    notifyListeners();
+  }
+
+  /// Back to the page under the one that shows in Agents, or to the list.
+  void closeAgentsPage() {
+    if (agentsPages.isNotEmpty) agentsPages.removeLast();
+    selectedHost = agentsPages.lastOrNull?.host;
+    notifyListeners();
+  }
+
+  /// Reads the groups again. A failed read keeps the ones read before.
+  Future<void> readGroups() async {
+    final state = snapshot, account = state?.account?.id;
+    if (state == null || account == null || !state.enrolled) return;
+    final read = ++_groupReads;
+    try {
+      final loaded = await gateway.accountGroups(state.context, account);
+      if (_disposed || read < _groupsRead) return;
+      accountGroups = loaded;
+      groupsProblem = null;
+    } catch (failure) {
+      if (_disposed || read < _groupsRead) return;
+      groupsProblem = failure is GatewayFailure
+          ? failure.message
+          : 'Groups didn’t load.';
+    }
+    _groupsRead = read;
+    notifyListeners();
+  }
+
+  AccountGroup? group(String? id) =>
+      accountGroups?.groups.where((group) => group.id == id).firstOrNull;
+
+  /// The groups [host] is in.
+  List<AccountGroup> groupsOf(String host) => [
+    for (final group in accountGroups?.groups ?? const <AccountGroup>[])
+      if (group.hosts.contains(host)) group,
+  ];
+
   Future<void> selectConversation(AgentTarget target) async {
     if (!foreground || agent(target)?.canOpenChat != true) return;
     _reopenChat = false;
     selected = target;
+    error = null;
     notifyListeners();
     await _watchSelected(target);
   }
@@ -1680,7 +1829,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
-  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// [group] is a group's ID: with none, the host takes the one that holds
   /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
@@ -1688,7 +1837,7 @@ class WorkspaceController extends ChangeNotifier {
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1717,7 +1866,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
-        project: project,
+        group: group,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
@@ -1907,10 +2056,11 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  /// Leaving the app closes the host connection, and a launch starts
-  /// without one. Bring back the host chosen in Agents, else the last one
-  /// connected, else the newest chat's, so nothing needs Reconnect. A host
-  /// Station doesn't reach is passed over: confirming it would be in vain.
+  /// Leaving the app closes the host connections, and a launch starts
+  /// without any. Bring back up to [openHosts], so nothing needs Reconnect:
+  /// the host chosen in Agents, the last ones connected, the newest chats',
+  /// then the rest. A host Station doesn't reach is passed over: confirming
+  /// it would be in vain.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
@@ -1923,16 +2073,17 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null) {
       return;
     }
-    // One host connects at a time: never displace one that is up.
     bool up(HostSummary item) =>
         item.status == HostStatus.connected ||
         item.status == HostStatus.connecting;
-    HostSummary? machine;
+    final room = openHosts - state.hosts.where(up).length;
+    final wanted = <HostSummary>[];
     var listed = false;
     for (final id in {
       ?chosen,
-      ?_lastOnline,
+      ..._lastOnline,
       for (final chat in recentChats) chat.target.host,
+      for (final item in state.hosts) item.id,
     }) {
       final candidate = host(id);
       if (candidate == null || candidate.trustGeneration == null) continue;
@@ -1941,28 +2092,31 @@ class WorkspaceController extends ChangeNotifier {
         _waitForPresence(true);
         return;
       }
-      if (candidate.status == HostStatus.offline) continue;
-      machine = candidate;
-      break;
+      if (candidate.status == HostStatus.offline || up(candidate)) continue;
+      if (wanted.length < room) wanted.add(candidate);
     }
     if (!listed) return;
     _owesReconnect = false;
     _waitForPresence(false);
-    if (machine == null ||
-        up(machine) ||
-        (machine.id != chosen && state.hosts.any(up))) {
-      return;
-    }
-    final id = machine.id;
-    try {
-      await gateway.connectHost(state.context, id, machine.trustGeneration!);
-    } catch (failure) {
-      // Only a host the user chose reports here; a chat card shows the rest.
-      if (!_disposed &&
-          snapshot?.context == state.context &&
-          selectedHost == id) {
-        error = _message(failure);
-        notifyListeners();
+    // The first choice last: a sixth host closes the one used longest ago.
+    for (final machine in wanted.reversed) {
+      if (_disposed || !foreground || snapshot?.context != state.context) {
+        return;
+      }
+      try {
+        await gateway.connectHost(
+          state.context,
+          machine.id,
+          machine.trustGeneration!,
+        );
+      } catch (failure) {
+        // Only a host the user chose reports here; a chat card shows the rest.
+        if (!_disposed &&
+            snapshot?.context == state.context &&
+            selectedHost == machine.id) {
+          error = _message(failure);
+          notifyListeners();
+        }
       }
     }
   }
@@ -2113,13 +2267,13 @@ class WorkspaceController extends ChangeNotifier {
 }
 
 /// One plain line for a chat card: the newest message with words, or the
-/// tool it used, with "You: " before the user's own messages and "Task: "
-/// before a task's words.
+/// tool it used, with "You: " before the user's own messages and "Task: " or
+/// "Message: " before what another agent sent.
 String latestLine(List<ChatMessage> messages) {
   for (final message in messages.reversed) {
     final user = message.role == MessageRole.user;
-    final task = user ? FramedTask.parse(message.markdown) : null;
-    var text = _plain(task?.prompt ?? message.markdown);
+    final framed = user ? FramedPrompt.parse(message.markdown) : null;
+    var text = _plain(framed?.text ?? message.markdown);
     if (text.isEmpty && message.tools.isNotEmpty) {
       final tool = message.tools.last;
       text = _plain(
@@ -2127,7 +2281,14 @@ String latestLine(List<ChatMessage> messages) {
       );
     }
     if (text.isEmpty) continue;
-    if (user) text = task != null ? 'Task: $text' : 'You: $text';
+    if (user) {
+      final from = switch (framed?.isTask) {
+        true => 'Task',
+        false => 'Message',
+        null => 'You',
+      };
+      text = '$from: $text';
+    }
     return text.length > 240 ? text.substring(0, 240) : text;
   }
   return '';

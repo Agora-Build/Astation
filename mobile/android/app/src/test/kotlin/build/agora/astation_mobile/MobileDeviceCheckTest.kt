@@ -24,9 +24,9 @@ class MobileDeviceCheckTest {
     private val tablet = "tablet-1"
     private val studio = "atem-studio"
     private val linux = "atem-linux"
-    private val required = VerifierRequirement("project_set", 3u)
-    private val reads = VerifierInventory(3u, listOf("project_remove", "project_set"))
-    private val old = VerifierInventory(2u, listOf("project_set"))
+    private val required = VerifierRequirement("group_set", 3u)
+    private val reads = VerifierInventory(3u, listOf("group_remove", "group_set"))
+    private val old = VerifierInventory(2u, listOf("group_set"))
     private val check = MobileDeviceCheck(genesis, phone, mapOf(studio to 4L, linux to 1L), mapOf(mac to "aa", tablet to "bb"))
 
     private fun MobileDeviceCheck.hears(state: JSONObject, host: String, trust: Long, answer: VerifierInventory?) =
@@ -61,9 +61,9 @@ class MobileDeviceCheckTest {
 
     @Test fun onlyAnAnswerInTheContractsShapeIsKept() {
         val state = JSONObject()
-        for (answer in listOf(VerifierInventory(0u, listOf("project_set")), VerifierInventory(3u, emptyList()),
-            VerifierInventory(3u, listOf("project_set", "project_remove")), VerifierInventory(3u, listOf("project_set", "project_set")),
-            VerifierInventory(3u, listOf("Project")))) {
+        for (answer in listOf(VerifierInventory(0u, listOf("group_set")), VerifierInventory(3u, emptyList()),
+            VerifierInventory(3u, listOf("group_set", "group_remove")), VerifierInventory(3u, listOf("group_set", "group_set")),
+            VerifierInventory(3u, listOf("Group")))) {
             check.hears(state, studio, 4, answer)
             assertNull(answer.toString(), check.host(state, studio))
         }
@@ -97,7 +97,7 @@ class MobileDeviceCheckTest {
         check.hears(state, studio, 4, old)
         assertEquals(MobileDeviceCheckBlocked.Reason.HOST_OLD to studio, reason(check.hostBlocker(state, required)))
         assertEquals("a save reaches a host whose answer is too old", listOf(studio), check.reaching(state, required))
-        check.hears(state, studio, 4, VerifierInventory(3u, listOf("project_remove")))
+        check.hears(state, studio, 4, VerifierInventory(3u, listOf("group_remove")))
         assertEquals(MobileDeviceCheckBlocked.Reason.HOST_OLD to studio, reason(check.hostBlocker(state, required)))
         // A host with no answer is named before one whose answer is too old.
         check.hears(state, linux, 1, null)

@@ -2,9 +2,9 @@ import SwiftUI
 
 /// Settings › Credentials: every credential on the account, by scope.
 struct AccountCredentialsView: View {
-    let projects: [AccountProject]
+    let groups: [AccountGroup]
     /// Every paired host.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     /// What the Connections page lists, for the rows above the named values.
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
@@ -16,7 +16,7 @@ struct AccountCredentialsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Credentials").font(.system(size: 20, weight: .semibold))
-                ScopedItemsView(kind: .credential, projects: projects, hosts: hosts, connections: connections, store: store,
+                ScopedItemsView(kind: .credential, groups: groups, hosts: hosts, connections: connections, store: store,
                     requests: requests, sessions: sessions, showConnections: showConnections)
             }
             .padding(.horizontal, 24).padding(.vertical, 20)
@@ -25,14 +25,14 @@ struct AccountCredentialsView: View {
     }
 }
 
-/// The one list of credentials, facts or vaults by scope: what a project's agents can use, or with no project
+/// The one list of credentials, facts or vaults by scope: what a group's agents can use, or with no group
 /// everything on the account.
 struct ScopedItemsView: View {
     let kind: ScopedItem.Kind
-    var project: AccountProject?
-    let projects: [AccountProject]
+    var group: AccountGroup?
+    let groups: [AccountGroup]
     /// Every paired host.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
     /// Agents' requests for a named value or for something new, above the account's list.
@@ -43,7 +43,7 @@ struct ScopedItemsView: View {
 
     /// nil until the list is read.
     @State private var items: [ScopedItem]?
-    /// The account's credentials missed a change to the hosts or projects.
+    /// The account's credentials missed a change to the hosts or groups.
     @State private var unfinished = false
     @State private var filter: String?
     @State private var sheet: ScopePick?
@@ -59,18 +59,18 @@ struct ScopedItemsView: View {
 
     var body: some View {
         let connected = kind == .credential && filter == nil
-            ? ScopedList.connected(connections, in: project, projects: projects, hosts: hosts) : []
+            ? ScopedList.connected(connections, in: group, groups: groups, hosts: hosts) : []
         VStack(alignment: .leading, spacing: 18) {
             if unfinished { update }
             lead
             if let requests {
-                AgentRequestRows(requests: requests, page: .credentials, projects: projects, hosts: hosts,
+                AgentRequestRows(requests: requests, page: .credentials, groups: groups, hosts: hosts,
                     addCredential: busy || items == nil ? nil : { request in
-                        sheet = ScopePick(.add(.credential), in: project, projects: projects, hosts: hosts)
+                        sheet = ScopePick(.add(.credential), in: group, groups: groups, hosts: hosts)
                         need = request
                     })
             }
-            if let sessions { SessionAccessRows(sessions: sessions, projects: projects, hosts: hosts) }
+            if let sessions { SessionAccessRows(sessions: sessions, groups: groups, hosts: hosts) }
             if !connected.isEmpty { connectedSection(connected) }
             VStack(alignment: .leading, spacing: 8) {
                 if !connected.isEmpty { Text(ScopedList.named).font(.headline) }
@@ -79,8 +79,8 @@ struct ScopedItemsView: View {
                     if startsOver { StartOverButton(busy: busy, start: startOver) }
                 } else if let items {
                     VStack(alignment: .leading, spacing: 18) {
-                        ForEach(ScopedList.groups(kind, items, in: project, projects: projects, hosts: hosts, filter: filter),
-                            content: group)
+                        ForEach(ScopedList.parts(kind, items, in: group, groups: groups, hosts: hosts, filter: filter),
+                            content: part)
                     }
                 }
             }
@@ -109,7 +109,7 @@ struct ScopedItemsView: View {
 
     private var lead: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(project.map { kind.lead(project: $0.name) } ?? ScopedList.allCredentials)
+            Text(group.map { kind.lead(group: $0.name) } ?? ScopedList.allCredentials)
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             // The button goes under the filter when one line can't hold both.
             ViewThatFits(in: .horizontal) {
@@ -137,7 +137,7 @@ struct ScopedItemsView: View {
     private var addButton: some View {
         HStack {
             if busy { ProgressView().controlSize(.small) }
-            Button(kind.addButton) { sheet = ScopePick(.add(kind), in: project, projects: projects, hosts: hosts) }
+            Button(kind.addButton) { sheet = ScopePick(.add(kind), in: group, groups: groups, hosts: hosts) }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy || items == nil)
         }
@@ -168,19 +168,19 @@ struct ScopedItemsView: View {
         }
     }
 
-    private func group(_ group: ScopedList.Group) -> some View {
+    private func part(_ part: ScopedList.Part) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                pill(ScopedList.label(group.scope), accent: group.scope.scope == "project")
-                Text(group.title).font(.headline).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                pill(ScopedList.label(part.scope), accent: part.scope.scope == "group")
+                Text(part.title).font(.headline).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                 Spacer(minLength: 8)
-                Text(group.who).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(part.who).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             GroupBox {
-                if group.rows.isEmpty {
+                if part.rows.isEmpty {
                     Text(ScopedList.nothing).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(8)
                 } else {
-                    rows(group.rows, row: row)
+                    rows(part.rows, row: row)
                 }
             }
         }
@@ -201,17 +201,17 @@ struct ScopedItemsView: View {
             if let service = item.service { pill(service, accent: false) }
             if item.isDefault { pill("Default", accent: true) }
             Menu {
-                Button("Change Scope…") { sheet = ScopePick(.move(item), in: project, projects: projects, hosts: hosts) }
-                Button("Copy To…") { sheet = ScopePick(.copy(item), in: project, projects: projects, hosts: hosts) }
+                Button("Change Scope…") { sheet = ScopePick(.move(item), in: group, groups: groups, hosts: hosts) }
+                Button("Copy To…") { sheet = ScopePick(.copy(item), in: group, groups: groups, hosts: hosts) }
                 if kind == .credential {
-                    Button("Change Value…") { changing = ValueChange(item, projects: projects, hosts: hosts) }
+                    Button("Change Value…") { changing = ValueChange(item, groups: groups, hosts: hosts) }
                 }
                 if let service = item.service, !item.isDefault {
                     Button("Make Default for \(service)") { save(.makeDefault(item), ScopedList.defaultReason(item)) }
                 }
                 Divider()
                 Button(kind.deleteButton, role: .destructive) {
-                    save(.delete(item), ScopedList.deleteReason(item, projects: projects, hosts: hosts))
+                    save(.delete(item), ScopedList.deleteReason(item, groups: groups, hosts: hosts))
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -245,13 +245,13 @@ struct ScopedItemsView: View {
     private func read() async {
         do {
             let read = try await store.read(kind)
-            unfinished = kind == .credential && project == nil ? try await store.unfinished() : false
+            unfinished = kind == .credential && group == nil ? try await store.unfinished() : false
             items = read
             unread = nil
         } catch is CancellationError {} catch {
             items = nil
-            unread = ScopedList.unread(error, in: project)
-            startsOver = ScopedList.startsOver(error, in: project)
+            unread = ScopedList.unread(error, in: group)
+            startsOver = ScopedList.startsOver(error, in: group)
         }
     }
 
@@ -274,7 +274,7 @@ struct ScopedItemsView: View {
         working {
             try await store.save(change, reason)
             if let need, case .add(let item, _) = change {
-                await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
+                await requests?.reply(need, AgentReply.added(item, groups: groups, hosts: hosts))
             }
         }
     }
@@ -332,7 +332,7 @@ struct ScopedItemSheet: View {
     }
 
     var body: some View {
-        ProjectSheet(title: pick.title, text: pick.text, note: pick.note, refusal: refusal) {
+        GroupSheet(title: pick.title, text: pick.text, note: pick.note, refusal: refusal) {
             if case .add(let kind) = pick.mode { fields(kind) }
             field("Scope") {
                 GroupBox {
@@ -426,7 +426,7 @@ struct ScopedValueSheet: View {
     @State private var refusal: String?
 
     var body: some View {
-        ProjectSheet(title: change.title, text: change.text, refusal: refusal) {
+        GroupSheet(title: change.title, text: change.text, refusal: refusal) {
             ScopedValueField(title: "New value", value: $value)
         } actions: {
             Button("Save with Touch ID") {

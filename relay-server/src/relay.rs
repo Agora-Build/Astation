@@ -4220,6 +4220,7 @@ pub(crate) mod tests {
 
     fn create_relay_app() -> Router {
         let state = crate::AppState {
+            ai: None,
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
@@ -4588,6 +4589,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn test_pair_status_shows_unpaired_then_paired() {
         let state = crate::AppState {
+            ai: None,
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
@@ -4762,6 +4764,7 @@ pub(crate) mod tests {
 
     fn identity_state(identity: std::sync::Arc<dyn crate::identity_store::IdentityStore>) -> crate::AppState {
         crate::AppState {
+            ai: None,
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
@@ -4805,6 +4808,7 @@ pub(crate) mod tests {
             std::sync::Arc::new(verifier),
         );
         crate::AppState {
+            ai: None,
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),

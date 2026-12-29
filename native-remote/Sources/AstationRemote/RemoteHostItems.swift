@@ -18,7 +18,7 @@ public final class RemoteHostItems {
     public var onReadAll: (() -> Void)?
 
     private enum Reader {
-        case page(project: String?, Answer<ActivityPage>)
+        case page(group: String?, Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
         case requests(Answer<[CredRequest]>)
         case answered(request: String, Answer<CredAnswerOutcome>)
@@ -49,10 +49,10 @@ public final class RemoteHostItems {
     private static var unanswered: [[String]: NewTask] = [:]
     private var pending: [String: (sent: UInt64, reader: Reader)] = [:]
     private var isReadingAll = false
-    /// The `seq` the list of every project was read up to.
+    /// The `seq` the list of every group was read up to.
     private var cursor: UInt64 = 0
     /// The channel's latest answered list was that one's last page, so the host sends every change since. After a
-    /// project's page it sends only that project's.
+    /// group's page it sends only that group's.
     private var following = false
     private let host: RemoteWorkHost
     private let clock: () -> UInt64
@@ -67,22 +67,22 @@ public final class RemoteHostItems {
         self.host = host; self.clock = clock; self.makeID = makeID; self.perform = perform
     }
 
-    /// `activity_list {project_id?, after}`: the entries after `after`, the `seq` of the last one read and 0 at
+    /// `activity_list {group_id?, after}`: the entries after `after`, the `seq` of the last one read and 0 at
     /// first. A cursor beyond the host's last `seq` is refused `stale_target`.
-    public func list(project: String?, after: UInt64, completion: @escaping Answer<ActivityPage>) {
-        send(.activityList(project: project, after: after), .page(project: project, completion))
+    public func list(group: String?, after: UInt64, completion: @escaping Answer<ActivityPage>) {
+        send(.activityList(group: group, after: after), .page(group: group, completion))
     }
 
-    public func list(project: String?, after: UInt64) async throws -> ActivityPage {
-        try await answer { list(project: project, after: after, completion: $0) }
+    public func list(group: String?, after: UInt64) async throws -> ActivityPage {
+        try await answer { list(group: group, after: after, completion: $0) }
     }
 
-    /// Reads on in the list of every project, from where this channel last read it.
+    /// Reads on in the list of every group, from where this channel last read it.
     public func readAll() {
         // A read on its way goes on to the end.
         guard !isReadingAll else { return }
         isReadingAll = true
-        list(project: nil, after: cursor) { [weak self] answer in
+        list(group: nil, after: cursor) { [weak self] answer in
             guard let self else { return }
             isReadingAll = false
             guard case .success(let page) = answer else { return }
@@ -127,7 +127,7 @@ public final class RemoteHostItems {
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else { return nil }
         let wire = String(decoding: bytes, as: UTF8.self)
         guard hostWorkRequestValid(messageJson: wire) else { return nil }
-        let entry = ActivityEntry(seq: 0, id: task, kind: .task, projectId: nil,
+        let entry = ActivityEntry(seq: 0, id: task, kind: .task, groupId: nil,
             from: ActivityFrom(sender: "member:" + device, session: nil),
             to: .host(hostId: host.atem_device_id, sessions: [session]), status: .sent, reason: nil, n: 0,
             createdAt: now, changedAt: now)
@@ -221,10 +221,10 @@ public final class RemoteHostItems {
             guard let result = try? itemResultRead(messageJson: json).result else { return false }
             pending[re] = nil
             switch (reader, result) {
-            case (.page(let project, let answer), .activity(let page)):
-                if project == nil { (cursor, following) = (page.next, !page.more) } else { following = false }
+            case (.page(let group, let answer), .activity(let page)):
+                if group == nil { (cursor, following) = (page.next, !page.more) } else { following = false }
                 answer(.success(page))
-                if project != nil { readAll() }
+                if group != nil { readAll() }
             case (.item(let id, let answer), .item(let item)) where item.id == id: answer(.success(item))
             default: reader.fail(.unavailable)
             }
@@ -316,7 +316,7 @@ extension ActivityEntry {
         case .task: row["kind"] = "task"
         }
         if case .host(let host, _) = to { row["host"] = host }
-        row["project"] = projectId
+        row["group"] = groupId
         row["reason"] = reason?.text
         return row
     }

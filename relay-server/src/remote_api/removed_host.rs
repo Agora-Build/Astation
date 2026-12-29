@@ -1,4 +1,4 @@
-//! What a removed host may still read (Atem's projects.md, section 10): the
+//! What a removed host may still read (Atem's groups.md, section 10): the
 //! Station refuses its route proof, then answers `membership_fetch` on that link
 //! for 60 seconds, up to and including the entry that removed it.
 use super::*;

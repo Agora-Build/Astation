@@ -91,7 +91,7 @@ final class RemoteKeyControllerTests: XCTestCase {
 
     private func reseal(_ log: MembershipLog, _ kid: String, _ retired: Set<String>, _ count: Int) async throws -> Int {
         reseals?.append((kid, retired, signatures, station.stored.count))
-        if resealFails { throw RemoteProjectReposError.unavailable }
+        if resealFails { throw RemoteGroupReposError.unavailable }
         if let memory { return try await memory.sealAgain(listed: keyListedKids(log: log), retired: retired, deleting: count) }
         if unreadable <= count { unreadable = 0 }
         return unreadable

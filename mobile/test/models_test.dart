@@ -177,7 +177,7 @@ void main() {
           'kind': 'task',
           'from': 'host:truck',
           'host': 'host',
-          'project': 'p1',
+          'group': 'p1',
           'status': 'completed',
           'n': 5,
           'createdAt': 1793264004000,
@@ -249,6 +249,15 @@ void main() {
       WorkspaceSnapshot.fromJson(workspace()..['appVersion'] = '0.20.0')
           .appVersion,
       '0.20.0',
+    );
+  });
+
+  test('the groups are folded only when said', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).groupsFolded, isFalse);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['groupsFolded'] = true)
+          .groupsFolded,
+      isTrue,
     );
   });
 
@@ -997,7 +1006,41 @@ void main() {
       expect(known.updatedBy(verifying).report?.signIn?.state, 'verifying');
     });
   });
-  group('a task Atem framed for the agent', () {
+  test('a chat leaves out what Claude Code adds to its prompts', () {
+    List<String> shown(List<String> sent, {String role = 'user'}) =>
+        Conversation.fromJson({
+          'target': target(),
+          'messages': [
+            for (final (index, text) in sent.indexed)
+              {
+                'id': '$index',
+                'role': role,
+                'markdown': text,
+                'createdAt': '2026-12-25T06:00:00Z',
+                'tools': [],
+              },
+          ],
+          'loading': false,
+          'canLoadEarlier': false,
+        }).messages.map((message) => message.markdown).toList();
+
+    const done =
+        '<task-notification>\n<task-id>b1</task-id>\n</task-notification>';
+    expect(
+      shown([
+        done,
+        '<system-reminder>\n[NOT USER INPUT]\n$done\n</system-reminder>',
+        '<system-reminder>\ncut short by Atem',
+        '[Image: original 1080x2460, displayed at 878x2000. Multiply by 1.23.]',
+        '<system-reminder>\nnote\n</system-reminder>\nIs it done?',
+        '\n\n<pasted_content id="4d50">\nPasted\n</pasted_content id="4d50">\n',
+        'Why does <system-reminder> show up?',
+      ]),
+      ['Is it done?', 'Pasted', 'Why does <system-reminder> show up?'],
+    );
+    expect(shown([done], role: 'assistant'), [done]);
+  });
+  group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset
     // host-work-prompt-framing-v1.json (sha256 69858f60…).
     final vector = jsonDecode(
@@ -1010,21 +1053,22 @@ void main() {
       for (final case_ in prompts) {
         final input = case_['input'] as Map<String, Object?>;
         final header = input['header'] as Map<String, Object?>;
-        final framed = FramedTask.parse(case_['rendered'] as String);
+        final framed = FramedPrompt.parse(case_['rendered'] as String);
+        if (header['kind'] == 'message') {
+          expect(framed?.isTask, isFalse, reason: case_['name'] as String);
+          expect(framed?.sender, header['sender']);
+          continue;
+        }
         if (header['kind'] != 'task') {
           expect(framed, isNull, reason: case_['name'] as String);
           continue;
         }
         tasks++;
         final text = input['text'] as String;
-        expect(
-          framed?.taskId,
-          header['task_id'],
-          reason: case_['name'] as String,
-        );
+        expect(framed?.id, header['task_id'], reason: case_['name'] as String);
         // Atem ends the block with a newline of its own unless the text has one.
         expect(
-          framed?.prompt,
+          framed?.text,
           text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
           reason: case_['name'] as String,
         );
@@ -1052,7 +1096,7 @@ void main() {
         final escaped = case_['escaped'] as String;
         final text = case_['text'] as String;
         if (escaped.contains('\n') || text.contains('\n')) continue;
-        final shown = FramedTask.parse('$head$escaped$tail')?.prompt;
+        final shown = FramedPrompt.parse('$head$escaped$tail')?.text;
         // A look-alike this simple fold misses keeps its bar; nothing else changes.
         expect(shown, anyOf(text, escaped), reason: case_['name'] as String);
         if (exact.contains(case_['name'])) {
@@ -1063,10 +1107,23 @@ void main() {
       expect(recovered, greaterThanOrEqualTo(exact.length));
     });
 
+    test('names the sender of a message', () {
+      final framed = FramedPrompt.parse(
+        '[atem ABAB-RYEP-CREZ] Atem message b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+        '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from host:genie\n'
+        '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time\n'
+        '[atem ABAB-RYEP-CREZ] end prompt\n'
+        '[atem ABAB-RYEP-CREZ] Answer with: atem message reply b7e20b49',
+      );
+      expect(framed?.isTask, isFalse);
+      expect(framed?.sender, 'host:genie');
+      expect(framed?.text, 'Tell me time');
+    });
+
     test('leaves other messages alone', () {
-      expect(FramedTask.parse('Tell me time'), isNull);
+      expect(FramedPrompt.parse('Tell me time'), isNull);
       expect(
-        FramedTask.parse(
+        FramedPrompt.parse(
           '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
           '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time',
@@ -1074,7 +1131,7 @@ void main() {
         isNull,
       );
       expect(
-        FramedTask.parse(
+        FramedPrompt.parse(
           'Look: [atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
           '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n'

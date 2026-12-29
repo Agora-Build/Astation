@@ -21,20 +21,19 @@ refused.
 ## Scopes
 
 Each credential is in one scope, and an agent gets the closest one: Git repo,
-project, host, then Global.
+group, host, then Global.
 
 | Scope | Which hosts get it |
 | --- | --- |
-| Git repo | The hosts of every project that has the repo |
-| Project | The project's hosts |
+| Git repo | The hosts of every group that has the repo |
+| Group | The group's hosts |
 | Host | That host |
 | Global | Every paired host |
 
-No hosts are ticked per credential. A host that joins or leaves a project gains
+No hosts are ticked per credential. A host that joins or leaves a group gains
 or loses its credentials with the same Touch ID, and a scope that loses a host
-gets a new key. Projects, their hosts and their repos are set in
-**Settings › Projects**. See
-[scopes](../designs/projects/README.md#21-scopes-git-repo-project-host-global).
+gets a new key. Groups, their hosts and their repos are set in the **Agents**
+window. See [scopes](../designs/groups/README.md#21-scopes-git-repo-group-host-global).
 
 ## Add and change
 
@@ -67,7 +66,7 @@ above the named values.
 
 ## Memory and vaults
 
-A project's page in **Settings › Projects**, and in **Account › Projects** on a
+A group's page, in the Mac's **Agents** window and in **Agents** on a
 phone, also has **Memory** and **Vault** tabs. Memory is short facts that agents
 are told; a vault is shared notes that they read and add to. Both use the scopes
 above, and each row says who saved or last wrote it and when.
@@ -76,9 +75,9 @@ You can add a fact or an empty vault, and use **Change Scope…**, **Copy To…*
 delete from a row's ⋯ menu. These save at once, without Touch ID. A vault's
 entries are written by agents and `atem vault`, and aren't shown here.
 
-**Delete Project** asks what to do with what is in the project: move its memory,
+**Delete Group** asks what to do with what is in the group: move its memory,
 skills and vaults to Global, or delete them. Its credentials are deleted either
-way. If something can't be moved, the project stays and nothing is lost.
+way. If something can't be moved, the group stays and nothing is lost.
 
 Memory, skills and vaults are encrypted under the account key ([below](#account-key)).
 

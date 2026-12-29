@@ -58,6 +58,8 @@ Future<PreviewGateway> agents(
   final gateway = PreviewGateway(signedIn: true)..extraHosts = hosts;
   await tester.pumpWidget(AstationApp(gateway: gateway));
   await settle(tester);
+  // The launch connects what Station reaches; these tests count their own.
+  gateway.connects.clear();
   await tester.tap(find.text('Agents').last);
   await settle(tester);
   return gateway;
@@ -224,7 +226,7 @@ void main() {
     }
 
     Future<void> back() async {
-      await tester.tap(find.byKey(const ValueKey('all-machines')));
+      await tester.tap(find.byKey(const ValueKey('host-back')));
       await settle(tester);
     }
 

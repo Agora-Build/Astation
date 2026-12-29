@@ -234,14 +234,14 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
         jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536,
-        backupEntry: String? = null, spending: Boolean = false,
+        backupEntry: String? = null, spending: Boolean = false, readTimeout: Int = 20_000,
         checkResponse: (Int) -> Unit = {}): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 10_000
-                connection.readTimeout = 20_000
+                connection.readTimeout = readTimeout
                 connection.useCaches = false
                 token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                 backupEntry?.let { connection.setRequestProperty("X-Astation-Backup-Entry", it) }
@@ -587,6 +587,12 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         return MobileHostPresence.parse(reply)
     }
 
+    /** "Reply with AI" and "Explain with AI": what the Station's AI writes about [message], the one chat message [owner] tapped. */
+    suspend fun askAI(owner: String, action: String, message: String, language: String, current: () -> Boolean): String =
+        MobileMessageAI.read(stationJSON(owner, "/api/remote/v1/message-ai",
+            JSONObject().put("action", action).put("message", message).put("language", language), current,
+            readTimeout = 30_000, checkStatus = MobileMessageAI::check))
+
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
         val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current)
         if (reply.opt("api") != "atem-remote" || reply.opt("host_messaging_enrollment") != true)
@@ -594,7 +600,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
 
     private suspend fun stationJSON(owner: String, path: String, body: JSONObject?, current: () -> Boolean,
-        maximumBytes: Int = 262_144, checkStatus: (Int, JSONObject) -> Unit = { code, _ ->
+        maximumBytes: Int = 262_144, readTimeout: Int = 20_000, checkStatus: (Int, JSONObject) -> Unit = { code, _ ->
             if (code !in 200..299) throw MobileLoginFailure("unavailable")
         }): JSONObject {
         val epoch = generation
@@ -606,7 +612,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         val access = accessToken()
         checkContext()
         val (code, reply) = http(config.station + path, token = access,
-            method = if (body == null) "GET" else "POST", jsonBody = body, maximumBytes = maximumBytes)
+            method = if (body == null) "GET" else "POST", jsonBody = body, maximumBytes = maximumBytes, readTimeout = readTimeout)
         checkContext()
         checkStatus(code, reply)
         return reply

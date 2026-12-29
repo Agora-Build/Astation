@@ -47,8 +47,8 @@ internal class MobileHostItems(
     private val agentNeeds: MobileAgentNeeds = MobileAgentNeeds(now),
 ) {
     sealed interface Request {
-        /** `activity_list {project_id?, after}` */
-        data class Activity(val project: String?, val after: Long) : Request
+        /** `activity_list {group_id?, after}` */
+        data class Activity(val group: String?, val after: Long) : Request
         /** `work_resume {task_id, request_id}` */
         data class Resume(val task: String, val request: String) : Request
         /** `work_done {task_id, request_id}` */
@@ -67,7 +67,7 @@ internal class MobileHostItems(
 
 
     private val pending = mutableMapOf<String, CompletableDeferred<ItemResult>>()
-    /** The `seq` of the last entry read without a project. */
+    /** The `seq` of the last entry read without a group. */
     private var cursor = 0L
     /** Tasks to ask the host about. */
     private val asked = linkedSetOf<String>()
@@ -76,9 +76,9 @@ internal class MobileHostItems(
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** One page as the gateway hands it over. `after` is the `seq` of the last entry read, 0 at first. */
-    suspend fun activity(project: String, after: Long): Map<String, Any> {
-        val page = page(project, after)
-        // The latest answered list decides which changes the host sends: now only this project's.
+    suspend fun activity(group: String, after: Long): Map<String, Any> {
+        val page = page(group, after)
+        // The latest answered list decides which changes the host sends: now only this group's.
         if (lists) wake.trySend(Unit)
         return presentation(page)
     }
@@ -196,8 +196,8 @@ internal class MobileHostItems(
         wake.trySend(Unit)
     }
 
-    private suspend fun page(project: String?, after: Long): ActivityPage =
-        (exchange(Request.Activity(project, after)) as? ItemResult.Activity ?: throw HostWorkRefused("changed")).page
+    private suspend fun page(group: String?, after: Long): ActivityPage =
+        (exchange(Request.Activity(group, after)) as? ItemResult.Activity ?: throw HostWorkRefused("changed")).page
 
     private suspend fun item(id: String, request: Request): ItemInfo =
         (exchange(request) as? ItemResult.Item)?.item?.takeIf { it.id == id } ?: throw HostWorkRefused("changed")
@@ -247,14 +247,14 @@ internal class MobileHostItems(
     fun presentation(page: ActivityPage): Map<String, Any> =
         mapOf("entries" to page.entries.map(::presentation), "next" to page.next.toLong(), "more" to page.more)
 
-    /** `host` is absent for the people in Astation, `project` for an item with none; `createdAt` is in milliseconds. */
+    /** `host` is absent for the people in Astation, `group` for an item with none; `createdAt` is in milliseconds. */
     fun presentation(entry: ActivityEntry): Map<String, Any> {
         val row = mutableMapOf<String, Any>("id" to entry.id,
             "kind" to when (entry.kind) { ItemKind.MESSAGE -> "message"; ItemKind.TASK -> "task" },
             "from" to entry.from.sender, "status" to statusName(entry.status), "n" to entry.n.toLong(),
             "createdAt" to entry.createdAt.toLong())
         (entry.to as? ActivityTo.Host)?.let { row["host"] = it.hostId }
-        entry.projectId?.let { row["project"] = it }
+        entry.groupId?.let { row["group"] = it }
         entry.reason?.let { row["reason"] = it.text }
         return row
     }
@@ -262,7 +262,7 @@ internal class MobileHostItems(
     companion object {
         /** [request] for the host that [client] is connected to. */
         fun seal(client: ClientConnection, info: WelcomeInfo, request: Request, time: ULong): Outgoing = when (request) {
-            is Request.Activity -> client.sendActivityList(request.project, request.after.toULong(), time)
+            is Request.Activity -> client.sendActivityList(request.group, request.after.toULong(), time)
             is Request.Resume -> client.sendWorkResume(request.task, request.request, time)
             is Request.Done -> client.sendWorkDone(request.task, request.request, time)
             is Request.Cancel -> client.sendWorkCancel(request.item, time)

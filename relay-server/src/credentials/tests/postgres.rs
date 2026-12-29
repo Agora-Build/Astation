@@ -183,7 +183,7 @@ fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, asked: &Aske
 
 /// Astation's own writes (native-remote `RemoteCredentialRelayFixtureTests`), in order:
 /// a first commit with no certified host, the certificate, the grants it then owes,
-/// a project scope, an update, a delete and a rotation that re-grants dev-1.
+/// a group scope, an update, a delete and a rotation that re-grants dev-1.
 fn astation_writes() -> Value {
     serde_json::from_str(include_str!("../fixtures/astation-writes-v1.json")).unwrap()
 }
@@ -229,8 +229,8 @@ async fn postgres_a_host_reads_what_astation_writes() {
         assert_eq!(value.status, StatusCode::OK, "{}", value.body);
         let row = &value.body["rows"][s(&name)];
         let asked = Asked {
-            // `project` is the file's word for the repo's key; null is the global scope.
-            scope: wanted["project"].as_str().map_or(Scope::Global, |key| Scope::repo(key).unwrap()),
+            // `group` is the file's word for the repo's key; null is the global scope.
+            scope: wanted["group"].as_str().map_or(Scope::Global, |key| Scope::repo(key).unwrap()),
             scope_hmac: Hash32::from_hex(s(&scope)).unwrap(),
             reference: s(&wanted["name"]).into(),
             name_hmac: Hash32::from_hex(s(&name)).unwrap(),
@@ -572,7 +572,7 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     }
 
     // dev-1 holds grants at the current kids: the index, global and its own scope.
-    // The project's went with the key a host's leaving replaced.
+    // The group's went with the key a host's leaving replaced.
     let answer = device(&app, HOST, "dev-1").await;
     let kids: BTreeSet<String> = answer.body["grants"]
         .as_array()

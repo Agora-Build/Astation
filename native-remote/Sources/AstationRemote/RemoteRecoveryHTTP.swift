@@ -32,6 +32,11 @@ public enum RemoteRecoveryTransportError: LocalizedError {
     }
 }
 
+/// The Station's reason for not doing what was asked, by its code.
+public struct RemoteStationRefusal: Error, Equatable {
+    public let code: String
+}
+
 public struct RemoteRecoveryLogPage: Sendable {
     public let head: LogHead
     public let entries: [String]
@@ -211,9 +216,9 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         try RemoteCredentialHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
-    /// The Station's project repos documents, with this login.
-    func projectRepos() throws -> RemoteProjectReposHTTP {
-        try RemoteProjectReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    /// The Station's group repos documents, with this login.
+    func groupRepos() throws -> RemoteGroupReposHTTP {
+        try RemoteGroupReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
     /// The Station's memory, skill and vault calls, with this login.
@@ -393,6 +398,18 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard Set(object.keys) == ["connected", "copies"], let connected = Self.hostList(object["connected"]),
               let copies = Self.hostList(object["copies"]) else { throw RemoteRecoveryTransportError.invalidResponse }
         return (connected, copies)
+    }
+
+    /// "Reply with AI" and "Explain with AI": what the Station's AI writes about `message`, the one chat message the
+    /// owner tapped. A `RemoteStationRefusal` says why there is nothing.
+    public func askAI(_ action: String, about message: String, language: String) async throws -> String {
+        guard let origin = URL(string: stationOrigin) else { throw RemoteChannelError.invalidInput }
+        let (_, data) = try await perform(url: origin.appendingPathComponent("api/remote/v1/message-ai"), method: "POST",
+            body: Self.encode(["action": action, "message": message, "language": language]), refusals: true, timeout: 30)
+        guard let text = try Self.dictionary(data)["text"] as? String, !text.isEmpty else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        return text
     }
 
     private static func hostList(_ value: Any?) -> Set<String>? {
@@ -975,8 +992,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     private func perform(url: URL, method: String, body: Data? = nil, headers: [String: String] = [:],
-        allowConflict: Bool = false, enrollmentErrors: Bool = false, maximumResponse: Int = 262_144) async throws -> (Int, Data) {
+        allowConflict: Bool = false, enrollmentErrors: Bool = false, refusals: Bool = false, timeout: TimeInterval? = nil,
+        maximumResponse: Int = 262_144) async throws -> (Int, Data) {
         var request = URLRequest(url: url)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -1018,6 +1037,12 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
                 throw RemoteDeviceEnrollmentTransportError.limit
             default: throw RemoteRecoveryTransportError.invalidResponse
             }
+        }
+        if refusals && response.statusCode != 200 {
+            var data = Data()
+            for try await byte in stream where data.count < 16_384 { data.append(byte) }
+            let error = (try? Self.dictionary(data))?["error"] as? [String: Any]
+            throw RemoteStationRefusal(code: error?["code"] as? String ?? "unavailable")
         }
         if response.statusCode == 403 || response.statusCode == 404 {
             var data = Data()

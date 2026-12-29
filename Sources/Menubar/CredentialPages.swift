@@ -1,7 +1,7 @@
 import AstationRemote
 import SwiftUI
 
-/// What Settings › Credentials, Connections and Projects share: the stores of what is in a scope, and what was saved for
+/// What Settings › Credentials and Connections and a group's page share: the stores of what is in a scope, and what was saved for
 /// Agora Console, which the pages show.
 @MainActor
 final class CredentialPages: ObservableObject {
@@ -77,40 +77,21 @@ final class CredentialPages: ObservableObject {
     }
 }
 
-/// Settings › Projects on the account's device list.
-struct ProjectsPane: View {
-    @ObservedObject var hubManager: AstationHubManager
-    @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
-    var showAgents: (String?) -> Void = { _ in }
-    var showConnections: () -> Void = {}
-
-    var body: some View {
-        ProjectsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
-            projects: projects.projects, created: projects.created, hostKeys: projects.hostKeys, unread: projects.unread, saving: projects.saving,
-            connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
-            showAgents: showAgents, showConnections: showConnections)
-            .groupBoxStyle(CardGroupBoxStyle())
-            // As this Mac last committed the list, then again once the credentials have read it from the Station.
-            .task(id: hubManager.agoraProjectIDs) { await projects.refresh(); await pages.refresh(); await projects.refresh() }
-    }
-}
-
-/// Settings › Credentials on the hub's hosts, the account's projects and its credentials, with what agents ask for and
+/// Settings › Credentials on the hub's hosts, the account's groups and its credentials, with what agents ask for and
 /// what they have for one session.
 struct CredentialsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     var showConnections: () -> Void = {}
 
     var body: some View {
-        AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
+        AccountCredentialsView(groups: groups.groups, hosts: hubManager.pairedHosts,
             connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
             requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
             .groupBoxStyle(CardGroupBoxStyle())
-            // The credentials read the list from the Station; the projects are read as this Mac then committed it.
-            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
+            // The credentials read the list from the Station; the groups are read as this Mac then committed it.
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }
     }
 }
 
@@ -118,15 +99,15 @@ struct CredentialsPane: View {
 struct ConnectionsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     var showCredentials: () -> Void = {}
 
     var body: some View {
-        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
+        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, groups: groups.groups,
             saving: pages.connections, startOver: pages.lost ? { try await pages.startOver() } : nil,
             requests: hubManager.agentRequests, showCredentials: showCredentials)
             .groupBoxStyle(CardGroupBoxStyle())
-            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }
             .task { await hubManager.agentRequests.read() }
     }
 }

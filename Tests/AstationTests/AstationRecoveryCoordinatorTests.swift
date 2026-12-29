@@ -1861,11 +1861,11 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
         let head = try XCTUnwrap(coordinator.committedHead)
-        let project = RemoteMessagingProjectChange.set(ProjectInfo(
+        let group = RemoteMessagingGroupChange.set(GroupInfo(
             id: UUID().uuidString.lowercased(), name: "builders", address: "builders", hosts: ["host-a"],
             messaging: false, reposHash: nil))
         do {
-            _ = try await coordinator.signProject(project, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
+            _ = try await coordinator.signGroup(group, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
                 current: { true }, confirm: { XCTFail("pending"); return nil })
             XCTFail("pending")
         } catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
@@ -1886,7 +1886,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
         do {
-            _ = try await coordinator.signProject(project, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
+            _ = try await coordinator.signGroup(group, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
                 current: { true }, confirm: { XCTFail("pending"); return nil })
             XCTFail("pending")
         } catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
@@ -2466,7 +2466,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         return keys
     }
 
-    func testAProjectChangePassesTheDeviceCheckBeforeAndAfterItsConfirmation() async throws {
+    func testAGroupChangePassesTheDeviceCheckBeforeAndAfterItsConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         _ = try await pairedHosts(["genie", "truck"], keyed: ["genie", "truck"], h, coordinator)
         _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
@@ -2474,14 +2474,14 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.sdkVerifierEnrollmentAvailable)
         let phone = try await addNativeMember("phone-b", roles: ["control", "view"], harness: h)
         _ = try await coordinator.hostSenderMembership()
-        let builders = ProjectInfo(id: UUID().uuidString.lowercased(), name: "builders", address: "builders",
+        let builders = GroupInfo(id: UUID().uuidString.lowercased(), name: "builders", address: "builders",
             hosts: ["genie", "truck"], messaging: true, reposHash: nil)
         let prior = await h.relay.appends.count, signs = h.identityCryptography.signingCalls
         var asked = 0, reached: [Set<String>] = [], online: [String] = []
         /// What stopped the change, or nil once it is signed.
-        func save(_ change: RemoteMessagingProjectChange, whenAsked: () async throws -> Void = {}) async throws -> Error? {
+        func save(_ change: RemoteMessagingGroupChange, whenAsked: () async throws -> Void = {}) async throws -> Error? {
             do {
-                _ = try await coordinator.signProject(change, adding: [], expected: XCTUnwrap(coordinator.committedHead), reach: { hosts, log in
+                _ = try await coordinator.signGroup(change, adding: [], expected: XCTUnwrap(coordinator.committedHead), reach: { hosts, log in
                     XCTAssertEqual(log.head(), coordinator.committedHead)
                     reached.append(hosts)
                     try h.welcome(online.filter(hosts.contains), to: coordinator)
@@ -2544,28 +2544,28 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(stopped)
         XCTAssertEqual(asked, 3)
         XCTAssertEqual(h.identityCryptography.signingCalls, signs + 1)
-        XCTAssertEqual(try coordinator.channelMembership(hostID: "truck").projects(), [builders])
+        XCTAssertEqual(try coordinator.channelMembership(hostID: "truck").groups(), [builders])
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.first, attempts.last)
 
-        // Saving the project again under its ID replaces it whole, and a removal is checked the same way.
+        // Saving the group again under its ID replaces it whole, and a removal is checked the same way.
         var smaller = builders
         smaller.hosts = ["truck"]
         smaller.messaging = false
         stopped = try await save(.set(smaller))
         XCTAssertNil(stopped)
-        XCTAssertEqual(try coordinator.custodyMembership().projects(), [smaller])
+        XCTAssertEqual(try coordinator.custodyMembership().groups(), [smaller])
         await h.relay.setVerifierConnection(nil)
-        stopped = try await save(.remove(projectID: builders.id))
+        stopped = try await save(.remove(groupID: builders.id))
         XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .station)
-        XCTAssertEqual(try coordinator.custodyMembership().projects(), [smaller])
+        XCTAssertEqual(try coordinator.custodyMembership().groups(), [smaller])
         await h.relay.setVerifierConnection(1)
         stored = await h.relay.appends.count
         await h.relay.dropAppendReply(number: stored + 1)
-        stopped = try await save(.remove(projectID: builders.id))
+        stopped = try await save(.remove(groupID: builders.id))
         XCTAssertNil(stopped)
-        XCTAssertEqual(try coordinator.custodyMembership().projects(), [])
+        XCTAssertEqual(try coordinator.custodyMembership().groups(), [])
         let retries = Array(await h.relay.appends.dropFirst(stored))
         XCTAssertEqual(retries.count, 2)
         XCTAssertEqual(retries.first, retries.last)
@@ -2574,7 +2574,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(challenges.count, 2, "the phone's one answer lasts")
     }
 
-    func testAProjectSavedOnItsPageSignsTheMissingKeyAndTheProjectUnderOneConfirmation() async throws {
+    func testAGroupSavedOnItsPageSignsTheMissingKeyAndTheGroupUnderOneConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         // Truck's key is signed with its pairing; Genie's isn't on the list.
         let keys = try await pairedHosts(["truck", "genie"], keyed: ["truck"], h, coordinator)
@@ -2583,7 +2583,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         var followed: [UInt64] = [], signedHere: [Bool] = [], answers: [UInt64?] = [], follows: [Task<Void, Never>] = []
         var moved: [String] = [], left: [[String]] = []
         coordinator.onListEntry = { before, after, confirmedAt in
-            left.append([before, after].map { $0.projects().map(\.name).sorted().joined(separator: ",") })
+            left.append([before, after].map { $0.groups().map(\.name).sorted().joined(separator: ",") })
             signedHere.append(AtemCredentialService.signedHere(after, manager: coordinator.managerID))
             answers.append(confirmedAt)
             // The credentials follow each entry with a read of the list under the account lock.
@@ -2591,15 +2591,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 if let log = try? await coordinator.credentialLog() { followed.append(log.head().seq) }
             })
         }
-        let projects = AccountProjects(access: .init(
+        let groups = AccountGroups(access: .init(
             list: { try coordinator.custodyMembership() },
             readRepos: { _, _, _ in nil },
-            saveRepos: { _, _, _ in throw RemoteProjectReposError.unavailable },
+            saveRepos: { _, _, _ in throw RemoteGroupReposError.unavailable },
             hostKey: { host, _ in try XCTUnwrap(keys[host]) },
             confirm: { reason, owner in await owner.answer { asked.append(reason); return confirms } != nil },
             moveToGlobal: { moved.append($0) },
             sign: { change, keys, head, reason, owner in
-                try await coordinator.signProject(change, adding: keys, expected: head, reach: { hosts, _ in
+                try await coordinator.signGroup(change, adding: keys, expected: head, reach: { hosts, _ in
                     reached.append(hosts)
                     if genieAnswers { try h.welcome(["genie"], to: coordinator) }
                 }, current: { true }, confirm: { await owner.answer { asked.append(reason); return confirms } })
@@ -2608,16 +2608,16 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 for follow in follows { await follow.value }
                 return true
             }))
-        await projects.refresh()
-        XCTAssertEqual(projects.hostKeys, ["truck"])
-        guard case .save(let builders, let reason) = ProjectPage.create(name: "Builders", hosts: ["truck", "genie"], repos: [],
-            messaging: true, existing: []) else { return XCTFail("the page refused the project") }
+        await groups.refresh()
+        XCTAssertEqual(groups.hostKeys, ["truck"])
+        guard case .save(let builders, let reason) = GroupPage.create(name: "Builders", hosts: ["truck", "genie"], repos: [],
+            messaging: true, existing: []) else { return XCTFail("the page refused the group") }
         let own = h.ownerRequests.count, stored = await h.relay.appends.count
 
-        // Genie hasn't said it can read the project: the owner isn't asked, and Genie's key isn't signed alone.
+        // Genie hasn't said it can read the group: the owner isn't asked, and Genie's key isn't signed alone.
         do {
-            try await projects.saving.set(builders, reason)
-            XCTFail("signed a project its device check refused")
+            try await groups.saving.set(builders, reason)
+            XCTFail("signed a group its device check refused")
         } catch {
             XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .hostSilent("genie"))
             XCTAssertEqual(error.localizedDescription,
@@ -2631,27 +2631,27 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         // The owner declines: nothing is signed.
         genieAnswers = true
         do {
-            try await projects.saving.set(builders, reason)
+            try await groups.saving.set(builders, reason)
             XCTFail("saved without the owner")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertEqual(asked, [reason])
         appends = await h.relay.appends.count
         XCTAssertEqual(appends, stored)
 
-        // One answer covers the key, the project and what the credentials do about them.
+        // One answer covers the key, the group and what the credentials do about them.
         confirms = true
         asked = []
-        try await projects.saving.set(builders, reason)
+        try await groups.saving.set(builders, reason)
         XCTAssertEqual(asked, [reason])
         let log = try coordinator.custodyMembership()
         XCTAssertEqual(try log.entries().suffix(2).map { try signedObjectInfo(json: $0).bodyJcs }.map {
             try (JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["action"] as? String
-        }, ["host_enc_key", "project_set"])
-        XCTAssertEqual(log.projects(), [ProjectInfo(id: builders.id, name: "Builders", address: "Builders", hosts: ["genie", "truck"],
+        }, ["host_enc_key", "group_set"])
+        XCTAssertEqual(log.groups(), [GroupInfo(id: builders.id, name: "Builders", address: "Builders", hosts: ["genie", "truck"],
             messaging: true, reposHash: nil)])
-        XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
-        XCTAssertEqual(projects.projects.map(\.name), ["Builders"])
-        XCTAssertEqual(projects.projects.first?.revision, log.head().hash)
+        XCTAssertEqual(groups.hostKeys, ["genie", "truck"])
+        XCTAssertEqual(groups.groups.map(\.name), ["Builders"])
+        XCTAssertEqual(groups.groups.first?.revision, log.head().hash)
         XCTAssertEqual(h.ownerRequests.count, own, "the page's reason takes the place of the account's own prompt")
         XCTAssertEqual(signedHere, [true, true], "this Mac signed both entries, so the credentials may ask the owner about them")
         XCTAssertEqual(answers.count, 2)
@@ -2660,30 +2660,30 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         for follow in follows { await follow.value }
         XCTAssertEqual(followed.last, log.head().seq, "the credentials read the list once the save let go of it")
 
-        // Deleting a project asks once too, and the credentials follow the entry that takes it off the list.
-        guard case .save(let site, let siteReason) = ProjectPage.create(name: "Site", hosts: ["truck"], repos: [], messaging: false,
-            existing: projects.projects) else { return XCTFail("the page refused the project") }
-        try await projects.saving.set(site, siteReason)
+        // Deleting a group asks once too, and the credentials follow the entry that takes it off the list.
+        guard case .save(let site, let siteReason) = GroupPage.create(name: "Site", hosts: ["truck"], repos: [], messaging: false,
+            existing: groups.groups) else { return XCTFail("the page refused the group") }
+        try await groups.saving.set(site, siteReason)
         (asked, signedHere, answers) = ([], [], [])
-        try await projects.saving.remove(try XCTUnwrap(projects.projects.last), .moveToGlobal, "delete Site")
+        try await groups.saving.remove(try XCTUnwrap(groups.groups.last), .moveToGlobal, "delete Site")
         XCTAssertEqual(asked, ["delete Site"])
         XCTAssertEqual(moved, [site.id])
-        XCTAssertEqual(try coordinator.custodyMembership().projects().map(\.name), ["Builders"])
+        XCTAssertEqual(try coordinator.custodyMembership().groups().map(\.name), ["Builders"])
         XCTAssertEqual(left.last, ["Builders,Site", "Builders"])
         XCTAssertEqual(signedHere, [true])
         XCTAssertNotNil(try XCTUnwrap(answers.last), "under the answer the deletion was signed with")
 
         // Another device changes the list before the next save: the page reads it again, and nothing is asked.
         _ = try await addNativeMember("phone-b", roles: ["control", "view"], harness: h)
-        var off = try XCTUnwrap(projects.projects.first)
+        var off = try XCTUnwrap(groups.groups.first)
         off.messaging = false
         asked = []
         do {
-            try await projects.saving.set(off, "turn off messaging in Builders")
+            try await groups.saving.set(off, "turn off messaging in Builders")
             XCTFail("saved over a list the page hadn't read")
         } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
         XCTAssertEqual(asked, [])
-        XCTAssertEqual(try coordinator.custodyMembership().project(projectId: builders.id)?.messaging, true)
+        XCTAssertEqual(try coordinator.custodyMembership().group(groupId: builders.id)?.messaging, true)
         XCTAssertEqual(signedHere, [true, true], "manager-a signed the other device's entry in this test")
         XCTAssertNil(try XCTUnwrap(answers.last), "but its owner answered nothing here")
     }
@@ -2884,17 +2884,17 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(log.host(hostId: "host-b"))
         XCTAssertNil(try checkpoint(h.store)["publication"])
 
-        // A project saved at the head its page showed goes on after that entry.
+        // A group saved at the head its page showed goes on after that entry.
         try await lose("host-c")
-        let site = ProjectInfo(id: UUID().uuidString.lowercased(), name: "Site", address: "site", hosts: [], messaging: false, reposHash: nil)
+        let site = GroupInfo(id: UUID().uuidString.lowercased(), name: "Site", address: "site", hosts: [], messaging: false, reposHash: nil)
         var asked = 0
-        _ = try await coordinator!.signProject(.set(site), adding: [], expected: XCTUnwrap(coordinator!.committedHead),
+        _ = try await coordinator!.signGroup(.set(site), adding: [], expected: XCTUnwrap(coordinator!.committedHead),
             reach: { hosts, _ in try h.welcome(Array(hosts), to: coordinator!) }, current: { true },
             confirm: { asked += 1; return AstationRecoveryCoordinator.clock().monoMs })
         XCTAssertEqual(asked, 1)
         log = try coordinator!.custodyMembership()
         XCTAssertNotNil(log.host(hostId: "host-c"))
-        XCTAssertEqual(log.projects(), [site])
+        XCTAssertEqual(log.groups(), [site])
 
         // So does another host's pairing.
         try await lose("host-d")
@@ -3013,14 +3013,14 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     }
 
     private func service(_ coordinator: AstationRecoveryCoordinator, sessions: [String]? = nil,
-                         projects: [String]? = nil, operations: [String] = ["prompt", "view"],
+                         groups: [String]? = nil, operations: [String] = ["prompt", "view"],
                          stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test",
                          station: String = "https://configured.example") async throws -> RemoteServiceApproval {
         let log = try await coordinator.serviceMembership()
         let time = AstationRecoveryCoordinator.clock()
         var scope: [String: Any] = ["hosts": ["host-a"], "ops": operations]
         if let sessions { scope["sessions"] = sessions }
-        if let projects { scope["projects"] = projects }
+        if let groups { scope["groups"] = groups }
         let action: [String: Any] = ["action": "add", "member": ["device_id": deviceID, "kind": "service", "roles": ["service"],
             "auth_key": stationKey.map { ["alg": "p256", "pub": recoveryTestBase64($0.x963Representation)] }
                 ?? ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)],
@@ -3402,7 +3402,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     func testApprovedIntegrationScopeReloadsFromCommittedMembership() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(), transport = ServiceApprovalPortal()
         _ = try await coordinator.setup()
-        let approval = try await service(coordinator, sessions: ["ses-aaaaaaaaaaaa"], projects: ["0b1e7c5a-3f2d-4a6b-8c9d-0123456789ab"])
+        let approval = try await service(coordinator, sessions: ["ses-aaaaaaaaaaaa"], groups: ["0b1e7c5a-3f2d-4a6b-8c9d-0123456789ab"])
         try await coordinator.prepareService(approval)
         try await coordinator.approveService(approval, portal: portal(transport), current: { true })
         let records = try await portal(transport).owned(stationOrigin: "https://configured.example")
@@ -3412,7 +3412,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let scope = try XCTUnwrap(IntegrationApprovalViewController.approvedScope(record: record, log: log))
         XCTAssertEqual(scope.hosts, ["host-a"])
         XCTAssertEqual(scope.sessions, ["ses-aaaaaaaaaaaa"])
-        XCTAssertEqual(scope.projects, ["0b1e7c5a-3f2d-4a6b-8c9d-0123456789ab"])
+        XCTAssertEqual(scope.groups, ["0b1e7c5a-3f2d-4a6b-8c9d-0123456789ab"])
         XCTAssertNil(try reloaded.pendingServiceApproval(), "Display must not depend on a completed approval's draft")
     }
 
@@ -3428,7 +3428,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let scope = try XCTUnwrap(IntegrationApprovalViewController.approvedScope(record: record, log: log))
         XCTAssertEqual(scope.hosts, ["host-a"])
         XCTAssertNil(scope.sessions)
-        XCTAssertNil(scope.projects)
+        XCTAssertNil(scope.groups)
         let clock = AstationRecoveryCoordinator.clock()
         let now = HostClock(wallMs: clock.wallMs + 700_000, monoMs: clock.monoMs + 700_000, bootId: clock.bootId)
         XCTAssertNil(try IntegrationApprovalViewController.approvedScope(record: record, log: log, now: now), "An expired service must not appear active")
@@ -3783,7 +3783,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let raw = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         let key = try recoveryTestJSON(["alg": "ed25519", "pub": recoveryTestBase64(raw)])
         let change = try RemoteServiceApproval(sdkPublicKeyJSON: key, record: record, issuer: portal.configuration.issuer,
-            ownerAccount: portal.ownerAccount, hosts: ["host-a"], sessions: nil, projects: nil, log: log,
+            ownerAccount: portal.ownerAccount, hosts: ["host-a"], sessions: nil, groups: nil, log: log,
             managerID: manager!.managerID, now: AstationRecoveryCoordinator.clock())
         let ordinary = try h.coordinator()
         XCTAssertFalse(ordinary.sdkVerifierEnrollmentAvailable)
@@ -6604,8 +6604,8 @@ extension AstationRecoveryCoordinatorTests {
         let log = try XCTUnwrap(stored)
         // A newer app's entry follows the host's, signed by this account's manager key.
         let body: [String: Any] = ["type": "atem-membership-entry", "v": 1, "account_id": log.accountId(), "seq": log.head().seq + 1,
-            "prev_hash": log.head().hash, "genesis_hash": log.genesisHash(), "action": "project_archive",
-            "project_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3", "signer": "manager-a",
+            "prev_hash": log.head().hash, "genesis_hash": log.genesisHash(), "action": "group_archive",
+            "group_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3", "signer": "manager-a",
             "signed_at": AstationRecoveryCoordinator.clock().wallMs]
         let input = try signedObjectInfo(json: recoveryTestJSON(["body": body, "sig": recoveryTestBase64(Data(repeating: 0, count: 64))])).signingInput
         let unknown = try recoveryTestJSON(["body": body, "sig": recoveryTestBase64(AtemE2ECrypto.normalizedP256Signature(

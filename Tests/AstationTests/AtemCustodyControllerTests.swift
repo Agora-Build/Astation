@@ -770,12 +770,12 @@ final class AtemCustodyControllerTests: XCTestCase {
     private func page(_ custody: AtemCustodyController, _ requests: HostUnlockRequests, asked: @escaping (String) throws -> Void) -> HostLocks {
         HostLocks(store: HostLockStore(custody: custody, requests: requests,
             state: { [unowned self] host in creds[host] },
-            session: { id, _ in HostLockSession(id: id, name: "Claude Code in Astation", project: "truck-genie") },
+            session: { id, _ in HostLockSession(id: id, name: "Claude Code in Astation", group: "truck-genie") },
             connect: { [unowned self] host, _, _ in connected.append(host); hasChannel = reaches },
             confirm: { reason, _ in try asked(reason) }, releaseOldKey: { try asked("release \($0) \($1.days)") }))
     }
 
-    private let truck = ProjectHost(id: "host-a", name: "Truck", label: "Truck (host-a)", pairing: "Paired on Truck", status: .connected, hasKey: false)
+    private let truck = GroupHost(id: "host-a", name: "Truck", label: "Truck (host-a)", pairing: "Paired on Truck", status: .connected, hasKey: false)
 
     func testTheHostsPageLocksAndUnlocksIt() async throws {
         let requests = HostUnlockRequests(), custody = controller()
@@ -905,7 +905,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         creds["host-a"] = cred(.locked, .start)
         try await ask(custody, by: .session(sessionId: "ses-abcdefgh2345"))
         await page.read("host-a")
-        XCTAssertEqual(page.bar(truck)?.text, "Claude Code in Astation, project truck-genie asks.")
+        XCTAssertEqual(page.bar(truck)?.text, "Claude Code in Astation, group truck-genie asks.")
         let review = try XCTUnwrap(page.review(truck))
         XCTAssertEqual(review.choices.count, 2)
         XCTAssertFalse(review.offersRevoke)

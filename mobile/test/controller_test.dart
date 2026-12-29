@@ -602,7 +602,62 @@ void main() {
       expect(launched.connects, ['genie-preview']);
     });
 
-    test('a return brings back the host that was connected', () async {
+    HostSummary machine(String id, HostStatus status) => HostSummary(
+      id: id,
+      name: id,
+      platform: 'Atem host',
+      trustGeneration: 1,
+      status: status,
+    );
+
+    test('a launch connects every host Station reaches', () async {
+      final (launched, app) = await launch(
+        (g) => g
+          ..genieOnline = false
+          ..extraHosts = [
+            machine('Truck-1', HostStatus.available),
+            machine('Away-1', HostStatus.offline),
+            machine('Mini-1', HostStatus.available),
+          ],
+      );
+      // The newest chat's host last, so it is the last to give way to a sixth.
+      expect(launched.connects, ['Mini-1', 'Truck-1', 'genie-preview']);
+      expect(app.error, isNull);
+    });
+
+    test(
+      'a return connects five at most, those connected last first',
+      () async {
+        List<HostSummary> machines(Set<int> up) => [
+          for (var i = 1; i <= 7; i++)
+            machine(
+              'Host-$i',
+              up.contains(i) ? HostStatus.connected : HostStatus.available,
+            ),
+        ];
+        final (launched, app) = await launch(
+          (g) => g.extraHosts = machines({4, 5, 6, 7}),
+        );
+        expect(launched.connects, isEmpty, reason: 'five are open already');
+        await app.setForeground(false);
+        launched
+          ..genieOnline = false
+          ..extraHosts = machines({})
+          ..emit();
+        await Future<void>.delayed(Duration.zero);
+        await app.setForeground(true);
+        await pumpEventQueue();
+        expect(launched.connects, [
+          'Host-7',
+          'Host-6',
+          'Host-5',
+          'Host-4',
+          'genie-preview',
+        ]);
+      },
+    );
+
+    test('a return brings back the hosts that were connected', () async {
       gateway
         ..extraHosts = const [
           HostSummary(
@@ -630,7 +685,8 @@ void main() {
         ..emit();
       await Future<void>.delayed(Duration.zero);
       await controller.setForeground(true);
-      expect(gateway.connects, ['Truck-1234567-89abcdef']);
+      await pumpEventQueue();
+      expect(gateway.connects, ['Truck-1234567-89abcdef', 'genie-preview']);
     });
 
     test('a return passes over a chosen host Station doesn\'t reach', () async {
@@ -713,7 +769,7 @@ void main() {
       expect(app.error, isNull);
     });
 
-    test('it never displaces a host that is connecting', () async {
+    test('a host that is connecting is left as it is', () async {
       final (launched, _) = await launch(
         (g) => g
           ..genieOnline = false
@@ -727,7 +783,7 @@ void main() {
             ),
           ],
       );
-      expect(launched.connects, isEmpty);
+      expect(launched.connects, ['genie-preview']);
     });
 
     test(

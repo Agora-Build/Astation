@@ -25,7 +25,7 @@ public struct RemoteHostLink: Equatable, Sendable {
     }
 }
 
-/// The Station's host-lock calls (designs/projects/host-lock-station.md).
+/// The Station's host-lock calls (designs/groups/host-lock-station.md).
 public protocol RemoteHostLockStation: RemoteCustodyStation {
     /// The newest lock statement of `host`, or nil when it has none. The caller verifies it.
     func hostLock(genesis: String, host: String) async throws -> RemoteCredentialSigned?

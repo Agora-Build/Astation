@@ -128,7 +128,7 @@ private struct HostFolderPicker: View {
             rows = entries.compactMap { entry in
                 guard let name = entry["name"] as? String else { return nil }
                 return HostFolder(root: folder.root, path: folder.path.isEmpty ? name : folder.path + "/" + name,
-                                  id: entry["workspace_id"] as? String, repo: entry["project"] as? String)
+                                  id: entry["workspace_id"] as? String, repo: entry["repo"] as? String)
             }
         } else if folder == nil, let entries = result["workspaces"] as? [[String: Any]], let listed = result["roots"] as? [String] {
             roots = listed
@@ -136,7 +136,7 @@ private struct HostFolderPicker: View {
             rows = entries.compactMap { entry in
                 guard let id = entry["id"] as? String, !unavailable.contains(id),
                       let root = entry["root"] as? String, let path = entry["path"] as? String else { return nil }
-                return HostFolder(root: root, path: path, id: id, repo: entry["project"] as? String)
+                return HostFolder(root: root, path: path, id: id, repo: entry["repo"] as? String)
             }
         } else {
             error = "Could not read the workspace listing."

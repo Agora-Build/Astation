@@ -562,7 +562,7 @@ final class RemoteCustodyHTTPTests: XCTestCase {
         XCTAssertThrowsError(try RemoteCustodyHTTP(relayURL: "http://station.invalid", accessToken: { "t" }))
     }
 
-    // MARK: The host-lock calls (designs/projects/host-lock-station.md)
+    // MARK: The host-lock calls (designs/groups/host-lock-station.md)
 
     private let genesis = String(repeating: "ab", count: 32)
     private let lock = RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64))

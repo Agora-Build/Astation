@@ -1,19 +1,19 @@
 import AstationRemote
 import SwiftUI
 
-/// New Agent: a project, a workspace, an agent, its sign-in and its model.
+/// New Agent: a group, a workspace, an agent, its sign-in and its model.
 struct AgentLaunchView: View {
-    static let byFolder = "Atem uses the project that holds the folder’s repo, if there is one."
-    static let inProject = "Uses this project’s credentials, memory and vaults, and the repo’s own."
+    static let byFolder = "Atem uses the group that holds the folder’s repo, if there is one."
+    static let inGroup = "Uses this group’s credentials, memory and vaults, and the repo’s own."
 
     @ObservedObject var hub: AstationHubManager
     let clientID: String
-    /// The projects the host is in.
-    let projects: [AccountProject]
+    /// The groups the host is in.
+    let groups: [AccountGroup]
     let onAttach: (AtemAgentInfo) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var work: RemoteHostWork?
-    @State private var project: String?
+    @State private var group: String?
     @State private var workspace: HostFolder?
     @State private var selectedProfile: String?
     @State private var auth: String?
@@ -89,13 +89,13 @@ struct AgentLaunchView: View {
     @ViewBuilder
     private func form(_ work: RemoteHostWork, _ profile: RemoteLaunchProfile, _ attachment: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !projects.isEmpty {
-                field("Project") {
-                    Picker("Project", selection: $project) {
+            if !groups.isEmpty {
+                field("Group") {
+                    Picker("Group", selection: $group) {
                         Text("By folder").tag(String?.none)
-                        ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(groups) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    Text(project == nil ? Self.byFolder : Self.inProject).font(.caption).foregroundStyle(.secondary)
+                    Text(group == nil ? Self.byFolder : Self.inGroup).font(.caption).foregroundStyle(.secondary)
                 }
             }
             field("Workspace") { AgentLaunchWorkspaceView(work: work, attachment: attachment, selected: $workspace) }
@@ -130,16 +130,16 @@ struct AgentLaunchView: View {
 
     /// Atem Credentials' line says whose scope has the key, once a folder is chosen and the credentials are read.
     private func signInLine(_ mode: String, _ profile: RemoteLaunchProfile) -> String {
-        guard mode == "credentials", let credentials, hub.accountProjects.revision != nil, let workspace,
+        guard mode == "credentials", let credentials, hub.accountGroups.revision != nil, let workspace,
               let host = hub.client(withId: clientID)?.atemId else {
             return AgentAuthText.modeLine(mode, provider: profile.provider)
         }
-        let places = RemoteConnectionPlace.session(on: host, repo: workspace.repo, project: project,
-            projects: projects.map { ($0.id, $0.repos) })
+        let places = RemoteConnectionPlace.session(on: host, repo: workspace.repo, group: group,
+            groups: groups.map { ($0.id, $0.repos) })
         let codex = AgentAuthText.provider(profile.provider) == "Codex"
         let key = RemoteScopedItem.signInKey(codex: codex, in: places, of: credentials).flatMap { ScopedItem($0) }
         return AgentAuthText.keyLine(key.map {
-            ($0.name, ScopedList.name($0.scope, projects: projects, hosts: [hub.lockHost(host)]))
+            ($0.name, ScopedList.name($0.scope, groups: groups, hosts: [hub.lockHost(host)]))
         }, provider: profile.provider)
     }
 
@@ -155,7 +155,7 @@ struct AgentLaunchView: View {
         let mode = options.map { options in auth.flatMap { options.auth.contains($0) ? $0 : nil } ?? options.auth[0] }
         let chosen = options.flatMap { options in (model ?? options.model).flatMap { options.models.contains($0) ? $0 : nil } }
         let started = work.launch(profile, workspace: workspace.selection, auth: mode, model: chosen,
-            project: projects.first { $0.id == project }?.id) != nil
+            group: groups.first { $0.id == group }?.id) != nil
         launchError = started ? nil : "Could not start the agent. Choose a workspace and try again."
         if started { launched = true }
     }

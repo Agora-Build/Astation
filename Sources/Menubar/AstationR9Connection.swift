@@ -86,7 +86,7 @@ final class AstationR9Connection {
         }
     }
 
-    /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/groups §5.2).
     func start(identity: ClientIdentity, log: MembershipLog, signer: AstationChannelSigner,
                deviceCheck: RemoteDeviceCheck? = nil) throws {
         guard preparation == nil, channel == nil, !closed, current() else { throw RemoteChannelError.staleLink }

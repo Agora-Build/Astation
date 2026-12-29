@@ -14,7 +14,7 @@ extension AgentRequest {
         }
         func date(_ time: UInt64) -> Date { Date(timeIntervalSince1970: TimeInterval(time) / 1000) }
         self.init(id: request.id, kind: kind, ref: request.reference ?? "", why: request.why, host: request.host,
-            session: request.session, agent: agent, project: request.project, repo: request.repo,
+            session: request.session, agent: agent, group: request.group, repo: request.repo,
             createdAt: date(request.createdAt), expiresAt: request.expiresAt.map(date))
     }
 }
@@ -24,7 +24,7 @@ extension CredAnswer {
         switch answer {
         case .session: self = .session
         case .repo: self = .repo
-        case .project: self = .project
+        case .group: self = .group
         case .host: self = .host
         case .global: self = .global
         case .denied: self = .denied
@@ -67,7 +67,7 @@ extension SessionAccessStore {
         self.init(read: { @MainActor in
             try await store().sessions().map { access in
                 let agent = agents(access.host)?[access.session]
-                return SessionAccess(id: access.id, name: access.reference, host: access.host, agent: agent?.name, project: agent?.project)
+                return SessionAccess(id: access.id, name: access.reference, host: access.host, agent: agent?.name, group: agent?.group)
             }
         }, remove: { @MainActor access in
             let store = try store()

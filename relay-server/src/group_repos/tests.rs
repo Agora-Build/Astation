@@ -18,6 +18,7 @@ fn state(recovery: Arc<RecoveryStore>) -> AppState {
     let vault = Arc::new(crate::vault_store::InMemoryVaultStore::new());
     let knowledge = Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new());
     AppState {
+        ai: None,
         recovery,
         relay: crate::relay::RelayHub::new(),
         rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
@@ -59,7 +60,7 @@ async fn session(state: &AppState, astation: &str, host: &str, genesis: &str) ->
 
 fn app(state: &AppState) -> Router {
     Router::new()
-        .route("/api/project-repos/:repos_hash", put(put_handler).get(get_handler))
+        .route("/api/group-repos/:repos_hash", put(put_handler).get(get_handler))
         .with_state(state.clone())
 }
 
@@ -88,7 +89,7 @@ async fn call(state: &AppState, method: &str, uri: &str, auth: Option<&str>, bod
 
 /// An app names its list and its device signs the call; a host's session already names its list.
 fn uri(id: &str) -> String {
-    format!("/api/project-repos/{DIGEST}?id={id}&genesis={GENESIS}")
+    format!("/api/group-repos/{DIGEST}?id={id}&genesis={GENESIS}")
 }
 
 #[tokio::test]
@@ -125,7 +126,7 @@ async fn only_a_managers_app_stores() {
         ..Default::default()
     };
     state.recovery.set_directory(GENESIS, "alice", member);
-    state.vault.put_project_repos("phone-2", DIGEST, &sealed(0)).await.unwrap();
+    state.vault.put_group_repos("phone-2", DIGEST, &sealed(0)).await.unwrap();
     assert_eq!(call(&state, "GET", &uri("phone-2"), Some("Bearer alice"), "").await, (StatusCode::OK, sealed(0)));
     let (status, body) = call(&state, "PUT", &uri("phone-2"), Some("Bearer alice"), &sealed(0)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -185,7 +186,7 @@ async fn the_text_is_an_e1_envelope_of_at_most_128_kib_under_a_64_hex_digest() {
         assert_eq!(put(uri("mac-1"), body.into()).await, StatusCode::BAD_REQUEST, "{body}");
     }
     for digest in [&DIGEST[1..], &DIGEST.to_uppercase(), &format!("{DIGEST}0"), "zz"] {
-        let uri = format!("/api/project-repos/{digest}?id=mac-1&genesis={GENESIS}");
+        let uri = format!("/api/group-repos/{digest}?id=mac-1&genesis={GENESIS}");
         assert_eq!(put(uri.clone(), sealed(0)).await, StatusCode::BAD_REQUEST, "{digest}");
         assert_eq!(call(&state, "GET", &uri, Some("Bearer alice"), "").await.0, StatusCode::NOT_FOUND, "{digest}");
     }
@@ -210,14 +211,14 @@ async fn a_copy_is_kept_per_account() {
     assert_eq!(call(&state, "PUT", &uri("mac-1"), Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
     let other = session(&state, "mac-9", "host-9", &"cd".repeat(32)).await;
     assert_eq!(call(&state, "GET", &uri("host-9"), Some(&other), "").await.0, StatusCode::NOT_FOUND);
-    let bob = format!("/api/project-repos/{DIGEST}?id=mac-9&genesis={}", "cd".repeat(32));
+    let bob = format!("/api/group-repos/{DIGEST}?id=mac-9&genesis={}", "cd".repeat(32));
     assert_eq!(call(&state, "GET", &bob, Some("Bearer bob"), "").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn callers_the_device_list_does_not_name_are_refused() {
     let state = listed();
-    state.vault.put_project_repos("mac-1", DIGEST, &sealed(0)).await.unwrap();
+    state.vault.put_group_repos("mac-1", DIGEST, &sealed(0)).await.unwrap();
     let get = |id: &'static str, auth: Option<String>| {
         let state = state.clone();
         async move { call(&state, "GET", &uri(id), auth.as_deref(), "").await }
@@ -226,7 +227,7 @@ async fn callers_the_device_list_does_not_name_are_refused() {
 
     assert_eq!(get("host-1", None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(get("host-1", Some("session unbound".into())).await.0, StatusCode::UNAUTHORIZED);
-    let no_id = call(&state, "GET", &format!("/api/project-repos/{DIGEST}"), Some(&host), "").await;
+    let no_id = call(&state, "GET", &format!("/api/group-repos/{DIGEST}"), Some(&host), "").await;
     assert_eq!(no_id.0, StatusCode::BAD_REQUEST);
 
     // `?id=` is compared with the host the session is bound to.
@@ -245,7 +246,7 @@ async fn callers_the_device_list_does_not_name_are_refused() {
     }
 
     // An app: another login, a device the list doesn't name, a host's id, a list not on this Station.
-    let unknown = format!("/api/project-repos/{DIGEST}?id=mac-1&genesis={}", "ef".repeat(32));
+    let unknown = format!("/api/group-repos/{DIGEST}?id=mac-1&genesis={}", "ef".repeat(32));
     for (login, uri) in [("mallory", uri("mac-1")), ("alice", uri("phone-7")), ("alice", uri("host-1")), ("alice", unknown)] {
         let (status, body) = call(&state, "GET", &uri, Some(&format!("Bearer {login}")), "").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{login} {uri}");
@@ -255,7 +256,7 @@ async fn callers_the_device_list_does_not_name_are_refused() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{login} {uri}");
         assert!(body.contains("isn't signed by a device of this login's device list"), "{body}");
     }
-    let unnamed = format!("/api/project-repos/{DIGEST}?id=mac-1");
+    let unnamed = format!("/api/group-repos/{DIGEST}?id=mac-1");
     assert_eq!(call(&state, "GET", &unnamed, Some("Bearer alice"), "").await.0, StatusCode::BAD_REQUEST);
 }
 
@@ -271,13 +272,13 @@ async fn a_signed_list_admits_its_current_host_and_refuses_it_once_removed() {
         assert_eq!(state.recovery.append_test_entry(&genesis, "alice", entry, head).await, StatusCode::OK);
         head = next;
     }
-    state.vault.put_project_repos("account-test", DIGEST, &sealed(0)).await.unwrap();
+    state.vault.put_group_repos("account-test", DIGEST, &sealed(0)).await.unwrap();
     let host = session(&state, "account-test", "host-a", &genesis).await;
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await, (StatusCode::OK, sealed(0)));
     // The list's manager is `phone`; a host's session never stores.
     assert_eq!(call(&state, "PUT", &uri("host-a"), Some(&host), &sealed(0)).await.0, StatusCode::FORBIDDEN);
     // `phone` signs with the `auth_key` its genesis entry gave it.
-    let phone = format!("/api/project-repos/{}?id=phone&genesis={genesis}", "0".repeat(64));
+    let phone = format!("/api/group-repos/{}?id=phone&genesis={genesis}", "0".repeat(64));
     assert_eq!(call(&state, "PUT", &phone, Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
 
     let action = Action::RemoveHost { host_id: "host-a".into() };
@@ -310,7 +311,7 @@ async fn postgres_serves_the_copy_to_the_stored_lists_host_and_manager() {
         ..self::state(RecoveryStore::disabled())
     };
     let host = session(&state, "account-test", "host-a", &genesis).await;
-    let phone = format!("/api/project-repos/{DIGEST}?id=phone&genesis={genesis}");
+    let phone = format!("/api/group-repos/{DIGEST}?id=phone&genesis={genesis}");
 
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&state, "PUT", &uri("host-a"), Some(&host), &sealed(0)).await.0, StatusCode::FORBIDDEN);
@@ -320,7 +321,7 @@ async fn postgres_serves_the_copy_to_the_stored_lists_host_and_manager() {
     assert_eq!(call(&state, "PUT", &phone, Some("Bearer alice"), &replaced).await.0, StatusCode::NO_CONTENT);
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await, (StatusCode::OK, replaced.clone()));
     assert_eq!(call(&state, "GET", &phone, Some("Bearer alice"), "").await, (StatusCode::OK, replaced.clone()));
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM project_repos").fetch_one(&pool).await.unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM group_repos").fetch_one(&pool).await.unwrap();
     assert_eq!(stored, 1);
 
     // A session of another account's Astation reads nothing of this one.
@@ -328,15 +329,15 @@ async fn postgres_serves_the_copy_to_the_stored_lists_host_and_manager() {
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&other), "").await.0, StatusCode::FORBIDDEN);
 
     // An account merge moves the copies with the account's other rows.
-    state.vault.put_project_repos("merged-away", DIGEST, &sealed(0)).await.unwrap();
-    state.vault.put_project_repos("merged-away", &"0".repeat(64), &sealed(0)).await.unwrap();
+    state.vault.put_group_repos("merged-away", DIGEST, &sealed(0)).await.unwrap();
+    state.vault.put_group_repos("merged-away", &"0".repeat(64), &sealed(0)).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    crate::account_store::merge_project_repos(&mut tx, &["merged-away".into(), "account-test".into()], "account-test")
+    crate::account_store::merge_group_repos(&mut tx, &["merged-away".into(), "account-test".into()], "account-test")
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let kept: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT account_id, repos_hash, sealed FROM project_repos ORDER BY repos_hash")
+        sqlx::query_as("SELECT account_id, repos_hash, sealed FROM group_repos ORDER BY repos_hash")
             .fetch_all(&pool)
             .await
             .unwrap();

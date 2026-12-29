@@ -35,8 +35,8 @@ enum CredVectors {
     static let viewerSecret = Data(repeating: 0x58, count: 32)
     static let deviceSecret = Data(repeating: 0x11, count: 32)
     static let repo = CredScope.repo("github.com/agora-build/dialf")
-    static let projectID = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
-    static let project = CredScope.project(projectID)
+    static let groupID = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    static let group = CredScope.group(groupID)
 
     static func list() throws -> (log: MembershipLog, genesis: String, now: HostClock) {
         let file = try json("credentials-device-list-v1")
@@ -82,15 +82,15 @@ enum CredVectors {
         try append(["action": "set_roles", "device_id": id, "roles": roles], to: log, now: now)
     }
 
-    /// A project saved by mgr-1.
-    static func setProject(_ project: ProjectInfo, to log: MembershipLog, now: HostClock) throws {
-        let action = try RemoteMessagingProjectChange.set(project).action(in: log, signedAt: now.wallMs)
+    /// A group saved by mgr-1.
+    static func setGroup(_ group: GroupInfo, to log: MembershipLog, now: HostClock) throws {
+        let action = try RemoteMessagingGroupChange.set(group).action(in: log, signedAt: now.wallMs)
         try append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(action.utf8)) as? [String: Any]), to: log, now: now)
     }
 
-    /// A project removed by mgr-1.
-    static func removeProject(_ id: String, from log: MembershipLog, now: HostClock) throws {
-        let action = try RemoteMessagingProjectChange.remove(projectID: id).action(in: log, signedAt: now.wallMs)
+    /// A group removed by mgr-1.
+    static func removeGroup(_ id: String, from log: MembershipLog, now: HostClock) throws {
+        let action = try RemoteMessagingGroupChange.remove(groupID: id).action(in: log, signedAt: now.wallMs)
         try append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(action.utf8)) as? [String: Any]), to: log, now: now)
     }
 

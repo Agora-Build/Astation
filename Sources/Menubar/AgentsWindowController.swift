@@ -1,17 +1,18 @@
 import Cocoa
 import SwiftUI
 
-/// A window that shows Atem hosts and their registered agents, opened from the menubar.
+/// A window that shows groups, Atem hosts and their registered agents, opened from the menubar.
 class AgentsWindowController: NSWindowController {
     private var terminal: AgentTerminalController?
     private weak var hubManager: AstationHubManager?
     private var screenFit = ScreenFit(smallestWidth: ConnectionsView.smallestWidth)
 
-    convenience init(hubManager: AstationHubManager, pairHost: @escaping @MainActor () -> Void = {},
-        showProjects: @escaping @MainActor () -> Void = {}) {
+    @MainActor convenience init(hubManager: AstationHubManager, pages: CredentialPages, pairHost: @escaping @MainActor () -> Void = {},
+        showConnections: @escaping @MainActor () -> Void = {}) {
         let terminal = AgentTerminalController(hubManager: hubManager)
         let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal,
-            onPairHost: { MainActor.assumeIsolated(pairHost) }, onShowProjects: { MainActor.assumeIsolated(showProjects) }))
+            pages: pages, groups: hubManager.accountGroups,
+            onPairHost: { MainActor.assumeIsolated(pairHost) }, showConnections: { MainActor.assumeIsolated(showConnections) }))
 
         let window = NSWindow(contentViewController: host)
         window.title = "Agents"
@@ -39,15 +40,9 @@ class AgentsWindowController: NSWindowController {
         showAndFocus()
         guard let hubManager, let host = task.host else { return }
         let client = hubManager.clientID(host: host)
-        terminal?.selectedClientId = client
+        terminal?.select(client: client)
         if let agent = hubManager.agent(of: task, clientID: client) { terminal?.open(clientId: client, agent: agent, tab: .tasks) }
         else { terminal?.close() }
-    }
-
-    /// On `host`'s page, when one is named.
-    @MainActor func show(host: String?) {
-        showAndFocus()
-        if let hubManager, let host { terminal?.selectedClientId = hubManager.clientID(host: host) }
     }
 
     func showAndFocus() {

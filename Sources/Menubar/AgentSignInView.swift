@@ -92,8 +92,8 @@ enum AgentAuthText {
 
     static func launchRefusal(_ code: String) -> String {
         switch code {
-        case "several_projects": return "Several projects hold this folder’s repo. Choose the one to use."
-        case "other_project": return "This folder’s repo isn’t in that project. Choose another project or folder."
+        case "several_groups": return "Several groups hold this folder’s repo. Choose the one to use."
+        case "other_group": return "This folder’s repo isn’t in that group. Choose another group or folder."
         default: return "Launch refused: \(code)"
         }
     }

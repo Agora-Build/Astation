@@ -3,20 +3,20 @@ import AtemClient
 // Which scopes a host reads, and what a session finds in them (Atem's credentials.md, "Lookup").
 
 extension RemoteConnectionPlace {
-    /// The scopes a host reads, the closest first: its projects' repos, its projects, the host, then every host. With
-    /// one session's repo and project, it is the order that session looks a name up in.
-    public static func read(by host: String, projects: [String], repos: [String]) -> [Self] {
-        repos.map { Self(scope: "repo", id: $0) } + projects.map { Self(scope: "project", id: $0) }
+    /// The scopes a host reads, the closest first: its groups' repos, its groups, the host, then every host. With
+    /// one session's repo and group, it is the order that session looks a name up in.
+    public static func read(by host: String, groups: [String], repos: [String]) -> [Self] {
+        repos.map { Self(scope: "repo", id: $0) } + groups.map { Self(scope: "group", id: $0) }
             + [Self(scope: "host", id: host), Self(scope: "global", id: nil)]
     }
 
-    /// The scopes a new session would look in. `repo` is its folder's, `project` the project picked for it, and `projects`
-    /// the ones its host is in with their repos. With none picked, the host takes the one project that holds the repo.
-    public static func session(on host: String, repo: String?, project: String?,
-        projects: [(id: String, repos: [String])]) -> [Self] {
-        let holding = projects.filter { project in repo.map(project.repos.contains) == true }.map(\.id)
-        return read(by: host, projects: [project ?? (holding.count == 1 ? holding[0] : nil)].compactMap { $0 },
-            // A repo's scope reaches a host only through a project that holds the repo.
+    /// The scopes a new session would look in. `repo` is its folder's, `group` the group picked for it, and `groups`
+    /// the ones its host is in with their repos. With none picked, the host takes the one group that holds the repo.
+    public static func session(on host: String, repo: String?, group: String?,
+        groups: [(id: String, repos: [String])]) -> [Self] {
+        let holding = groups.filter { group in repo.map(group.repos.contains) == true }.map(\.id)
+        return read(by: host, groups: [group ?? (holding.count == 1 ? holding[0] : nil)].compactMap { $0 },
+            // A repo's scope reaches a host only through a group that holds the repo.
             repos: holding.isEmpty ? [] : [repo].compactMap { $0 })
     }
 }

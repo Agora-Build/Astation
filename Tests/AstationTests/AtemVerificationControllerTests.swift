@@ -49,9 +49,9 @@ private final class VerificationHarness {
     var pendingPublication: (() -> Void)?
     var publicationCount = 0
     var verifiedHosts: [(account: String, genesis: String, host: String, certificate: RemoteCredentialCertificate)] = []
-    /// The account's projects, and the one the owner chooses as they approve.
-    var projects: [ProjectInfo] = [], choice: ProjectInfo?
-    var chosen: [(host: String, project: ProjectInfo, confirmedAt: UInt64)] = []
+    /// The account's groups, and the one the owner chooses as they approve.
+    var groups: [GroupInfo] = [], choice: GroupInfo?
+    var chosen: [(host: String, group: GroupInfo, confirmedAt: UInt64)] = []
     var genesis: RemoteRecoveryBootstrap?
     var log: MembershipLog?
     lazy var identity = AtemE2EIdentity(storage: storage, crypto: crypto)
@@ -94,7 +94,7 @@ private final class VerificationHarness {
         approve: { [unowned self] request, callback in
             XCTAssertEqual(request.deviceName, "Test Mac")
             XCTAssertEqual(request.safetyCode.count, 14)
-            XCTAssertEqual(request.projects, projects)
+            XCTAssertEqual(request.groups, groups)
             let callback = { [unowned self] (approved: Bool) in
                 if approved, let choice { request.chose(choice) }
                 callback(approved)
@@ -131,14 +131,14 @@ private final class VerificationHarness {
                             } catch { reply(.failure(error)) }
                         }
                         if deferPublication { pendingPublication = publish } else { publish() }
-                    }, cancel: { publisher = nil }, projects: projects)))
+                    }, cancel: { publisher = nil }, groups: groups)))
                 } catch { completion(.failure(error)) }
             }
             if deferPreparation { pendingPreparation = finish } else { finish() }
         }, now: { [unowned self] in time }, verified: { [unowned self] account, genesis, host, certificate, _ in
             verifiedHosts.append((account, genesis, host, certificate))
         },
-        addToProject: { [unowned self] in chosen.append(($0.deviceId, $1, $2)) })
+        addToGroup: { [unowned self] in chosen.append(($0.deviceId, $1, $2)) })
 
     func begin() throws {
         // The host commits to its channel key before learning the account and genesis.
@@ -199,11 +199,11 @@ final class AtemVerificationControllerTests: XCTestCase {
         XCTAssertTrue(denied.verifiedHosts.isEmpty)
     }
 
-    func testAProjectChosenOnTheSheetFollowsAPairingThatSucceeded() throws {
-        let web = ProjectInfo(id: UUID().uuidString.lowercased(), name: "Web", address: "Web", hosts: [], messaging: false, reposHash: nil)
-        func paired(_ choice: ProjectInfo?, approves: Bool = true, fails: Bool = false) throws -> VerificationHarness {
+    func testAGroupChosenOnTheSheetFollowsAPairingThatSucceeded() throws {
+        let web = GroupInfo(id: UUID().uuidString.lowercased(), name: "Web", address: "Web", hosts: [], messaging: false, reposHash: nil)
+        func paired(_ choice: GroupInfo?, approves: Bool = true, fails: Bool = false) throws -> VerificationHarness {
             let h = VerificationHarness()
-            h.projects = [web]
+            h.groups = [web]
             h.choice = choice
             h.deferPublication = fails
             try h.begin()
@@ -218,7 +218,7 @@ final class AtemVerificationControllerTests: XCTestCase {
         let chosen = try XCTUnwrap(h.chosen.first)
         XCTAssertEqual(h.chosen.count, 1)
         XCTAssertEqual(chosen.host, h.route.deviceId)
-        XCTAssertEqual(chosen.project, web)
+        XCTAssertEqual(chosen.group, web)
         XCTAssertTrue((before...AstationRecoveryCoordinator.clock().monoMs).contains(chosen.confirmedAt), "the pairing's own answer")
 
         let notNow = try paired(nil)

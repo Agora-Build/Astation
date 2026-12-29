@@ -13,10 +13,15 @@ import 'theme.dart';
 import 'workspace.dart' show HostStatusDot;
 
 /// A time as a sentence has it: "at 9:12 PM" today, else "on Dec 21".
-String lockTime(DateTime date, DateTime now, MaterialLocalizations dates) {
+String lockTime(
+  DateTime date,
+  DateTime now,
+  MaterialLocalizations dates, {
+  bool use24Hour = false,
+}) {
   final local = date.toLocal();
   return DateUtils.isSameDay(local, now)
-      ? 'at ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}'
+      ? 'at ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local), alwaysUse24HourFormat: use24Hour)}'
       : 'on ${dates.formatShortMonthDay(local)}';
 }
 
@@ -384,7 +389,12 @@ class _UnlockSheetState extends State<_UnlockSheet> with SheetSaving {
       widget.request,
       state: locks.of(host)?.state,
       host: name,
-      when: (date) => lockTime(date, now, dates),
+      when: (date) => lockTime(
+        date,
+        now,
+        dates,
+        use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+      ),
     );
     final session = review.unlocksFor(untilLocked: untilLocked);
     return AccountSheet(
@@ -618,7 +628,12 @@ class _HostSheet extends StatelessWidget {
         if (last?.state case final state?)
           'host-changed': HostLockPage.changed(
             state,
-            (date) => lockTime(date, now, dates),
+            (date) => lockTime(
+              date,
+              now,
+              dates,
+              use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+            ),
             device: locks.deviceName(state.by),
             copied: last!.copied,
           ),
@@ -759,16 +774,13 @@ class _CertificatesState extends State<_Certificates> {
     final account = widget.reviewed.account!.id;
     try {
       final read = await gateway.accountConnections(context, account);
-      final projects = (await gateway.accountProjects(
-        context,
-        account,
-      )).projects;
+      final groups = (await gateway.accountGroups(context, account)).groups;
       if (!mounted) return;
       setState(
         () => named = ConnectionRules.ofHost(
           widget.host,
           read.connections,
-          projects,
+          groups,
         ),
       );
     } catch (_) {

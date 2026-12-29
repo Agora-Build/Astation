@@ -34,7 +34,7 @@ which starts the vault tables empty.
 
 | Record | Purpose |
 | --- | --- |
-| `vaults` | Vault ID, mutable summary, owning work session, scope (`scope`, `host`, `project`, `repo`), creator, past content writers, and next entry number |
+| `vaults` | Vault ID, mutable summary, owning work session, scope (`scope`, `host`, `group`, `repo`), creator, past content writers, and next entry number |
 | `vault_entries` | Versioned content with sequence, entry number, version, kind, writer, content, and timestamp |
 
 A vault's `work_session_id` is the Astation identity to which the caller's session
@@ -71,14 +71,14 @@ operation. These details matter when adding stronger write atomicity or retries.
 
 ## Caller resolution and access rules
 
-From v0.20.0 a vault has a scope (`global`, `host`, `project` or `repo`), and
+From v0.20.0 a vault has a scope (`global`, `host`, `group` or `repo`), and
 only two kinds of caller reach the API. The exact rules, headers and answers are
 in the [relay README](../relay-server/README.md#scopes-on-memory-skills-and-vaults-atem-v0200);
 Atem's `designs/memory-and-vault-scopes.md` is the contract.
 
 | Caller | How it is known | What it is sent |
 | --- | --- | --- |
-| A current host | `Authorization: session <session_id>` and `?id=<atem_id>`: the host the session is bound to, current in the session's device list | `global` and `repo` vaults, its own `host` vaults, and the `project` vaults of projects it is in |
+| A current host | `Authorization: session <session_id>` and `?id=<atem_id>`: the host the session is bound to, current in the session's device list | `global` and `repo` vaults, its own `host` vaults, and the `group` vaults of groups it is in |
 | A manager's app | The account login, `?id=<device id>&genesis=<its device list>`, and the device's signature on the request | Every vault of the account |
 
 Everything is judged against the device list at the Station's head at each

@@ -7,9 +7,9 @@ import Foundation
 
 /// One of Atem's four scopes.
 public struct RemoteConnectionPlace: Codable, Hashable, Sendable {
-    /// The scope's kind, as Atem writes it: "repo", "project", "host" or "global".
+    /// The scope's kind, as Atem writes it: "repo", "group", "host" or "global".
     public var scope: String
-    /// A repo key, a project's id or a host's id. nil for every host.
+    /// A repo key, a group's id or a host's id. nil for every host.
     public var id: String?
 
     public init(scope: String, id: String?) {
@@ -100,7 +100,7 @@ public struct RemoteAccountConnection: Codable, Equatable, Sendable {
         public var places: [RemoteConnectionPlace]
         /// Its service's default for the account.
         public var isDefault: Bool
-        /// Projects where it is the default instead.
+        /// Groups where it is the default instead.
         public var defaultIn: [String]
 
         public init(id: String, name: String, ref: String? = nil, description: String = "", places: [RemoteConnectionPlace] = [],
@@ -192,17 +192,17 @@ public struct RemoteConnectionNames: Codable, Equatable, Sendable {
         public var service: String
         public var ref: String
         /// nil for everywhere.
-        public var projectID: String?
+        public var groupID: String?
 
         enum CodingKeys: String, CodingKey {
             case service, ref
-            case projectID = "project_id"
+            case groupID = "group_id"
         }
 
-        public init(service: String, ref: String, projectID: String?) {
+        public init(service: String, ref: String, groupID: String?) {
             self.service = service
             self.ref = ref
-            self.projectID = projectID
+            self.groupID = groupID
         }
     }
 
@@ -308,15 +308,15 @@ private extension RemoteConnectionNames {
         let gone = Set(gone.compactMap { RemoteConnectionPlace($0) })
         return Self(entries: entries.map { entry in
             Entry(ref: entry.ref, description: entry.description, scopes: entry.scopes.filter { !gone.contains($0) })
-        }, defaults: defaults.filter { !gone.contains(RemoteConnectionPlace(scope: "project", id: $0.projectID)) })
+        }, defaults: defaults.filter { !gone.contains(RemoteConnectionPlace(scope: "group", id: $0.groupID)) })
     }
 }
 
 private extension CredNamesList {
-    /// A service has one default with no project.
+    /// A service has one default with no group.
     mutating func makeDefault(_ reference: String, of service: String) {
-        defaults.removeAll { $0.projectId == nil && RemoteAccountConnection.sameService($0.service, service) }
-        defaults.append(CredListDefault(service: service, reference: reference, projectId: nil))
+        defaults.removeAll { $0.groupId == nil && RemoteAccountConnection.sameService($0.service, service) }
+        defaults.append(CredListDefault(service: service, reference: reference, groupId: nil))
     }
 }
 
@@ -327,7 +327,7 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
 
     // MARK: - A change to the device list that the credentials missed
 
-    /// Whether the credentials weren't fully updated after a change to the hosts or projects made on this device.
+    /// Whether the credentials weren't fully updated after a change to the hosts or groups made on this device.
     public func unfinished() async throws -> Bool { try await custodian.unfinished() }
 
     /// Updates them. Every save does it first, so a value is never sealed to a host that lost its access. One the
@@ -363,7 +363,7 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
             // A default names a reference, so the same name with the same service in another scope is that default there.
             let isDefault = entry.service.map { service in
                 list.defaults.contains {
-                    $0.projectId == nil && RemoteAccountConnection.sameService($0.service, service)
+                    $0.groupId == nil && RemoteAccountConnection.sameService($0.service, service)
                         && key($0.reference) == key(entry.reference)
                 }
             } ?? false
@@ -600,8 +600,8 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
             ticked.insert(item.id)
             read.description = entry.description
             read.places = entry.scopes.compactMap { RemoteConnectionPlace($0) }
-            read.isDefault = defaults.contains { $0.projectId == nil }
-            read.defaultIn = defaults.compactMap(\.projectId)
+            read.isDefault = defaults.contains { $0.groupId == nil }
+            read.defaultIn = defaults.compactMap(\.groupId)
             return read
         }
         var saved = connection
@@ -689,12 +689,12 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
             let kept = entries.first { key($0.reference) == key(old.reference) }?.scopes ?? []
             rows += old.scopes.filter { !kept.contains($0) }.map { .delete(scope: $0, reference: old.reference) }
         }
-        let defaults = names.defaults.map { CredListDefault(service: $0.service, reference: $0.ref, projectId: $0.projectID) }
-        // A service has one default in each project and one with none, so a named value keeps its own only where
+        let defaults = names.defaults.map { CredListDefault(service: $0.service, reference: $0.ref, groupId: $0.groupID) }
+        // A service has one default in each group and one with none, so a named value keeps its own only where
         // no connection has it now.
         let others = stored.defaults.filter { other in
             !isConnection(other.reference) && !defaults.contains {
-                $0.projectId == other.projectId && RemoteAccountConnection.sameService($0.service, other.service)
+                $0.groupId == other.groupId && RemoteAccountConnection.sameService($0.service, other.service)
             }
         }
         return rows + [.names(CredNamesList(entries: entries + stored.entries.filter { !isConnection($0.reference) },

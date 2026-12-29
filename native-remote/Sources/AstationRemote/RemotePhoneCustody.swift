@@ -640,7 +640,7 @@ public final class RemotePhoneCustody {
         func agent(_ id: String) -> [String: Any] {
             let agent = agents(host, session: session)?[id]
             var row: [String: Any] = ["id": id, "name": agent?.name ?? "An agent"]
-            row["project"] = agent?.project
+            row["group"] = agent?.group
             return row
         }
         if let cred = session.creds[host] {
@@ -770,7 +770,7 @@ public final class RemotePhoneCustody {
         (current()?.creds ?? [:]).flatMap { host, cred in
             cred.pageDefaults.map { row in
                 var out: [String: Any] = ["host": host, "ref": row.reference]
-                out["project"] = row.project
+                out["group"] = row.group
                 return out
             }
         }
@@ -793,7 +793,7 @@ public final class RemotePhoneCustody {
             row["ref"] = request.reference
             row["session"] = request.session
             row["agent"] = request.session.flatMap { agents(request.host, session: session)?[$0]?.name }
-            row["project"] = request.project
+            row["group"] = request.group
             row["repo"] = request.repo
             row["expiresAt"] = request.expiresAt
             return row
@@ -809,7 +809,7 @@ public final class RemotePhoneCustody {
         return outcome == .recorded ? "recorded" : "ended"
     }
 
-    private static let answers: [String: CredAnswer] = ["session": .session, "repo": .repo, "project": .project, "host": .host,
+    private static let answers: [String: CredAnswer] = ["session": .session, "repo": .repo, "group": .group, "host": .host,
         "global": .global, "denied": .denied]
 
     public func replyToAgentRequest(_ id: String, _ text: String) async throws {
@@ -844,11 +844,11 @@ public final class RemotePhoneCustody {
         }
     }
 
-    // MARK: A project's Activity
+    // MARK: A group's Activity
 
-    /// A page of what `host` lists for the project.
-    public func projectActivity(host: String, project: String, after: UInt64) async throws -> ActivityPage {
-        try await withItems(host, session: lockSession()) { try await $0.list(project: project, after: after) }
+    /// A page of what `host` lists for the group.
+    public func groupActivity(host: String, group: String, after: UInt64) async throws -> ActivityPage {
+        try await withItems(host, session: lockSession()) { try await $0.list(group: group, after: after) }
     }
 
     /// The owner's decision on an item, by the request's name.
@@ -875,7 +875,7 @@ public final class RemotePhoneCustody {
               custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return }
         for host in await session.locks.secondCopies(hosts) where self.session === session {
             // It doesn't say the host is locked: only the host's own report does.
-            post(title: label(host), text: "Another machine says it is this host.")
+            post(title: label(host), text: "Another computer says it is this host.")
         }
     }
 

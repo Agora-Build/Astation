@@ -69,7 +69,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let log = self.log!, now = self.now!
         return RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: device, keyID: signer.keyID,
             station: station, storage: storage, membership: { log },
-            listView: view ?? { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: []) },
+            listView: view ?? { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), groups: []) },
             signing: signer, random: random, clock: { now }, nameOf: nameOf)
     }
 
@@ -79,9 +79,9 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         return station
     }
 
-    /// dev-1 in the vectors' project, which holds the vectors' repo.
-    private var projectView: CredListView {
-        CredListView(hosts: ["dev-1"], projects: [CredLiveProject(projectId: CredVectors.projectID, hosts: ["dev-1"], repos: [dialf])])
+    /// dev-1 in the vectors' group, which holds the vectors' repo.
+    private var groupView: CredListView {
+        CredListView(hosts: ["dev-1"], groups: [CredLiveGroup(groupId: CredVectors.groupID, hosts: ["dev-1"], repos: [dialf])])
     }
 
     private func connection(_ url: String = "https://openrouter.ai/api/v1", key: String, sessions: [String] = []) -> CredContent {
@@ -105,7 +105,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let inputs = vectors["inputs"] as! [String: Any], derived = vectors["derived"] as! [String: String]
         let index = CredVectors.hex(inputs["index_key"] as! String)
         let scopes: [(CredScope, String)] = [(.global, "global"), (.host(inputs["host_id"] as! String), "host"),
-            (.project(inputs["project_id"] as! String), "project"), (.repo(inputs["repo_key"] as! String), "repo")]
+            (.group(inputs["group_id"] as! String), "group"), (.repo(inputs["repo_key"] as! String), "repo")]
         for (scope, name) in scopes {
             XCTAssertEqual(try credScopeHmac(indexKey: index, scope: scope), derived["scope_hmac_" + name])
         }
@@ -115,11 +115,11 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             XCTAssertEqual(try CredScope.repo(remote: same["label"]!), .repo(same["repo_key"]!))
             XCTAssertEqual(try credScopeHmac(indexKey: index, scope: .repo(remote: same["remote"]!)), same["scope_hmac"])
         }
-        XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localProject) }
-        XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localRepo) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidRepo) }
         // A remote that keeps a user name or token gives no key to write in the list of names.
         for remote in ["user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN"] {
-            XCTAssertThrowsError(try CredScope.repo(remote: remote), remote) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject) }
+            XCTAssertThrowsError(try CredScope.repo(remote: remote), remote) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidRepo) }
         }
         XCTAssertEqual(try CredScope.repo(remote: "https://user:TOKEN@github.com/Org/Repo.git"), .repo("github.com/org/repo"))
         // Two spellings of one reference share a row.
@@ -128,7 +128,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             XCTAssertEqual(try credNameHmac(indexKey: index, scopeHmac: derived["scope_hmac_repo"]!, reference: spelling),
                 same["name_hmac"] as? String)
         }
-        for stored in ["global", "host", "project", "repo"] {
+        for stored in ["global", "host", "group", "repo"] {
             XCTAssertEqual(CredScope(kindName: stored, id: "x")?.kindName, stored)
         }
         XCTAssertNil(CredScope(kindName: "account", id: nil))
@@ -140,7 +140,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let commits = try CredVectors.json("credentials-v1")["commits"] as! [String: Any]
         let station = try await certified()
         let signer = CredTestSigner(), feed = KeyFeed()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, signer: signer, view: { _ in view }, random: { try feed.next($0) })
         var written = 0
         var lastList = CredNamesList(entries: [], defaults: [])
@@ -257,7 +257,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             }
             station.directory = signed(vector["directory"])
             try storage.write(JSONEncoder().encode(keystore))
-            let view = projectView
+            let view = groupView
             let custodian = custodian(station, storage: storage, view: { _ in view }, random: { try feed.next($0) })
             try await custodian.apply((vector["changes"] as! [[String: Any]]).map { change in
                 if change["key"] != nil { feed.push(change) }
@@ -340,7 +340,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testAConnectionInSeveralScopesWritesOneRowPerScopeWithOneContent() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, signer: signer, view: { _ in view })
         let content = connection(key: "sk-or-1")
         try await custodian.connect(openRouter, content, in: [.global, CredVectors.repo])
@@ -406,7 +406,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
     func testANamedValueIsInOneScopeAndCopyToIsASeparateCredential() async throws {
         let station = try await certified()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, view: { _ in view })
         try await custodian.save("FISH_AUDIO_API_KEY", "fa-key-1")
         // The same name in a second scope without its own entry is refused.
@@ -451,7 +451,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(signer.signed, 6)
         XCTAssertEqual(try station.hostValue("ANTHROPIC_API_KEY"), "sk-ant-global")
 
-        // A repo no live project holds: its key goes to no host.
+        // A repo no live group holds: its key goes to no host.
         try await custodian.save("GITHUB_TOKEN", "ghp-repo", in: CredVectors.repo)
         XCTAssertEqual(station.directoryStatement?.counter, 2)
         XCTAssertThrowsError(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo))
@@ -468,7 +468,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(overview.grantsDue, 0)
         let copied = try await custodian.content(scope: CredVectors.repo, reference: "github_token")
         XCTAssertEqual(copied, .value(value: "ghp-repo", sessions: []))
-        do { _ = try await custodian.content(scope: CredVectors.project, reference: "GITHUB_TOKEN"); XCTFail("no such scope") }
+        do { _ = try await custodian.content(scope: CredVectors.group, reference: "GITHUB_TOKEN"); XCTFail("no such scope") }
         catch RemoteCredentialError.noScope {}
     }
 
@@ -503,7 +503,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
     func testADeletedScopeComesBackAtTheDirectorysCounter() async throws {
         let station = try await certified()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, view: { _ in view })
         try await custodian.save("TOKEN", "one", in: CredVectors.repo)
         try await custodian.save("TOKEN", "two", in: CredVectors.repo)
@@ -520,7 +520,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testOneWriteOfSeveralRowsIsOneConfirmationAndOneCommit() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
-        let view = projectView, names = [dialf: "github.com/Agora-Build/Dialf"]
+        let view = groupView, names = [dialf: "github.com/Agora-Build/Dialf"]
         let custodian = custodian(station, signer: signer, view: { _ in view }, nameOf: { names[$0] ?? $0 })
         try await custodian.save("TOKEN", "old")
         var list = try await custodian.names()
@@ -623,7 +623,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
         // The host left: the new key is built on directory 3, then on 4, and gives up after 5.
         asked = signer.summaries.count
-        let before = CredListView(hosts: ["dev-1"], projects: []), after = CredListView(hosts: [], projects: [])
+        let before = CredListView(hosts: ["dev-1"], groups: []), after = CredListView(hosts: [], groups: [])
         do {
             _ = try await custodian.listChanged(before: before, after: after)
             XCTFail("kept retrying")
@@ -642,7 +642,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let station = try await certified()
         let signer = CredTestSigner()
         let storage = CredMemoryStorage()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, storage: storage, signer: signer, view: { _ in view })
         try await custodian.save("TOKEN", "one")
 
@@ -671,7 +671,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testAnOlderOrWithheldStateKeepsThePendingCommit() async throws {
         let station = try await certified()
         let storage = CredMemoryStorage()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, storage: storage, view: { _ in view })
         try await custodian.save("TOKEN", "one")
         let first = station.locked { (station.directory, station.manifests, station.rows) }
@@ -732,7 +732,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testOverlappingWritesRunOneAtATimeAndBothLand() async throws {
         let station = try await certified()
         let storage = CredMemoryStorage()
-        let view = projectView
+        let view = groupView
         let custodian = custodian(station, storage: storage, view: { _ in view })
         try await custodian.save("TOKEN", "one")
         let held = try await custodian.names()
@@ -1012,10 +1012,10 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
     // MARK: - What a device-list change calls for
 
-    func testAHostThatLeavesAProjectLosesItsKeyAndTheOnesThatStayGetTheNewOne() async throws {
+    func testAHostThatLeavesAGroupLosesItsKeyAndTheOnesThatStayGetTheNewOne() async throws {
         try CredVectors.addHost("dev-2", to: log, now: now)
         let station = CredMemoryStation(log: log)
-        let both = CredListView(hosts: ["dev-1", "dev-2"], projects: [CredLiveProject(projectId: CredVectors.projectID,
+        let both = CredListView(hosts: ["dev-1", "dev-2"], groups: [CredLiveGroup(groupId: CredVectors.groupID,
             hosts: ["dev-1", "dev-2"], repos: [dialf])])
         let box = ViewBox(both)
         let custodian = custodian(station, view: { _ in box.view })
@@ -1023,16 +1023,16 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         try await custodian.uploadCertificate(device: "dev-2", certificate: CredVectors.certificate(log: log, device: "dev-2",
             devicePub: Data(repeating: 0x42, count: 32), host: "dev-2"))
         try await custodian.save("TOKEN", "global")
-        try await custodian.save("AGORA_KEY", "project", in: CredVectors.project)
+        try await custodian.save("AGORA_KEY", "group", in: CredVectors.group)
         try await custodian.save("GITHUB_TOKEN", "repo", in: CredVectors.repo)
         let before = try XCTUnwrap(station.directoryStatement)
 
         var after = both
-        after.projects[0].hosts = ["dev-1"]
+        after.groups[0].hosts = ["dev-1"]
         box.view = after
         let calls = try await custodian.listChanged(before: both, after: after)
         XCTAssertEqual(calls.indexKey, false)
-        XCTAssertEqual(Set(calls.newKeys), [CredVectors.project, CredVectors.repo])
+        XCTAssertEqual(Set(calls.newKeys), [CredVectors.group, CredVectors.repo])
         XCTAssertEqual(calls.deleted, [])
         let directory = try XCTUnwrap(station.directoryStatement)
         XCTAssertEqual(directory.counter, before.counter + 1, "one commit")
@@ -1045,58 +1045,58 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             XCTAssertEqual(holders, ["dev-1"], "\(scope.scope)")
         }
         XCTAssertEqual(global.kid, before.entries.first { $0.scopeHmac == global.scopeHmac }?.kid)
-        XCTAssertEqual(try station.hostValue("AGORA_KEY", in: CredVectors.project), "project")
+        XCTAssertEqual(try station.hostValue("AGORA_KEY", in: CredVectors.group), "group")
         XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "repo")
         XCTAssertEqual(overview.grantsDue, 0)
     }
 
-    func testARemovedProjectsScopeGoesWithItsNamedValuesAndAJoiningHostIsGranted() async throws {
+    func testARemovedGroupsScopeGoesWithItsNamedValuesAndAJoiningHostIsGranted() async throws {
         let station = try await certified()
-        let none = CredListView(hosts: ["dev-1"], projects: [])
+        let none = CredListView(hosts: ["dev-1"], groups: [])
         let box = ViewBox(none)
         let custodian = custodian(station, view: { _ in box.view })
         try await custodian.save("TOKEN", "global")
         var list = try await custodian.names()
-        list.entries.append(CredListEntry(reference: "Agora:Astation dev", service: nil, description: "The dev project",
-            scopes: [CredVectors.project]))
-        list.entries.append(CredListEntry(reference: "NPM_TOKEN", service: nil, description: "", scopes: [CredVectors.project]))
-        list.entries.append(CredListEntry(reference: openRouter, service: nil, description: "", scopes: [.global, CredVectors.project]))
-        list.defaults = [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: nil),
-            CredListDefault(service: "OpenRouter", reference: openRouter, projectId: CredVectors.projectID)]
+        list.entries.append(CredListEntry(reference: "Agora:Astation dev", service: nil, description: "The dev group",
+            scopes: [CredVectors.group]))
+        list.entries.append(CredListEntry(reference: "NPM_TOKEN", service: nil, description: "", scopes: [CredVectors.group]))
+        list.entries.append(CredListEntry(reference: openRouter, service: nil, description: "", scopes: [.global, CredVectors.group]))
+        list.defaults = [CredListDefault(service: "Agora", reference: "Agora:Astation dev", groupId: nil),
+            CredListDefault(service: "OpenRouter", reference: openRouter, groupId: CredVectors.groupID)]
         let agora = CredContent.connection(publicFields: [CredField(name: "app_id", value: String(repeating: "0a", count: 16))],
             secretFields: [], sessions: [])
-        try await custodian.apply([.put(scope: CredVectors.project, reference: "Agora:Astation dev", content: agora),
-            .put(scope: CredVectors.project, reference: "NPM_TOKEN", content: .value(value: "npm-1", sessions: [])),
+        try await custodian.apply([.put(scope: CredVectors.group, reference: "Agora:Astation dev", content: agora),
+            .put(scope: CredVectors.group, reference: "NPM_TOKEN", content: .value(value: "npm-1", sessions: [])),
             .put(scope: .global, reference: openRouter, content: connection(key: "sk-or-1")),
-            .put(scope: CredVectors.project, reference: openRouter, content: connection(key: "sk-or-1")), .names(list)])
-        XCTAssertThrowsError(try station.hostRead(CredVectors.project, openRouter), "no host is in the project yet")
+            .put(scope: CredVectors.group, reference: openRouter, content: connection(key: "sk-or-1")), .names(list)])
+        XCTAssertThrowsError(try station.hostRead(CredVectors.group, openRouter), "no host is in the group yet")
 
-        // dev-1 joins the project: the project's key, with no new commit.
-        let joined = projectView
+        // dev-1 joins the group: the group's key, with no new commit.
+        let joined = groupView
         box.view = joined
         let commits = station.locked { station.commitBodies.count }
         let join = try await custodian.listChanged(before: none, after: joined)
         XCTAssertEqual(join, CredKeyChanges(indexKey: false, newKeys: [], deleted: []))
         XCTAssertEqual(station.locked { station.commitBodies.count }, commits)
-        XCTAssertEqual(try station.hostRead(CredVectors.project, openRouter), connection(key: "sk-or-1"))
+        XCTAssertEqual(try station.hostRead(CredVectors.group, openRouter), connection(key: "sk-or-1"))
 
-        // project_remove: its scope and rows go, and the list names it no more. The connection that was only there stays
+        // group_remove: its scope and rows go, and the list names it no more. The connection that was only there stays
         // in the list, with what the owner said of it.
         box.view = none
         let removed = try await custodian.listChanged(before: joined, after: none)
-        XCTAssertEqual(removed.deleted, [CredVectors.project])
+        XCTAssertEqual(removed.deleted, [CredVectors.group])
         let overview = try await custodian.overview()
         XCTAssertEqual(overview.scopes.map(\.scope), [.global])
         XCTAssertEqual(overview.names.entries.map(\.reference), ["TOKEN", "Agora:Astation dev", openRouter])
         XCTAssertEqual(overview.names.entries.map(\.scopes), [[.global], [], [.global]])
-        XCTAssertEqual(overview.names.entries[1].description, "The dev project")
-        XCTAssertEqual(overview.names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: nil)])
+        XCTAssertEqual(overview.names.entries[1].description, "The dev group")
+        XCTAssertEqual(overview.names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", groupId: nil)])
         XCTAssertEqual(try station.hostRead(.global, openRouter), connection(key: "sk-or-1"))
-        XCTAssertThrowsError(try station.hostRead(CredVectors.project, openRouter))
+        XCTAssertThrowsError(try station.hostRead(CredVectors.group, openRouter))
 
         // remove_host asks for a new index key and a new key of global's.
         let global = try XCTUnwrap(station.directoryStatement?.entries.first)
-        box.view = CredListView(hosts: [], projects: [])
+        box.view = CredListView(hosts: [], groups: [])
         let gone = try await custodian.listChanged(before: none, after: box.view)
         XCTAssertEqual(gone.indexKey, true)
         XCTAssertEqual(gone.newKeys, [.global])
@@ -1129,23 +1129,23 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let station = try await certified(), signer = CredTestSigner(), repo = dialf
         let repos = RepoBox([repo])
         let custodian = custodian(station, signer: signer) { log in
-            CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: try log.projects().map {
+            CredListView(hosts: RemoteCredentialHostCheck.hosts(log), groups: try log.groups().map {
                 guard let held = repos.value($0.reposHash) else { throw Unreadable() }
-                return CredLiveProject(projectId: $0.id, hosts: $0.hosts, repos: held)
+                return CredLiveGroup(groupId: $0.id, hosts: $0.hosts, repos: held)
             })
         }
-        func project(_ hash: String?) -> ProjectInfo {
-            ProjectInfo(id: CredVectors.projectID, name: "Web", address: "Web", hosts: ["dev-1"], messaging: false, reposHash: hash)
+        func group(_ hash: String?) -> GroupInfo {
+            GroupInfo(id: CredVectors.groupID, name: "Web", address: "Web", hosts: ["dev-1"], messaging: false, reposHash: hash)
         }
-        try CredVectors.setProject(project(RepoBox.hash), to: log, now: now)
+        try CredVectors.setGroup(group(RepoBox.hash), to: log, now: now)
         try await custodian.save("GITHUB_TOKEN", "repo", in: CredVectors.repo)
-        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "repo", "its project's host holds the repo's key")
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "repo", "its group's host holds the repo's key")
         let kid = try await custodian.overview().scopes.first { $0.scope == CredVectors.repo }?.kid
         let asked = signer.summaries.count, commits = station.locked { station.commitBodies.count }
 
-        // The repo leaves the project, and the older document can't be read: nothing is signed or written.
+        // The repo leaves the group, and the older document can't be read: nothing is signed or written.
         let before = log.snapshot()
-        try CredVectors.setProject(project(nil), to: log, now: now)
+        try CredVectors.setGroup(group(nil), to: log, now: now)
         repos.unreadable = true
         do {
             _ = try await custodian.listChanged(before: before, after: log)
@@ -1155,7 +1155,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(station.locked { station.commitBodies.count }, commits)
 
         // Reading the credentials needs no repos.
-        try CredVectors.setProject(project(RepoBox.hash), to: log, now: now)
+        try CredVectors.setGroup(group(RepoBox.hash), to: log, now: now)
         var overview = try await custodian.overview()
         XCTAssertEqual(overview.scopes.first { $0.scope == CredVectors.repo }?.rows.map(\.reference), ["GITHUB_TOKEN"])
         XCTAssertEqual(overview.hosts.map(\.calledFor), [[]])
@@ -1163,7 +1163,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         // Once it can be read, the repo's key is replaced and dev-1 gets no further one.
         repos.unreadable = false
         let held = log.snapshot()
-        try CredVectors.setProject(project(nil), to: log, now: now)
+        try CredVectors.setGroup(group(nil), to: log, now: now)
         let calls = try await custodian.listChanged(before: held, after: log)
         XCTAssertEqual(calls.newKeys, [CredVectors.repo])
         overview = try await custodian.overview()

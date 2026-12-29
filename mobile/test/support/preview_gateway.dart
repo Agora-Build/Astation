@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/host_lock.dart';
@@ -12,6 +12,14 @@ import 'package:astation_mobile/src/session_access.dart';
 
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
+  @override
+  Future<String> askAi(
+    String context,
+    AiAction action,
+    String message, {
+    required String language,
+  }) async => throw const GatewayFailure('ai_not_set_up', '');
+
   @override
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -42,7 +50,7 @@ class PreviewGateway implements AstationGateway {
     String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
-    required List<String> projects,
+    required List<String> groups,
     required bool markTasks,
   }) async => throw const GatewayFailure(
     'preview',
@@ -68,58 +76,55 @@ class PreviewGateway implements AstationGateway {
     'Open integrations on an enrolled manager.',
   );
 
-  /// The account's projects, the hosts with a messaging key on the list, and
+  /// The account's groups, the hosts with a messaging key on the list, and
   /// the repos the hosts report.
-  List<AccountProject> projects = [];
-  Set<String> projectKeys = {};
+  List<AccountGroup> groups = [];
+  Set<String> groupKeys = {};
   List<String> seenRepos = [];
 
   /// Those repos' names as Git spells them, by key.
   Map<String, String> repoLabels = {};
 
-  /// Counts the changes to the projects. A read's `revision` is this number,
+  /// Counts the changes to the groups. A read's `revision` is this number,
   /// and a change based on another is refused as stale; a test raises it to
   /// stand for another device's change.
-  int projectRevision = 0;
+  int groupRevision = 0;
 
-  /// The device check's reason for each project change, in order.
-  final projectReasons = <String>[];
+  /// The device check's reason for each group change, in order.
+  final groupReasons = <String>[];
 
-  /// For each project removed, whether its memory and vaults moved to Global.
-  final projectRemovals = <bool>[];
+  /// For each group removed, whether its memory and vaults moved to Global.
+  final groupRemovals = <bool>[];
 
-  /// What the next project change fails with, as a declined check does.
-  String? projectFailure;
+  /// What the next group change fails with, as a declined check does.
+  String? groupFailure;
 
-  /// The next projects are saved while their credentials aren't changed.
-  bool projectCredentialsUnchanged = false;
+  /// The next groups are saved while their credentials aren't changed.
+  bool groupCredentialsUnchanged = false;
 
-  /// What a read of the projects fails with.
-  String? projectReadFailure;
+  /// What a read of the groups fails with.
+  String? groupReadFailure;
 
-  void _projectChange(String reason, String revision) {
-    final failure = projectFailure;
+  void _groupChange(String reason, String revision) {
+    final failure = groupFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
-    if (revision != '$projectRevision') {
-      throw const GatewayFailure(GatewayFailure.stale, 'The projects changed.');
+    if (revision != '$groupRevision') {
+      throw const GatewayFailure(GatewayFailure.stale, 'The groups changed.');
     }
-    projectReasons.add(reason);
-    projectRevision++;
+    groupReasons.add(reason);
+    groupRevision++;
   }
 
   @override
-  Future<AccountProjects> accountProjects(
-    String context,
-    String account,
-  ) async {
-    final failure = projectReadFailure;
+  Future<AccountGroups> accountGroups(String context, String account) async {
+    final failure = groupReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
-    AccountProject.repoLabels = {...repoLabels};
+    AccountGroup.repoLabels = {...repoLabels};
     return (
-      projects: [...projects],
-      keys: {...projectKeys},
+      groups: [...groups],
+      keys: {...groupKeys},
       repos: [...seenRepos],
-      revision: '$projectRevision',
+      revision: '$groupRevision',
     );
   }
 
@@ -164,41 +169,41 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> setAccountProject(
+  Future<void> setAccountGroup(
     String context,
     String account,
-    AccountProject project,
+    AccountGroup group,
     String reason,
     String revision,
   ) async {
-    _projectChange(reason, revision);
-    final index = projects.indexWhere((row) => row.id == project.id);
-    projects = [
-      for (final (at, row) in projects.indexed) at == index ? project : row,
-      if (index < 0) project,
+    _groupChange(reason, revision);
+    final index = groups.indexWhere((row) => row.id == group.id);
+    groups = [
+      for (final (at, row) in groups.indexed) at == index ? group : row,
+      if (index < 0) group,
     ];
-    if (projectCredentialsUnchanged) {
+    if (groupCredentialsUnchanged) {
       throw const GatewayFailure(
         GatewayFailure.credentialsUnchanged,
-        'The project was saved. The credentials weren’t changed.',
+        'The group was saved. The credentials weren’t changed.',
       );
     }
   }
 
   @override
-  Future<void> removeAccountProject(
+  Future<void> removeAccountGroup(
     String context,
     String account,
-    String project,
+    String group,
     String reason,
     String revision, {
     required bool moveToGlobal,
   }) async {
-    _projectChange(reason, revision);
-    projectRemovals.add(moveToGlobal);
-    projects = [
-      for (final row in projects)
-        if (row.id != project) row,
+    _groupChange(reason, revision);
+    groupRemovals.add(moveToGlobal);
+    groups = [
+      for (final row in groups)
+        if (row.id != group) row,
     ];
   }
 
@@ -208,8 +213,8 @@ class PreviewGateway implements AstationGateway {
   /// The list of names handed over with the last save.
   Map<String, Object?>? connectionNames;
 
-  /// Counts the saves of the connections, as [projectRevision] does the
-  /// project changes.
+  /// Counts the saves of the connections, as [groupRevision] does the
+  /// group changes.
   int connectionRevision = 0;
 
   /// The device check's reason for each connection save, in order.
@@ -254,7 +259,7 @@ class PreviewGateway implements AstationGateway {
     // A service has one default, so a named value's gives way.
     final services = [
       for (final row in names.defaults)
-        if (row['project_id'] == null) row['service'] as String,
+        if (row['group_id'] == null) row['service'] as String,
     ];
     scoped = [
       for (final row in scoped)
@@ -326,7 +331,7 @@ class PreviewGateway implements AstationGateway {
     connectionRevision++;
   }
 
-  /// A change to the hosts or projects hasn't fully reached the credentials.
+  /// A change to the hosts or groups hasn't fully reached the credentials.
   bool unfinished = false;
 
   /// What finishing it fails with, as a declined check does.
@@ -386,14 +391,14 @@ class PreviewGateway implements AstationGateway {
     }
   }
 
-  /// What a host answers to a read of a project's activity, by
+  /// What a host answers to a read of a group's activity, by
   /// "host after". Any other read answers an empty last page.
   final activityPages = <String, ActivityAnswer>{};
 
   /// What a read fails with, by "host after" too.
   final activityFailures = <String, GatewayFailure>{};
 
-  /// Each read, in order, as "host project after".
+  /// Each read, in order, as "host group after".
   final activityReads = <String>[];
 
   /// Each decision sent, in order.
@@ -403,14 +408,14 @@ class PreviewGateway implements AstationGateway {
   String? workFailure;
 
   @override
-  Future<ActivityAnswer> projectActivity(
+  Future<ActivityAnswer> groupActivity(
     String context,
     String account,
     String host,
-    String project,
+    String group,
     int after,
   ) async {
-    activityReads.add('$host $project $after');
+    activityReads.add('$host $group $after');
     final failure = activityFailures['$host $after'];
     if (failure != null) throw failure;
     return activityPages['$host $after'] ??
@@ -762,7 +767,7 @@ class PreviewGateway implements AstationGateway {
   String? launchFailureDetail;
   String? lastAuth;
   String? lastModel;
-  String? lastProject;
+  String? lastGroup;
   String? lastSignInKind;
   String? lastSignInCode;
   String? lastSetModel;
@@ -827,6 +832,7 @@ class PreviewGateway implements AstationGateway {
   );
 
   WorkspaceSnapshot state() => WorkspaceSnapshot(
+    groupsFolded: groupsFolded,
     context: 'preview-$generation',
     revision: revision,
     environment: environment,
@@ -1271,6 +1277,14 @@ class PreviewGateway implements AstationGateway {
   int forgetCalls = 0;
   String? deviceName;
 
+  bool groupsFolded = false;
+
+  @override
+  Future<void> foldGroups(bool folded) async {
+    groupsFolded = folded;
+    emit();
+  }
+
   @override
   Future<void> renameDevice(String context, String name) async {
     if (name.contains('\t')) {
@@ -1319,8 +1333,12 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> watchHostPresence(String context, bool visible) async =>
       presenceWatches.add((context, visible));
+  Object? watchFailure;
   @override
-  Future<void> watchConversation(String context, AgentTarget target) async {}
+  Future<void> watchConversation(String context, AgentTarget target) async {
+    if (watchFailure case final failure?) throw failure;
+  }
+
   @override
   Future<void> leaveConversation(String context, AgentTarget target) async {}
   @override
@@ -1490,13 +1508,13 @@ class PreviewGateway implements AstationGateway {
         WorkspaceFolder(
           'Astation',
           workspaceId: 'ws-aaaaaaaaaaaa',
-          project: 'agora-build/astation',
+          repo: 'agora-build/astation',
           inUse: true,
         ),
         WorkspaceFolder(
           'Atem',
           workspaceId: 'ws-bbbbbbbbbbbb',
-          project: 'agora-build/atem',
+          repo: 'agora-build/atem',
         ),
       ],
       ('Dev', 'Agora.Build/Astation'): <WorkspaceFolder>[],
@@ -1528,12 +1546,12 @@ class PreviewGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   }) async {
     final id = 'preview-launch-${++commandCount}';
     lastAuth = auth;
     lastModel = model;
-    lastProject = project;
+    lastGroup = group;
     final launch = (scope: scope, profile: profile, workspace: workspace);
     final mode = auth ?? profile.auth.firstOrNull;
     final used = model ?? profile.model;

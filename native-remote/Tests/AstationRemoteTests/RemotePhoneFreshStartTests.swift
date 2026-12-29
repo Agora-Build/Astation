@@ -116,7 +116,7 @@ final class RemotePhoneFreshStartTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         XCTAssertEqual(try setupState(), .notEnrolled)
         XCTAssertEqual(Set(listItems.keys), [try XCTUnwrap(identityName), RemotePhoneFreshStart.marker])
-        XCTAssertEqual(listItems[RemotePhoneFreshStart.marker], Data("2".utf8))
+        XCTAssertEqual(listItems[RemotePhoneFreshStart.marker], Data(String(RemotePhoneFreshStart.listEra).utf8))
         XCTAssertEqual(keychain.items[otherStation], [:])
         XCTAssertNil(HostNameCache(defaults: defaults).name(for: "host-a"))
         for key in shownKeys { XCTAssertNil(defaults.object(forKey: key), key) }
@@ -165,10 +165,10 @@ final class RemotePhoneFreshStartTests: XCTestCase {
 
     func testAnOlderMarkerStartsOver() throws {
         let identity = try fillStores()
-        keychain.items[RemoteRecoveryStore.keychainService]?[RemotePhoneFreshStart.marker] = Data("1".utf8)
+        keychain.items[RemoteRecoveryStore.keychainService]?[RemotePhoneFreshStart.marker] = Data("2".utf8)
         try start.run()
         XCTAssertEqual(try setupState(), .notEnrolled)
-        XCTAssertEqual(listItems[RemotePhoneFreshStart.marker], Data("2".utf8))
+        XCTAssertEqual(listItems[RemotePhoneFreshStart.marker], Data(String(RemotePhoneFreshStart.listEra).utf8))
         try assertKept(identity)
     }
 }

@@ -152,7 +152,7 @@ pub(crate) fn request(f: &Fixture) -> ProvisionRequest {
         signed_at: chrono::Utc::now().timestamp_millis() as u64,
         hosts: vec!["host-a".into()],
         sessions: None,
-        projects: None,
+        groups: None,
         mark_tasks: false,
         renewal: false,
     }

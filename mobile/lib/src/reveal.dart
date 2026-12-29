@@ -32,6 +32,11 @@ class RevealNewContent extends StatefulWidget {
 
   final Widget child;
 
+  /// What this tap adds shows where it was tapped, so nothing scrolls for it.
+  static void skip(BuildContext context) =>
+      context.findAncestorStateOfType<_RevealNewContentState>()?._tapInContent =
+          null;
+
   @override
   State<RevealNewContent> createState() => _RevealNewContentState();
 }

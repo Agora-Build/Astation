@@ -18,7 +18,7 @@ and recovery on one page with four tabs: **Devices**, **Encryption**,
 **Recovery** and **This Phone**. Paired hosts stay on Account. When a device
 asks to be a manager, Account shows "1 needs you" beside the row and the
 request shows at the top of **Devices**. The Station checks sit at the bottom
-of **This Phone** until Projects replaces them.
+of **This Phone**.
 
 Both native projects load the same verified Atem SDK revision used by the Mac.
 iOS links `native-remote` (including its existing R9 adapter); Android links the
@@ -50,11 +50,11 @@ requested permissions, expiry and integration ID. The phone's one sign-in covers
 both the Station and Agora.Build's Portal, so nothing asks to sign in again.
 
 For an approved integration, the same row shows the operations, Atem hosts,
-sessions, projects and expiration from the signed device list. These details
+sessions, groups and expiration from the signed device list. These details
 appear when the phone verifies a current grant matching the integration's key.
 
 For an integration awaiting approval, tap **Review access**, choose its Atem
-hosts, and optionally restrict it to session IDs or project hashes. View and
+hosts, and optionally restrict it to session IDs or group IDs. View and
 prompt access can also include annotated mark tasks. **Review proposed access**
 shows the operations, hosts, restrictions, expiration and signing-key fingerprint
 from the Station's draft. Both phones check the proposed entry against the
@@ -69,13 +69,13 @@ the service key fingerprint to Portal. If a reply is lost, reopen **Integrations
 For an independent SDK holder on the test Station (`ASTATION_ENROLLMENT_TEST_STATION`,
 its exact HTTPS origin, set when launching the iPhone dev app or building the
 Android debug app), create an integration that requests only `agent.view`. Tap **Review SDK key**, paste the
-holder's R9 public signing key, and choose the hosts and any session or project
+holder's R9 public signing key, and choose the hosts and any session or group
 restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
 before approving. The holder keeps the private key and answers its own verifier
 challenges.
 
 When Portal extends an integration, tap **Renew access** to compare the old and
-new expiration. The hosts, sessions, projects and operations come from the
+new expiration. The hosts, sessions, groups and operations come from the
 existing signed grant. To narrow access, tap **Restrict sessions** and enter
 the session IDs to keep. Review the change and confirm it on the phone. If
 the Station reply is lost, **Finish signed change** resumes the original
@@ -159,9 +159,9 @@ manager can close that invitation immediately. A fresh invitation to the
 same ID cannot deliver keys missed after an earlier approval expired.
 
 A phone that isn't a manager shows **This phone isn't a manager** at the top of
-Account, with **Ask to be a manager**. It shows **Projects** to read, and can
-start an agent in one. After a device or host is removed, a project's repos
-can't be read there until the phone is a manager.
+Account, with **Ask to be a manager**. It shows the groups in **Agents** to
+read, and can start an agent in one. After a device or host is removed, a
+group's repos can't be read there until the phone is a manager.
 
 On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
@@ -198,7 +198,7 @@ receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired
 hosts**, choose **Remove host** and confirm on the phone. The host leaves every
-project, its own credentials, memory and vaults are deleted, and the account
+group, its own credentials, memory and vaults are deleted, and the account
 key changes. To use it again, pair it again.
 
 When another device saves a change, an enrolled phone confirms by itself that
@@ -277,10 +277,12 @@ Atem grants the request when the controller is free. If another device holds it,
 you can keep reading or ask that device to release control. If the link
 drops while a chat is open, tap **Reconnect to chat**. After verifying the same
 host and agent process, the app reopens its history and keeps your unsent draft.
-Leaving the app closes the host connection. Coming back reconnects the host
-chosen in Agents, else the last one connected, else the newest chat's, passing
-over any host Station doesn't reach. After restarting the app or switching hosts,
-open **Chats → Latest chats** and tap a conversation to reconnect. A saved chat
+The phone keeps up to five hosts connected at once, and one Face ID, fingerprint
+or passcode covers all of them. Opening a sixth closes the one used longest ago,
+never the one whose chat is open. Leaving the app closes the connections. Opening
+it again reconnects every host Station reaches, up to five: the one chosen in
+Agents, then the last ones connected, the newest chats' and the rest. To reopen a
+chat on any other host, tap it in **Chats → Latest chats**. A saved chat
 whose host isn't open shows the host's status (Available, Disconnected, Offline);
 an Offline host's chat can't reconnect until the host is back. A long press opens
 the conversation switcher.
@@ -318,7 +320,7 @@ search by folder or root. If Atem lists only the first 256 subfolders, enter
 the exact name in **Open a subfolder by name**. The phone asks Atem to open
 that directory before offering **Use this folder**. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
-The phone waits when Atem needs to read a folder's project on first use. Each
+The phone waits when Atem needs to read a folder's repo on first use. Each
 retry keeps the selected profile, workspace, launch ID and original expiry.
 Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the
@@ -356,9 +358,9 @@ the app started, or when the chat has them.
 
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
-and, on a phone that manages the account, in its project's **Activity** under
-**Account → Projects**. That page connects to the project's hosts itself, and
-asks for your confirmation once.
+and, on a phone that manages the account, in its group's **Activity** in
+**Agents**. That page connects to the group's hosts itself, and asks for your
+confirmation once.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the
@@ -377,7 +379,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`c2b57a0f4ab21c31d8231c58f6aca6c8d8c2482b`** on both platforms.
+- Atem SDK **`854b3a5bf838e9bf6c960090a5c5da5dddeab5dc`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

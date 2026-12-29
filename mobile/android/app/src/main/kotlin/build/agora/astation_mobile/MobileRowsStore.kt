@@ -48,11 +48,11 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
         if (change.item.kind == MobileScopedItem.Kind.VAULT) saveVault(change) else saveFact(change)
 
     /**
-     * Change Scope to Global of everything in [project]: its facts, its vaults and its skills. Throws at the first that
+     * Change Scope to Global of everything in [group]: its facts, its vaults and its skills. Throws at the first that
      * can't be moved. What moved before it stays in Global, and doing it again moves the rest.
      */
-    suspend fun moveToGlobal(project: String) {
-        val from = core.project(project)
+    suspend fun moveToGlobal(group: String) {
+        val from = core.group(group)
         val global = core.global()
         moveFacts(facts().filter { it.scope == from }, global)
         for (vault in http.vaults()) if (vault.scope == from) http.setScope(vault.id, global)
@@ -161,7 +161,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
 
     // Skills
 
-    /** A skill has no page here, so only its project's memory moving takes it along. */
+    /** A skill has no page here, so only its group's memory moving takes it along. */
     private suspend fun moveSkills(from: RowScopeData, to: RowScopeData) {
         val newest = http.skills { it == from }.groupBy { it.scope to it.name }.mapValues { (_, versions) -> versions.maxBy { it.version } }
         for (skill in newest.values) {
@@ -204,7 +204,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
 
     private fun place(scope: RowScopeData, repos: Map<String, String>): MobileConnectionPlace? = when (scope.scope) {
         "host" -> MobileConnectionPlace("host", scope.host)
-        "project" -> MobileConnectionPlace("project", scope.project)
+        "group" -> MobileConnectionPlace("group", scope.group)
         "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", core.repoKey(it)) }
         else -> MobileConnectionPlace("global", null)
     }
@@ -215,7 +215,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
         return when (place?.scope) {
             "global" -> core.global()
             "host" -> core.host(id)
-            "project" -> core.project(id)
+            "group" -> core.group(id)
             "repo" -> core.repo(key, id).also { scope ->
                 val vaults = vaults()
                 if (scope.repo !in repos(vaults)) {
@@ -253,7 +253,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
                     MobileRowsFailure.UNAVAILABLE -> UNAVAILABLE to "The Station is unavailable. Retry later."
                     MobileRowsFailure.MISSING_KEY -> UNAVAILABLE to "This phone doesn’t hold the account key that " +
                         (if (vault) "a vault" else "memory") + " is sealed with."
-                    MobileRowsFailure.OUT_OF_SCOPE -> MobileCredentialStore.STALE to "That host or project isn’t there any more."
+                    MobileRowsFailure.OUT_OF_SCOPE -> MobileCredentialStore.STALE to "That host or group isn’t there any more."
                     MobileRowsFailure.NOT_FOUND -> MobileCredentialStore.STALE to
                         "That ${if (vault) "vault" else "fact"} isn’t there any more."
                     else -> UNAVAILABLE to if (saving) "The Station didn’t save the ${if (vault) "vault" else "memory"}. Try again."

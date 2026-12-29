@@ -211,6 +211,7 @@ async fn start_replica(shared: &Shared) -> Replica {
         &shared.accounts,
     );
     let state = AppState {
+        ai: None,
         recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
         relay: cluster.relay.clone(),
         rtc_sessions: cluster.rtc_sessions.clone(),
@@ -789,7 +790,7 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
         "id": "mem-down",
         "scope": "global",
         "host": "",
-        "project": "",
+        "group": "",
         "repo": "",
         "content": "written while Redis was down",
         "content_hash": "h:down",

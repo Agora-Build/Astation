@@ -28,6 +28,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// The host list's selected row, by its client ID.
     @Published var selectedClientId: String?
+    /// The group whose page shows in place of the host's, by its ID.
+    @Published var selectedGroup: String?
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
     @Published var tab = AgentPageTab.chat
@@ -70,6 +72,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
     private var promptDraft: PromptDraft?
     private var confirmingTakeover = false
+
+    func select(client: String?) {
+        selectedGroup = nil
+        selectedClientId = client
+    }
 
     private var promptTarget: AtemSessionTarget? {
         terminal.session.flatMap { sessions.target(sessionId: $0.terminalId, process: $0.generation) }

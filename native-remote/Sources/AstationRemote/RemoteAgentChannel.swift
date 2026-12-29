@@ -64,9 +64,9 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case keyGet
     /// `host.keys`: a custodian's state and grants, answered by `key_put_result`.
     case keyPut(state: KeySignedState?, grants: [KeyGrantWire])
-    /// `host.activity`: the host's activity entries after `after`, of one project or of all, answered by a
+    /// `host.activity`: the host's activity entries after `after`, of one group or of all, answered by a
     /// `host_work_result`. The host then sends this channel `activity_changed`.
-    case activityList(project: String?, after: UInt64)
+    case activityList(group: String?, after: UInt64)
     /// `host.work`: one more attempt at a task Paused with its turn over. `request` again changes nothing more.
     case workResume(task: String, request: String)
     /// `host.work`: a task Paused with its turn over is done as it stands.
@@ -390,7 +390,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .credAnswer(request, answer): return try connection.sendCredAnswer(requestId: request, answer: answer, nowMs: now)
         case .keyGet: return try connection.sendKeyGet(nowMs: now)
         case let .keyPut(state, grants): return try connection.sendKeyPut(state: state, grants: grants, nowMs: now)
-        case let .activityList(project, after): return try connection.sendActivityList(projectId: project, after: after, nowMs: now)
+        case let .activityList(group, after): return try connection.sendActivityList(groupId: group, after: after, nowMs: now)
         case let .workResume(task, request): return try connection.sendWorkResume(taskId: task, requestId: request, nowMs: now)
         case let .workDone(task, request): return try connection.sendWorkDone(taskId: task, requestId: request, nowMs: now)
         case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)

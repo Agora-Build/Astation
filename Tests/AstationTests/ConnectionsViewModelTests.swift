@@ -89,7 +89,7 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(rows.map(\.count), ["2 need you", "1 needs you"], "its request comes through Station")
     }
 
-    func testAnAgentShowsItsModelProjectAndLastMessage() throws {
+    func testAnAgentShowsItsModelGroupAndLastMessage() throws {
         func agent(_ fields: [String: Any]) throws -> AtemAgentInfo {
             var descriptor: [String: Any] = ["session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222",
                 "provider": "claude", "cwd_label": "Atem", "state": "running", "activity": "waiting", "activity_since": 1,
@@ -98,16 +98,16 @@ final class ConnectionsViewModelTests: XCTestCase {
             return AtemAgentInfo(session: try JSONDecoder().decode(AtemSessionDescriptor.self,
                 from: JSONSerialization.data(withJSONObject: descriptor)))
         }
-        let known = try agent(["model": "claude-opus-5-5", "project_id": "p1",
+        let known = try agent(["model": "claude-opus-5-5", "group_id": "p1",
             "last_message": ["message_id": "m1", "role": "agent", "at": 1, "preview": "The build passes on main"]])
         XCTAssertEqual(known.detail, "Claude Code · Opus 5.5")
-        XCTAssertEqual(known.projectID, "p1")
+        XCTAssertEqual(known.groupID, "p1")
         XCTAssertEqual(known.lastMessage, "The build passes on main")
         XCTAssertTrue(known.isWaiting)
 
         let bare = try agent([:])
         XCTAssertEqual(bare.detail, "Claude Code", "no model is reported")
-        XCTAssertNil(bare.projectID)
+        XCTAssertNil(bare.groupID)
         XCTAssertNil(bare.lastMessage)
         for odd in [NSNull(), "text", ["preview": 7]] as [Any] {
             XCTAssertNil(try agent(["last_message": odd]).lastMessage, "one that can't be read leaves the agent listed")

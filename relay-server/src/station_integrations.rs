@@ -483,7 +483,7 @@ pub(crate) struct ProvisionRequest {
     #[serde(default)]
     hosts: Vec<String>,
     sessions: Option<Vec<String>>,
-    projects: Option<Vec<String>>,
+    groups: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) mark_tasks: bool,
 }
@@ -529,7 +529,7 @@ impl StationIntegrations {
         let eligible = if request.renewal {
             checkpoint.allows_service_renewal(id, owner, now)
                 && request.hosts.is_empty() && request.sessions.is_none()
-                && request.projects.is_none() && !request.mark_tasks
+                && request.groups.is_none() && !request.mark_tasks
         } else {
             policy.state == "awaiting_approval" && policy.r9_svc.is_none() && !request.hosts.is_empty()
         };
@@ -562,7 +562,7 @@ impl StationIntegrations {
                 .as_ref()
                 .is_some_and(|v| v.is_empty() || v.len() > 64)
             || request
-                .projects
+                .groups
                 .as_ref()
                 .is_some_and(|v| v.is_empty() || v.len() > 64)
             || !log
@@ -668,7 +668,7 @@ impl StationIntegrations {
             let scope = ServiceScope::new(request.hosts)
                 .ops(ops)
                 .sessions(request.sessions)
-                .projects(request.projects);
+                .groups(request.groups);
             service_add(&context.service_id, public, &scope, expiry, request.signed_at)
                 .map_err(|_| denied())?
         };

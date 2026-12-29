@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-public enum RemoteProjectReposError: Error, Equatable, LocalizedError {
+public enum RemoteGroupReposError: Error, Equatable, LocalizedError {
     case insecureURL, unauthorized, invalidResponse, unavailable
     /// The copy is sealed under an account key the caller doesn't hold: its kid.
     case missingKey(String)
@@ -12,25 +12,25 @@ public enum RemoteProjectReposError: Error, Equatable, LocalizedError {
         switch self {
         case .insecureURL: return "The Station address must use HTTPS."
         case .unauthorized: return AccountLoginError.signInAgain(mac: "Sign in to your account again to reach the Station.")
-        case .invalidResponse: return "The Station sent an unexpected answer for the project's repos."
-        case .unavailable: return "The Station can't be reached for the project's repos. Try again shortly."
-        case .missingKey: return "This device doesn't hold the account key the project's repos are sealed under."
-        case .refused(let status): return "The Station refused the project's repos request (\(status))."
+        case .invalidResponse: return "The Station sent an unexpected answer for the group's repos."
+        case .unavailable: return "The Station can't be reached for the group's repos. Try again shortly."
+        case .missingKey: return "This device doesn't hold the account key the group's repos are sealed under."
+        case .refused(let status): return "The Station refused the group's repos request (\(status))."
         }
     }
 }
 
-private final class ProjectReposRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class GroupReposRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 }
 
-/// A project's repos document on the Station (Atem's projects.md, section 3; relay-server/README.md,
-/// "Project repos documents"): one copy per digest, sealed under the account key. The core builds, seals,
+/// A group's repos document on the Station (Atem's groups.md, section 3; relay-server/README.md,
+/// "Group repos documents"): one copy per digest, sealed under the account key. The core builds, seals,
 /// opens and checks the document; its refusals are thrown as they are (`AtemError.Field`, `AtemError.Repos`).
-public final class RemoteProjectReposHTTP: @unchecked Sendable {
+public final class RemoteGroupReposHTTP: @unchecked Sendable {
     /// The Station's and the core's limit on the sealed text.
     static let maxSealed = 128 << 10
     private let base: String
@@ -43,7 +43,7 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
 
     init(relayURL: String, configuration: URLSessionConfiguration,
         accessToken: @escaping @Sendable () async throws -> String) throws {
-        guard var components = URLComponents(string: relayURL) else { throw RemoteProjectReposError.insecureURL }
+        guard var components = URLComponents(string: relayURL) else { throw RemoteGroupReposError.insecureURL }
         if components.scheme == "wss" { components.scheme = "https" }
         if components.scheme == "ws" { components.scheme = "http" }
         let local = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(components.host?.lowercased() ?? "")
@@ -51,7 +51,7 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
         components.query = nil
         components.fragment = nil
         guard components.scheme == "https" || (components.scheme == "http" && local), components.user == nil,
-              components.password == nil, let url = components.url else { throw RemoteProjectReposError.insecureURL }
+              components.password == nil, let url = components.url else { throw RemoteGroupReposError.insecureURL }
         base = url.absoluteString
         self.accessToken = accessToken
         let config = configuration
@@ -60,74 +60,74 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
-        session = URLSession(configuration: config, delegate: ProjectReposRedirectGuard(), delegateQueue: nil)
+        session = URLSession(configuration: config, delegate: GroupReposRedirectGuard(), delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }
 
     /// Stores the document of `labels` (1 to 256 repos as Git spells them, any order) sealed under `key`, and
-    /// returns its `repos_hash` for the `project_set` signed after it. The core refuses an empty list (a project
+    /// returns its `repos_hash` for the `group_set` signed after it. The core refuses an empty list (a group
     /// with no repos has no document), so nothing is sent for one. Only a manager's device stores a document. `sign`
     /// is the routine `auth_key` signature of a rows request, `time` milliseconds since the Unix epoch.
-    public func save(projectID: String, labels: [String], key: AccountKey, genesis: String, device: String,
+    public func save(groupID: String, labels: [String], key: AccountKey, genesis: String, device: String,
         time: UInt64, sign: (Data) throws -> Data) async throws -> String {
-        let built = try projectReposBuild(projectId: projectID, labels: labels)
+        let built = try groupReposBuild(groupId: groupID, labels: labels)
         try await put(built.document, reposHash: built.reposHash, key: key, genesis: genesis, device: device,
             time: time, sign: sign)
         return built.reposHash
     }
 
     /// The repos of the document `reposHash` names, each as Git spells it by its key, opened with the one of `keys`
-    /// the copy names and accepted against the hash and the project; nil when the Station keeps no copy of it.
-    public func read(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
+    /// the copy names and accepted against the hash and the group; nil when the Station keeps no copy of it.
+    public func read(groupID: String, reposHash: String, keys: [AccountKey], genesis: String,
         device: String) async throws -> [String: String]? {
-        try await accepted(projectID: projectID, reposHash: reposHash, keys: keys, genesis: genesis, device: device)
-            .map { RemoteProjectRepo.names(try projectReposRead(document: $0).labels) }
+        try await accepted(groupID: groupID, reposHash: reposHash, keys: keys, genesis: genesis, device: device)
+            .map { RemoteGroupRepo.names(try groupReposRead(document: $0).labels) }
     }
 
     /// Before the `on` of a new account key: the same document stored again, sealed under `key`. Its bytes
     /// and so its digest don't change, and no entry is signed. False when the Station keeps no copy of it.
-    public func reseal(projectID: String, reposHash: String, keys: [AccountKey], under key: AccountKey,
+    public func reseal(groupID: String, reposHash: String, keys: [AccountKey], under key: AccountKey,
         genesis: String, device: String, time: UInt64, sign: (Data) throws -> Data) async throws -> Bool {
-        guard let document = try await accepted(projectID: projectID, reposHash: reposHash, keys: keys,
+        guard let document = try await accepted(groupID: groupID, reposHash: reposHash, keys: keys,
             genesis: genesis, device: device) else { return false }
         try await put(document, reposHash: reposHash, key: key, genesis: genesis, device: device, time: time, sign: sign)
         return true
     }
 
-    /// Before the `on` of the new account key `kid`: the document of every live project in `log`, stored again
+    /// Before the `on` of the new account key `kid`: the document of every live group in `log`, stored again
     /// under it. Throws at the first one that can't be, one the Station keeps no copy of included.
     public func resealAll(in log: MembershipLog, keys: [AccountKey], under kid: String, device: String,
         time: () -> UInt64 = { RemoteSystemClock.now().wallMs }, sign: (Data) throws -> Data) async throws {
-        for project in log.projects() {
-            guard let hash = project.reposHash else { continue }
-            guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
-            guard try await reseal(projectID: project.id, reposHash: hash, keys: keys, under: key, genesis: log.genesisHash(),
-                device: device, time: time(), sign: sign) else { throw RemoteProjectReposError.refused(404) }
+        for group in log.groups() {
+            guard let hash = group.reposHash else { continue }
+            guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteGroupReposError.missingKey(kid) }
+            guard try await reseal(groupID: group.id, reposHash: hash, keys: keys, under: key, genesis: log.genesisHash(),
+                device: device, time: time(), sign: sign) else { throw RemoteGroupReposError.refused(404) }
         }
     }
 
-    /// The document's bytes, opened and accepted against the hash and the project; nil for a `404`.
-    private func accepted(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
+    /// The document's bytes, opened and accepted against the hash and the group; nil for a `404`.
+    private func accepted(groupID: String, reposHash: String, keys: [AccountKey], genesis: String,
         device: String) async throws -> Data? {
         let data: Data
         do {
             data = try await call(try request("GET", path(reposHash, genesis: genesis, device: device)), expecting: 200)
-        } catch RemoteProjectReposError.refused(404) {
+        } catch RemoteGroupReposError.refused(404) {
             return nil
         }
         guard let text = String(data: data, encoding: .utf8), let kid = try? fieldKid(text: text) else {
-            throw RemoteProjectReposError.invalidResponse
+            throw RemoteGroupReposError.invalidResponse
         }
-        guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
-        let document = try projectReposOpen(kid: kid, accountKey: key.k, projectId: projectID, text: text)
-        _ = try projectReposAccept(document: document, reposHash: reposHash, projectId: projectID)
+        guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteGroupReposError.missingKey(kid) }
+        let document = try groupReposOpen(kid: kid, accountKey: key.k, groupId: groupID, text: text)
+        _ = try groupReposAccept(document: document, reposHash: reposHash, groupId: groupID)
         return document
     }
 
     private func put(_ document: Data, reposHash: String, key: AccountKey, genesis: String, device: String,
         time: UInt64, sign: (Data) throws -> Data) async throws {
-        let sealed = Data(try projectReposSeal(kid: key.kid, accountKey: key.k, document: document).utf8)
+        let sealed = Data(try groupReposSeal(kid: key.kid, accountKey: key.k, document: document).utf8)
         let path = try path(reposHash, genesis: genesis, device: device)
         var request = try request("PUT", path)
         request.httpBody = sealed
@@ -143,7 +143,7 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
     private func path(_ reposHash: String, genesis: String, device: String) throws -> String {
         guard RemoteRecoveryKit.validHash(reposHash), RemoteRecoveryKit.validHash(genesis),
               RemoteRecoveryKit.validID(device) else { throw RemoteChannelError.invalidInput }
-        return "/api/project-repos/\(reposHash)?id=\(device)&genesis=\(genesis)"
+        return "/api/group-repos/\(reposHash)?id=\(device)&genesis=\(genesis)"
     }
 
     private func request(_ method: String, _ path: String) throws -> URLRequest {
@@ -158,7 +158,7 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
         let token = try await accessToken()
         try Task.checkCancellation()
         guard !token.isEmpty, token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
-            throw RemoteProjectReposError.unauthorized
+            throw RemoteGroupReposError.unauthorized
         }
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         var data = Data()
@@ -168,22 +168,22 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
             defer { stream.task.cancel() }
             guard let response = response as? HTTPURLResponse,
                   response.expectedContentLength <= Int64(Self.maxSealed) else {
-                throw RemoteProjectReposError.invalidResponse
+                throw RemoteGroupReposError.invalidResponse
             }
             for try await byte in stream {
-                guard data.count < Self.maxSealed else { throw RemoteProjectReposError.invalidResponse }
+                guard data.count < Self.maxSealed else { throw RemoteGroupReposError.invalidResponse }
                 data.append(byte)
             }
             status = response.statusCode
         } catch let error as URLError where error.code != .cancelled {
-            throw RemoteProjectReposError.unavailable
+            throw RemoteGroupReposError.unavailable
         }
         switch status {
         case expected: return data
-        case 401: throw RemoteProjectReposError.unauthorized
-        case 400..<500: throw RemoteProjectReposError.refused(status)
-        case 500..<600: throw RemoteProjectReposError.unavailable
-        default: throw RemoteProjectReposError.invalidResponse
+        case 401: throw RemoteGroupReposError.unauthorized
+        case 400..<500: throw RemoteGroupReposError.refused(status)
+        case 500..<600: throw RemoteGroupReposError.unavailable
+        default: throw RemoteGroupReposError.invalidResponse
         }
     }
 }

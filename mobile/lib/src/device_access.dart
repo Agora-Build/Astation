@@ -16,7 +16,7 @@ const removedDeviceMessage =
 const lostManagersHelp =
     'If every manager is lost, sign in on a replacement phone or Mac and use your Recovery Kit there.';
 const managerOnlyHelp =
-    'Only a manager can change devices, hosts and projects, and open Credentials, Connections and Integrations.';
+    'Only a manager can change devices, hosts and groups, and open Credentials, Connections and Integrations.';
 const managerKeysWaitingHelp =
     'They arrive by themselves once Astation is open on another manager.';
 const managerKeysChangedHelp =

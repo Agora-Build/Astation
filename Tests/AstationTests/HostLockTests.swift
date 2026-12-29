@@ -14,14 +14,14 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
 
 @MainActor
 final class HostLockTests: XCTestCase {
-    private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
+    private let truck = GroupHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
         status: .connected, hasKey: true)
-    private let mini = ProjectHost(id: "Mini-3c4d", name: "Mac mini", label: "Mac mini (Mini-3c4d)", pairing: "Paired on Wraith",
+    private let mini = GroupHost(id: "Mini-3c4d", name: "Mac mini", label: "Mac mini (Mini-3c4d)", pairing: "Paired on Wraith",
         status: .available, hasKey: true)
-    private let runner = ProjectHost(id: "CI-5e6f", name: "CI Runner", label: "CI Runner (CI-5e6f)", pairing: "Paired on Truck",
+    private let runner = GroupHost(id: "CI-5e6f", name: "CI Runner", label: "CI Runner (CI-5e6f)", pairing: "Paired on Truck",
         status: .offline, hasKey: true)
 
-    private let claude = HostLockSession(id: "ses-1", name: "Claude Code in Astation", project: "truck-genie")
+    private let claude = HostLockSession(id: "ses-1", name: "Claude Code in Astation", group: "truck-genie")
     private let codex = HostLockSession(id: "ses-2", name: "Codex in Atem")
 
     /// Dec 22 at 22:00, on a 24-hour clock.
@@ -168,8 +168,8 @@ final class HostLockTests: XCTestCase {
             hint: "Agents there can’t use credentials, and memory doesn’t sync.", actions: [.review]))
         XCTAssertEqual(HostLockBar.Action.review.rawValue, "Review Request…")
         XCTAssertEqual([HostUnlockRequest.Change.copy, .machine, .oldKey, .unchecked].map(\.sentence), [
-            "Another machine says it is this host, so Astation didn’t unlock it by itself.",
-            "It restarted on a different machine, so Astation didn’t unlock it by itself.",
+            "Another computer says it is this host, so Astation didn’t unlock it by itself.",
+            "It restarted on a different computer, so Astation didn’t unlock it by itself.",
             "Its key copy is more than 7 days old, so Astation didn’t unlock it by itself.",
             "It restarted and what changed couldn’t be checked, so Astation didn’t unlock it by itself."
         ])
@@ -178,9 +178,9 @@ final class HostLockTests: XCTestCase {
     func testAnAgentAsks() {
         let bar = HostLockPage.bar(agentAsks, host: truck)
         XCTAssertEqual(bar?.title, "Unlock Truck?")
-        XCTAssertEqual(bar?.text, "Claude Code in Astation, project truck-genie asks.")
+        XCTAssertEqual(bar?.text, "Claude Code in Astation, group truck-genie asks.")
         XCTAssertEqual(bar?.actions, [.review])
-        XCTAssertEqual(HostUnlockRequest(id: "u3", by: .session(codex)).asks, "Codex in Atem asks.", "a session with no project")
+        XCTAssertEqual(HostUnlockRequest(id: "u3", by: .session(codex)).asks, "Codex in Atem asks.", "a session with no group")
         XCTAssertEqual(HostUnlockRequest(id: "u4", by: .person).asks, "Someone in a terminal on this host asks.")
     }
 
@@ -205,7 +205,7 @@ final class HostLockTests: XCTestCase {
     func testASecondCopyIsNamedWithNoRequest() {
         let copy = HostLock(state: state(.locked, .start), copied: true)
         XCTAssertEqual(HostLockPage.bar(copy, host: truck)?.text,
-            "Another machine says it is this host, so it stays locked until you unlock it.")
+            "Another computer says it is this host, so it stays locked until you unlock it.")
     }
 
     func testALockWithNoOneToNameSaysOnlyThatItStays() {
@@ -231,7 +231,7 @@ final class HostLockTests: XCTestCase {
 
     // MARK: - The unlock request
 
-    private func review(_ lock: HostLock, host: ProjectHost) throws -> HostUnlockReview {
+    private func review(_ lock: HostLock, host: GroupHost) throws -> HostUnlockReview {
         HostUnlockReview(try XCTUnwrap(lock.request), state: lock.state, host: host, times: times)
     }
 
@@ -246,14 +246,14 @@ final class HostLockTests: XCTestCase {
         XCTAssertNil(sheet.session(untilLocked: false))
         XCTAssertEqual(sheet.text, "Agents there can use their credentials again, until you lock it. If you didn’t expect this, deny it.")
         XCTAssertTrue(sheet.offersRevoke)
-        XCTAssertEqual([HostUnlockRequest.Change.copy, .machine, .oldKey, .unchecked].map(\.text), ["Another machine says it is this host",
-            "A different machine", "Its key copy is more than 7 days old", "Astation couldn’t check"])
+        XCTAssertEqual([HostUnlockRequest.Change.copy, .machine, .oldKey, .unchecked].map(\.text), ["Another computer says it is this host",
+            "A different computer", "Its key copy is more than 7 days old", "Astation couldn’t check"])
     }
 
     func testAnAgentsRequestIsForThisSessionOrUntilLocked() throws {
         let sheet = try review(agentAsks, host: truck)
         XCTAssertEqual(sheet.title, "Unlock Truck?")
-        XCTAssertEqual(lines(sheet), ["Asked by: Claude Code in Astation, project truck-genie",
+        XCTAssertEqual(lines(sheet), ["Asked by: Claude Code in Astation, group truck-genie",
             "Locked: By you at 21:40", "What changed: Nothing"])
         XCTAssertEqual(HostUnlockReview.label, "For how long?")
         XCTAssertEqual(sheet.choices.map(\.title), ["This session", "Until locked"])
@@ -302,7 +302,7 @@ final class HostLockTests: XCTestCase {
         }
         XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac"), "Locked at 21:40 by you, on Truck")
         XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac", copied: true),
-            "Locked at 21:40 by Astation, because another machine says it is this host")
+            "Locked at 21:40 by Astation, because another computer says it is this host")
         XCTAssertEqual(change(state(.locked, .start, since: at(21, 9, 5))), "Locked on Dec 21, when it restarted")
         XCTAssertEqual(change(state(.locked, .command)), "Locked at 21:40 with atem cred lock")
         XCTAssertEqual(change(state(.locked, .sessionEnd)), "Locked at 21:40, when the agent it was unlocked for stopped")
@@ -316,13 +316,13 @@ final class HostLockTests: XCTestCase {
         for (last, line) in [(byHand, "Locked at 21:40 by you"), (unlocked, "Unlocked at 21:40")] {
             let hosts = Hosts([truck.id: last])
             let locks = await read(hosts)
-            func change(_ host: ProjectHost) -> String? { locks.change(host, times: times) { $0 } }
+            func change(_ host: GroupHost) -> String? { locks.change(host, times: times) { $0 } }
             XCTAssertEqual(change(truck), line)
 
             // It went offline, so no channel says what its lock is.
             hosts.locks[truck.id] = HostLock()
             await locks.read(truck.id)
-            let gone = ProjectHost(id: truck.id, name: truck.name, label: truck.label, pairing: truck.pairing, status: .offline, hasKey: true)
+            let gone = GroupHost(id: truck.id, name: truck.name, label: truck.label, pairing: truck.pairing, status: .offline, hasKey: true)
             XCTAssertEqual(change(gone), line)
             XCTAssertNil(locks.badge(gone), "an offline host shows only Offline")
             XCTAssertEqual(locks.status(gone), "Offline")

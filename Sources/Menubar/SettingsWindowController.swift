@@ -19,7 +19,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     private var window: NSWindow?
-    /// Narrower, a project's page runs over the sidebar.
+    /// Narrower, a group's page runs over the sidebar.
     private var screenFit = ScreenFit(smallestWidth: 810)
     private var tabView: NSTabView?
     private var sidebarTable: NSTableView?
@@ -35,9 +35,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let recordingController: AudioRecordingViewController
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
-    private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
-    /// Opens the Agents window for the Projects page, on one host's page when it is named.
-    var showAgents: ((String?) -> Void)?
+    private(set) lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
     private var portalUrlField = NSTextField()
     private var accountServerStatus = NSTextField(wrappingLabelWithString: "")
     private var stationUrlField: NSTextField!
@@ -159,9 +157,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.label = "Account"
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
-        let (projects, connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
-            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?($0) })
-        tabs.addTabViewItem(projects)
+        let (connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
+            groups: MainActor.assumeIsolated { hubManager.accountGroups })
         tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
@@ -702,7 +699,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let status = labelled("")
         devicesStatusLabel = status
         add(requests, lead("Macs, phones and tablets on your account. A manager can pair hosts, add or remove devices, "
-            + "change projects and unlock credentials."), actions, devices.box, status, to: content)
+            + "change groups and unlock credentials."), actions, devices.box, status, to: content)
         return pane
     }
 
@@ -796,7 +793,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             actionRow(title: name, detail: labelled("This Mac’s name, as your phones and other Macs show it"), trailing: [rename]),
             actionRow(title: rowTitle("Station"), detail: keyStatus, trailing: [verified]),
             actionRow(title: rowTitle("Touch ID for account changes"),
-                detail: labelled("Pairing, projects, messaging, credentials and removing devices"),
+                detail: labelled("Pairing, groups, messaging, credentials and removing devices"),
                 trailing: [pill("Always", .systemGreen)])
         ])
         add(checksRow, to: rows)
@@ -829,7 +826,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// "3 devices ready", or "2 of 3 devices ready" while one hasn't said what it reads.
     static func devicesReady(_ ready: Int, of all: Int) -> String {
-        (ready < all ? "\(ready) of " : "") + AccountProject.counted(all, "device") + " ready"
+        (ready < all ? "\(ready) of " : "") + AccountGroup.counted(all, "device") + " ready"
     }
 
     /// Off the device list there are no devices to check, and no row.
@@ -1375,7 +1372,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         alert.messageText = "Access for \(name)"
         alert.informativeText = role == .manager
             ? "It’s a manager now. Choosing either of these takes that away, and your account key changes by itself."
-            : "To let it change devices, hosts and projects, use Make Manager… instead."
+            : "To let it change devices, hosts and groups, use Make Manager… instead."
         let choice = AccessChoice(current: role)
         alert.accessoryView = choice
         let save = alert.addButton(withTitle: "Save with Touch ID")
@@ -1622,28 +1619,22 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     // MARK: - NSWindowDelegate
 
-    /// Settings › Projects, Connections and Credentials, on the same projects. Each has a way to the ones it names.
-    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages, projects: AccountProjects,
-        showAgents: @escaping (String?) -> Void = { _ in }) -> (projects: NSTabViewItem, connections: NSTabViewItem, credentials: NSTabViewItem) {
-        let projectsItem = NSTabViewItem(identifier: "projects")
+    /// Settings › Connections and Credentials, on the same groups. Each has a way to the other.
+    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages,
+        groups: AccountGroups) -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
         let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
-        projectsItem.label = "Projects"
         connections.label = "Connections"
         credentials.label = "Credentials"
         func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
-        projectsItem.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: ProjectsPane(hubManager: hubManager, pages: pages, projects: projects,
-                showAgents: showAgents, showConnections: show(connections)))
-        }
         connections.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, projects: projects,
+            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showCredentials: show(credentials)))
         }
         credentials.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, projects: projects,
+            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showConnections: show(connections)))
         }
-        return (projectsItem, connections, credentials)
+        return (connections, credentials)
     }
 
     static func audioTabItems(recording: AudioRecordingViewController, transcription: TranscriptionViewController) -> [NSTabViewItem] {
@@ -1688,7 +1679,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func windowWillClose(_ notification: Notification) {
         integrationController.cancelPending()
         recordingController.setPageVisible(false)
-        MainActor.assumeIsolated { hubManager.hostListVisible(false, in: "settings") }
         shortcutsController.cancelRecording()
         devicesTimer?.invalidate()
         devicesTimer = nil
@@ -1712,7 +1702,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
         if tabViewItem.identifier as? String == "security" { securityShown() }
-        MainActor.assumeIsolated { hubManager.hostListVisible(tabViewItem.identifier as? String == "projects", in: "settings") }
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)
         if sidebarTable?.selectedRow != index {
@@ -1737,7 +1726,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         switch pane {
         case "general": (symbol, color) = ("gearshape.fill", 0x8E8E93)
         case "account": (symbol, color) = ("person.fill", 0x3478F6)
-        case "projects": (symbol, color) = ("rectangle.grid.1x2.fill", 0x6E56CF)
+        case "groups": (symbol, color) = ("rectangle.grid.1x2.fill", 0x6E56CF)
         case "connections": (symbol, color) = ("powerplug.fill", 0x0B7285)
         case "integrations": (symbol, color) = ("square.grid.2x2.fill", 0x2F9E57)
         case "credentials": (symbol, color) = ("key.fill", 0xE8890C)

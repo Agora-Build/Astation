@@ -22,10 +22,10 @@ struct AtemVerificationRoute: Hashable, Codable {
 struct AtemVerificationApproval {
     let deviceName: String
     let safetyCode: String
-    /// The account's projects, which the host can be added to.
-    var projects: [ProjectInfo] = []
-    /// Given the project the owner chose, if any, just before they approve.
-    var chose: (ProjectInfo) -> Void = { _ in }
+    /// The account's groups, which the host can be added to.
+    var groups: [GroupInfo] = []
+    /// Given the group the owner chose, if any, just before they approve.
+    var chose: (GroupInfo) -> Void = { _ in }
 }
 
 struct AtemPairingMembershipApproval {
@@ -37,7 +37,7 @@ struct AtemPreparedHostMembership {
     // The exact body is already protected before the safety-code prompt appears.
     let publish: (UInt64, @escaping () -> Bool, @escaping (Result<[String], Error>) -> Void) -> Void
     var cancel: () -> Void = {}
-    var projects: [ProjectInfo] = []
+    var groups: [GroupInfo] = []
 }
 
 final class AtemVerificationController {
@@ -66,8 +66,8 @@ final class AtemVerificationController {
     /// confirmed the pairing.
     private let verified: (_ account: String, _ genesis: String, _ host: String, RemoteCredentialCertificate,
         _ confirmedAt: UInt64) -> Void
-    /// A host paired whose owner chose a project for it, with when they confirmed the pairing.
-    private let addToProject: (AtemVerificationRoute, ProjectInfo, _ confirmedAt: UInt64) -> Void
+    /// A host paired whose owner chose a group for it, with when they confirmed the pairing.
+    private let addToGroup: (AtemVerificationRoute, GroupInfo, _ confirmedAt: UInt64) -> Void
     private var attempts: [AtemVerificationRoute: Attempt] = [:]
     private var approvalInFlight: UUID?
     private var promptId: UUID?
@@ -84,7 +84,7 @@ final class AtemVerificationController {
             @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void,
         now: @escaping () -> Date = Date.init,
         verified: @escaping (String, String, String, RemoteCredentialCertificate, UInt64) -> Void = { _, _, _, _, _ in },
-        addToProject: @escaping (AtemVerificationRoute, ProjectInfo, UInt64) -> Void = { _, _, _ in }) {
+        addToGroup: @escaping (AtemVerificationRoute, GroupInfo, UInt64) -> Void = { _, _, _ in }) {
         self.identity = identity
         self.account = account
         self.pairingKeys = pairingKeys
@@ -95,7 +95,7 @@ final class AtemVerificationController {
         self.prepareHost = prepareHost
         self.now = now
         self.verified = verified
-        self.addToProject = addToProject
+        self.addToGroup = addToGroup
     }
 
     func start(_ commit: AtemVerifyCommit, route: AtemVerificationRoute, account capturedAccount: String) {
@@ -149,10 +149,10 @@ final class AtemVerificationController {
                 do {
                     let prepared = try result.get()
                     self.attempts[route]?.cancelPreparation = prepared.cancel
-                    var project: ProjectInfo?
+                    var group: GroupInfo?
                     let approval = try AtemVerificationApproval(deviceName: route.deviceName,
                         safetyCode: capturedReveal.safetyCode(keys: keys.remote()),
-                        projects: prepared.projects, chose: { project = $0 })
+                        groups: prepared.groups, chose: { group = $0 })
                     self.presentPrompt({ self.approve(approval, $0) }) { [weak self] accepted in
                         guard let self else { return }
                         guard self.current(attempt) else { self.finishApproval(attempt); return }
@@ -183,7 +183,7 @@ final class AtemVerificationController {
                                         hostChannelPub: capturedReveal.hostChannelPublicKey, nonceA: capturedReveal.nonce, nonceS: keys.nonce),
                                         confirmedAt)
                                 }
-                                if let project { self.addToProject(route, project, confirmedAt) }
+                                if let group { self.addToGroup(route, group, confirmedAt) }
                             } catch { self.abort(route, reason: error.localizedDescription) }
                         }
                     }

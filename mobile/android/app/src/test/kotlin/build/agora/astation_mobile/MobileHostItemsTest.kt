@@ -34,7 +34,7 @@ class MobileHostItemsTest {
     private val root = JSONObject(javaClass.classLoader!!.getResourceAsStream("host-work-items-v1.json")!!.bufferedReader().use { it.readText() })
     private val task = "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a"
     private val message = "2c3d4e5f-6a7b-4c8d-a9e0-f1a2b3c4d5e6"
-    private val project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
+    private val group = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
     private val exchange = "11111111-1111-4111-8111-111111111111"
     private val created = 1793264005000L
     /** The eight wire names, in the order of the core's statuses. */
@@ -60,7 +60,7 @@ class MobileHostItemsTest {
         val from = row.getJSONObject("from")
         val to = row.getJSONObject("to")
         val sessions = to.optJSONArray("sessions")?.let { ids -> (0 until ids.length()).map(ids::getString) }.orEmpty()
-        return ActivityEntry(row.getLong("seq").toULong(), row.getString("id"), kind(row), text(row, "project_id"),
+        return ActivityEntry(row.getLong("seq").toULong(), row.getString("id"), kind(row), text(row, "group_id"),
             ActivityFrom(from.getString("sender"), text(from, "session")),
             if (to.has("astation")) ActivityTo.Astation else ActivityTo.Host(to.getString("host_id"), sessions),
             status(row), reason(row), row.getLong("n").toULong(), row.getLong("created_at").toULong(),
@@ -85,7 +85,7 @@ class MobileHostItemsTest {
         val data = JSONObject().put("v", 1).put("id", exchange).put("host", host)
         when (request) {
             // JSONObject leaves a null out, as the core does.
-            is Request.Activity -> data.put("op", "activity_list").put("project_id", request.project).put("after", request.after)
+            is Request.Activity -> data.put("op", "activity_list").put("group_id", request.group).put("after", request.after)
             is Request.Resume -> data.put("op", "work_resume").put("task_id", request.task).put("request_id", request.request)
             is Request.Done -> data.put("op", "work_done").put("task_id", request.task).put("request_id", request.request)
             is Request.Cancel -> data.put("op", "work_cancel").put("task_id", request.item)
@@ -149,23 +149,23 @@ class MobileHostItemsTest {
 
     @Test fun aPageReadsAsTheGatewaysMap() = runBlocking {
         val items = items()
-        val page = async { items.activity(project, 41) }
+        val page = async { items.activity(group, 41) }
         yield()
-        assertEquals(plain(named("requests", "one project's activity after a cursor").getJSONObject("message")), plain(sealed.single()))
+        assertEquals(plain(named("requests", "one group's activity after a cursor").getJSONObject("message")), plain(sealed.single()))
         assertArrayEquals(sealed.single().toString().toByteArray(), frames.single())
         assertTrue(items.receive(result("the first page, more to come")))
         assertEquals(mapOf("entries" to listOf(
-            mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "project" to project,
+            mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "group" to group,
                 "status" to "working", "n" to 4L, "createdAt" to created),
-            mapOf("id" to message, "kind" to "message", "from" to "host:host-b", "host" to "host-a", "project" to project,
+            mapOf("id" to message, "kind" to "message", "from" to "host:host-b", "host" to "host-a", "group" to group,
                 "status" to "delivered", "reason" to "taken by 1 of 3 agents", "n" to 2L, "createdAt" to created),
             mapOf("id" to "aaaaaaaa-0000-4000-8000-000000000003", "kind" to "message", "from" to "host:host-a", "host" to "host-b",
-                "project" to project, "status" to "sent", "n" to 0L, "createdAt" to created),
+                "group" to group, "status" to "sent", "n" to 0L, "createdAt" to created),
             mapOf("id" to "aaaaaaaa-0000-4000-8000-000000000004", "kind" to "task", "from" to "host:host-a", "host" to "host-b",
-                "project" to project, "status" to "relayed", "reason" to "host-b is offline", "n" to 0L, "createdAt" to created),
+                "group" to group, "status" to "relayed", "reason" to "host-b is offline", "n" to 0L, "createdAt" to created),
         ), "next" to 4L, "more" to true), page.await())
 
-        val last = async { items.activity(project, 4) }
+        val last = async { items.activity(group, 4) }
         yield()
         assertTrue(items.receive(result("nothing new")))
         assertEquals(mapOf("entries" to emptyList<Any>(), "next" to 9L, "more" to false), last.await())
@@ -174,11 +174,11 @@ class MobileHostItemsTest {
     @Test fun anEntryReadsAsTheGatewaysMap() {
         fun row(name: String) = items().presentation(entry(named("entries", name).getJSONObject("entry")))
         assertEquals("no host: it is for the people in Astation", mapOf("id" to "aaaaaaaa-0000-4000-8000-000000000005",
-            "kind" to "message", "from" to "host:host-a", "project" to project, "status" to "consumed", "n" to 1L,
+            "kind" to "message", "from" to "host:host-a", "group" to group, "status" to "consumed", "n" to 1L,
             "createdAt" to created), row("a message to the people in Astation, read"))
         assertEquals(mapOf("id" to "aaaaaaaa-0000-4000-8000-000000000006", "kind" to "task", "from" to "member:dev-mac",
             "host" to "host-a", "status" to "delivered", "reason" to "agent working", "n" to 2L, "createdAt" to created),
-            row("an item with no project"))
+            row("an item with no group"))
         assertEquals("a reason the table doesn't hold is shown as it is", "queued behind a backup",
             row("a reason the table doesn't hold")["reason"])
         assertEquals("cancelled", row("a task this host sent, expired before any receipt")["status"])
@@ -193,7 +193,7 @@ class MobileHostItemsTest {
             val map = items().presentation(entry(row.getJSONObject("entry")))
             val name = row.getString("name")
             assertTrue(name, setOf("id", "kind", "from", "status", "n", "createdAt").all { it in map })
-            assertTrue(name, (map.keys - setOf("id", "kind", "from", "status", "n", "createdAt", "host", "project", "reason")).isEmpty())
+            assertTrue(name, (map.keys - setOf("id", "kind", "from", "status", "n", "createdAt", "host", "group", "reason")).isEmpty())
             assertTrue(name, map.filterKeys { it != "n" && it != "createdAt" }.values.all { it is String && it.isNotEmpty() })
             assertTrue(name, map["kind"] in setOf("message", "task") && map["status"] in statuses)
             assertTrue(name, (map["n"] as Long) >= 0 && map["createdAt"] is Long)
@@ -241,7 +241,7 @@ class MobileHostItemsTest {
 
     @Test fun aStaleCursorFailsAsStaleTarget() {
         val items = items()
-        assertEquals("stale_target", refused({ items.activity(project, 41) }) { items.refused(exchange, "stale_target") })
+        assertEquals("stale_target", refused({ items.activity(group, 41) }) { items.refused(exchange, "stale_target") })
         assertEquals("stale_target" to "Atem refused the request (stale_target).", MobileHostItems.failure(HostWorkRefused("stale_target")))
     }
 
@@ -253,8 +253,8 @@ class MobileHostItemsTest {
             assertTrue(items.receive(answered("another task's status")))
         })
         assertEquals("changed", refused({ items.decide(task, "resume") }) { assertTrue(items.receive(answered("a page for a decision"))) })
-        assertEquals("changed", refused({ items.activity(project, 0) }) { assertTrue(items.receive(answered("a status for the list"))) })
-        assertEquals("one the core's reader refuses", "changed", refused({ items.activity(project, 0) }) {
+        assertEquals("changed", refused({ items.activity(group, 0) }) { assertTrue(items.receive(answered("a status for the list"))) })
+        assertEquals("one the core's reader refuses", "changed", refused({ items.activity(group, 0) }) {
             assertTrue(items.receive(result(JSONObject().put("re", exchange))))
         })
         assertFalse("nothing waits any more", items.receive(result("nothing new")))
@@ -309,20 +309,20 @@ class MobileHostItemsTest {
         assertFalse("one that doesn't read changes nothing", items.receiveChange("{}"))
     }
 
-    @Test fun aProjectsPageIsFollowedByAReadWithoutAProject() = runBlocking {
+    @Test fun aGroupsPageIsFollowedByAReadWithoutAGroup() = runBlocking {
         val items = items()
         val following = launch { items.follow() }
         yield()
         assertTrue(items.receive(result("nothing new")))
         yield()
-        val page = async { items.activity(project, 0) }
+        val page = async { items.activity(group, 0) }
         yield()
-        assertEquals(project, sealed.last().getJSONObject("data").getString("project_id"))
+        assertEquals(group, sealed.last().getJSONObject("data").getString("group_id"))
         assertTrue(items.receive(result("the first page, more to come")))
         page.await()
         yield()
         val again = sealed.last().getJSONObject("data")
-        assertEquals("from the last entry read without one", listOf(false, 9L), listOf(again.has("project_id"), again.getLong("after")))
+        assertEquals("from the last entry read without one", listOf(false, 9L), listOf(again.has("group_id"), again.getLong("after")))
         assertEquals(3, sealed.size)
         following.cancelAndJoin()
     }
@@ -334,7 +334,7 @@ class MobileHostItemsTest {
         items.refused(exchange, "busy")
         yield()
         assertTrue(following.isActive)
-        val page = async { items.activity(project, 0) }
+        val page = async { items.activity(group, 0) }
         yield()
         assertTrue(items.receive(result("nothing new")))
         page.await()

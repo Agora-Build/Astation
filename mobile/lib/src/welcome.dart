@@ -252,7 +252,7 @@ class _WelcomeCopy extends StatelessWidget {
                   ],
                   const SizedBox(height: 28),
                   Text(
-                    'YOUR MACHINES. YOUR AGENTS. YOUR CONTEXT.',
+                    'YOUR HOSTS. YOUR AGENTS. YOUR CONTEXT.',
                     textAlign: centered ? TextAlign.center : TextAlign.left,
                     style: const TextStyle(
                       fontFamily: 'PlexMono',
@@ -299,7 +299,7 @@ const welcomeFeatures = [
   ),
   WelcomeFeature(
     'Atem',
-    'YOUR AGENTS. YOUR MACHINE.',
+    'YOUR AGENTS. YOUR HOSTS.',
     'A terminal that connects builders, AI agents and more.',
     Icons.terminal_rounded,
     url: 'https://github.com/Agora-Build/Atem',

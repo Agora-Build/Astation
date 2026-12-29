@@ -19,9 +19,9 @@ internal fun WelcomeInfo.messagePublish(id: String, message: JSONObject): String
  * passed or its session ended. Kept across the host's channels.
  */
 internal class MobileAgentNeeds(private val now: () -> Long = System::currentTimeMillis) {
-    data class Need(val id: String, val session: String, val project: String?, val createdAt: Long, val text: String)
+    data class Need(val id: String, val session: String, val group: String?, val createdAt: Long, val text: String)
 
-    private class Message(val session: String, val project: String?, val createdAt: Long)
+    private class Message(val session: String, val group: String?, val createdAt: Long)
 
     private val messages = mutableMapOf<String, Message>()
     private val texts = mutableMapOf<String, String>()
@@ -36,7 +36,7 @@ internal class MobileAgentNeeds(private val now: () -> Long = System::currentTim
         when (val to = entry.to) {
             ActivityTo.Astation -> entry.from.session?.let {
                 if (entry.status == ItemStatus.CANCELLED) messages.remove(entry.id)
-                else messages[entry.id] = Message(it, entry.projectId, entry.createdAt.toLong())
+                else messages[entry.id] = Message(it, entry.groupId, entry.createdAt.toLong())
             }
             is ActivityTo.Host -> if (entry.from.sender.startsWith("member:"))
                 for (session in to.sessions) answered(session, entry.createdAt.toLong())
@@ -65,7 +65,7 @@ internal class MobileAgentNeeds(private val now: () -> Long = System::currentTim
 
     /** Oldest first. */
     fun open(): List<Need> = waiting().mapNotNull { (id, message) ->
-        (texts[id] ?: starts[id])?.let { Need(id, message.session, message.project, message.createdAt, it) }
+        (texts[id] ?: starts[id])?.let { Need(id, message.session, message.group, message.createdAt, it) }
     }.sortedBy { it.createdAt }
 
     private fun waiting() = messages.filterValues {

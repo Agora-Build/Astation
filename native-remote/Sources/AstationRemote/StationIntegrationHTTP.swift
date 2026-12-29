@@ -53,7 +53,7 @@ public struct StationIntegrationHTTP: Sendable {
 
     @MainActor
     public func prepare(record: PortalIntegrationRecord, ownerAccount: String, issuer: String,
-        log: MembershipLog, managerID: String, hosts: [String], sessions: [String]?, projects: [String]?,
+        log: MembershipLog, managerID: String, hosts: [String], sessions: [String]?, groups: [String]?,
         signedAt: UInt64, markTasks: Bool = false) async throws -> StationServiceDraft {
         try record.validate()
         guard record.stationOrigin == origin, record.role == "owner", record.state == "awaiting_approval",
@@ -65,7 +65,7 @@ public struct StationIntegrationHTTP: Sendable {
         }
         var fields: [String: Any] = ["hosts": hosts]
         if let sessions { fields["sessions"] = sessions }
-        if let projects { fields["projects"] = projects }
+        if let groups { fields["groups"] = groups }
         if markTasks { fields["markTasks"] = true }
         return try await draft(record: record, ownerAccount: ownerAccount, issuer: issuer, log: log,
             managerID: managerID, signedAt: signedAt, fields: fields)
@@ -170,11 +170,11 @@ public struct RemoteServiceReview: Equatable, Sendable {
     public let predecessor: String
     public let hosts: [String]
     public let sessions: [String]?
-    public let projects: [String]?
+    public let groups: [String]?
     public let operations: [String]
     public let expiresAt: Date
 
-    public func check(record: PortalIntegrationRecord, hosts: [String], sessions: [String]?, projects: [String]?, now: Date = Date(), markTasks: Bool = false) throws {
+    public func check(record: PortalIntegrationRecord, hosts: [String], sessions: [String]?, groups: [String]?, now: Date = Date(), markTasks: Bool = false) throws {
         try record.validate()
         var expected = record.serviceOperations
         if markTasks {
@@ -182,7 +182,7 @@ public struct RemoteServiceReview: Equatable, Sendable {
             expected.formUnion(["message", "notify"])
         }
         guard Set(self.hosts) == Set(hosts), self.sessions.map(Set.init) == sessions.map(Set.init),
-              self.projects.map(Set.init) == projects.map(Set.init), Set(operations) == expected,
+              self.groups.map(Set.init) == groups.map(Set.init), Set(operations) == expected,
               let expiry = record.expiry, expiresAt <= expiry, expiresAt > now else { throw AccountLoginError.changed }
     }
 
@@ -202,7 +202,7 @@ public struct RemoteServiceReview: Equatable, Sendable {
         else { throw AccountLoginError.invalidResponse }
         self.account = account; self.serviceID = id; self.manager = manager; self.predecessor = predecessor
         self.hosts = hosts; self.operations = operations
-        sessions = scope["sessions"] as? [String]; projects = scope["projects"] as? [String]
+        sessions = scope["sessions"] as? [String]; groups = scope["groups"] as? [String]
         expiresAt = Date(timeIntervalSince1970: expiry.doubleValue / 1000)
     }
 }

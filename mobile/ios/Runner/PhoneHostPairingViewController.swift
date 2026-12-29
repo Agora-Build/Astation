@@ -103,7 +103,7 @@ final class PhoneHostPairingViewController: UIViewController {
     }
     add("Run ")
     add("atem pair", .mono)
-    add(" on the machine, then type its code.")
+    add(" on the host, then type its code.")
     // Atem uses the released Station by itself.
     guard applicant.station != "https://station.agora.build" else { return text }
     add("\n\nThis app uses another Station, so first run this there:\n")
@@ -201,7 +201,7 @@ final class PhoneHostPairingViewController: UIViewController {
           }, compare: { [weak self] safety in
             guard let self, valid(id) else { return }
             heading.text = "Do the codes match?"
-            message.text = "The machine must show the same safety code. Confirm it there too."
+            message.text = "The host must show the same safety code. Confirm it there too."
             if safety.includesAccountKey { message.text?.append(" Pairing shares your account key with it.") }
             code.text = safety.code
             code.accessibilityValue = safety.code
@@ -220,13 +220,13 @@ final class PhoneHostPairingViewController: UIViewController {
     switch state {
     case .idle, .cancelled: entry()
     case .preparing, .connecting: message.text = "Connecting…"
-    case .waitingForHost, .waitingForVerification: message.text = "Waiting for the machine…"
+    case .waitingForHost, .waitingForVerification: message.text = "Waiting for the host…"
     case .confirmingPairing: message.text = "Checking the pairing request…"
     case .verifying: message.text = "Waiting for the safety code…"
     case .verified:
       verificationSent = true
       pairedHost = pairing?.request?.host
-      heading.text = "Confirm on the machine"
+      heading.text = "Confirm on the host"
       message.text = "This phone confirmed the code. Confirm it in atem pair too, then tap Done."
       action.setTitle("Done", for: .normal)
       action.isHidden = false

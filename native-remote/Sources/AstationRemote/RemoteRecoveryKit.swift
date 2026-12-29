@@ -12,7 +12,7 @@ public enum RemoteRecoveryError: LocalizedError, Equatable {
     case confirmationRequired
     case requiresReview
     case enrollmentPending
-    /// The device list is held at a change this build doesn't know (designs/projects §5.2).
+    /// The device list is held at a change this build doesn't know (designs/groups §5.2).
     case appNeedsUpdate
 
     public var errorDescription: String? {

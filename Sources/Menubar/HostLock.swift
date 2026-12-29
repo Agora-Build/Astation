@@ -6,8 +6,8 @@ struct HostLockSession: Equatable, Identifiable {
     let id: String
     /// Its agent and workspace: "Claude Code in Astation".
     let name: String
-    /// Its project's name, when it has one.
-    var project: String?
+    /// Its group's name, when it has one.
+    var group: String?
 }
 
 /// A host's lock, as its `cred` report states it.
@@ -71,8 +71,8 @@ struct HostUnlockRequest: Equatable, Identifiable {
         var text: String {
             switch self {
             case .network: return "A different network"
-            case .copy: return "Another machine says it is this host"
-            case .machine: return "A different machine"
+            case .copy: return "Another computer says it is this host"
+            case .machine: return "A different computer"
             case .oldKey: return "Its key copy is more than 7 days old"
             case .unchecked: return "Astation couldn’t check"
             }
@@ -83,8 +83,8 @@ struct HostUnlockRequest: Equatable, Identifiable {
             let lead: String
             switch self {
             case .network: lead = "It restarted on a different network"
-            case .copy: lead = "Another machine says it is this host"
-            case .machine: lead = "It restarted on a different machine"
+            case .copy: lead = "Another computer says it is this host"
+            case .machine: lead = "It restarted on a different computer"
             case .oldKey: lead = "Its key copy is more than 7 days old"
             case .unchecked: lead = "It restarted and what changed couldn’t be checked"
             }
@@ -100,7 +100,7 @@ struct HostUnlockRequest: Equatable, Identifiable {
         switch by {
         case .auto: return "Atem on this host, after a restart"
         case .person: return "Someone in a terminal on this host"
-        case .session(let session): return session.name + (session.project.map { ", project \($0)" } ?? "")
+        case .session(let session): return session.name + (session.group.map { ", group \($0)" } ?? "")
         }
     }
 
@@ -188,8 +188,8 @@ struct HostLockBar: Equatable {
 
 /// The sheet a host's menu or bar asks for.
 enum HostLockSheet: Equatable, Identifiable {
-    case lock(ProjectHost)
-    case request(ProjectHost)
+    case lock(GroupHost)
+    case request(GroupHost)
 
     var id: String {
         switch self {
@@ -206,7 +206,7 @@ enum HostLockPage {
     static let didDeny = "Denied. It stays locked"
 
     /// None for an offline host, or while nothing says whether it is locked.
-    static func badge(_ lock: HostLock?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) -> HostLockBadge? {
+    static func badge(_ lock: HostLock?, host: GroupHost, times: HostLockTimes = HostLockTimes()) -> HostLockBadge? {
         guard host.status != .offline, let lock, let locked = lock.isLocked else { return nil }
         guard !locked, let state = lock.state else {
             return HostLockBadge(word: "Locked", locked: true, help: "Agents here can’t use credentials")
@@ -216,14 +216,14 @@ enum HostLockPage {
     }
 
     /// The host list's line: "Connected · Locked".
-    static func status(_ lock: HostLock?, host: ProjectHost) -> String {
+    static func status(_ lock: HostLock?, host: GroupHost) -> String {
         [host.status?.label, badge(lock, host: host)?.word].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// nil while the host isn't locked. `denied`: the owner denied its last request here.
-    static func bar(_ lock: HostLock?, host: ProjectHost, denied: Bool = false) -> HostLockBar? {
+    static func bar(_ lock: HostLock?, host: GroupHost, denied: Bool = false) -> HostLockBar? {
         guard let lock, lock.isLocked == true else { return nil }
-        let served = lock.state?.state == .session ? ProjectPage.names(lock.state?.sessions.map(\.name) ?? []) : nil
+        let served = lock.state?.state == .session ? GroupPage.names(lock.state?.sessions.map(\.name) ?? []) : nil
         let hint = (served == nil ? "Agents" : "Other agents") + " there can’t use credentials, and memory doesn’t sync."
         if let request = lock.request {
             return HostLockBar(title: "Unlock \(host.name)?", text: request.asks, hint: hint, actions: [.review])
@@ -263,45 +263,45 @@ enum HostLockPage {
         let when = times.when(state.since), on = state.by.map { ", on \(device($0))" } ?? ""
         switch (state.state, state.cause) {
         case (.unlocked, _): return "Unlocked \(when)\(on)"
-        case (.session, _): return "Unlocked for \(ProjectPage.names(state.sessions.map(\.name))) \(when)\(on)"
+        case (.session, _): return "Unlocked for \(GroupPage.names(state.sessions.map(\.name))) \(when)\(on)"
         case (_, .start): return "Locked \(when), when it restarted"
         case (_, .command): return "Locked \(when) with atem cred lock"
         case (_, .manager) where lock?.copied == true:
-            return "Locked \(when) by Astation, because another machine says it is this host"
+            return "Locked \(when) by Astation, because another computer says it is this host"
         case (_, .manager): return "Locked \(when) by you\(on)"
         case (_, .sessionEnd): return "Locked \(when), when the agent it was unlocked for stopped"
         case (_, .removed), (_, .grant): return "Locked \(when)"
         }
     }
 
-    static func lockTitle(_ host: ProjectHost) -> String { "Lock \(host.name)?" }
+    static func lockTitle(_ host: GroupHost) -> String { "Lock \(host.name)?" }
 
-    static func lockNote(_ host: ProjectHost) -> String {
+    static func lockNote(_ host: GroupHost) -> String {
         "Agents signed in on the host itself keep running, and so do messages between hosts."
             + (host.status == .offline ? " It’s offline now, so it locks when it’s back." : "")
     }
 
     /// What Touch ID shows for an unlock.
-    static func unlockReason(_ host: ProjectHost, for session: HostLockSession? = nil) -> String {
+    static func unlockReason(_ host: GroupHost, for session: HostLockSession? = nil) -> String {
         "unlock \(host.name)" + (session.map { " for \($0.name)" } ?? "")
     }
 
     /// What Touch ID shows for Unlock Automatically.
-    static func automaticReason(_ host: ProjectHost, _ on: Bool) -> String {
+    static func automaticReason(_ host: GroupHost, _ on: Bool) -> String {
         "\(on ? "unlock" : "stop unlocking") \(host.name) by itself after a restart"
     }
 
-    static func didLock(_ host: ProjectHost) -> String {
+    static func didLock(_ host: GroupHost) -> String {
         host.status == .offline ? "\(host.name) locks when it’s back online" : "\(host.name) locked"
     }
 
-    static func didUnlock(_ host: ProjectHost, for session: HostLockSession? = nil) -> String {
+    static func didUnlock(_ host: GroupHost, for session: HostLockSession? = nil) -> String {
         "\(host.name) unlocked" + (session.map { " for \($0.name)" } ?? "")
     }
 
-    static func didEnd(_ host: ProjectHost) -> String { "\(host.name) is locked for every agent" }
+    static func didEnd(_ host: GroupHost) -> String { "\(host.name) is locked for every agent" }
 
-    static func didSetAutomatic(_ host: ProjectHost, _ on: Bool) -> String {
+    static func didSetAutomatic(_ host: GroupHost, _ on: Bool) -> String {
         on ? "Astation unlocks \(host.name) by itself after a restart" : "\(host.name) asks you after every restart"
     }
 }
@@ -335,7 +335,7 @@ struct HostUnlockReview: Equatable {
     /// Revoke Host from Account… is offered unless a session asks.
     var offersRevoke: Bool { session == nil }
 
-    init(_ request: HostUnlockRequest, state: HostLockState?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) {
+    init(_ request: HostUnlockRequest, state: HostLockState?, host: GroupHost, times: HostLockTimes = HostLockTimes()) {
         var changed = "Nothing", session: HostLockSession?
         switch request.by {
         case .auto(let change): changed = change.text
@@ -382,30 +382,30 @@ final class HostLocks: ObservableObject {
         self.store = store
     }
 
-    func badge(_ host: ProjectHost) -> HostLockBadge? { HostLockPage.badge(locks[host.id], host: host) }
+    func badge(_ host: GroupHost) -> HostLockBadge? { HostLockPage.badge(locks[host.id], host: host) }
 
-    func status(_ host: ProjectHost) -> String { HostLockPage.status(locks[host.id], host: host) }
+    func status(_ host: GroupHost) -> String { HostLockPage.status(locks[host.id], host: host) }
 
-    func bar(_ host: ProjectHost) -> HostLockBar? {
+    func bar(_ host: GroupHost) -> HostLockBar? {
         HostLockPage.bar(locks[host.id], host: host, denied: denied.contains(host.id))
     }
 
     /// The page's line for the latest change. An offline host shows the last one it reported.
-    func change(_ host: ProjectHost, times: HostLockTimes = HostLockTimes(), device: (String) -> String) -> String? {
+    func change(_ host: GroupHost, times: HostLockTimes = HostLockTimes(), device: (String) -> String) -> String? {
         HostLockPage.change(host.status == .offline ? reported[host.id] : locks[host.id], times: times, device: device)
     }
 
     /// Another account is signed in.
     func forget() { reported = [:] }
 
-    func review(_ host: ProjectHost) -> HostUnlockReview? {
+    func review(_ host: GroupHost) -> HostUnlockReview? {
         locks[host.id].flatMap { lock in lock.request.map { HostUnlockReview($0, state: lock.state, host: host) } }
     }
 
     /// The menu has Unlock Host… for a locked host, and Lock Host… for any other.
-    func isLocked(_ host: ProjectHost) -> Bool { locks[host.id]?.isLocked == true }
+    func isLocked(_ host: GroupHost) -> Bool { locks[host.id]?.isLocked == true }
 
-    func automatic(_ host: ProjectHost) -> Bool { locks[host.id]?.automatic ?? true }
+    func automatic(_ host: GroupHost) -> Bool { locks[host.id]?.automatic ?? true }
 
     /// A lock that can't be read stays as it was.
     func read(_ host: String) async {
@@ -417,18 +417,18 @@ final class HostLocks: ObservableObject {
         if lock.request == nil, case .request(let asking)? = sheet, asking.id == host { sheet = nil }
     }
 
-    func lock(_ host: ProjectHost) async {
+    func lock(_ host: GroupHost) async {
         await change(host, HostLockPage.didLock(host)) { try await self.store.lock(host.id) }
     }
 
     /// For the whole host, or for the session that asks.
-    func unlock(_ host: ProjectHost, for session: HostLockSession? = nil) async {
+    func unlock(_ host: GroupHost, for session: HostLockSession? = nil) async {
         await change(host, HostLockPage.didUnlock(host, for: session)) {
             try await self.store.unlock(host.id, session?.id, HostLockPage.unlockReason(host, for: session))
         }
     }
 
-    func deny(_ host: ProjectHost) async {
+    func deny(_ host: GroupHost) async {
         guard let request = locks[host.id]?.request else { return }
         await change(host, HostLockPage.didDeny) {
             try await self.store.deny(host.id, request)
@@ -437,18 +437,18 @@ final class HostLocks: ObservableObject {
         }
     }
 
-    func endSessions(_ host: ProjectHost) async {
+    func endSessions(_ host: GroupHost) async {
         await change(host, HostLockPage.didEnd(host)) { try await self.store.endSessions(host.id) }
     }
 
-    func setAutomatic(_ host: ProjectHost, _ on: Bool) async {
+    func setAutomatic(_ host: GroupHost, _ on: Bool) async {
         await change(host, HostLockPage.didSetAutomatic(host, on)) {
             try await self.store.setAutomatic(host.id, on, HostLockPage.automaticReason(host, on))
         }
     }
 
     /// The host's lock is read again once the change went. One the owner doesn't confirm changes nothing.
-    private func change(_ host: ProjectHost, _ done: String, _ work: () async throws -> Void) async {
+    private func change(_ host: GroupHost, _ done: String, _ work: () async throws -> Void) async {
         busy = true
         defer { busy = false }
         do {

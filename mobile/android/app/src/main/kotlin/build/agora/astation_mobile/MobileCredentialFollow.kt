@@ -3,9 +3,9 @@ package build.agora.astation_mobile
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
+import uniffi.atem_client_ffi.GroupInfo
 import uniffi.atem_client_ffi.HostClock
-import uniffi.atem_client_ffi.ProjectInfo
 
 /**
  * How the credentials follow the device-list entries one change on this phone signs: [MobileHomeManager.withCredentials]'
@@ -54,23 +54,23 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
             is CancellationException -> true
             is MobileCredentialFailure -> failure.reason == MobileCredentialFailure.CANCELLED
             is MobileCredentialStationFailure -> failure.reason == MobileCredentialStationFailure.UNAVAILABLE
-            is MobileProjectReposFailure -> failure.reason == "unavailable"
+            is MobileGroupReposFailure -> failure.reason == "unavailable"
             else -> false
         }
 
         /** The entries that change which hosts hold which keys. */
-        private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")
+        private val actions = setOf("add_host", "remove_host", "group_set", "group_remove")
 
         /** Whether the credentials follow the entry [body]: these, and one that takes `manage` from a member, who held
          * every key. */
         fun follows(body: JSONObject, managedBefore: (device: String) -> Boolean) =
             body.opt("action") in actions || MobileKeyRotation.takesManage(body, managedBefore)
 
-        /** Who holds which key: [hosts], and [projects] with the repos [readRepos] opens. An unread document is never "no repos". */
-        suspend fun view(hosts: List<String>, projects: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =
-            CredListView(hosts, projects.map { project ->
-                val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
-                CredLiveProject(project.id, project.hosts, repos.orEmpty())
+        /** Who holds which key: [hosts], and [groups] with the repos [readRepos] opens. An unread document is never "no repos". */
+        suspend fun view(hosts: List<String>, groups: List<GroupInfo>, readRepos: suspend (String, String) -> List<String>?) =
+            CredListView(hosts, groups.map { group ->
+                val repos = group.reposHash?.let { readRepos(group.id, it) ?: throw MobileGroupReposFailure("refused", 404) }
+                CredLiveGroup(group.id, group.hosts, repos.orEmpty())
             })
     }
 }

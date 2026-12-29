@@ -349,7 +349,7 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                             itemBuilder: (context, index) {
                               final folder = page.folders[index];
                               final details = [
-                                ?folder.project,
+                                ?folder.repo,
                                 if (folder.workspaceId != null)
                                   'Saved workspace',
                                 if (folder.inUse) 'Agent running',

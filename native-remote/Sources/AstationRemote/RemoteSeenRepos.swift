@@ -11,11 +11,11 @@ public struct RemoteSeenRepos: Equatable, Sendable {
     /// Takes a host's `workspace_list` answer.
     public mutating func read(_ listing: [String: Any], from host: String) {
         guard let workspaces = listing["workspaces"] as? [[String: Any]] else { return }
-        // A folder with no remote has a key too, but no project can hold it.
-        byHost[host] = Set(workspaces.compactMap { $0["project"] as? String }.filter { RemoteProjectRepo.key($0) == $0 })
+        // A folder with no remote has a key too, but no group can hold it.
+        byHost[host] = Set(workspaces.compactMap { $0["repo"] as? String }.filter { RemoteGroupRepo.key($0) == $0 })
     }
 
-    /// Every repo a project can hold, sorted.
+    /// Every repo a group can hold, sorted.
     public var repos: [String] { byHost.values.reduce(named) { $0.union($1) }.sorted() }
 
     /// Which of `hosts` have the repo, in their order.

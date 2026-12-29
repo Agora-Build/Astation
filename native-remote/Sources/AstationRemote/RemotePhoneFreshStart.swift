@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// v0.20.0 begins a new device list (designs/projects/README.md, section 8). The first launch of it deletes all this
+/// v0.20.0 with groups begins a new device list (designs/groups/README.md, section 8). The first launch of it deletes all this
 /// phone holds of the earlier one, unread, and the app opens signed in with no list. The sign-in, this phone's name,
 /// the selected Station and the device identity stay: an identity names no list, and its signing key is also the relay
 /// key the Station has for this phone.
@@ -10,7 +10,7 @@ public struct RemotePhoneFreshStart {
     typealias Item = (service: String, account: String)
 
     /// Which device lists the stored state belongs to. Those before v0.20.0 left no marker.
-    static let listEra = 2
+    static let listEra = 3
     /// Kept beside the list's own items, because those outlive the app when it is deleted.
     static let marker = "list-era"
     static let identity = "device-identity:"

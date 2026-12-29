@@ -238,11 +238,11 @@ public final class RemoteHostWork {
     }
 
     /// A host listing `host.agent_options` needs `auth`, one of the profile's modes, and
-    /// takes `model` only from its `models`. Any other host takes neither. `project` is a project's ID: with none, the
+    /// takes `model` only from its `models`. Any other host takes neither. `group` is a group's ID: with none, the
     /// host takes the one that holds the workspace's repo.
     @discardableResult
     public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String],
-                       auth: String? = nil, model: String? = nil, project: String? = nil) -> String? {
+                       auth: String? = nil, model: String? = nil, group: String? = nil) -> String? {
         guard workspaceAttachment != nil, let host, profiles.contains(profile), launches.count < 4096,
               !currentLaunches.contains(where: \.awaitingResult) else { return nil }
         if supportsAgentOptions {
@@ -259,7 +259,7 @@ public final class RemoteHostWork {
             "profile_revision": profile.revision, "expires_at": record.expiresAt, "workspace": workspace]
         if let auth { fields["auth"] = auth }
         if let model { fields["model"] = model }
-        if let project { fields["project_id"] = project }
+        if let group { fields["group_id"] = group }
         // Validate before journaling. Once persisted, even a failed write to the socket needs a lookup.
         var recorded = false
         _ = request("host_launch", identity: record.requestID, fields: fields, beforeSend: {
@@ -421,7 +421,7 @@ public final class RemoteHostWork {
                 next[index].refusal = Self.launchRefusal(code, detail: data["detail"] as? String)
                 guard persist(next) else { return true }
                 // The host reserved nothing. Keep the refusal durable until the next actual submission.
-                if code == "busy", data["detail"] as? String == "reading the workspace's project",
+                if code == "busy", data["detail"] as? String == "reading the workspace's repo",
                    exchange.workspaceRetriesLeft > 0, features.contains("host.workspaces"),
                    let wire = exchange.checkedRequest,
                    let original = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any],
@@ -530,11 +530,11 @@ public final class RemoteHostWork {
         }
     }
 
-    /// A `forbidden` that names the project gets a code of its own. Atem's contract fixes the two texts.
+    /// A `forbidden` that names the group gets a code of its own. Atem's contract fixes the two texts.
     private static func launchRefusal(_ code: String, detail: String?) -> String {
         switch (code, detail) {
-        case ("forbidden", "the workspace is in several projects; name one"): return "several_projects"
-        case ("forbidden", "the workspace isn't in that project"): return "other_project"
+        case ("forbidden", "the workspace is in several groups; name one"): return "several_groups"
+        case ("forbidden", "the workspace isn't in that group"): return "other_group"
         default: return code
         }
     }

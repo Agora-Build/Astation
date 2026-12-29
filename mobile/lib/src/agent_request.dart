@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'scoped_item.dart';
 
 const _invalid = FormatException('Invalid request.');
@@ -18,7 +18,7 @@ enum AgentRequestKind {
 }
 
 /// The owner's answer, as Atem writes it.
-enum AgentAnswer { session, repo, project, host, global, denied }
+enum AgentAnswer { session, repo, group, host, global, denied }
 
 /// What the host says of an answer. `ended`: the request already had an
 /// answer, or it ended with its session.
@@ -37,7 +37,7 @@ class AgentRequest {
     this.session,
     this.agent,
     this.workspace,
-    this.project,
+    this.group,
     this.repo,
     this.expiresAt,
   });
@@ -61,8 +61,8 @@ class AgentRequest {
   /// The session's agent, "Claude Code", and its workspace.
   final String? agent, workspace;
 
-  /// The session's project and repo, when it has them.
-  final String? project, repo;
+  /// The session's group and repo, when it has them.
+  final String? group, repo;
 
   /// When the host stops waiting for an answer, a day after it was asked.
   /// Every request by name has one.
@@ -87,13 +87,12 @@ class AgentRequest {
   /// host's scope and names the session. Null for a denial, and for a choice
   /// the request carries nothing for.
   ConnectionPlace? place(AgentAnswer answer) {
-    final repo = this.repo, project = this.project;
+    final repo = this.repo, group = this.group;
     return switch (answer) {
       AgentAnswer.session =>
         session == null ? null : ConnectionPlace.host(host),
       AgentAnswer.repo => repo == null ? null : ConnectionPlace.repo(repo),
-      AgentAnswer.project =>
-        project == null ? null : ConnectionPlace.project(project),
+      AgentAnswer.group => group == null ? null : ConnectionPlace.group(group),
       AgentAnswer.host => ConnectionPlace.host(host),
       AgentAnswer.global => ConnectionPlace.global,
       AgentAnswer.denied => null,
@@ -104,7 +103,7 @@ class AgentRequest {
     final id = json['id'], kind = json['kind'], ref = json['ref'] ?? '';
     final why = json['why'], host = json['host'], session = json['session'];
     final agent = json['agent'], workspace = json['workspace'];
-    final project = json['project'], repo = json['repo'];
+    final group = json['group'], repo = json['repo'];
     final expiresAt = json['expiresAt'];
     if (id is! String ||
         id.isEmpty ||
@@ -119,7 +118,7 @@ class AgentRequest {
         session is! String? ||
         agent is! String? ||
         workspace is! String? ||
-        project is! String? ||
+        group is! String? ||
         repo is! String? ||
         expiresAt is! int? ||
         // A request by name ends a day after it was made.
@@ -135,7 +134,7 @@ class AgentRequest {
       session: session,
       agent: agent,
       workspace: workspace,
-      project: project,
+      group: group,
       repo: repo,
       expiresAt: expiresAt == null
           ? null
@@ -153,7 +152,7 @@ class AgentRequest {
     'session': ?session,
     'agent': ?agent,
     'workspace': ?workspace,
-    'project': ?project,
+    'group': ?group,
     'repo': ?repo,
     'expiresAt': ?expiresAt?.millisecondsSinceEpoch,
   };
@@ -169,7 +168,7 @@ class AgentRequest {
       other.session == session &&
       other.agent == agent &&
       other.workspace == workspace &&
-      other.project == project &&
+      other.group == group &&
       other.repo == repo &&
       other.expiresAt == expiresAt;
 
@@ -183,7 +182,7 @@ class AgentRequest {
     session,
     agent,
     workspace,
-    project,
+    group,
     repo,
     expiresAt,
   );
@@ -207,7 +206,7 @@ typedef RequestChoice = ({
 class AgentRequestReview {
   AgentRequestReview(
     AgentRequest request,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) : title = 'Let agents use ${request.ref}?',
       text = '${request.who(hosts)} asks for it: ${request.quote}',
@@ -216,7 +215,7 @@ class AgentRequestReview {
           'With any other choice than this session, every agent there can use it until you remove it.',
       choices = [
         for (final answer in AgentAnswer.values)
-          ?_choice(request, answer, projects, hosts),
+          ?_choice(request, answer, groups, hosts),
       ];
 
   static const label = 'Choose the scope';
@@ -240,7 +239,7 @@ class AgentRequestReview {
   static RequestChoice? _choice(
     AgentRequest request,
     AgentAnswer answer,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
     final place = request.place(answer);
@@ -255,27 +254,27 @@ class AgentRequestReview {
         saved: 'Approved for this session. The agent was told.',
       );
     }
-    // A project this phone doesn't have can't be named.
-    if (answer == AgentAnswer.project &&
-        !projects.any((project) => project.id == place.id)) {
+    // A group this phone doesn't have can't be named.
+    if (answer == AgentAnswer.group &&
+        !groups.any((group) => group.id == place.id)) {
       return null;
     }
-    // A repo's credentials go to the hosts of the projects that have it, so
+    // A repo's credentials go to the hosts of the groups that have it, so
     // one must have both the repo and the asking host.
     if (answer == AgentAnswer.repo &&
-        !projects.any(
-          (project) =>
-              project.repos.contains(place.id) &&
-              project.hosts.contains(request.host),
+        !groups.any(
+          (group) =>
+              group.repos.contains(place.id) &&
+              group.hosts.contains(request.host),
         )) {
       return null;
     }
-    final name = ScopedList.name(place, projects, hosts);
+    final name = ScopedList.name(place, groups, hosts);
     return (
       answer: answer,
       title: switch (answer) {
         AgentAnswer.repo => 'This Git repo: $name',
-        AgentAnswer.project => 'This project: $name',
+        AgentAnswer.group => 'This group: $name',
         AgentAnswer.host => 'This host: $name',
         _ => ConnectionRules.everyHost,
       },
@@ -284,7 +283,7 @@ class AgentRequestReview {
           answer == AgentAnswer.repo &&
               request.kind == AgentRequestKind.connection
           ? 'Agents working in this repo'
-          : ScopedList.who(place, ScopedKind.credential, projects, hosts),
+          : ScopedList.who(place, ScopedKind.credential, groups, hosts),
       reason: 'Let agents use $ref in $name',
       saved: 'Approved for $name. The agent was told.',
     );

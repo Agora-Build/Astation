@@ -19,7 +19,7 @@ yourself, such as `NPM_TOKEN` or `FISH_AUDIO_API_KEY`.
   one session or until locked.
 - A connection has no fixed key name such as `OPENAI_API_KEY`. It's known by its service, name and description.
 - Several of the same service are fine. One is the default. It can be changed in Astation, on the portal, or on a host with `atem cred default`, for the
-  project you're in and with no approval.
+  group you're in and with no approval.
 - Settings files and env files name a credential on purpose. Atem never fills in one that the file leaves out.
 - The description may come from the backend, such as an Agora project's name and description.
 - People can add named values in Astation.
@@ -80,7 +80,7 @@ An Agora project has two parts:
 **Using it, each time:**
 
 1. The agent asks for an RTC token: channel `demo`, user 0, 1 hour.
-2. Atem checks that this repo, project or host may use Astation dev.
+2. Atem checks that this repo, group or host may use Astation dev.
 3. Atem opens the latest certificate it has in memory, signs the token on the host, and clears the certificate. It's never written to disk unencrypted.
 4. The agent gets this, and nothing more:
 
@@ -199,7 +199,7 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 | | Example |
 |---|---|
 | **Host** | Genie |
-| **Asked by** | Claude Code in Astation, project truck-genie. Or a person at the terminal, or Atem after a restart |
+| **Asked by** | Claude Code in Astation, group truck-genie. Or a person at the terminal, or Atem after a restart |
 | **Locked** | By you at 21:50 |
 | **What changed** | Nothing. Or, for example, a different network |
 
@@ -274,12 +274,12 @@ Other services come later, and each says how its key is used. For most, Atem wou
 - **Asking for a service** without a name gets the default. If the default isn't allowed here, Atem says which ones are, and
   never switches by itself.
 - **Asking by name** gets that one.
-- **One default per service** for the account, whether its keys come from a connection or were added by hand. A project can have its own, and so can
-  a project on one host. The closest one wins.
+- **One default per service** for the account, whether its keys come from a connection or were added by hand. A group can have its own, and so can
+  a group on one host. The closest one wins.
 - **Only a ticked one can be the default.**
 - **You change it in Astation** with **Make Default…** on the Mac or a phone, when a connection brings many projects (the owner, 2026-12-23). It can apply
-  everywhere or only in one project, and it doesn't give access. `credential:Agora` then means the new one, and a running voice agent changes at its next start.
-- **You can also choose it on a host** with `atem cred default` (the owner, 2026-12-23). It applies to the project you're in, on that host only.
+  everywhere or only in one group, and it doesn't give access. `credential:Agora` then means the new one, and a running voice agent changes at its next start.
+- **You can also choose it on a host** with `atem cred default` (the owner, 2026-12-23). It applies to the group you're in, on that host only.
   Details in example 2.
 - **Nothing becomes the default by itself when there are several** (proposed). One project alone is the default. With more, or if the default is deleted in
   Agora Console, Astation asks you to pick one. Until then, asking for the default fails, and Atem lists the ones to choose from.
@@ -317,13 +317,13 @@ see the rest.
 ## Examples
 
 The owner chose the names of the new commands on
-2026-12-23. The setup is the one in the mocks: Genie, in the project truck-genie, working in the Astation repo.
+2026-12-23. The setup is the one in the mocks: Genie, in the group truck-genie, working in the Astation repo.
 
 | What you say | What the agent uses | What happens |
 |---|---|---|
 | "Join channel demo" | Agora, no name given | Gets the default, Astation dev |
 | "Show the layout to the design team" | Agora: Playground, picked by its description | Gets that one |
-| "Join channel smoke" in a repo with no project | Agora, no name given | The default isn't allowed there. Atem says Playground is |
+| "Join channel smoke" in a repo with no group | Agora, no name given | The default isn't allowed there. Atem says Playground is |
 | "Play a test voice" | `FISH_AUDIO_API_KEY` | Atem runs the script with it |
 | "Compare our audio with a LiveKit room" | `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` | One command gets all three |
 | "Notarize the Mac app" | `APPLE_NOTARY_KEY`, saved for this repo | Works in this repo, and nowhere else |
@@ -340,13 +340,13 @@ The agent can ask for the list at any time:
 ```
 atem cred list
   service     name                  description                    default  here
-  Agora       Astation dev          Test calls for Astation        yes      can use (project truck-genie)
+  Agora       Astation dev          Test calls for Astation        yes      can use (group truck-genie)
   Agora       Playground            Demos and experiments                   can use (this host)
   Agora       Production                                                    no access
   OpenRouter  Team                  Models for test runs           yes      no access
-  Fish Audio  FISH_AUDIO_API_KEY    Voices for the demo page       yes      can use (project truck-genie)
+  Fish Audio  FISH_AUDIO_API_KEY    Voices for the demo page       yes      can use (group truck-genie)
   Fish Audio  FISH_AUDIO_DEMO_KEY   Customer demos                          can use (this host)
-              ANTHROPIC_API_KEY     Claude Code in this project             can use (project truck-genie)
+              ANTHROPIC_API_KEY     Claude Code in this group             can use (group truck-genie)
               APPLE_NOTARY_KEY      Notarizes the Mac app                   can use (repo Agora-Build/Astation)
               GENIE_PROXY_TOKEN     Outgoing proxy on Genie                 can use (this host)
               NPM_TOKEN             Publishes the npm packages              no access
@@ -381,17 +381,17 @@ say which one it is. You choose the default with `atem cred default`:
 
 - **It needs no approval from Astation** (the owner, 2026-12-23), because it only chooses between credentials this host already has access to. It works while the
   host is locked too. Picking one with no access sends the usual access request, and that still needs approval.
-- **It's for the project you're in, not the whole host** (the owner, 2026-12-23). Run it in a folder of truck-genie, and only truck-genie on this host changes. In a folder
-  with no project, it sets the host's own default. The command says which one it's setting.
+- **It's for the group you're in, not the whole host** (the owner, 2026-12-23). Run it in a folder of truck-genie, and only truck-genie on this host changes. In a folder
+  with no group, it sets the host's own default. The command says which one it's setting.
 - **When an agent runs it,** it applies only to that session, so it can't switch the Agora project of another agent (proposed).
 - **The closest default wins,** as with credentials:
 
   | Order | Default for | Set with |
   |---|---|---|
   | 1 | This agent's session | `atem cred default`, run by the agent |
-  | 2 | This project, on this host | `atem cred default`, in a folder of the project |
-  | 3 | This project, on all its hosts | **Make Default…** in Astation, only in that project |
-  | 4 | This host | `atem cred default`, in a folder with no project |
+  | 2 | This group, on this host | `atem cred default`, in a folder of the group |
+  | 3 | This group, on all its hosts | **Make Default…** in Astation, only in that group |
+  | 4 | This host | `atem cred default`, in a folder with no group |
   | 5 | Everywhere | **Make Default…** in Astation, everywhere |
 - **For one command only,** `atem cred run "Agora:Playground" -- atem token rtc create --channel layout` leaves the default as it is.
 - **Astation shows it** beside the connection, such as "Default in truck-genie, on Genie".
@@ -401,7 +401,7 @@ say which one it is. You choose the default with `atem cred default`:
 
 ```
 atem token rtc create --channel smoke
-  → not allowed here. The default is Astation dev, for the project truck-genie only.
+  → not allowed here. The default is Astation dev, for the group truck-genie only.
     Here you can use: Agora:Playground. Or ask for access.
 ```
 
@@ -462,14 +462,14 @@ atem cred run --env-file .env -- npm start
 ```
 atem cred request NPM_TOKEN --why "Publish the test package"
   → waiting for a person in Astation
-  → approved for the project truck-genie      or      → denied
+  → approved for the group truck-genie      or      → denied
 ```
 
 ### 6. Asking for something new
 
 ```
 atem message send --to astation "I need a Docker Hub token that can push images, to publish the relay image."
-  → DOCKER_HUB_TOKEN was added for the project truck-genie      or      → reply: "Use the GitHub registry"
+  → DOCKER_HUB_TOKEN was added for the group truck-genie      or      → reply: "Use the GitHub registry"
 ```
 
 ### 7. From code the agent writes
@@ -483,7 +483,7 @@ Atem swaps the token for the real key on the way out, and sends it only to that 
 
 ### 8. The same name in two places
 
-`ANTHROPIC_API_KEY` is saved for truck-genie and for every host. In truck-genie the project's one is used, and everywhere else the
+`ANTHROPIC_API_KEY` is saved for truck-genie and for every host. In truck-genie the group's one is used, and everywhere else the
 other. The list shows only the one that applies.
 
 ### 9. A voice agent's settings
@@ -567,7 +567,7 @@ api_key = "credential:FISH_AUDIO_DEMO_KEY"         # this one
 |---|---|---|
 | **This session** (picked for you) | Only the agent that asked | Its session ends |
 | **This Git repo** | Agents working in it | You remove it |
-| **This project** | Agents in it, on all its hosts | You remove it |
+| **This group** | Agents in it, on all its hosts | You remove it |
 | **This host** | Every agent on it | You remove it |
 | **Every host** | Every agent on your account | You remove it |
 
@@ -582,8 +582,8 @@ The owner agreed on 2026-12-23 that an approval can end. A session is **one runn
 
 | Covered | Not covered |
 |---|---|
-| Everything that agent does until it stops, in every chat message and task | Another agent, even in the same repo or project |
-| Commands and scripts it runs, and helper agents it starts itself | The same project on another host |
+| Everything that agent does until it stops, in every chat message and task | Another agent, even in the same repo or group |
+| Commands and scripts it runs, and helper agents it starts itself | The same group on another host |
 | | A new session, or an old conversation opened again later. It asks again |
 
 - **It ends** when the agent stops, the host restarts, or you remove it in Credentials, where it's listed under **For one session**.
@@ -605,7 +605,7 @@ Requests go from the host to Astation encrypted, so Station can't read the names
 |---|---|
 | `atem cred list` | Every credential, with its description and whether it can be used here. Add a name or service to narrow it |
 | `atem cred run NAME… -- COMMAND` | Running a command with one or more of them. `--env-file FILE` reads the names from a file |
-| `atem cred default SERVICE` or `NAME` | Choosing the default for this project on this host |
+| `atem cred default SERVICE` or `NAME` | Choosing the default for this group on this host |
 | `atem cred get NAME` | Printing a named value, or an Agora project's App ID |
 | `atem cred request NAME --why TEXT` | Asking for access |
 | `atem message send --to astation TEXT` | Asking for something new. `astation` always means you, never a host |
@@ -614,7 +614,7 @@ Requests go from the host to Astation encrypted, so Station can't read the names
 | A credential is | When | What to do |
 |---|---|---|
 | **Can use** | This host has access and the key works | — |
-| **No access** | Its access doesn't include this repo, project or host. The name still shows | Ask for access |
+| **No access** | Its access doesn't include this repo, group or host. The name still shows | Ask for access |
 | **Locked** | You locked the host, or something changed after a restart. The names still show | Unlock it in Astation, or run `atem cred unlock` |
 
 Atem can't tell when a named value stops working, because only the command sees the error. The agent can report it.
@@ -629,7 +629,7 @@ Atem can't tell when a named value stops working, because only the command sees 
   lists them. A token already given out works until it expires.
 - **The names and descriptions of named values and ticked connections become visible to every paired host.** Today only hosts in the scope see names. Station still can't
   read them. The portal knows the connections, but not the named values.
-- **Atem enforces the repo and project,** because only Atem knows where an agent is working. A host holds keys only for
+- **Atem enforces the repo and group,** because only Atem knows where an agent is working. A host holds keys only for
   its own scopes.
 - **Every use is recorded** by Atem: the agent, the service, the action and the time. Astation shows it.
 
@@ -638,7 +638,7 @@ Atem can't tell when a named value stops working, because only the command sees 
 Checked on 2026-12-23 in public documents only. "Not found" means the documents don't mention it.
 
 **NodeWarden isn't the same kind of tool.** It's a Bitwarden server you host yourself on Cloudflare, used with Bitwarden's own apps.
-It stores passwords for people, and has nothing for agents, projects or hosts. The closer ones are 1Password, Bitwarden Agent Access (an early
+It stores passwords for people, and has nothing for agents, groups or hosts. The closer ones are 1Password, Bitwarden Agent Access (an early
 preview) and Infisical Agent Vault.
 
 | | **Ours** | **1Password** | **Bitwarden Agent Access** | **Infisical Agent Vault** |
@@ -648,11 +648,11 @@ preview) and Infisical Agent Vault.
 | **Can it ask for more?** | Yes, with a reason, or a message to you | The app asks you when a tool needs it | It asks for each login | Not found. Access is set up in advance |
 | **Who approves, and where** | You, on the Mac or a phone | You, on that computer | You, where the vault is open | No person by default |
 | **How long it lasts** | One session, or until you remove it | Until 1Password locks. For its command line, 10 minutes idle and 12 hours at most | One request | The length set for the session |
-| **What it's given to** | A session, repo, project, host or every host | A terminal window, or an app and an Environment | One login | A session, or a project |
+| **What it's given to** | A session, repo, group, host or every host | A terminal window, or an app and an Environment | One login | A session, or a project |
 | **Does the agent get the key?** | Connection: never. Named value: the command does, and `atem cred get` prints it while the host is unlocked | Command line: only the command does, but `op read` prints it. Its .env files can be read by the agent | `aac run`: only the command does. `aac connect` prints it | Never. A proxy adds it on the way out |
 | **Signs Agora tokens** | Yes | Not found | Not found | Not found |
 
-**What ours adds:** approval from a phone for a host nobody is sitting at, projects that cover several hosts and repos, an agent that knows
+**What ours adds:** approval from a phone for a host nobody is sitting at, groups that cover several hosts and repos, an agent that knows
 what you've shared before it has access, and Agora tokens in place of the certificate.
 
 **What they do better:**

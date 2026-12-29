@@ -399,13 +399,13 @@ final class RemoteHostLocksTests: XCTestCase {
 
     func testWhatAPageShowsOfAHostsReport() {
         var cred = cred(.session(sessions: ["ses-1"]), cause: .grant, by: "mgr-1")
-        cred.defaults = [HostDefault(service: "Agora", reference: "Agora:Playground", scope: .project(projectId: CredVectors.projectID)),
+        cred.defaults = [HostDefault(service: "Agora", reference: "Agora:Playground", scope: .group(groupId: CredVectors.groupID)),
             HostDefault(service: "Agora", reference: "Agora:Billing", scope: .session(sessionId: "ses-1")),
             HostDefault(service: "Agora", reference: "Agora:Astation dev", scope: .host)]
         XCTAssertEqual(cred.sessions, ["ses-1"])
         XCTAssertEqual(cred.pageDefaults.map(\.reference), ["Agora:Playground", "Agora:Astation dev"],
             "not the one an agent set for its session")
-        XCTAssertEqual(cred.pageDefaults.map(\.project), [CredVectors.projectID, nil])
+        XCTAssertEqual(cred.pageDefaults.map(\.group), [CredVectors.groupID, nil])
         XCTAssertEqual(self.cred(.unlocked, cause: .grant).sessions, [])
     }
 }

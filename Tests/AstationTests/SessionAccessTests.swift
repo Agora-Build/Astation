@@ -14,30 +14,30 @@ private func at(_ hour: Int, _ minute: Int) -> Date {
 
 @MainActor
 final class SessionAccessTests: XCTestCase {
-    private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
+    private let truck = GroupHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
         status: .connected, hasKey: true)
-    private let genie = ProjectHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
+    private let genie = GroupHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
         status: .available, hasKey: true)
-    private var hosts: [ProjectHost] { [truck, genie] }
+    private var hosts: [GroupHost] { [truck, genie] }
 
-    private var projects: [AccountProject] {
-        [AccountProject(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
+    private var groups: [AccountGroup] {
+        [AccountGroup(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
             repos: ["github.com/agora-build/astation"])]
     }
 
     private var token: SessionAccess {
-        SessionAccess(id: "s1", name: "NPM_TOKEN", host: "Genie-3c4d", agent: "Claude Code", project: "p1")
+        SessionAccess(id: "s1", name: "NPM_TOKEN", host: "Genie-3c4d", agent: "Claude Code", group: "p1")
     }
     private var router: SessionAccess {
-        SessionAccess(id: "s2", name: "OpenRouter", host: "Truck-1a2b", agent: "Codex", project: "p1")
+        SessionAccess(id: "s2", name: "OpenRouter", host: "Truck-1a2b", agent: "Codex", group: "p1")
     }
 
     private func request(_ id: String, _ ref: String) -> AgentRequest {
         AgentRequest(id: id, kind: .credential, ref: ref, why: "Publish the test package", host: "Genie-3c4d", session: "ses-1",
-            agent: "Claude Code", project: "p1", createdAt: at(21, 30))
+            agent: "Claude Code", group: "p1", createdAt: at(21, 30))
     }
 
-    private func detail(_ access: SessionAccess) -> String { access.detail(projects: projects, hosts: hosts) }
+    private func detail(_ access: SessionAccess) -> String { access.detail(groups: groups, hosts: hosts) }
 
     private struct Unreachable: LocalizedError {
         var errorDescription: String? { "Genie can’t be reached." }
@@ -74,7 +74,7 @@ final class SessionAccessTests: XCTestCase {
                 let outcome = try self.answer.get()
                 if answer == .session, outcome == .recorded {
                     self.list.append(SessionAccess(id: request.id, name: request.ref, host: request.host, agent: request.agent,
-                        project: request.project))
+                        group: request.group))
                 }
                 return outcome
             }, reply: { _, _ in })
@@ -117,10 +117,10 @@ final class SessionAccessTests: XCTestCase {
         XCTAssertEqual(detail(router), "Codex on Truck · truck-genie", "a connection's reads the same")
 
         var other = token
-        other.project = nil
+        other.group = nil
         XCTAssertEqual(detail(other), "Claude Code on Genie")
-        other.project = "p9"
-        XCTAssertEqual(detail(other), "Claude Code on Genie", "a project this Mac doesn't have")
+        other.group = "p9"
+        XCTAssertEqual(detail(other), "Claude Code on Genie", "a group this Mac doesn't have")
         XCTAssertEqual(detail(SessionAccess(id: "s3", name: "NPM_TOKEN", host: "Gone-7a8b", agent: "Claude Code")),
             "Claude Code on Gone-7a8b")
     }
@@ -234,7 +234,7 @@ final class SessionAccessTests: XCTestCase {
         let hosts = Hosts([])
         let sessions = await read(hosts)
         let requests = AgentRequests(store: hosts.requests, sessions: sessions)
-        await requests.answer(request("q1", "NPM_TOKEN"), .project, reason: "let agents use NPM_TOKEN in truck-genie")
+        await requests.answer(request("q1", "NPM_TOKEN"), .group, reason: "let agents use NPM_TOKEN in truck-genie")
         await requests.answer(request("q2", "NPM_TOKEN"), .denied, reason: nil)
         hosts.answer = .success(.ended)
         await requests.answer(request("q3", "NPM_TOKEN"), .session, reason: "let Claude Code on Genie use NPM_TOKEN until it stops")

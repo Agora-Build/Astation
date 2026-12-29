@@ -98,7 +98,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case removeService(RemoteServiceRemoval)
     case removeHost(String)
     case hostKey(RemotePairingHostKey)
-    case project(RemoteMessagingProjectChange)
+    case group(RemoteMessagingGroupChange)
     case service(RemotePhoneIntegrationGrant)
 
     /// The device this takes `manage` from. `log`: a list before or after the entry, since a removed member keeps its
@@ -113,8 +113,8 @@ enum RemotePhoneMemberDecision: Equatable {
 
     init(fields: [String: Any], changedRole: RemotePhoneTrustedDevice.Role? = nil) throws {
         switch fields["action"] as? String {
-        case "project_set", "project_remove":
-            self = try .project(RemoteMessagingProjectChange(fields: fields))
+        case "group_set", "group_remove":
+            self = try .group(RemoteMessagingGroupChange(fields: fields))
         case "recovery_approve", "recovery_veto":
             guard let target = fields["target"] as? String, RemoteRecoveryKit.validHash(target) else {
                 throw RemoteRecoveryError.invalidCheckpoint
@@ -159,19 +159,19 @@ enum RemotePhoneMemberDecision: Equatable {
                 guard grant.record.canReviewAccess else { throw AccountLoginError.changed }
                 let review = try RemoteServiceReview(approval: approval)
                 let marks = !grant.record.serviceOperations.isSuperset(of: review.operations)
-                try review.check(record: grant.record, hosts: review.hosts, sessions: review.sessions, projects: review.projects,
+                try review.check(record: grant.record, hosts: review.hosts, sessions: review.sessions, groups: review.groups,
                     now: Date(timeIntervalSince1970: Double(now.wallMs) / 1000), markTasks: marks)
             }
             _ = try approval.checkedAction(log: log, managerID: manager, now: now)
             return approval.bodyJSON
-        case .project(let change):
+        case .group(let change):
             guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
                   signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else { throw RemoteRecoveryError.requiresReview }
             let action = try change.action(in: log, signedAt: signedAt)
             guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
             let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
             let expected: String
-            switch change { case .set: expected = "project_set"; case .remove: expected = "project_remove" }
+            switch change { case .set: expected = "group_set"; case .remove: expected = "group_remove" }
             guard try membershipRequiredVersion(bodyJson: body)?.action == expected else { throw RemoteVerifierGateError.unsupportedEntry }
             return body
         case .recovery(let target, let allow):
@@ -340,10 +340,10 @@ struct RemotePhoneDecisionPublisher {
         try writeServiceReceipt(Data())
     }
 
-    func pendingProject(in log: MembershipLog) throws -> (change: RemoteMessagingProjectChange, head: String)? {
+    func pendingGroup(in log: MembershipLog) throws -> (change: RemoteMessagingGroupChange, head: String)? {
         guard let data = try read(), !data.isEmpty else { return nil }
         let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
-        guard case .project(let change) = saved.decision else { return nil }
+        guard case .group(let change) = saved.decision else { return nil }
         return (change, saved.request.expected.hash)
     }
 
@@ -384,7 +384,7 @@ struct RemotePhoneDecisionPublisher {
         now.bootId == confirmation.bootId && now.monoMs >= confirmation.monoMs && now.monoMs - confirmation.monoMs < 25_000
     }
 
-    /// The device check (designs/projects §5.2) of an entry the core holds for it, made before the owner is asked
+    /// The device check (designs/groups §5.2) of an entry the core holds for it, made before the owner is asked
     /// and again before the signature, which what it gives must allow.
     typealias DeviceCheck = (VerifierRequirement, MembershipLog) async throws -> (MembershipLog) throws -> Void
 

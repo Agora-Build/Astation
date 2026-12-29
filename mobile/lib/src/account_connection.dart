@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
-import 'account_project.dart';
+import 'account_group.dart';
 
 const _invalid = FormatException('Invalid connection.');
 
@@ -13,7 +13,7 @@ const _invalid = FormatException('Invalid connection.');
 class ConnectionPlace {
   const ConnectionPlace._(this.scope, this.id);
   const ConnectionPlace.repo(String repo) : this._('repo', repo);
-  const ConnectionPlace.project(String id) : this._('project', id);
+  const ConnectionPlace.group(String id) : this._('group', id);
   const ConnectionPlace.host(String id) : this._('host', id);
 
   /// Every host.
@@ -22,14 +22,14 @@ class ConnectionPlace {
   /// The scope's kind, as Atem writes it.
   final String scope;
 
-  /// A repo key, a project's ID or a host's ID. Null for every host.
+  /// A repo key, a group's ID or a host's ID. Null for every host.
   final String? id;
 
   factory ConnectionPlace.fromJson(Map<String, Object?> json) {
     final scope = json['scope'], id = json['id'];
     if (scope == 'global' && id == null) return global;
     if (scope is! String ||
-        !const {'repo', 'project', 'host'}.contains(scope) ||
+        !const {'repo', 'group', 'host'}.contains(scope) ||
         id is! String ||
         id.isEmpty) {
       throw _invalid;
@@ -50,9 +50,9 @@ class ConnectionPlace {
   String toString() => 'ConnectionPlace(${toJson()})';
 }
 
-/// A default set on a host with `atem cred default`: for a project's agents
+/// A default set on a host with `atem cred default`: for a group's agents
 /// there, or with none for the host itself.
-typedef HostDefault = ({String host, String? project});
+typedef HostDefault = ({String host, String? group});
 
 /// One thing a connection brings: for Agora Console, an Agora project.
 @immutable
@@ -81,7 +81,7 @@ class ConnectionItem {
   /// Its service's default for the account.
   final bool isDefault;
 
-  /// Projects where it is the default instead.
+  /// Groups where it is the default instead.
   final List<String> defaultIn;
 
   /// Where a host set it as its own default. Only shown: it is changed on the
@@ -118,7 +118,7 @@ class ConnectionItem {
         places.any((place) => place is! Map) ||
         isDefault is! bool ||
         defaultIn is! List ||
-        defaultIn.any((project) => project is! String)) {
+        defaultIn.any((group) => group is! String)) {
       throw _invalid;
     }
     return ConnectionItem(
@@ -277,34 +277,31 @@ class AccountConnection {
   }
 
   /// Make default: [item] of [connection] is its service's default
-  /// everywhere, or in [project]. A service has one of each, whichever of
+  /// everywhere, or in [group]. A service has one of each, whichever of
   /// its connections brings it.
   static List<AccountConnection> withDefault(
     List<AccountConnection> all,
     AccountConnection connection,
     String item, {
-    String? project,
+    String? group,
   }) => [
     for (final row in all)
       sameService(row.service, connection.service)
-          ? row.makeDefault(
-              row.id == connection.id ? item : null,
-              project: project,
-            )
+          ? row.makeDefault(row.id == connection.id ? item : null, group: group)
           : row,
   ];
 
   /// The item with [id] is the only default here, everywhere or in
-  /// [project]; with no [id], nothing is.
-  AccountConnection makeDefault(String? id, {String? project}) => _with(only, [
+  /// [group]; with no [id], nothing is.
+  AccountConnection makeDefault(String? id, {String? group}) => _with(only, [
     for (final item in items)
-      project == null
+      group == null
           ? item.copyWith(isDefault: item.id == id)
           : item.copyWith(
               defaultIn: [
                 for (final other in item.defaultIn)
-                  if (other != project) other,
-                if (item.id == id) project,
+                  if (other != group) other,
+                if (item.id == id) group,
               ],
             ),
   ]);
@@ -317,7 +314,7 @@ class AccountConnection {
   ]);
 
   /// The connection with the defaults its hosts report, each
-  /// `{host, ref, project?}`. Atem compares references ignoring ASCII case.
+  /// `{host, ref, group?}`. Atem compares references ignoring ASCII case.
   AccountConnection withHostDefaults(List<Object?> rows) => _with(only, [
     for (final item in items)
       item.copyWith(
@@ -326,7 +323,7 @@ class AccountConnection {
             if (row case {'host': final String host, 'ref': final String ref}
                 when item.ref != null &&
                     _asciiLowercase(ref) == _asciiLowercase(item.ref!))
-              (host: host, project: (row as Map)['project'] as String?),
+              (host: host, group: (row as Map)['group'] as String?),
         ],
       ),
   ]);
@@ -429,11 +426,11 @@ class ConnectionNames {
         if (item.isDefault) {
           defaults.add({'service': connection.service, 'ref': ref});
         }
-        for (final project in item.defaultIn) {
+        for (final group in item.defaultIn) {
           defaults.add({
             'service': connection.service,
             'ref': ref,
-            'project_id': project,
+            'group_id': group,
           });
         }
       }
@@ -445,7 +442,7 @@ class ConnectionNames {
   /// `ref`, `description` and `scopes` for each.
   final List<Map<String, Object?>> entries;
 
-  /// `service` and `ref`, with `project_id` unless it is for everywhere.
+  /// `service` and `ref`, with `group_id` unless it is for everywhere.
   final List<Map<String, Object?>> defaults;
 
   Map<String, Object?> toJson() => {'entries': entries, 'defaults': defaults};
@@ -470,23 +467,23 @@ abstract final class ConnectionRules {
   static const noHosts = 'No hosts yet';
   static const everyHost = 'Every host';
 
-  static const _scopes = ['repo', 'project', 'host', 'global'];
+  static const _scopes = ['repo', 'group', 'host', 'global'];
 
-  static AccountProject? _project(String id, List<AccountProject> projects) =>
-      projects.where((project) => project.id == id).firstOrNull;
+  static AccountGroup? _group(String id, List<AccountGroup> groups) =>
+      groups.where((group) => group.id == id).firstOrNull;
 
-  /// The item's places by scope: Git repos, projects, hosts, then every
-  /// host. One whose project or host this phone doesn't list isn't shown.
+  /// The item's places by scope: Git repos, groups, hosts, then every
+  /// host. One whose group or host this phone doesn't list isn't shown.
   static List<ConnectionPlace> places(
     ConnectionItem item,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => [
     for (final scope in _scopes)
       for (final place in item.places)
         if (place.scope == scope &&
             switch (scope) {
-              'project' => _project(place.id!, projects) != null,
+              'group' => _group(place.id!, groups) != null,
               'host' => hosts.containsKey(place.id),
               _ => true,
             })
@@ -496,57 +493,55 @@ abstract final class ConnectionRules {
   /// "agora-build/astation", "truck-genie", "Genie", "Every host"
   static String placeName(
     ConnectionPlace place,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => switch (place.scope) {
-    'repo' => AccountProject.shortName(place.id!),
-    'project' => _project(place.id!, projects)?.name ?? place.id!,
+    'repo' => AccountGroup.shortName(place.id!),
+    'group' => _group(place.id!, groups)?.name ?? place.id!,
     'host' => hosts[place.id] ?? place.id!,
     _ => everyHost,
   };
 
-  /// "Project: truck-genie", "Every host"
+  /// "Group: truck-genie", "Every host"
   static String placeTitle(
     ConnectionPlace place,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
-    final name = placeName(place, projects, hosts);
+    final name = placeName(place, groups, hosts);
     return switch (place.scope) {
       'repo' => 'Git repo: $name',
-      'project' => 'Project: $name',
+      'group' => 'Group: $name',
       'host' => 'Host: $name',
       _ => name,
     };
   }
 
-  /// The hosts a project's agents run on: "Truck and Genie".
-  static String projectHosts(
-    AccountProject project,
-    Map<String, String> hosts,
-  ) => project.hosts.isEmpty
+  /// The hosts a group's agents run on: "Truck and Genie".
+  static String groupHosts(AccountGroup group, Map<String, String> hosts) =>
+      group.hosts.isEmpty
       ? noHosts
-      : ProjectRules.names([for (final id in project.hosts) hosts[id] ?? id]);
+      : GroupRules.names([for (final id in group.hosts) hosts[id] ?? id]);
 
   /// Who can use it in [place]: "Truck and Genie", "Only Genie".
   static String who(
     ConnectionPlace place,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
     switch (place.scope) {
       case 'repo':
-        // The hosts of every project that has the repo.
+        // The hosts of every group that has the repo.
         final ids = {
-          for (final project in projects)
-            if (project.repos.contains(place.id)) ...project.hosts,
+          for (final group in groups)
+            if (group.repos.contains(place.id)) ...group.hosts,
         };
         return ids.isEmpty
-            ? '$noHosts: add the repo to a project'
-            : ProjectRules.names([for (final id in ids) hosts[id] ?? id]);
-      case 'project':
-        final project = _project(place.id!, projects);
-        return project == null ? noHosts : projectHosts(project, hosts);
+            ? '$noHosts: add the repo to a group'
+            : GroupRules.names([for (final id in ids) hosts[id] ?? id]);
+      case 'group':
+        final group = _group(place.id!, groups);
+        return group == null ? noHosts : groupHosts(group, hosts);
       case 'host':
         return 'Only ${hosts[place.id] ?? place.id}';
       default:
@@ -558,12 +553,12 @@ abstract final class ConnectionRules {
   static List<String> ofHost(
     String host,
     List<AccountConnection> connections,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
   ) {
-    final own = projects.where((project) => project.hosts.contains(host));
+    final own = groups.where((group) => group.hosts.contains(host));
     bool reaches(ConnectionPlace place) => switch (place.scope) {
-      'repo' => own.any((project) => project.repos.contains(place.id)),
-      'project' => own.any((project) => project.id == place.id),
+      'repo' => own.any((group) => group.repos.contains(place.id)),
+      'group' => own.any((group) => group.id == place.id),
       'host' => place.id == host,
       _ => true,
     };
@@ -574,39 +569,38 @@ abstract final class ConnectionRules {
     ];
   }
 
-  /// A row's pills: "Default", or "Default in truck-genie" for each project.
+  /// A row's pills: "Default", or "Default in truck-genie" for each group.
   /// One that a host set for itself says so: "Default in truck-genie, on
   /// Genie" or "Default on Genie".
   static List<String> pills(
     ConnectionItem item,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => [
     if (item.isDefault)
       'Default'
     else
       for (final id in item.defaultIn)
-        if (_project(id, projects) case final project?)
-          'Default in ${project.name}',
+        if (_group(id, groups) case final group?) 'Default in ${group.name}',
     ...[
-      for (final (:host, :project) in item.hostDefaults)
+      for (final (:host, :group) in item.hostDefaults)
         if (hosts[host] case final name?)
-          if (project == null)
+          if (group == null)
             'Default on $name'
-          else if (_project(project, projects) case final project?)
-            'Default in ${project.name}, on $name',
+          else if (_group(group, groups) case final group?)
+            'Default in ${group.name}, on $name',
     ]..sort(),
   ];
 
   /// A row's second line: "Test calls for Astation · truck-genie, Genie".
   static String summary(
     ConnectionItem item,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
     final names = [
-      for (final place in places(item, projects, hosts))
-        placeName(place, projects, hosts),
+      for (final place in places(item, groups, hosts))
+        placeName(place, groups, hosts),
     ];
     return [
       if (item.description.isNotEmpty) item.description,
@@ -615,14 +609,9 @@ abstract final class ConnectionRules {
   }
 
   /// The Default row's sentence on an item's page.
-  static String defaultLine(
-    ConnectionItem item,
-    List<AccountProject> projects,
-  ) {
+  static String defaultLine(ConnectionItem item, List<AccountGroup> groups) {
     if (item.isDefault) return 'Agents get this one when they don’t name one';
-    final names = [
-      for (final id in item.defaultIn) ?_project(id, projects)?.name,
-    ];
+    final names = [for (final id in item.defaultIn) ?_group(id, groups)?.name];
     return names.isEmpty
         ? 'Agents have to ask for it by name'
         : 'Only in ${names.join(', ')}';
@@ -694,10 +683,10 @@ class ConnectionPick {
   /// "Used in truck-genie, Genie", else its description.
   static String detail(
     ConnectionItem item,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
-    final places = ConnectionRules.places(item, projects, hosts);
+    final places = ConnectionRules.places(item, groups, hosts);
     if (places.isEmpty) {
       return item.description.isEmpty ? 'No description' : item.description;
     }
@@ -705,7 +694,7 @@ class ConnectionPick {
       for (final place in places)
         place == ConnectionPlace.global
             ? 'every host'
-            : ConnectionRules.placeName(place, projects, hosts),
+            : ConnectionRules.placeName(place, groups, hosts),
     ];
     return 'Used in ${names.join(', ')}';
   }
@@ -714,7 +703,7 @@ class ConnectionPick {
   /// have no default."
   String note(
     List<AccountConnection> connections,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) {
     final lines = <String>[];
@@ -725,7 +714,7 @@ class ConnectionPick {
           if (!kept.contains(item.id)) item,
       ];
       for (final item in lost) {
-        if (ConnectionRules.places(item, projects, hosts).isNotEmpty) {
+        if (ConnectionRules.places(item, groups, hosts).isNotEmpty) {
           lines.add('Agents lose ${connection.fullName(item)}.');
         }
       }
@@ -744,18 +733,18 @@ class ConnectionPick {
       : connection.see(_kept(connection));
 }
 
-/// Change access: one list to tick, with every host, the projects, the hosts
+/// Change access: one list to tick, with every host, the groups, the hosts
 /// and the Git repos.
 class ConnectionAccess {
   ConnectionAccess(
     ConnectionItem item,
     AccountConnection connection,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) : _places = item.places,
       title = 'Access for ${connection.fullName(item)}',
       reason = 'Change where agents can use ${connection.fullName(item)}',
-      groups = [
+      parts = [
         (
           title: '',
           rows: const [
@@ -767,13 +756,13 @@ class ConnectionAccess {
           ],
         ),
         (
-          title: 'Projects',
+          title: 'Groups',
           rows: [
-            for (final project in projects)
+            for (final group in groups)
               (
-                place: ConnectionPlace.project(project.id),
-                title: project.name,
-                detail: ConnectionRules.projectHosts(project, hosts),
+                place: ConnectionPlace.group(group.id),
+                title: group.name,
+                detail: ConnectionRules.groupHosts(group, hosts),
               ),
           ],
         ),
@@ -791,15 +780,15 @@ class ConnectionAccess {
         (
           title: 'Git repos',
           rows: [
-            for (final repo in _repos(item, projects))
+            for (final repo in _repos(item, groups))
               (
                 place: ConnectionPlace.repo(repo),
-                title: AccountProject.shortName(repo),
+                title: AccountGroup.shortName(repo),
                 detail: 'Agents working in this repo',
               ),
           ],
         ),
-      ].where((group) => group.rows.isNotEmpty).toList();
+      ].where((part) => part.rows.isNotEmpty).toList();
 
   static const text = 'Tick every place where agents can use it.';
   static const saved = 'Access saved.';
@@ -814,23 +803,21 @@ class ConnectionAccess {
   /// What the device's check shows.
   final String reason;
 
-  /// A group with nothing to tick isn't listed.
-  final List<({String title, List<AccessRow> rows})> groups;
+  /// A part with nothing to tick isn't listed.
+  final List<({String title, List<AccessRow> rows})> parts;
 
-  /// The repos an item can be given to: every project's, and any it already
+  /// The repos an item can be given to: every group's, and any it already
   /// has.
-  static List<String> _repos(
-    ConnectionItem item,
-    List<AccountProject> projects,
-  ) => {
-    for (final project in projects) ...project.repos,
-    for (final place in item.places)
-      if (place.scope == 'repo') place.id!,
-  }.toList()..sort();
+  static List<String> _repos(ConnectionItem item, List<AccountGroup> groups) =>
+      {
+        for (final group in groups) ...group.repos,
+        for (final place in item.places)
+          if (place.scope == 'repo') place.id!,
+      }.toList()..sort();
 
   Iterable<ConnectionPlace> get _offered => [
-    for (final group in groups)
-      for (final row in group.rows) row.place,
+    for (final part in parts)
+      for (final row in part.rows) row.place,
   ];
 
   /// The places ticked that the list still offers.
@@ -856,30 +843,30 @@ class ConnectionAccess {
 
 typedef AccessRow = ({ConnectionPlace place, String title, String detail});
 
-/// Make default: everywhere, or only in one project.
+/// Make default: everywhere, or only in one group.
 class ConnectionDefault {
   ConnectionDefault(
     ConnectionItem item,
     AccountConnection connection,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) : title = 'Make ${item.name} the default ${connection.service}?',
       text =
           'Agents that ask for ${connection.service} without a name get the default. They still need access to it.',
       rows = [
         (
-          project: null,
+          group: null,
           title: 'Everywhere',
-          detail: 'Unless a project has its own',
+          detail: 'Unless a group has its own',
           reason: 'Make ${item.name} the default ${connection.service}',
         ),
-        for (final project in projects)
+        for (final group in groups)
           (
-            project: project.id,
-            title: 'Only in ${project.name}',
-            detail: ConnectionRules.projectHosts(project, hosts),
+            group: group.id,
+            title: 'Only in ${group.name}',
+            detail: ConnectionRules.groupHosts(group, hosts),
             reason:
-                'Make ${item.name} the default ${connection.service} in ${project.name}',
+                'Make ${item.name} the default ${connection.service} in ${group.name}',
           ),
       ];
 
@@ -890,10 +877,10 @@ class ConnectionDefault {
   final List<DefaultRow> rows;
 }
 
-/// `project` is null for everywhere; `reason` is what the device's check
+/// `group` is null for everywhere; `reason` is what the device's check
 /// shows.
 typedef DefaultRow = ({
-  String? project,
+  String? group,
   String title,
   String detail,
   String reason,

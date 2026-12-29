@@ -336,36 +336,36 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(results, [true])
     }
 
-    func testTheSafetyCodeSheetOffersTheAccountsProjects() throws {
+    func testTheSafetyCodeSheetOffersTheAccountsGroups() throws {
         _ = NSApplication.shared
-        func project(_ id: String, _ name: String) -> ProjectInfo {
-            ProjectInfo(id: id, name: name, address: name, hosts: [], messaging: false, reposHash: nil)
+        func group(_ id: String, _ name: String) -> GroupInfo {
+            GroupInfo(id: id, name: name, address: name, hosts: [], messaging: false, reposHash: nil)
         }
-        func sheet(_ projects: [ProjectInfo]) -> (AtemSafetyCodePrompt, AuthenticationContext, chosen: () -> [String]) {
+        func sheet(_ groups: [GroupInfo]) -> (AtemSafetyCodePrompt, AuthenticationContext, chosen: () -> [String]) {
             let context = AuthenticationContext()
             var request = verificationRequest, chosen: [String] = []
-            request.projects = projects
+            request.groups = groups
             request.chose = { chosen.append($0.id) }
             return (AtemSafetyCodePrompt(request: request, context: context) { _ in }, context, { chosen })
         }
         let hint = "Any of your Astation devices can start agents on a paired host."
-        // Two projects may have one name.
-        let projects = [project("a", "Android"), project("b", "Web"), project("c", "Web")]
+        // Two groups may have one name.
+        let groups = [group("a", "Android"), group("b", "Web"), group("c", "Web")]
         for (item, id) in [(nil, nil), (0, nil), (3, "c")] as [(Int?, String?)] {
-            let (prompt, context, chosen) = sheet(projects)
+            let (prompt, context, chosen) = sheet(groups)
             defer { prompt.finish(false) }
             prompt.show()
             let content = prompt.step.content
-            XCTAssertTrue(prompt.projectPicker.isDescendant(of: content))
-            XCTAssertEqual(prompt.projectPicker.accessibilityLabel(), "Add to a project")
-            XCTAssertEqual(prompt.projectPicker.itemTitles, ["Not now", "Android", "Web", "Web"])
-            XCTAssertEqual(prompt.projectPicker.titleOfSelectedItem, "Not now")
+            XCTAssertTrue(prompt.groupPicker.isDescendant(of: content))
+            XCTAssertEqual(prompt.groupPicker.accessibilityLabel(), "Add to a group")
+            XCTAssertEqual(prompt.groupPicker.itemTitles, ["Not now", "Android", "Web", "Web"])
+            XCTAssertEqual(prompt.groupPicker.titleOfSelectedItem, "Not now")
             XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
             let window = try XCTUnwrap(prompt.step.window.contentView)
-            XCTAssertTrue(window.bounds.contains(window.convert(prompt.projectPicker.bounds, from: prompt.projectPicker)))
-            if let item { prompt.projectPicker.selectItem(at: item) }
+            XCTAssertTrue(window.bounds.contains(window.convert(prompt.groupPicker.bounds, from: prompt.groupPicker)))
+            if let item { prompt.groupPicker.selectItem(at: item) }
             sendAction(prompt.step.buttons[0])
-            XCTAssertFalse(prompt.projectPicker.isEnabled, "the answer is for what the sheet shows")
+            XCTAssertFalse(prompt.groupPicker.isEnabled, "the answer is for what the sheet shows")
             drainMainQueue()
             XCTAssertEqual(context.reasons, ["verify this Atem's safety code"])
             XCTAssertEqual(chosen(), [])
@@ -374,17 +374,17 @@ final class AtemVerificationUITests: XCTestCase {
             XCTAssertEqual(chosen(), [id].compactMap { $0 })
         }
 
-        let (denied, _, chosen) = sheet(projects)
+        let (denied, _, chosen) = sheet(groups)
         denied.show()
-        denied.projectPicker.selectItem(at: 1)
+        denied.groupPicker.selectItem(at: 1)
         sendAction(denied.step.buttons[1])
         XCTAssertEqual(chosen(), [])
 
         let (none, _, _) = sheet([])
         defer { none.finish(false) }
         let content = none.step.content
-        XCTAssertFalse(none.projectPicker.isDescendant(of: content))
-        XCTAssertFalse(textFields(in: content).contains { $0.stringValue == "Add to a project" })
+        XCTAssertFalse(none.groupPicker.isDescendant(of: content))
+        XCTAssertFalse(textFields(in: content).contains { $0.stringValue == "Add to a group" })
         XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
     }
 

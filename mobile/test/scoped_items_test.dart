@@ -1,14 +1,14 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
-import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/scoped_items.dart';
 import 'package:astation_mobile/src/start_over.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart' show AgentsHome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,7 +21,7 @@ const _astation = 'github.com/agora-build/astation';
 const _atem = 'github.com/agora-build/atem';
 const _vox = 'github.com/agora-build/vox';
 
-const _truckGenie = AccountProject(
+const _truckGenie = AccountGroup(
   id: 'p1',
   name: 'truck-genie',
   address: 'truck-genie',
@@ -29,7 +29,7 @@ const _truckGenie = AccountProject(
   messaging: true,
   repos: [_astation],
 );
-const _app = AccountProject(
+const _app = AccountGroup(
   id: 'p2',
   name: 'Astation app',
   address: 'Astation-app',
@@ -37,12 +37,12 @@ const _app = AccountProject(
   messaging: false,
   repos: [_astation, _atem],
 );
-const _projects = [_truckGenie, _app];
+const _groups = [_truckGenie, _app];
 const _hosts = {_genie: 'Genie', _studio: 'Studio', _truck: 'Truck'};
 
 const _onRepo = ConnectionPlace.repo(_astation);
-const _inP1 = ConnectionPlace.project('p1');
-const _inP2 = ConnectionPlace.project('p2');
+const _inP1 = ConnectionPlace.group('p1');
+const _inP2 = ConnectionPlace.group('p2');
 const _onGenie = ConnectionPlace.host(_genie);
 const _onTruck = ConnectionPlace.host(_truck);
 const _global = ConnectionPlace.global;
@@ -78,7 +78,7 @@ final _credentials = [
     'c2',
     'ANTHROPIC_API_KEY',
     _inP1,
-    description: 'Claude Code in this project',
+    description: 'Claude Code in this group',
     detail: 'version 2 · last used by Genie at 21:40',
   ),
   _credential(
@@ -163,36 +163,31 @@ const _agora = AccountConnection(
   ],
 );
 
-List<ScopedGroup> _groups(
+List<ScopedPart> _parts(
   List<ScopedItem> items, {
-  AccountProject? project,
+  AccountGroup? group,
   ScopedKind kind = ScopedKind.credential,
-}) => ScopedList.groups(
-  kind,
-  items,
-  project: project,
-  projects: _projects,
-  hosts: _hosts,
-);
+}) =>
+    ScopedList.parts(kind, items, group: group, groups: _groups, hosts: _hosts);
 
 ScopePick _add(
   ScopedKind kind, {
-  AccountProject? project,
-  List<AccountProject> projects = _projects,
+  AccountGroup? group,
+  List<AccountGroup> groups = _groups,
   Map<String, String> hosts = _hosts,
 }) => ScopePick.add(
   kind,
-  project: project,
-  projects: projects,
+  group: group,
+  groups: groups,
   hosts: hosts,
   repos: const [_vox],
 );
 
 ScopePick _move(ScopedItem item) =>
-    ScopePick.move(item, projects: _projects, hosts: _hosts);
+    ScopePick.move(item, groups: _groups, hosts: _hosts);
 
 ScopePick _copy(ScopedItem item) =>
-    ScopePick.copy(item, projects: _projects, hosts: _hosts);
+    ScopePick.copy(item, groups: _groups, hosts: _hosts);
 
 /// A page as Account would show it, on a manager phone with Genie, Studio
 /// and Truck.
@@ -250,7 +245,7 @@ ManagerGateway _gateway({List<ScopedItem>? items}) => ManagerGateway()
       status: HostStatus.available,
     ),
   ]
-  ..projects = _projects
+  ..groups = _groups
   ..seenRepos = [_astation, _vox]
   ..connections = [_agora]
   ..scoped = items ?? [..._credentials, ..._facts, _vault];
@@ -287,23 +282,16 @@ Future<List<String>> _openCredentials(
 }
 
 /// truck-genie's page, on [tab].
-Future<void> _openProject(
+Future<void> _openGroup(
   WidgetTester tester,
   ManagerGateway gateway,
   String tab,
 ) async {
   await _pump(
     tester,
-    _Page(
-      gateway,
-      (controller, reviewed) => ProjectsPage(
-        controller: controller,
-        reviewed: reviewed,
-        onBack: () {},
-      ),
-    ),
+    _Page(gateway, (controller, _) => AgentsHome(controller: controller)),
   );
-  await _tap(tester, _key('project-p1'));
+  await _tap(tester, _key('group-p1'));
   await _tap(tester, find.text(tab));
 }
 
@@ -351,7 +339,7 @@ void main() {
         'name': 'FISH_AUDIO_API_KEY',
         'description': '',
         'detail': '',
-        'scope': {'scope': 'project', 'id': 'p1'},
+        'scope': {'scope': 'group', 'id': 'p1'},
         'service': 'Fish Audio',
         'isDefault': true,
       });
@@ -417,7 +405,7 @@ void main() {
   });
 
   group('the list’s rules', () {
-    test('a scope applies to a project’s agents', () {
+    test('a scope applies to a group’s agents', () {
       const places = [
         _global,
         _inP1,
@@ -439,7 +427,7 @@ void main() {
 
     test('a scope has a label and a name', () {
       String name(ConnectionPlace place) =>
-          ScopedList.name(place, _projects, _hosts);
+          ScopedList.name(place, _groups, _hosts);
       expect(name(_global), 'Everywhere');
       expect(name(_inP2), 'Astation app');
       expect(name(_onGenie), 'Genie');
@@ -449,7 +437,7 @@ void main() {
           for (final place in [_onRepo, _inP1, _onGenie, _global])
             ScopedList.label(place),
         ],
-        ['Git repo', 'Project', 'Host', 'Global'],
+        ['Git repo', 'Group', 'Host', 'Global'],
       );
     });
 
@@ -457,22 +445,22 @@ void main() {
       String who(
         ConnectionPlace place, [
         ScopedKind kind = ScopedKind.credential,
-      ]) => ScopedList.who(place, kind, _projects, _hosts);
+      ]) => ScopedList.who(place, kind, _groups, _hosts);
       expect(who(_global), 'Every paired host');
       expect(who(_onGenie), 'Only Genie');
       expect(who(_inP1), 'Truck and Genie');
-      // The hosts of every project that has the repo.
+      // The hosts of every group that has the repo.
       expect(who(_onRepo), 'Truck, Genie and Studio');
       expect(
         who(const ConnectionPlace.repo(_vox)),
-        'No hosts yet: add the repo to a project',
+        'No hosts yet: add the repo to a group',
       );
       // A repo's facts and vaults go to any agent working in it.
       expect(who(_onRepo, ScopedKind.fact), 'Agents working in this repo');
       expect(who(_onRepo, ScopedKind.vault), 'Agents working in this repo');
       expect(who(_inP1, ScopedKind.fact), 'Truck and Genie');
       expect(who(_global, ScopedKind.vault), 'Every paired host');
-      const empty = AccountProject(
+      const empty = AccountGroup(
         id: 'p3',
         name: 'Empty',
         address: 'Empty',
@@ -481,7 +469,7 @@ void main() {
       );
       expect(
         ScopedList.who(
-          const ConnectionPlace.project('p3'),
+          const ConnectionPlace.group('p3'),
           ScopedKind.credential,
           const [empty],
           _hosts,
@@ -490,19 +478,19 @@ void main() {
       );
     });
 
-    test('a project’s list has what its agents can use, by scope', () {
-      final groups = _groups(_credentials, project: _truckGenie);
-      // Git repo, project, host, then Global. Truck has nothing of its own.
+    test('a group’s list has what its agents can use, by scope', () {
+      final parts = _parts(_credentials, group: _truckGenie);
+      // Git repo, group, host, then Global. Truck has nothing of its own.
       expect(
-        [for (final group in groups) group.place],
+        [for (final part in parts) part.place],
         [_onRepo, _inP1, _onGenie, _global],
       );
       expect(
-        [for (final group in groups) group.title],
+        [for (final part in parts) part.title],
         ['agora-build/astation', 'truck-genie', 'Genie', 'Everywhere'],
       );
       expect(
-        [for (final group in groups) group.who],
+        [for (final part in parts) part.who],
         [
           'Truck, Genie and Studio',
           'Truck and Genie',
@@ -510,11 +498,10 @@ void main() {
           'Every paired host',
         ],
       );
-      // Another project's NPM_TOKEN isn't here.
+      // Another group's NPM_TOKEN isn't here.
       expect(
         [
-          for (final group in groups)
-            [for (final row in group.rows) row.item.id],
+          for (final part in parts) [for (final row in part.rows) row.item.id],
         ],
         [
           ['c1'],
@@ -524,17 +511,17 @@ void main() {
         ],
       );
       expect(
-        groups[0].rows[0].detail,
+        parts[0].rows[0].detail,
         'Notarizes the Mac app · version 1 · never fetched',
       );
-      expect(groups[1].rows[1].detail, '');
-      expect(_groups(const [], project: _truckGenie), isEmpty);
+      expect(parts[1].rows[1].detail, '');
+      expect(_parts(const [], group: _truckGenie), isEmpty);
     });
 
     test('the account’s list has every scope that holds something', () {
-      final groups = _groups(_credentials);
+      final parts = _parts(_credentials);
       expect(
-        [for (final group in groups) group.title],
+        [for (final part in parts) part.title],
         [
           'agora-build/astation',
           'truck-genie',
@@ -543,19 +530,19 @@ void main() {
           'Everywhere',
         ],
       );
-      expect([for (final group in groups) group.rows.length], [1, 2, 1, 2, 2]);
-      // Nothing is hidden outside a project.
+      expect([for (final part in parts) part.rows.length], [1, 2, 1, 2, 2]);
+      // Nothing is hidden outside a group.
       expect([
-        for (final group in groups)
-          for (final row in group.rows)
+        for (final part in parts)
+          for (final row in part.rows)
             if (row.unused) row.item.id,
       ], isEmpty);
-      expect(groups[4].rows[0].detail, 'Claude Code everywhere else');
-      // One whose project is gone, or whose host is no longer paired, isn't
+      expect(parts[4].rows[0].detail, 'Claude Code everywhere else');
+      // One whose group is gone, or whose host is no longer paired, isn't
       // listed.
       expect(
-        _groups([
-          _credential('x', 'OLD_KEY', const ConnectionPlace.project('gone')),
+        _parts([
+          _credential('x', 'OLD_KEY', const ConnectionPlace.group('gone')),
           _credential('y', 'OLD_KEY', const ConnectionPlace.host('unpaired')),
         ]),
         isEmpty,
@@ -563,31 +550,27 @@ void main() {
       // Only its own kind.
       expect(
         [
-          for (final group in _groups([..._credentials, ..._facts, _vault]))
-            group.rows.length,
+          for (final part in _parts([..._credentials, ..._facts, _vault]))
+            part.rows.length,
         ],
         [1, 2, 1, 2, 2],
       );
     });
 
     test('facts and vaults show every scope that applies', () {
-      final groups = _groups(
-        _facts,
-        project: _truckGenie,
-        kind: ScopedKind.fact,
-      );
+      final parts = _parts(_facts, group: _truckGenie, kind: ScopedKind.fact);
       expect(
-        [for (final group in groups) group.title],
+        [for (final part in parts) part.title],
         ['agora-build/astation', 'truck-genie', 'Everywhere'],
       );
       expect(
-        [for (final group in groups) group.who],
+        [for (final part in parts) part.who],
         ['Agents working in this repo', 'Truck and Genie', 'Every paired host'],
       );
       // A closer scope hides no fact.
-      for (final group in groups) {
-        expect(group.rows.single.detail, 'Saved by Truck on Dec 18');
-        expect(group.rows.single.unused, isFalse);
+      for (final part in parts) {
+        expect(part.rows.single.detail, 'Saved by Truck on Dec 18');
+        expect(part.rows.single.unused, isFalse);
       }
     });
 
@@ -595,11 +578,11 @@ void main() {
       String? hidden(
         ScopedItem item,
         List<ScopedItem> items, [
-        AccountProject project = _truckGenie,
-      ]) => ScopedList.hidden(item, items, project, _hosts);
+        AccountGroup group = _truckGenie,
+      ]) => ScopedList.hidden(item, items, group, _hosts);
       final everywhere = _credential('g', 'ANTHROPIC_API_KEY', _global);
       // ASCII case doesn't count.
-      final project = _credential('p', 'anthropic_api_key', _inP1);
+      final group = _credential('p', 'anthropic_api_key', _inP1);
       final onGenie = _credential('h', 'ANTHROPIC_API_KEY', _onGenie);
       final onTruck = _credential('t', 'ANTHROPIC_API_KEY', _onTruck);
       final repo = _credential('r', 'ANTHROPIC_API_KEY', _onRepo);
@@ -611,14 +594,14 @@ void main() {
 
       const notUsed = 'Not used here: truck-genie has its own';
       const exceptRepo = 'Except in agora-build/astation: the repo has its own';
-      expect(hidden(everywhere, [everywhere, project]), notUsed);
+      expect(hidden(everywhere, [everywhere, group]), notUsed);
       expect(
-        hidden(onGenie, [onGenie, project, repo]),
+        hidden(onGenie, [onGenie, group, repo]),
         'Not used here: agora-build/astation and truck-genie have their own',
       );
-      // The project's wins over the host's and Global.
-      expect(hidden(project, [everywhere, project, onGenie]), isNull);
-      expect(hidden(project, [project, repo]), exceptRepo);
+      // The group's wins over the host's and Global.
+      expect(hidden(group, [everywhere, group, onGenie]), isNull);
+      expect(hidden(group, [group, repo]), exceptRepo);
       // Every closer scope with its own is named, the repo first.
       expect(
         hidden(everywhere, [everywhere, onGenie, repo]),
@@ -629,7 +612,7 @@ void main() {
         'Except in agora-build/astation and on Truck and Genie: each has its own',
       );
       expect(
-        hidden(everywhere, [everywhere, onGenie, repo, project]),
+        hidden(everywhere, [everywhere, onGenie, repo, group]),
         'Not used here: agora-build/astation, truck-genie and Genie have their own',
       );
       expect(hidden(onGenie, [onGenie, repo]), exceptRepo);
@@ -642,9 +625,9 @@ void main() {
         'Except on Genie and Truck: the host has its own',
       );
       // Nothing is closer than the repo.
-      expect(hidden(repo, [everywhere, project, onGenie, repo]), isNull);
+      expect(hidden(repo, [everywhere, group, onGenie, repo]), isNull);
       expect(hidden(onGenie, [everywhere, onGenie]), isNull);
-      // A repo the project doesn't have.
+      // A repo the group doesn't have.
       expect(hidden(everywhere, [everywhere, other]), isNull);
       expect(
         hidden(everywhere, [everywhere, other, repo], _app),
@@ -660,8 +643,8 @@ void main() {
       expect(hidden(_facts[3], _facts), isNull);
 
       final rows = [
-        for (final group in _groups(_credentials, project: _truckGenie))
-          ...group.rows,
+        for (final part in _parts(_credentials, group: _truckGenie))
+          ...part.rows,
       ];
       expect(rows.firstWhere((row) => row.item.id == 'c5').detail, notUsed);
       // Only one that is never used is dimmed.
@@ -673,11 +656,11 @@ void main() {
         ['c5'],
       );
       final except = [
-        for (final group in _groups([
+        for (final part in _parts([
           _credential('g', 'NPM_TOKEN', _global, description: 'Publishes'),
           _credential('h', 'NPM_TOKEN', _onGenie),
-        ], project: _truckGenie))
-          ...group.rows,
+        ], group: _truckGenie))
+          ...part.rows,
       ];
       expect(
         [for (final row in except) row.detail],
@@ -687,11 +670,11 @@ void main() {
     });
 
     test('what Atem sees of the connections comes first', () {
-      List<ConnectedRow> connected([AccountProject? project]) =>
+      List<ConnectedRow> connected([AccountGroup? group]) =>
           ScopedList.connected(
             const [_agora],
-            project: project,
-            projects: _projects,
+            group: group,
+            groups: _groups,
             hosts: _hosts,
           );
       final all = connected();
@@ -718,7 +701,7 @@ void main() {
         ],
       );
       expect((all[0].connection, all[0].item), ('agora', 'a1'));
-      // In a project, only what its agents can use.
+      // In a group, only what its agents can use.
       expect(
         [for (final row in connected(_truckGenie)) row.title],
         ['Agora: Astation dev'],
@@ -731,15 +714,15 @@ void main() {
 
     test('an item’s sheet says where it is', () {
       expect(
-        ScopedList.about(_credentials[1], _projects, _hosts),
-        'Project: truck-genie. Claude Code in this project · version 2 · last used by Genie at 21:40',
+        ScopedList.about(_credentials[1], _groups, _hosts),
+        'Group: truck-genie. Claude Code in this group · version 2 · last used by Genie at 21:40',
       );
       expect(
-        ScopedList.about(_credentials[2], _projects, _hosts),
-        'Project: truck-genie.',
+        ScopedList.about(_credentials[2], _groups, _hosts),
+        'Group: truck-genie.',
       );
       expect(
-        ScopedList.about(_facts[3], _projects, _hosts),
+        ScopedList.about(_facts[3], _groups, _hosts),
         'Global: Everywhere. Saved by Truck on Dec 18',
       );
     });
@@ -802,17 +785,17 @@ void main() {
       expect(copy.saved(_onGenie), 'Copied to Genie.');
     });
 
-    test('offers every repo, project and host, and Global', () {
+    test('offers every repo, group and host, and Global', () {
       final add = _add(ScopedKind.credential);
       expect(
         [for (final row in add.rows) row.title],
-        ['Git repo', 'Project', 'Host', 'Global'],
+        ['Git repo', 'Group', 'Host', 'Global'],
       );
       expect(
         [for (final row in add.rows) row.scope],
-        ['repo', 'project', 'host', 'global'],
+        ['repo', 'group', 'host', 'global'],
       );
-      // Every project's repos and the ones the hosts report.
+      // Every group's repos and the ones the hosts report.
       expect(
         [
           for (final row in add.rows)
@@ -834,7 +817,7 @@ void main() {
           [
             'Truck, Genie and Studio',
             'Truck and Studio',
-            'No hosts yet: add the repo to a project',
+            'No hosts yet: add the repo to a group',
           ],
           ['Truck and Genie', 'Truck and Studio'],
           ['Only Genie', 'Only Studio', 'Only Truck'],
@@ -850,9 +833,9 @@ void main() {
         [for (final row in add.rows) row.initial],
         [_onRepo, _inP1, _onGenie, _global],
       );
-      // On a project's page, at that project.
-      expect(_add(ScopedKind.credential, project: _app).rows[1].initial, _inP2);
-      // And at the item's own, which is offered though no project has it.
+      // On a group's page, at that group.
+      expect(_add(ScopedKind.credential, group: _app).rows[1].initial, _inP2);
+      // And at the item's own, which is offered though no group has it.
       final stray = _credential(
         's',
         'VOX_KEY',
@@ -865,13 +848,13 @@ void main() {
       // A row with nothing to choose can't be picked.
       final none = ScopePick.add(
         ScopedKind.credential,
-        projects: const [],
+        groups: const [],
         hosts: const {},
       );
       expect([for (final row in none.rows) row.choices.length], [0, 0, 0, 1]);
       expect(
         [for (final row in none.rows) row.empty],
-        ['No repos yet', 'No projects yet', 'No hosts yet', ''],
+        ['No repos yet', 'No groups yet', 'No hosts yet', ''],
       );
       expect(
         [for (final row in none.rows) row.initial],
@@ -879,20 +862,13 @@ void main() {
       );
     });
 
-    test('a new item starts in the project, else the host, never Global', () {
-      expect(
-        _add(ScopedKind.credential, project: _truckGenie).initial,
-        'project',
-      );
-      expect(_add(ScopedKind.fact).initial, 'project');
-      expect(_add(ScopedKind.vault, projects: const []).initial, 'host');
+    test('a new item starts in the group, else the host, never Global', () {
+      expect(_add(ScopedKind.credential, group: _truckGenie).initial, 'group');
+      expect(_add(ScopedKind.fact).initial, 'group');
+      expect(_add(ScopedKind.vault, groups: const []).initial, 'host');
       // Nothing is picked rather than Global.
       expect(
-        _add(
-          ScopedKind.credential,
-          projects: const [],
-          hosts: const {},
-        ).initial,
+        _add(ScopedKind.credential, groups: const [], hosts: const {}).initial,
         isNull,
       );
       // Change scope starts at the item's own.
@@ -903,8 +879,8 @@ void main() {
     });
 
     test('adding a credential gives one change to confirm', () {
-      final add = _add(ScopedKind.credential, project: _truckGenie);
-      // The same name may exist in another project.
+      final add = _add(ScopedKind.credential, group: _truckGenie);
+      // The same name may exist in another group.
       expect(
         add.edit(
           name: ' NPM_TOKEN ',
@@ -936,7 +912,7 @@ void main() {
     });
 
     test('a credential needs a name, a value and a free name in its scope', () {
-      final add = _add(ScopedKind.credential, project: _truckGenie);
+      final add = _add(ScopedKind.credential, group: _truckGenie);
       String? refused(
         String name, {
         String value = 'secret',
@@ -1001,7 +977,7 @@ void main() {
     );
 
     test('the first key saved for a service is its default', () {
-      final add = _add(ScopedKind.credential, project: _truckGenie);
+      final add = _add(ScopedKind.credential, group: _truckGenie);
       ScopedItem added(
         String service, {
         List<AccountConnection> connections = const [],
@@ -1041,7 +1017,7 @@ void main() {
     test('a fact or a vault is saved at once', () {
       // No reason, so no check.
       expect(
-        _add(ScopedKind.fact, project: _truckGenie).edit(
+        _add(ScopedKind.fact, group: _truckGenie).edit(
           name: ' Node is under ~/.local/bin ',
           to: _onGenie,
           among: _facts,
@@ -1105,25 +1081,21 @@ void main() {
       );
       expect(
         [
-          for (final group in _groups(const [
+          for (final part in _parts(const [
             directory,
             _vault,
             fact,
           ], kind: ScopedKind.vault))
-            for (final row in group.rows) row.item.id,
+            for (final row in part.rows) row.item.id,
         ],
         ['v1'],
       );
       expect(
-        _groups(
-          const [directory],
-          kind: ScopedKind.vault,
-          project: _truckGenie,
-        ),
+        _parts(const [directory], kind: ScopedKind.vault, group: _truckGenie),
         isEmpty,
       );
       // A fact may say it.
-      expect(_groups(const [fact], kind: ScopedKind.fact), hasLength(1));
+      expect(_parts(const [fact], kind: ScopedKind.fact), hasLength(1));
 
       final add = _add(ScopedKind.vault);
       for (final name in const ['atem.repos', ' Atem.Repos ']) {
@@ -1271,8 +1243,8 @@ void main() {
     expect(_in(repo, 'Git repo'), findsOneWidget);
     expect(_in(repo, 'agora-build/astation'), findsOneWidget);
     expect(_in(repo, 'Truck, Genie and Studio'), findsOneWidget);
-    expect(_in(_key('scope-project-p1'), 'Truck and Genie'), findsOneWidget);
-    expect(_in(_key('scope-project-p2'), 'Astation app'), findsOneWidget);
+    expect(_in(_key('scope-group-p1'), 'Truck and Genie'), findsOneWidget);
+    expect(_in(_key('scope-group-p2'), 'Astation app'), findsOneWidget);
     expect(_in(_key('scope-host-$_genie'), 'Only Genie'), findsOneWidget);
     final global = _key('scope-global-');
     expect(_in(global, 'Global'), findsOneWidget);
@@ -1291,7 +1263,7 @@ void main() {
     expect(_in(_key('scoped-c8'), 'Default Fish Audio'), findsOneWidget);
     expect(_in(_key('scoped-c9'), 'Fish Audio'), findsOneWidget);
     expect(_in(_key('scoped-c4'), 'NPM_TOKEN'), findsOneWidget);
-    // Outside a project nothing is hidden by a closer scope.
+    // Outside a group nothing is hidden by a closer scope.
     expect(
       _in(_key('scoped-c5'), 'Claude Code everywhere else'),
       findsOneWidget,
@@ -1334,13 +1306,13 @@ void main() {
     expect(update, findsNothing);
     await gateway.dispose();
 
-    // A project's own tab doesn't say it.
-    final project = _gateway()..unfinished = true;
+    // A group's own tab doesn't say it.
+    final group = _gateway()..unfinished = true;
     await tester.pumpWidget(const SizedBox.shrink());
-    await _openProject(tester, project, 'Credentials');
+    await _openGroup(tester, group, 'Credentials');
     expect(_key('scoped-c2'), findsOneWidget);
     expect(find.text(ScopedList.unfinished), findsNothing);
-    await project.dispose();
+    await group.dispose();
   });
 
   testWidgets('credentials no device can open are started over', (
@@ -1384,14 +1356,14 @@ void main() {
     expect(gateway.scoped, isNotEmpty);
     await gateway.dispose();
 
-    // A project's own tab only says so: it would delete every scope's.
-    final project = _gateway()..credentialsLost = true;
+    // A group's own tab only says so: it would delete every scope's.
+    final group = _gateway()..credentialsLost = true;
     await tester.pumpWidget(const SizedBox.shrink());
-    await _openProject(tester, project, 'Credentials');
-    expect(find.text(StartOver.inProject), findsOneWidget);
+    await _openGroup(tester, group, 'Credentials');
+    expect(find.text(StartOver.inGroup), findsOneWidget);
     expect(start, findsNothing);
     expect(find.text('Try again'), findsNothing);
-    await project.dispose();
+    await group.dispose();
   });
 
   testWidgets('Credentials lists the named values when the connections '
@@ -1408,18 +1380,18 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('a project’s tabs list what its agents can use', (tester) async {
+  testWidgets('a group’s tabs list what its agents can use', (tester) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Credentials');
-    expect(_key('project-messaging'), findsNothing);
-    // Only the connection the project's agents can use.
+    await _openGroup(tester, gateway, 'Credentials');
+    expect(_key('group-messaging'), findsNothing);
+    // Only the connection the group's agents can use.
     expect(_key('connected-agora-a1'), findsOneWidget);
     expect(_key('connected-agora-a2'), findsNothing);
-    // Not another project's.
+    // Not another group's.
     expect(_key('scoped-c4'), findsNothing);
-    expect(_key('scope-project-p2'), findsNothing);
+    expect(_key('scope-group-p2'), findsNothing);
     expect(_in(_key('scoped-c2'), 'ANTHROPIC_API_KEY'), findsOneWidget);
-    // Global's is dimmed: the project has its own.
+    // Global's is dimmed: the group has its own.
     final hidden = _key('scoped-c5');
     expect(
       _in(hidden, 'Not used here: truck-genie has its own'),
@@ -1456,26 +1428,26 @@ void main() {
     expect(_key('scoped-m1'), findsNothing);
 
     await _tap(tester, find.text('Overview'));
-    expect(_key('project-messaging'), findsOneWidget);
+    expect(_key('group-messaging'), findsOneWidget);
     expect(_key('add-scoped'), findsNothing);
     await gateway.dispose();
   });
 
-  testWidgets('Add credential saves one checked change in the project', (
+  testWidgets('Add credential saves one checked change in the group', (
     tester,
   ) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Credentials');
+    await _openGroup(tester, gateway, 'Credentials');
     await _tap(tester, _key('add-scoped'));
     expect(find.text('Add credential'), findsNWidgets(2));
     expect(find.text('Pick where agents should find it.'), findsOneWidget);
     expect(find.text('Save with fingerprint'), findsOneWidget);
-    // The page's project is picked, and never Global.
+    // The page's group is picked, and never Global.
     final scopes = tester.widget<RadioGroup<String>>(
       find.byType(RadioGroup<String>),
     );
-    expect(scopes.groupValue, 'project');
-    expect(_in(_key('scope-project'), 'Truck and Genie'), findsOneWidget);
+    expect(scopes.groupValue, 'group');
+    expect(_in(_key('scope-group'), 'Truck and Genie'), findsOneWidget);
     expect(_in(_key('scope-global'), 'Every paired host'), findsOneWidget);
     expect(_key('scope-menu-global'), findsNothing);
 
@@ -1520,7 +1492,7 @@ void main() {
     tester,
   ) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Credentials');
+    await _openGroup(tester, gateway, 'Credentials');
     await _tap(tester, _key('add-scoped'));
     final field = _key('scoped-value');
     String drawn() => tester
@@ -1624,7 +1596,7 @@ void main() {
 
   testWidgets('only a credential offers Change value', (tester) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Credentials');
+    await _openGroup(tester, gateway, 'Credentials');
     Future<void> close() async {
       await tester.tapAt(const Offset(195, 40));
       await tester.pumpAndSettle();
@@ -1633,10 +1605,14 @@ void main() {
     await _tap(tester, _key('scoped-c2'));
     expect(_key('item-changeValue'), findsOneWidget);
     await close();
-    // A connection's row has no sheet of its own.
+    // A connection's row opens its page, which goes back to the group.
     await _tap(tester, _key('connected-agora-a1'));
     expect(_key('item-about'), findsNothing);
     expect(_key('item-changeValue'), findsNothing);
+    expect(_key('connection-description'), findsOneWidget);
+    expect(_in(_key('connections-back'), 'truck-genie'), findsOneWidget);
+    await _tap(tester, _key('connections-back'));
+    expect(_key('scoped-c2'), findsOneWidget);
 
     await _tap(tester, find.text('Memory'));
     await _tap(tester, _key('scoped-m3'));
@@ -1665,7 +1641,7 @@ void main() {
       'Make AGORA_SPARE_KEY the default for agora',
     ]);
     await tester.pumpAndSettle();
-    // The service has one default, and a project's own stays.
+    // The service has one default, and a group's own stays.
     expect(_in(_key('scoped-n1'), 'Default agora'), findsOneWidget);
     expect(_in(_key('connected-agora-a1'), 'Default'), findsNothing);
     expect(gateway.connections.single.items[0].isDefault, isFalse);
@@ -1705,7 +1681,7 @@ void main() {
     tester,
   ) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Memory');
+    await _openGroup(tester, gateway, 'Memory');
     await _tap(tester, _key('add-scoped'));
     expect(find.text('Save'), findsOneWidget);
     expect(_key('scoped-value'), findsNothing);
@@ -1750,7 +1726,7 @@ void main() {
     await _tap(tester, _key('scoped-c2'));
     expect(
       tester.widget<Text>(_key('item-about')).data,
-      'Project: truck-genie. Claude Code in this project · version 2 · last used by Genie at 21:40',
+      'Group: truck-genie. Claude Code in this group · version 2 · last used by Genie at 21:40',
     );
     // No service, so no default to make.
     expect(_key('item-makeDefault'), findsNothing);
@@ -1761,7 +1737,7 @@ void main() {
       tester
           .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
           .groupValue,
-      'project',
+      'group',
     );
     // Its own scope again saves nothing.
     await _tap(tester, _saveButton);
@@ -1784,7 +1760,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.descendant(
-        of: _key('scope-project-p1'),
+        of: _key('scope-group-p1'),
         matching: find.text('truck-genie'),
       ),
       findsOneWidget,
@@ -1807,7 +1783,7 @@ void main() {
     await _tap(tester, _key('scope-host'));
     await _tap(tester, _saveButton);
     expect(_problem(tester), 'It’s already in this scope.');
-    await _choose(tester, 'project', 'Astation app');
+    await _choose(tester, 'group', 'Astation app');
     await _save(tester);
     expect(gateway.scopedReasons.last, 'Copy GENIE_PROXY_TOKEN');
     expect(
@@ -1826,7 +1802,7 @@ void main() {
     tester,
   ) async {
     final gateway = _gateway();
-    await _openProject(tester, gateway, 'Credentials');
+    await _openGroup(tester, gateway, 'Credentials');
     // The default has no default to make.
     await _tap(tester, _key('scoped-c8'));
     expect(_key('item-makeDefault'), findsNothing);

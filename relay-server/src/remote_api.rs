@@ -15,6 +15,7 @@ pub(crate) mod push_ingress;
 pub(crate) mod recovery;
 pub(crate) mod recovery_probe;
 pub(crate) mod channels;
+mod message_ai;
 #[cfg(test)]
 pub(crate) mod host_route_tests;
 
@@ -23,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/capabilities", get(capabilities))
         .route("/channels", get(channels::connect))
         .route("/hosts/presence", get(recovery::host_presence::presence))
+        .route("/message-ai", axum::routing::post(message_ai::ask))
         .route("/logs/:genesis/entries", get(recovery::entries).post(recovery::append))
         .route("/logs/:genesis/control", get(recovery::delegated_http::heads))
         .route("/logs/:genesis/control/recovery/:plan/originals", get(recovery::delegated_http::recovery_originals))

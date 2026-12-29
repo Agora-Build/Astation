@@ -412,7 +412,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(waiting), RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000))
         let busy = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .retryLater)
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(busy), AstationR9Connection.connectionFailureMessage(nil))
-        let held = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .hostNeedsUpdate(seq: 7, action: "project_archive"))
+        let held = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .hostNeedsUpdate(seq: 7, action: "group_archive"))
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(held, host: "host-a"), RemoteHostNeedsUpdate.message(host: "host-a"))
         XCTAssertEqual(AstationR9Connection.failureKind(held), .error)
     }
@@ -497,7 +497,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
             failed: { message, kind in XCTAssertEqual(kind, .error); failures.append(message) },
             refreshMembership: { _ in XCTFail("A held host's refusal started a list refresh") })
         let json = #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
-            + #""code":"busy","unknown_action":{"seq":7,"action":"project_archive"}}}"#
+            + #""code":"busy","unknown_action":{"seq":7,"action":"group_archive"}}}"#
         channel.observe(.update(.error(code: "busy", re: nil, detail: nil, json: json)))
         XCTAssertEqual(failures, ["host-a can't read the latest change on your device list. Update Atem on it, then reconnect."])
         XCTAssertTrue(channel.isClosed)

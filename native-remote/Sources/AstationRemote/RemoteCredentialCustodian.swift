@@ -23,16 +23,16 @@ public struct RemoteCredentialSummary: Equatable, Sendable {
 extension CredScope {
     public static let global = CredScope(kind: .global, id: nil)
     public static func host(_ id: String) -> CredScope { CredScope(kind: .host, id: id) }
-    public static func project(_ id: String) -> CredScope { CredScope(kind: .project, id: id) }
+    public static func group(_ id: String) -> CredScope { CredScope(kind: .group, id: id) }
     public static func repo(_ key: String) -> CredScope { CredScope(kind: .repo, id: key) }
 
-    /// A repo's scope from a picked or typed Git remote, by `RemoteProjectRepo.key`. A `local:` key is never a scope.
+    /// A repo's scope from a picked or typed Git remote, by `RemoteGroupRepo.key`. A `local:` key is never a scope.
     public static func repo(remote: String) throws -> CredScope {
         let text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localProject }
-        guard let key = RemoteProjectRepo.key(text),
+        if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localRepo }
+        guard let key = RemoteGroupRepo.key(text),
               (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), scope: .repo(key))) != nil else {
-            throw RemoteCredentialError.invalidProject
+            throw RemoteCredentialError.invalidRepo
         }
         return .repo(key)
     }
@@ -41,7 +41,7 @@ extension CredScope {
         switch kind {
         case .global: return "global"
         case .host: return "host"
-        case .project: return "project"
+        case .group: return "group"
         case .repo: return "repo"
         }
     }
@@ -50,7 +50,7 @@ extension CredScope {
         switch kindName {
         case "global": self.init(kind: .global, id: id)
         case "host": self.init(kind: .host, id: id)
-        case "project": self.init(kind: .project, id: id)
+        case "group": self.init(kind: .group, id: id)
         case "repo": self.init(kind: .repo, id: id)
         default: return nil
         }
@@ -131,7 +131,7 @@ public struct RemoteCredentialOverview: Sendable {
         public let indexGranted: Bool
         /// `scope_hmac`s granted at their current kid.
         public let grantedScopes: Set<String>
-        /// `scope_hmac`s of the scopes whose key the device list gives this host. Empty while a project's repos
+        /// `scope_hmac`s of the scopes whose key the device list gives this host. Empty while a group's repos
         /// can't be read.
         public let calledFor: Set<String>
 
@@ -206,7 +206,7 @@ public actor RemoteCredentialCustodian {
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// `listView` is the device list's part that decides who holds which key: its current hosts
-    /// and its live projects with their repos (by default the current hosts and no project). It throws
+    /// and its live groups with their repos (by default the current hosts and no group). It throws
     /// when it can't read them all, and the change that asked isn't made. `handedKeys` gives the
     /// key sets other managers handed to this device, asked when a key of the Station's directory
     /// isn't here. `keysChanged` runs after this device's key set changed and was saved (a commit
@@ -216,7 +216,7 @@ public actor RemoteCredentialCustodian {
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
         listView: @escaping @Sendable (MembershipLog) async throws -> CredListView = {
-            CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: [])
+            CredListView(hosts: RemoteCredentialHostCheck.hosts($0), groups: [])
         },
         signing: RemoteCredentialSigning, random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
         clock: @escaping @Sendable () -> HostClock = { RemoteSystemClock.now() },
@@ -296,11 +296,11 @@ public actor RemoteCredentialCustodian {
                 scopes.append(.init(scope: scope, scopeHmac: pin.scopeHmac, kid: pin.kid, rows: rows))
             }
         }
-        // Global first, then hosts, projects and repos by id.
+        // Global first, then hosts, groups and repos by id.
         func order(_ scope: CredScope) -> String { (scope.kind == .global ? "" : scope.kindName) + "/" + (scope.id ?? "") }
         scopes.sort { order($0.scope) < order($1.scope) }
         let keystore = loaded.keystore
-        // A project's repos that can't be read leave the credentials readable: only a change needs them.
+        // A group's repos that can't be read leave the credentials readable: only a change needs them.
         let called = (try? await calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))) ?? [:]
         let overviewHosts = hosts.keys.sorted().map { id -> RemoteCredentialOverview.Host in
             let state = hosts[id]!
@@ -413,7 +413,7 @@ public actor RemoteCredentialCustodian {
     }
 
     /// Commits `changes` on `loaded`. False, with nothing changed, when another manager's commit came first.
-    /// `named` are earlier lists, which name the projects that the current one no longer has. `followed` is `Called`'s.
+    /// `named` are earlier lists, which name the groups that the current one no longer has. `followed` is `Called`'s.
     private func write(_ changes: [RemoteCredentialChange], on loaded: Loaded, named: [MembershipLog] = [],
         followed: Int? = nil, routineOnly: Bool = false, retry: Bool = false) async throws -> Bool {
         let draft = try await build(changes, loaded: loaded, named: named, retry: retry)
@@ -552,7 +552,7 @@ public actor RemoteCredentialCustodian {
 
     /// What one device-list entry calls for, by the core: `before` is the list before that entry,
     /// `after` the list after it. A scope that lost a holder gets a new key and a removed
-    /// project's or host's scope is deleted, in one commit; then every grant due is sent.
+    /// group's or host's scope is deleted, in one commit; then every grant due is sent.
     /// After a host was removed that commit replaces the index key too, with every key's grants in it.
     /// `routineOnly` is for an entry applied with nobody there to confirm it: a commit that asks
     /// the owner throws with nothing changed, and no grant is sent.
@@ -609,7 +609,7 @@ public actor RemoteCredentialCustodian {
             } catch {
                 guard error is CancellationError || error as? RemoteCredentialError == .cancelled
                     || error as? RemoteCredentialStationError == .unavailable
-                    || error as? RemoteProjectReposError == .unavailable else { return }
+                    || error as? RemoteGroupReposError == .unavailable else { return }
                 throw error
             }
         }
@@ -743,7 +743,7 @@ public actor RemoteCredentialCustodian {
         return calls
     }
 
-    /// What device-list entries call for, with lists that name the projects the current one no longer has. `followed`
+    /// What device-list entries call for, with lists that name the groups the current one no longer has. `followed`
     /// is how many entries the list has once they are followed.
     private struct Called {
         let calls: CredKeyChanges
@@ -803,7 +803,7 @@ public actor RemoteCredentialCustodian {
     }
 
     /// The list without the deleted scopes: a named value left with no scope goes, and so does a default whose
-    /// credential or project went. A connection left with none stays listed.
+    /// credential or group went. A connection left with none stays listed.
     static func removing(_ deleted: [CredScope], from list: CredNamesList) -> CredNamesList {
         func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
         var entries: [CredListEntry] = []
@@ -813,9 +813,9 @@ public actor RemoteCredentialCustodian {
             if entry.scopes.count == had || !entry.scopes.isEmpty || isConnection(entry.reference) { entries.append(entry) }
         }
         let kept = Set(entries.map { key($0.reference) })
-        let projects = Set(deleted.filter { $0.kind == .project }.compactMap(\.id))
+        let groups = Set(deleted.filter { $0.kind == .group }.compactMap(\.id))
         return CredNamesList(entries: entries, defaults: list.defaults.filter {
-            kept.contains(key($0.reference)) && !($0.projectId.map(projects.contains) ?? false)
+            kept.contains(key($0.reference)) && !($0.groupId.map(groups.contains) ?? false)
         })
     }
 
@@ -1315,15 +1315,15 @@ public actor RemoteCredentialCustodian {
         return lines
     }
 
-    /// A scope as the owner knows it: `Global`, or a host, a project or a repo by name, else by its id.
+    /// A scope as the owner knows it: `Global`, or a host, a group or a repo by name, else by its id.
     private func title(_ scope: CredScope, in lists: [MembershipLog]) async -> String {
         let id = scope.id ?? ""
         switch scope.kind {
         case .global: return "Global"
         case .host: return "host \(await nameOf(id))"
-        case .project:
-            let name = lists.lazy.compactMap { $0.projects().first { $0.id == id }?.name }.first
-            return "project \(name ?? id)"
+        case .group:
+            let name = lists.lazy.compactMap { $0.groups().first { $0.id == id }?.name }.first
+            return "group \(name ?? id)"
         case .repo: return await nameOf(id)
         }
     }

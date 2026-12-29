@@ -56,7 +56,7 @@ public final class RemoteRelayClient {
         }
     }
 
-    /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/groups §5.2).
     public func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck? = nil,
                         sign: @escaping (SignRequest) async throws -> Data) throws {
         try connect(identity: identity, log: log, deviceCheck: deviceCheck, unlockOnly: false, sign: sign)
@@ -139,7 +139,7 @@ public final class RemoteRelayClient {
     }
 
     /// The host's messaging key, asked over this verified channel. A host has no messaging setting to ask about
-    /// first (designs/projects §6).
+    /// first (designs/groups §6).
     func messagingKey() async throws -> RemotePairingHostKey {
         let id = UUID().uuidString.lowercased()
         return try await queryMessaging(send: {

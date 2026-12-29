@@ -131,7 +131,7 @@ fn envelope(f: &Fixture, expiry: u64, object_id: &str) -> MailboxToStation {
         signed_at_head: f.log.head(),
         item: Some(MailItem {
             kind: Kind::Task,
-            project_id: id(),
+            group_id: id(),
         }),
     };
     let object = seal_envelope(

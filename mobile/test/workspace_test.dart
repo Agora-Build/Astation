@@ -1,8 +1,15 @@
-import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
+import 'dart:ui'
+    show
+        DisplayFeature,
+        DisplayFeatureState,
+        DisplayFeatureType,
+        GestureSettings;
 
+import 'package:astation_mobile/src/adaptive.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
@@ -247,7 +254,33 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a chat and the tab bar colour the bottom edge of an iPhone', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(bottom: 34);
+    addTearDown(tester.view.resetPadding);
+    final gateway = await openCodex(tester, (_) {});
+    final bottom = tester.view.physicalSize.height;
+    expect(tester.getRect(find.byType(ConversationPane)).bottom, bottom);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('send-message'))).bottom,
+      lessThanOrEqualTo(bottom - 34),
+    );
+    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(NavigationBar)).bottom, bottom);
+    expect(
+      tester.getRect(find.text('Account')).bottom,
+      lessThanOrEqualTo(bottom - 34),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('swipes move between Chats, Chat and Tasks', (tester) async {
+    // A phone's own distance for a drag. Text to select waits for 18.
+    tester.view.gestureSettings = GestureSettings(physicalTouchSlop: 8);
+    addTearDown(tester.view.resetGestureSettings);
     final gateway = await openCodex(tester, (g) => g.canSendTask = true);
     final body = find.byKey(const ValueKey('conversation-swipe'));
     Future<void> swipe(double dx) async {
@@ -265,10 +298,18 @@ void main() {
     expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
     expect(find.text('Message your agent…'), findsOneWidget);
     // A slow drag counts once it travels far enough.
-    await tester.drag(body, const Offset(-120, 0));
+    await tester.timedDrag(
+      body,
+      const Offset(-120, 0),
+      const Duration(milliseconds: 600),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
-    await tester.drag(body, const Offset(40, 0));
+    await tester.timedDrag(
+      body,
+      const Offset(40, 0),
+      const Duration(milliseconds: 600),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
     await swipe(300);
@@ -305,7 +346,7 @@ void main() {
           ),
         ],
     );
-    final bubble = find.byKey(const ValueKey(('framed-task', taskId)));
+    final bubble = find.byKey(const ValueKey(('framed-prompt', taskId)));
     await tester.ensureVisible(bubble);
     expect(
       find.descendant(
@@ -860,7 +901,7 @@ void main() {
       ),
     );
 
-    // A host's page starts with All machines at the left, above its name.
+    // A host's page starts with Agents at the left, above its name.
     await tester.tap(
       find.descendant(
         of: find.byKey(const ValueKey('host-Genie-0fed436-b744b8c3')),
@@ -868,7 +909,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final back = find.byKey(const ValueKey('all-machines'));
+    final back = find.byKey(const ValueKey('host-back'));
     final heading = tester.getRect(find.text('Genie-0fed436-b744b8c3').first);
     final chevron = find.descendant(
       of: back,
@@ -878,7 +919,7 @@ void main() {
     expect(tester.getRect(back).width, lessThan(300));
     // The ID shows once, not again as a heading.
     expect(find.text('Genie-0fed436-b744b8c3'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('all-machines')));
+    await tester.tap(find.byKey(const ValueKey('host-back')));
     await tester.pumpAndSettle();
 
     // Searching the machine keeps all its hosts; searching an ID, just that.
@@ -1207,6 +1248,47 @@ void main() {
     );
     expect(reconnect.onPressed, isNull);
     expect(gateway.connects, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('opening a chat takes down the last failure\'s banner', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 62);
+    addTearDown(tester.view.reset);
+    const message = 'Reconnect to the host to open this chat.';
+    final gateway = PreviewGateway(signedIn: true)
+      ..watchFailure = const GatewayFailure('context_changed', message);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<WorkspaceMaster>(find.byType(WorkspaceMaster))
+        .controller;
+    final target = controller.snapshot!.agents
+        .firstWhere((agent) => agent.canOpenChat)
+        .target;
+    await controller.selectConversation(target);
+    await tester.pumpAndSettle();
+    expect(controller.selected, isNull);
+    final banner = find.byType(MaterialBanner);
+    expect(
+      find.descendant(of: banner, matching: find.text(message)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getRect(find.byType(AdaptiveWorkspace)).top,
+      tester.getRect(banner).bottom,
+      reason: 'no second gap for the status bar under the banner',
+    );
+    gateway.watchFailure = null;
+    await controller.selectConversation(target);
+    await tester.pumpAndSettle();
+    expect(controller.selected, target);
+    expect(banner, findsNothing);
+    expect(tester.getRect(find.byType(AdaptiveWorkspace)).top, 62);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });

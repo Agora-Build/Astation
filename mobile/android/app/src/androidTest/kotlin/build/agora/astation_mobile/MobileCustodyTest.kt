@@ -1048,11 +1048,11 @@ class MobileCustodyTest {
         assertEquals("the host's list is what counts", listOf(second, third), open())
 
         var written = 0
-        val answering = async { custody.answerCredRequest("host-a", second, CredAnswer.PROJECT) { written += 1 } }
+        val answering = async { custody.answerCredRequest("host-a", second, CredAnswer.GROUP) { written += 1 } }
         settle { agent.decisions.size == 1 }
         assertEquals("written before the host hears of it", 1, written)
         val (exchange, about, answer) = agent.decisions.single()
-        assertEquals(second to CredAnswer.PROJECT, about to answer)
+        assertEquals(second to CredAnswer.GROUP, about to answer)
         custody.agentEvent("host-a", agent, session("cred_answer_result", mapOf("re" to exchange, "request_id" to second, "outcome" to "recorded")))
         assertEquals(CredAnswerOutcome.RECORDED, answering.await())
         assertEquals(listOf(third), open())

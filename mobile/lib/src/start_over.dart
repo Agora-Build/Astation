@@ -30,8 +30,8 @@ class StartOver extends StatefulWidget {
   static const text =
       'The devices that could open this account’s saved credentials are gone. Start over, then enter them again.';
 
-  /// What a project's tab says instead, with no button.
-  static const inProject =
+  /// What a group's tab says instead, with no button.
+  static const inGroup =
       'The devices that could open this account’s saved credentials are gone. Start over in Account › Credentials.';
   static const button = 'Start Over…';
   static const question = 'Start over with credentials?';

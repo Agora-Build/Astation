@@ -181,6 +181,42 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         }
     }
 
+    func testAskingTheAISendsTheOneMessageAndWaits() async throws {
+        let (http, host) = try transport { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/remote/v1/message-ai")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-account-token")
+            XCTAssertEqual(request.timeoutInterval, 30)
+            return (200, Data(#"{"text":"Yes, open it."}"#.utf8))
+        }
+        defer { RecoveryHTTPStub.remove(host: host) }
+        let text = try await http.askAI("reply", about: "Shall I open the pull request?", language: "en-US")
+        XCTAssertEqual(text, "Yes, open it.")
+    }
+
+    func testAskingTheAIPassesOnTheStationsReason() async throws {
+        for (status, body, code) in [
+            (503, #"{"error":{"code":"ai_not_set_up"}}"#, "ai_not_set_up"),
+            (429, #"{"error":{"code":"ai_daily_limit"}}"#, "ai_daily_limit"),
+            (429, "Too Many Requests! Wait for 3s", "unavailable"),
+            (404, "", "unavailable")
+        ] {
+            let (http, host) = try transport { _ in (status, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.askAI("explain", about: "Shall I?", language: "en-US"); XCTFail("accepted HTTP \(status)") }
+            catch { XCTAssertEqual(error as? RemoteStationRefusal, RemoteStationRefusal(code: code)) }
+        }
+        for (status, body, expected) in [
+            (401, #"{"error":{"code":"account_login_required"}}"#, RemoteRecoveryTransportError.authenticationRequired),
+            (200, #"{"text":""}"#, .invalidResponse)
+        ] {
+            let (http, host) = try transport { _ in (status, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.askAI("explain", about: "Shall I?", language: "en-US"); XCTFail("accepted HTTP \(status)") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, expected) }
+        }
+    }
+
     private func transport(handler: @escaping RecoveryHTTPStub.Handler) throws -> (RemoteRecoveryHTTP, String) {
         let host = "recovery-" + UUID().uuidString.lowercased() + ".example"
         RecoveryHTTPStub.install(host: host, handler: handler)

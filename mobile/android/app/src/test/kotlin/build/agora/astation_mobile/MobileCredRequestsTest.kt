@@ -57,6 +57,30 @@ class MobileCredRequestsTest {
 
     private fun ids() = requests.open.map { it.request.requestId }
 
+    // The agent channels
+
+    @Test fun everyConnectedHostKeepsItsChannelUntilThatVeryOneCloses() {
+        fun ready(vararg features: String) = MobileCustody.ChannelEvent.Ready("Studio", features.toList())
+        val closed = MobileCustody.ChannelEvent.Closed
+        val channels = MobileAgentChannels()
+        val truck = Channel()
+        channels.heard(host, channel, ready("host.creds"))
+        channels.heard("truck-1", truck, ready("host.creds"))
+        assertEquals(listOf(host, "truck-1"), channels.hosts)
+        assertSame(channel, channels[host])
+        assertSame(truck, channels["truck-1"])
+
+        val newer = Channel()
+        channels.heard(host, newer, ready("host.creds"))
+        channels.heard(host, channel, closed)
+        assertSame("the older one's close comes late", newer, channels[host])
+        channels.heard(host, newer, closed)
+        assertNull(channels[host])
+        assertSame("another host's stays", truck, channels["truck-1"])
+        channels.heard("truck-1", Channel(), ready())
+        assertTrue("one that takes no requests is none", channels.hosts.isEmpty())
+    }
+
     // What is asked
 
     @Test fun aHostsListReplacesWhatWasKnownOfIt() {
@@ -119,7 +143,7 @@ class MobileCredRequestsTest {
 
     // The answer
 
-    private fun answer(answer: CredAnswer = CredAnswer.PROJECT, host: () -> Unit) = runBlocking {
+    private fun answer(answer: CredAnswer = CredAnswer.GROUP, host: () -> Unit) = runBlocking {
         val sent = async { runCatching { requests.answer(this@MobileCredRequestsTest.host, "q-1", answer, channel) } }
         yield()
         host()
@@ -136,7 +160,7 @@ class MobileCredRequestsTest {
             assertEquals(outcome, result.getOrThrow())
             assertEquals(listOf("q-2"), ids())
         }
-        assertEquals(List(2) { "q-1" to CredAnswer.PROJECT }, channel.answers)
+        assertEquals(List(2) { "q-1" to CredAnswer.GROUP }, channel.answers)
         assertEquals("recorded" to "ended", MobileCredRequests.outcome(CredAnswerOutcome.RECORDED) to MobileCredRequests.outcome(CredAnswerOutcome.ENDED))
     }
 
@@ -164,8 +188,8 @@ class MobileCredRequestsTest {
     }
 
     @Test fun theAnswersAreDartsNames() {
-        assertEquals(listOf(CredAnswer.SESSION, CredAnswer.REPO, CredAnswer.PROJECT, CredAnswer.HOST, CredAnswer.GLOBAL, CredAnswer.DENIED),
-            listOf("session", "repo", "project", "host", "global", "denied").map(MobileCredRequests::answer))
+        assertEquals(listOf(CredAnswer.SESSION, CredAnswer.REPO, CredAnswer.GROUP, CredAnswer.HOST, CredAnswer.GLOBAL, CredAnswer.DENIED),
+            listOf("session", "repo", "group", "host", "global", "denied").map(MobileCredRequests::answer))
         assertNull(MobileCredRequests.answer("everyone"))
         assertNull(MobileCredRequests.answer(null))
     }
@@ -177,7 +201,7 @@ class MobileCredRequestsTest {
     @Test fun aRowIsWhatTheDartSideReads() {
         val open = MobileCredRequests.Open(host, request("q-1"))
         assertEquals(mapOf("id" to "q-1", "kind" to "credential", "ref" to "NPM_TOKEN", "why" to "Publish the test package", "host" to host,
-            "expiresAt" to wall + 86_400_000, "session" to "ses-1", "project" to "p-1", "repo" to "github.com/agora-build/astation",
+            "expiresAt" to wall + 86_400_000, "session" to "ses-1", "group" to "p-1", "repo" to "github.com/agora-build/astation",
             "agent" to "Claude Code", "workspace" to "Astation"), MobileAgentRequests.row(open, chat))
         val terminal = CredRequest("q-2", "Agora:Playground", "Try it", null, null, null, wall.toULong(), (wall + 1).toULong())
         assertEquals("nothing about it isn't said", mapOf("id" to "q-2", "kind" to "connection", "ref" to "Agora:Playground", "why" to "Try it",

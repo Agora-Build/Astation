@@ -17,7 +17,7 @@ const _muted = TextStyle(color: AppColors.muted, height: 1.6);
 enum _Access {
   view('View only', 'Reads chats only'),
   control('Can control agents', 'Chats with agents and answers approvals'),
-  manager('Manager', 'Also changes devices, hosts, projects and credentials');
+  manager('Manager', 'Also changes devices, hosts, groups and credentials');
 
   const _Access(this.label, this.covers);
   final String label, covers;
@@ -536,7 +536,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           AccountRow(
             title: 'Access',
             sub: access == _Access.manager
-                ? 'Pairs hosts, changes devices, projects and credentials'
+                ? 'Pairs hosts, changes devices, groups and credentials'
                 : access.covers,
             wrap: true,
             trailing: _accessPill(access),
@@ -549,7 +549,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           ),
           AccountRow(
             title: '${deviceCheck[0].toUpperCase()}${deviceCheck.substring(1)}',
-            sub: 'For pairing, projects, messaging, credentials and devices',
+            sub: 'For pairing, groups, messaging, credentials and devices',
             wrap: true,
             trailing: const AccountPill('Always'),
           ),

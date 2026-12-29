@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'theme.dart';
 import 'reveal.dart';
 
 class IntegrationsPage extends StatefulWidget {
@@ -527,14 +528,14 @@ class _ApprovedAccessDetails extends StatelessWidget {
                 : grant.sessions.join('\n'),
           ),
           (
-            'Projects',
-            grant.projects.isEmpty
+            'Groups',
+            grant.groups.isEmpty
                 ? 'All on approved hosts'
-                : grant.projects.join('\n'),
+                : grant.groups.join('\n'),
           ),
           (
             'Device-list access expires',
-            '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}',
+            '${dates.formatFullDate(local)} · ${clockTime(context, local)}',
           ),
         ])
           ListTile(title: Text(label), subtitle: SelectableText(value)),
@@ -562,7 +563,7 @@ class _IntegrationAccessPage extends StatefulWidget {
 class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
   final hosts = <String>{};
   final sessions = TextEditingController();
-  final projects = TextEditingController();
+  final groups = TextEditingController();
   final publicKey = TextEditingController();
   bool marks = false, busy = false, retired = false;
   String? error;
@@ -615,7 +616,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     }
     widget.controller.removeListener(onContextChange);
     sessions.dispose();
-    projects.dispose();
+    groups.dispose();
     publicKey.dispose();
     super.dispose();
   }
@@ -683,12 +684,12 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     FocusScope.of(context).unfocus();
     final picked = hosts.toList()..sort();
     final selectedSessions = restriction(sessions.text),
-        selectedProjects = restriction(projects.text);
+        selectedGroups = restriction(groups.text);
     if (picked.length > 64 ||
         selectedSessions.length > 64 ||
-        selectedProjects.length > 64) {
+        selectedGroups.length > 64) {
       setState(
-        () => error = 'Choose up to 64 hosts, sessions or projects per list.',
+        () => error = 'Choose up to 64 hosts, sessions or groups per list.',
       );
       return;
     }
@@ -706,7 +707,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
             : null,
         hosts: picked,
         sessions: selectedSessions,
-        projects: selectedProjects,
+        groups: selectedGroups,
         markTasks: marks,
       );
       if (!mounted || retired || !current) return;
@@ -760,7 +761,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     final dates = MaterialLocalizations.of(context);
     String dateTime(DateTime date) {
       final local = date.toLocal();
-      return '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+      return '${dates.formatFullDate(local)} · ${clockTime(context, local)}';
     }
 
     return Scaffold(
@@ -859,13 +860,14 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                   if (widget.change.enrolls) ...[
                     const SizedBox(height: 12),
                     TextField(
-                      controller: projects,
+                      controller: groups,
                       enabled: !busy,
                       autocorrect: false,
                       enableSuggestions: false,
                       decoration: const InputDecoration(
-                        labelText: 'Allowed project IDs',
-                        helperText: 'Leave empty for all projects on the selected hosts.',
+                        labelText: 'Allowed group IDs',
+                        helperText:
+                            'Leave empty for all groups on the selected hosts.',
                       ),
                     ),
                     if (widget.record.scopes.contains('agent.prompt'))
@@ -906,10 +908,10 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                           : result.sessions.join('\n'),
                     ),
                     (
-                      'Projects',
-                      result.projects.isEmpty
+                      'Groups',
+                      result.groups.isEmpty
                           ? 'All on selected hosts'
-                          : result.projects.join('\n'),
+                          : result.groups.join('\n'),
                     ),
                     if (result.previousExpiry case final previous?
                         when result.change == IntegrationChange.renew)

@@ -1,13 +1,13 @@
 import 'dart:async';
 
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/activity.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
-import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart' show AgentsHome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -18,22 +18,22 @@ const _genie = 'genie-preview';
 const _studio = 'studio-preview';
 const _hosts = {_genie: 'Genie', _studio: 'Studio', _truck: 'Truck'};
 
-const _projects = [
-  AccountProject(
+const _groups = [
+  AccountGroup(
     id: 'p1',
     name: 'truck-genie',
     address: 'truck-genie',
     hosts: [_truck, _genie],
     messaging: true,
   ),
-  AccountProject(
+  AccountGroup(
     id: 'p2',
     name: 'truck-studio',
     address: 'truck-studio',
     hosts: [_truck, _studio],
     messaging: true,
   ),
-  AccountProject(
+  AccountGroup(
     id: 'p3',
     name: 'Quiet',
     address: 'Quiet',
@@ -59,7 +59,7 @@ ActivityEntry _entry(
   kind: kind,
   from: from,
   host: to,
-  project: 'p1',
+  group: 'p1',
   status: status,
   reason: reason,
   n: n,
@@ -132,8 +132,7 @@ final _listed = [
   ),
 ];
 
-/// Projects as Account would show it, on a manager phone with Genie, Studio
-/// (offline) and Truck.
+/// The Agents tab on a manager phone with Genie, Studio (offline) and Truck.
 class _Page extends StatefulWidget {
   const _Page(this.gateway);
   final ManagerGateway gateway;
@@ -144,7 +143,6 @@ class _Page extends StatefulWidget {
 
 class _PageState extends State<_Page> {
   late final controller = WorkspaceController(widget.gateway);
-  WorkspaceSnapshot? reviewed;
 
   @override
   void initState() {
@@ -165,17 +163,9 @@ class _PageState extends State<_Page> {
       body: SafeArea(
         child: ListenableBuilder(
           listenable: controller,
-          builder: (context, _) {
-            reviewed ??= controller.snapshot;
-            final opened = reviewed;
-            return opened == null
-                ? const SizedBox.shrink()
-                : ProjectsPage(
-                    controller: controller,
-                    reviewed: opened,
-                    onBack: () {},
-                  );
-          },
+          builder: (context, _) => controller.snapshot == null
+              ? const SizedBox.shrink()
+              : AgentsHome(controller: controller),
         ),
       ),
     ),
@@ -189,14 +179,14 @@ ManagerGateway _gateway({
   ..extraHosts = [
     HostSummary(id: _truck, name: 'Truck', platform: 'macOS', status: status),
   ]
-  ..projects = _projects
+  ..groups = _groups
   ..activityPages['$_truck 0'] = _page(truck ?? _listed, 9);
 
-/// A project's page, on Activity.
+/// A group's page, on Activity.
 Future<void> _open(
   WidgetTester tester,
   ManagerGateway gateway, {
-  String project = 'p1',
+  String group = 'p1',
 }) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
@@ -204,7 +194,7 @@ Future<void> _open(
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(_Page(gateway));
   await tester.pumpAndSettle();
-  await _tap(tester, _key('project-$project'));
+  await _tap(tester, _key('group-$group'));
   await _tap(tester, find.text('Activity'));
 }
 
@@ -296,7 +286,7 @@ void main() {
         'kind': 'task',
         'from': 'host:$_genie',
         'host': _truck,
-        'project': 'p1',
+        'group': 'p1',
         'status': 'paused',
         'reason': 'needs a decision',
         'n': 4,
@@ -306,13 +296,13 @@ void main() {
       expect(entry.kind, MessageKind.task);
       expect(entry.from, 'host:$_genie');
       expect(entry.host, _truck);
-      expect(entry.project, 'p1');
+      expect(entry.group, 'p1');
       expect(entry.status, MessageStatus.paused);
       expect(entry.reason, 'needs a decision');
       expect(entry.n, 4);
       expect(entry.createdAt, _t0);
 
-      // To the people in Astation, with no project and no reason.
+      // To the people in Astation, with no group and no reason.
       final note = ActivityEntry.fromJson({
         'id': 'fc116ea5',
         'kind': 'message',
@@ -322,7 +312,7 @@ void main() {
         'createdAt': 0,
       });
       expect(note.host, isNull);
-      expect(note.project, isNull);
+      expect(note.group, isNull);
       expect(note.reason, isNull);
 
       Map<String, Object?> json([Map<String, Object?> changed = const {}]) => {
@@ -848,6 +838,10 @@ void main() {
       activityTime(DateTime(2026, 12, 24, 22, 41), now, dates),
       '10:41 PM',
     );
+    expect(
+      activityTime(DateTime(2026, 12, 24, 22, 41), now, dates, use24Hour: true),
+      '22:41',
+    );
     expect(activityTime(DateTime(2026, 12, 24, 0, 0), now, dates), '12:00 AM');
     expect(
       activityTime(DateTime(2026, 12, 23, 22, 41), now, dates),
@@ -860,7 +854,7 @@ void main() {
     );
   });
 
-  testWidgets('Activity is the project’s fifth tab, with its messages and '
+  testWidgets('Activity is the group’s fifth tab, with its messages and '
       'tasks newest first', (tester) async {
     final gateway = _gateway();
     await _open(tester, gateway);
@@ -874,7 +868,7 @@ void main() {
       ],
       ['Overview', 'Credentials', 'Memory', 'Vault', 'Activity'],
     );
-    expect(_key('project-messaging'), findsNothing);
+    expect(_key('group-messaging'), findsNothing);
     // The mock's test buttons aren't part of the app.
     expect(find.textContaining('Send test'), findsNothing);
 
@@ -958,7 +952,7 @@ void main() {
     expect(_buttons(tester, cancelled), isEmpty);
 
     await _tap(tester, find.text('Overview'));
-    expect(_key('project-messaging'), findsOneWidget);
+    expect(_key('group-messaging'), findsOneWidget);
     expect(_row(_decision, _truck), findsNothing);
     await gateway.dispose();
   });
@@ -1047,8 +1041,8 @@ void main() {
       findsNothing,
     );
 
-    await _tap(tester, _key('projects-back'));
-    await _tap(tester, _key('project-p3'));
+    await _tap(tester, _key('groups-back'));
+    await _tap(tester, _key('group-p3'));
     await _tap(tester, find.text('Activity'));
     expect(gateway.activityReads.last, '$_genie p3 0');
     expect(
@@ -1071,7 +1065,7 @@ void main() {
     const truck = 'Not shown: Truck. This phone isn’t connected to it.';
     expect(find.text(truck), findsOneWidget);
     expect(
-      find.text('Couldn’t read this project’s messages and tasks.'),
+      find.text('Couldn’t read this group’s messages and tasks.'),
       findsOneWidget,
     );
     expect(find.text('No messages or tasks yet.'), findsNothing);
@@ -1082,7 +1076,7 @@ void main() {
       ..activityPages['$_genie 0'] = _page(_listed, 40);
     await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
     expect(
-      find.text('Couldn’t read this project’s messages and tasks.'),
+      find.text('Couldn’t read this group’s messages and tasks.'),
       findsNothing,
     );
     expect(find.text(truck), findsOneWidget);
@@ -1303,7 +1297,7 @@ void main() {
           to: _studio,
         ),
       ], 4);
-    await _open(tester, gateway, project: 'p2');
+    await _open(tester, gateway, group: 'p2');
     final row = _row('dddddddd', _studio);
     expect(_in(row, 'Task · Truck → Studio'), findsOneWidget);
     expect(_in(row, 'Relayed · Studio is offline'), findsOneWidget);

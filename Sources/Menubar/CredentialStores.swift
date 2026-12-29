@@ -15,7 +15,7 @@ extension ConnectionPlace {
         switch (place.scope, place.id) {
         case ("global", _): self = .global
         case ("host", let id?): self = .host(id)
-        case ("project", let id?): self = .project(id)
+        case ("group", let id?): self = .group(id)
         case ("repo", let key?): self = .repo(key)
         default: return nil
         }
@@ -92,7 +92,7 @@ extension RemoteConnectionNames {
     init(_ names: ConnectionNames) {
         self.init(entries: names.entries.map {
             Entry(ref: $0.ref, description: $0.description, scopes: $0.scopes.map { RemoteConnectionPlace($0) })
-        }, defaults: names.defaults.map { Default(service: $0.service, ref: $0.ref, projectID: $0.projectID) })
+        }, defaults: names.defaults.map { Default(service: $0.service, ref: $0.ref, groupID: $0.groupID) })
     }
 }
 

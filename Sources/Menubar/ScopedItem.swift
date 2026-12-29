@@ -23,14 +23,14 @@ struct ScopedItem: Equatable, Identifiable {
             }
         }
 
-        /// What a project's tab says of its list.
-        func lead(project: String) -> String {
+        /// What a group's tab says of its list.
+        func lead(group: String) -> String {
             switch self {
             case .credential:
-                return "Keys and passwords agents in \(project) can use. The closest scope wins: Git repo, project, host, then Global."
-            case .fact: return "Facts agents in \(project) are told. They see every scope that applies to them."
+                return "Keys and passwords agents in \(group) can use. The closest scope wins: Git repo, group, host, then Global."
+            case .fact: return "Facts agents in \(group) are told. They see every scope that applies to them."
             case .vault:
-                return "Shared notes agents in \(project) can read and add to. They see every scope that applies to them."
+                return "Shared notes agents in \(group) can read and add to. They see every scope that applies to them."
             }
         }
     }
@@ -52,13 +52,13 @@ struct ScopedItem: Equatable, Identifiable {
 }
 
 extension ConnectionPlace {
-    /// Whether a project's agents get what is kept here.
-    func applies(to project: AccountProject) -> Bool {
+    /// Whether a group's agents get what is kept here.
+    func applies(to group: AccountGroup) -> Bool {
         switch self {
         case .global: return true
-        case .project(let id): return id == project.id
-        case .host(let id): return project.hosts.contains(id)
-        case .repo(let repo): return project.repos.contains(repo)
+        case .group(let id): return id == group.id
+        case .host(let id): return group.hosts.contains(id)
+        case .repo(let repo): return group.repos.contains(repo)
         }
     }
 }
@@ -92,7 +92,7 @@ struct ScopedItemStore {
     /// Every item of a kind on the account, in every scope.
     var read: (_ kind: ScopedItem.Kind) async throws -> [ScopedItem]
     var save: (_ change: ScopedChange, _ reason: String?) async throws -> Void
-    /// Whether the account's credentials weren't fully updated after a change to its hosts or projects. `finish`
+    /// Whether the account's credentials weren't fully updated after a change to its hosts or groups. `finish`
     /// updates them, once the owner confirms it.
     var unfinished: () async throws -> Bool = { false }
     var finish: () async throws -> Void = {}
@@ -108,7 +108,7 @@ enum ScopedEdit: Equatable {
 }
 
 enum ScopedList {
-    static let unfinished = "Credentials weren’t fully updated after a change to your hosts or projects."
+    static let unfinished = "Credentials weren’t fully updated after a change to your hosts or groups."
     static let allCredentials = "Everything agents can ask to use. Every host sees the names and descriptions. "
         + "Values go only where you give access."
     static let nothing = "Nothing in this scope."
@@ -119,47 +119,47 @@ enum ScopedList {
     static let everyHost = "Every paired host"
 
     /// Whether a list that couldn't be read offers Start Over…: no device can open the credentials any more. It deletes
-    /// those of every scope, so a project's tab only says why there are none.
-    static func startsOver(_ error: Error, in project: AccountProject? = nil) -> Bool {
+    /// those of every scope, so a group's tab only says why there are none.
+    static func startsOver(_ error: Error, in group: AccountGroup? = nil) -> Bool {
         guard case RemoteCredentialError.takeoverRequired = error else { return false }
-        return project == nil
+        return group == nil
     }
 
-    /// Why the list couldn't be read. A project's tab names the page that offers Start Over….
-    static func unread(_ error: Error, in project: AccountProject?) -> String {
-        guard project != nil, startsOver(error) else { return error.localizedDescription }
+    /// Why the list couldn't be read. A group's tab names the page that offers Start Over….
+    static func unread(_ error: Error, in group: AccountGroup?) -> String {
+        guard group != nil, startsOver(error) else { return error.localizedDescription }
         return "The devices that could open this account’s saved credentials are gone. Start over in Settings › Credentials."
     }
 
     /// The scope filter: All, then each scope as Atem writes it, in the list's order.
-    static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("project", "Project"),
+    static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("group", "Group"),
         ("host", "Host"), ("global", "Global")]
 
-    /// "Git repo", "Project", "Host" or "Global".
+    /// "Git repo", "Group", "Host" or "Global".
     static func label(_ scope: ConnectionPlace) -> String {
         filters.first { $0.scope == scope.scope }?.label ?? ""
     }
 
-    /// A scope as sentences name it: "Global", the project's or the host's name, or the repo's short name.
-    static func name(_ scope: ConnectionPlace, projects: [AccountProject], hosts: [ProjectHost]) -> String {
+    /// A scope as sentences name it: "Global", the group's or the host's name, or the repo's short name.
+    static func name(_ scope: ConnectionPlace, groups: [AccountGroup], hosts: [GroupHost]) -> String {
         switch scope {
         case .global: return "Global"
-        case .project(let id): return projects.first { $0.id == id }?.name ?? id
+        case .group(let id): return groups.first { $0.id == id }?.name ?? id
         case .host(let id): return hosts.first { $0.id == id }?.name ?? id
-        case .repo(let repo): return AccountProject.shortName(repo: repo)
+        case .repo(let repo): return AccountGroup.shortName(repo: repo)
         }
     }
 
-    /// The hosts whose agents get what a scope holds. A repo's credentials go to the hosts of every project that has
+    /// The hosts whose agents get what a scope holds. A repo's credentials go to the hosts of every group that has
     /// the repo; its facts and vaults to any agent working in it.
-    static func who(_ scope: ConnectionPlace, kind: ScopedItem.Kind, projects: [AccountProject], hosts: [ProjectHost]) -> String {
+    static func who(_ scope: ConnectionPlace, kind: ScopedItem.Kind, groups: [AccountGroup], hosts: [GroupHost]) -> String {
         switch scope {
         case .global: return everyHost
-        case .host: return "Only " + name(scope, projects: projects, hosts: hosts)
-        case .project(let id):
-            return projects.first { $0.id == id }.map { ConnectionPage.who(project: $0, hosts: hosts) } ?? ConnectionPage.noHosts
+        case .host: return "Only " + name(scope, groups: groups, hosts: hosts)
+        case .group(let id):
+            return groups.first { $0.id == id }.map { ConnectionPage.who(group: $0, hosts: hosts) } ?? ConnectionPage.noHosts
         case .repo(let repo):
-            return kind == .credential ? ConnectionPage.who(repo: repo, projects: projects, hosts: hosts) : "Agents working in this repo"
+            return kind == .credential ? ConnectionPage.who(repo: repo, groups: groups, hosts: hosts) : "Agents working in this repo"
         }
     }
 
@@ -167,12 +167,12 @@ enum ScopedList {
         let item: ScopedItem
         /// Its description and detail, or what a closer scope does to it.
         let detail: String
-        /// A closer scope has its own, so the project's agents never get this one.
+        /// A closer scope has its own, so the group's agents never get this one.
         let unused: Bool
         var id: String { item.id }
     }
 
-    struct Group: Equatable, Identifiable {
+    struct Part: Equatable, Identifiable {
         let scope: ConnectionPlace
         /// "Everywhere" for Global, else the scope's name.
         let title: String
@@ -181,24 +181,24 @@ enum ScopedList {
         var id: ConnectionPlace { scope }
     }
 
-    /// The items by scope: Git repos, projects, hosts, then Global. A project's list has only what applies to its
+    /// The items by scope: Git repos, groups, hosts, then Global. A group's list has only what applies to its
     /// agents. A repo or a host with nothing is left out until the filter asks for its scope.
-    static func groups(_ kind: ScopedItem.Kind, _ items: [ScopedItem], in project: AccountProject?, projects: [AccountProject],
-        hosts: [ProjectHost], filter: String? = nil) -> [Group] {
-        let all = items.filter { item in !isRepoDirectory(item) && (project.map { item.scope.applies(to: $0) } ?? true) }
-        var repos = project?.repos ?? []
-        if project == nil {
+    static func parts(_ kind: ScopedItem.Kind, _ items: [ScopedItem], in group: AccountGroup?, groups: [AccountGroup],
+        hosts: [GroupHost], filter: String? = nil) -> [Part] {
+        let all = items.filter { item in !isRepoDirectory(item) && (group.map { item.scope.applies(to: $0) } ?? true) }
+        var repos = group?.repos ?? []
+        if group == nil {
             for case .repo(let repo) in all.map(\.scope) where !repos.contains(repo) { repos.append(repo) }
         }
-        let scopes: [ConnectionPlace] = repos.map { .repo($0) } + (project.map { [$0] } ?? projects).map { .project($0.id) }
-            + hosts.filter { project?.hosts.contains($0.id) ?? true }.map { .host($0.id) } + [.global]
+        let scopes: [ConnectionPlace] = repos.map { .repo($0) } + (group.map { [$0] } ?? groups).map { .group($0.id) }
+            + hosts.filter { group?.hosts.contains($0.id) ?? true }.map { .host($0.id) } + [.global]
         return scopes.filter { filter == nil || filter == $0.scope }.compactMap { scope in
             let rows = all.filter { $0.scope == scope }
             if rows.isEmpty, filter == nil, scope.scope == "repo" || scope.scope == "host" { return nil }
-            return Group(scope: scope, title: scope == .global ? "Everywhere" : name(scope, projects: projects, hosts: hosts),
-                who: who(scope, kind: kind, projects: projects, hosts: hosts),
+            return Part(scope: scope, title: scope == .global ? "Everywhere" : name(scope, groups: groups, hosts: hosts),
+                who: who(scope, kind: kind, groups: groups, hosts: hosts),
                 rows: rows.map { item in
-                    let hidden = project.flatMap { self.hidden(item, among: all, in: $0, hosts: hosts) }
+                    let hidden = group.flatMap { self.hidden(item, among: all, in: $0, hosts: hosts) }
                     return Row(item: item, detail: hidden ?? [item.description, item.detail].filter { !$0.isEmpty }.joined(separator: " · "),
                         unused: hidden?.hasPrefix("Not used") ?? false)
                 })
@@ -208,33 +208,33 @@ enum ScopedList {
     /// The vault Atem keeps its directory of repo names in. The apps read it for the names and never list it.
     static func isRepoDirectory(_ item: ScopedItem) -> Bool { item.kind == .vault && item.name == ScopePick.reservedVault }
 
-    /// What closer scopes do to a credential in a project, where one of the same name is used instead: every
-    /// scope that has its own, in the lookup's order (Git repo, project, host). nil when the project's agents
+    /// What closer scopes do to a credential in a group, where one of the same name is used instead: every
+    /// scope that has its own, in the lookup's order (Git repo, group, host). nil when the group's agents
     /// always get this one.
-    static func hidden(_ item: ScopedItem, among items: [ScopedItem], in project: AccountProject, hosts: [ProjectHost]) -> String? {
+    static func hidden(_ item: ScopedItem, among items: [ScopedItem], in group: AccountGroup, hosts: [GroupHost]) -> String? {
         guard item.kind == .credential else { return nil }
-        let order = ["repo", "project", "host", "global"]
+        let order = ["repo", "group", "host", "global"]
         func own(_ scope: String) -> [String] {
             // Only a scope the lookup reaches before the item's has its own instead.
             guard let rank = order.firstIndex(of: scope), rank < order.firstIndex(of: item.scope.scope) ?? 0 else { return [] }
             return items.filter {
                 $0.id != item.id && $0.kind == .credential && sameName($0.name, item.name) && $0.scope.scope == scope
-                    && $0.scope.applies(to: project)
+                    && $0.scope.applies(to: group)
             }.compactMap(\.scope.id)
         }
-        let repos = own("repo").map { AccountProject.shortName(repo: $0) }
+        let repos = own("repo").map { AccountGroup.shortName(repo: $0) }
         let onHosts = own("host").map { id in hosts.first { $0.id == id }?.name ?? id }
-        // The project's own goes to every agent in the project, so this one is never used here.
-        if !own("project").isEmpty {
-            let names = repos + [project.name] + onHosts
-            return "Not used here: \(ProjectPage.names(names)) \(names.count == 1 ? "has its" : "have their") own"
+        // The group's own goes to every agent in the group, so this one is never used here.
+        if !own("group").isEmpty {
+            let names = repos + [group.name] + onHosts
+            return "Not used here: \(GroupPage.names(names)) \(names.count == 1 ? "has its" : "have their") own"
         }
         switch (repos.isEmpty, onHosts.isEmpty) {
         case (true, true): return nil
         case (false, true): return "Except in \(repos.joined(separator: " and ")): the repo has its own"
-        case (true, false): return "Except on \(ProjectPage.names(onHosts)): the host has its own"
+        case (true, false): return "Except on \(GroupPage.names(onHosts)): the host has its own"
         case (false, false):
-            return "Except in \(repos.joined(separator: " and ")) and on \(ProjectPage.names(onHosts)): each has its own"
+            return "Except in \(repos.joined(separator: " and ")) and on \(GroupPage.names(onHosts)): each has its own"
         }
     }
 
@@ -252,23 +252,23 @@ enum ScopedList {
         let detail: String
     }
 
-    /// What Atem sees of the connections, and in a project only what its agents can use.
-    static func connected(_ connections: [AccountConnection], in project: AccountProject?, projects: [AccountProject],
-        hosts: [ProjectHost]) -> [Connected] {
+    /// What Atem sees of the connections, and in a group only what its agents can use.
+    static func connected(_ connections: [AccountConnection], in group: AccountGroup?, groups: [AccountGroup],
+        hosts: [GroupHost]) -> [Connected] {
         connections.flatMap { connection in
-            connection.shown.filter { item in project.map { project in item.places.contains { $0.applies(to: project) } } ?? true }
+            connection.shown.filter { item in group.map { group in item.places.contains { $0.applies(to: group) } } ?? true }
                 .map { item in
-                    let places = ConnectionPage.chips(item, projects: projects, hosts: hosts).map(\.name)
+                    let places = ConnectionPage.chips(item, groups: groups, hosts: hosts).map(\.name)
                     return Connected(id: connection.id + " " + item.id, title: connection.fullName(item),
-                        pills: ConnectionPage.pills(item, projects: projects, hosts: hosts),
+                        pills: ConnectionPage.pills(item, groups: groups, hosts: hosts),
                         detail: places.isEmpty ? noAccess : places.joined(separator: ", "))
                 }
         }
     }
 
     /// What Touch ID shows for Delete Credential…. A fact or a vault is deleted at once.
-    static func deleteReason(_ item: ScopedItem, projects: [AccountProject], hosts: [ProjectHost]) -> String? {
-        item.kind == .credential ? "delete \(item.name) from \(name(item.scope, projects: projects, hosts: hosts))" : nil
+    static func deleteReason(_ item: ScopedItem, groups: [AccountGroup], hosts: [GroupHost]) -> String? {
+        item.kind == .credential ? "delete \(item.name) from \(name(item.scope, groups: groups, hosts: hosts))" : nil
     }
 
     static func defaultReason(_ item: ScopedItem) -> String { "make \(item.name) the default for \(item.service ?? "")" }
@@ -328,7 +328,7 @@ struct ScopePick: Equatable, Identifiable {
     let note: String
     let button: String
     let rows: [Row]
-    /// The row picked when the sheet opens: the item's own, or for a new item the project, else the host. Never
+    /// The row picked when the sheet opens: the item's own, or for a new item the group, else the host. Never
     /// Global, and none for a copy.
     let initial: String?
     var id: String { title }
@@ -340,10 +340,10 @@ struct ScopePick: Equatable, Identifiable {
         }
     }
 
-    /// `project` is the page's own. A copy may go to any project, host or repo.
-    init(_ mode: Mode, in project: AccountProject?, projects: [AccountProject], hosts: [ProjectHost]) {
+    /// `group` is the page's own. A copy may go to any group, host or repo.
+    init(_ mode: Mode, in group: AccountGroup?, groups: [AccountGroup], hosts: [GroupHost]) {
         self.mode = mode
-        var item: ScopedItem?, project = project
+        var item: ScopedItem?, group = group
         let kind: ScopedItem.Kind
         switch mode {
         case .add(let added):
@@ -353,22 +353,22 @@ struct ScopePick: Equatable, Identifiable {
         case .move(let moved):
             (kind, item) = (moved.kind, moved)
             title = "Change scope of \(moved.name)"
-            text = "Now: \(ScopedList.name(moved.scope, projects: projects, hosts: hosts)). Pick where agents should find it."
+            text = "Now: \(ScopedList.name(moved.scope, groups: groups, hosts: hosts)). Pick where agents should find it."
         case .copy(let copied):
-            (kind, item, project) = (copied.kind, copied, nil)
+            (kind, item, group) = (copied.kind, copied, nil)
             title = "Copy \(copied.name) to"
-            text = "From: \(ScopedList.name(copied.scope, projects: projects, hosts: hosts)), where it stays. The copy is "
+            text = "From: \(ScopedList.name(copied.scope, groups: groups, hosts: hosts)), where it stays. The copy is "
                 + "separate, so changing one later doesn’t change the other."
         }
         note = kind == .credential ? "Atem puts it into commands that need it." : "Agents can add these too."
         if case .copy = mode { button = kind == .credential ? "Copy with Touch ID" : "Copy" }
         else { button = kind == .credential ? "Save with Touch ID" : "Save" }
 
-        var repos = project?.repos ?? Set(projects.flatMap(\.repos)).sorted()
+        var repos = group?.repos ?? Set(groups.flatMap(\.repos)).sorted()
         if case .repo(let own)? = item?.scope, !repos.contains(own) { repos.append(own) }
         func choice(_ place: ConnectionPlace) -> Choice {
-            Choice(place: place, name: ScopedList.name(place, projects: projects, hosts: hosts),
-                who: ScopedList.who(place, kind: kind, projects: projects, hosts: hosts))
+            Choice(place: place, name: ScopedList.name(place, groups: groups, hosts: hosts),
+                who: ScopedList.who(place, kind: kind, groups: groups, hosts: hosts))
         }
         func row(_ scope: String, _ title: String, _ places: [ConnectionPlace], empty: String, menu: Bool) -> Row {
             Row(scope: scope, title: title, choices: places.map(choice), empty: empty, menu: menu,
@@ -376,16 +376,16 @@ struct ScopePick: Equatable, Identifiable {
         }
         let rows = [
             row("repo", "One Git repo", repos.map { .repo($0) },
-                empty: project == nil ? "Add a repo to a project first" : "Add a repo to this project first", menu: true),
-            row("project", project.map { "This project: \($0.name)" } ?? "One project",
-                (project.map { [$0] } ?? projects).map { .project($0.id) }, empty: ConnectionPage.noHosts, menu: project == nil),
-            row("host", "One host", hosts.filter { project?.hosts.contains($0.id) ?? true }.map { .host($0.id) },
+                empty: group == nil ? "Add a repo to a group first" : "Add a repo to this group first", menu: true),
+            row("group", group.map { "This group: \($0.name)" } ?? "One group",
+                (group.map { [$0] } ?? groups).map { .group($0.id) }, empty: ConnectionPage.noHosts, menu: group == nil),
+            row("host", "One host", hosts.filter { group?.hosts.contains($0.id) ?? true }.map { .host($0.id) },
                 empty: ConnectionPage.noHosts, menu: true),
             row("global", "Global", [.global], empty: "", menu: false),
         ]
         self.rows = rows
         switch mode {
-        case .add: initial = ["project", "host"].first { scope in rows.contains { $0.scope == scope && !$0.choices.isEmpty } }
+        case .add: initial = ["group", "host"].first { scope in rows.contains { $0.scope == scope && !$0.choices.isEmpty } }
         case .move(let moved): initial = moved.scope.scope
         case .copy: initial = nil
         }
@@ -458,8 +458,8 @@ struct ValueChange: Equatable, Identifiable {
     let reason: String
     var id: String { item.id }
 
-    init(_ item: ScopedItem, projects: [AccountProject], hosts: [ProjectHost]) {
-        let scope = ScopedList.name(item.scope, projects: projects, hosts: hosts)
+    init(_ item: ScopedItem, groups: [AccountGroup], hosts: [GroupHost]) {
+        let scope = ScopedList.name(item.scope, groups: groups, hosts: hosts)
         self.item = item
         title = "Change value of \(item.name)"
         text = "In \(scope). The new value takes the place of the old one."

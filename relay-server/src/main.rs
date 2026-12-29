@@ -1,4 +1,5 @@
 mod admin;
+mod ai;
 mod account_identity;
 mod account_store;
 mod auth;
@@ -23,7 +24,7 @@ mod service_keys;
 mod service_signing_ceilings;
 mod push_tokens;
 mod push_delivery;
-mod project_repos;
+mod group_repos;
 mod scopes;
 mod vault_store;
 mod vault_routes;
@@ -64,6 +65,8 @@ pub struct AppState {
     /// Verified login registration and explicit Astation-to-data-account mapping.
     pub accounts: Arc<dyn account_store::AccountStore>,
     pub recovery: Arc<remote_api::recovery::RecoveryStore>,
+    /// What the Station asks an AI with; `None` when no key is set.
+    pub ai: Option<Arc<ai::StationAi>>,
 }
 
 fn redis_url() -> Option<String> {
@@ -507,12 +510,12 @@ fn router(state: AppState) -> Router {
             post(vault_routes::rewrite_encryption_handler)
                 .layer(DefaultBodyLimit::max(vault_routes::VAULT_REWRITE_BODY_LIMIT)),
         )
-        // A project's sealed repos document (Atem v0.20.0, projects.md section 3)
+        // A group's sealed repos document (Atem v0.20.0, groups.md section 3)
         .route(
-            "/api/project-repos/:repos_hash",
-            put(project_repos::put_handler)
-                .get(project_repos::get_handler)
-                .layer(DefaultBodyLimit::max(project_repos::MAX_SEALED)),
+            "/api/group-repos/:repos_hash",
+            put(group_repos::put_handler)
+                .get(group_repos::get_handler)
+                .layer(DefaultBodyLimit::max(group_repos::MAX_SEALED)),
         )
         // Atem Credentials, a host's reads (Atem #236)
         .route("/api/cred/v1/device", get(credentials::host::device))
@@ -881,6 +884,7 @@ async fn serve() {
         knowledge,
         identity,
         accounts,
+        ai: ai::StationAi::from_env(),
     };
 
     let shutdown_hub = state.relay.clone();
@@ -947,6 +951,7 @@ mod tests {
                 Arc::new(knowledge_store::InMemoryKnowledgeStore::new()),
                 Arc::new(vault_store::InMemoryVaultStore::new()),
             )),
+            ai: None,
         }
     }
 

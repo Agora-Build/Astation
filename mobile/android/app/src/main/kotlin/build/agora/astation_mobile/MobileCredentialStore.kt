@@ -17,7 +17,7 @@ import uniffi.atem_client_ffi.CredScopeKind
 // save is one commit of the rows and the list of names that describes them. The signer shows its own summary of the
 // commit, so a page's `reason` isn't passed.
 
-/** One of Atem's four scopes. [scope] is "repo", "project", "host" or "global"; [id] is null for every host. */
+/** One of Atem's four scopes. [scope] is "repo", "group", "host" or "global"; [id] is null for every host. */
 internal data class MobileConnectionPlace(val scope: String, val id: String?) {
     fun json(): Map<String, Any?> = mapOf("scope" to scope) + (id?.let { mapOf("id" to it) } ?: emptyMap())
 
@@ -113,7 +113,7 @@ internal data class MobileAccountConnection(val id: String,
         val ref: String? = null, val description: String = "", val places: List<MobileConnectionPlace> = emptyList(),
         /** Its service's default for the account. */
         val isDefault: Boolean = false,
-        /** Projects where it is the default instead. */
+        /** Groups where it is the default instead. */
         val defaultIn: List<String> = emptyList()) {
 
         fun json(): Map<String, Any?> = mapOf("id" to id, "name" to name, "description" to description,
@@ -166,12 +166,12 @@ internal data class MobileConnectionNames(val entries: List<Entry>, val defaults
     /** [scopes] are where agents can use it: one row of its key for each. */
     data class Entry(val ref: String, val description: String, val scopes: List<MobileConnectionPlace>)
 
-    /** [projectId] is null for everywhere. */
-    data class Default(val service: String, val ref: String, val projectId: String?)
+    /** [groupId] is null for everywhere. */
+    data class Default(val service: String, val ref: String, val groupId: String?)
 
     /** The names without the places that are [gone]. */
     fun without(gone: List<MobileConnectionPlace>) = MobileConnectionNames(entries.map { it.copy(scopes = it.scopes - gone.toSet()) },
-        defaults.filterNot { it.projectId != null && MobileConnectionPlace("project", it.projectId) in gone })
+        defaults.filterNot { it.groupId != null && MobileConnectionPlace("group", it.groupId) in gone })
 
     companion object {
         /** The page's names, as `ConnectionNames.toJson` writes them. Null for another shape. */
@@ -184,9 +184,9 @@ internal data class MobileConnectionNames(val entries: List<Entry>, val defaults
             }
             val defaults = (json["defaults"] as? List<*> ?: return null).map { row ->
                 val default = row as? Map<*, *> ?: return null
-                val project = default["project_id"]
-                if (project != null && project !is String) return null
-                Default(default["service"] as? String ?: return null, default["ref"] as? String ?: return null, project as String?)
+                val group = default["group_id"]
+                if (group != null && group !is String) return null
+                Default(default["service"] as? String ?: return null, default["ref"] as? String ?: return null, group as String?)
             }
             return MobileConnectionNames(entries, defaults)
         }
@@ -242,7 +242,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 detail += " · " + (row.lastFetch?.let { "last used by ${it.host} ${whenText(it.at)}" } ?: "never fetched")
             // A default names a reference, so the same name with the same service in another scope is that default there.
             val isDefault = entry.service?.let { service ->
-                list.defaults.any { it.projectId == null && sameService(it.service, service) && key(it.reference) == key(entry.reference) }
+                list.defaults.any { it.groupId == null && sameService(it.service, service) && key(it.reference) == key(entry.reference) }
             } ?: false
             MobileScopedItem(listOf(place.scope, place.id.orEmpty(), key(entry.reference)).joinToString(" "),
                 MobileScopedItem.Kind.CREDENTIAL, entry.reference, entry.description, detail, place, entry.service, isDefault)
@@ -263,7 +263,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         custodian.apply(changes(change, overview.names), read = overview)
     }
 
-    /** `scopedItems` for the credentials: `{items}`, and `unfinished` while they haven't followed a change to the hosts or projects. */
+    /** `scopedItems` for the credentials: `{items}`, and `unfinished` while they haven't followed a change to the hosts or groups. */
     suspend fun read(whenText: (Long) -> String): Map<String, Any> =
         mapOf("items" to items(whenText).map { it.json() }) + if (custodian.unfinished()) mapOf("unfinished" to true) else emptyMap()
 
@@ -308,9 +308,9 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
             return put(content.value, scope)
         }
-        /** A service has one default with no project. */
+        /** A service has one default with no group. */
         fun makeDefault(reference: String, service: String) {
-            defaults = defaults.filterNot { it.projectId == null && sameService(it.service, service) } +
+            defaults = defaults.filterNot { it.groupId == null && sameService(it.service, service) } +
                 CredListDefault(service, reference, null)
         }
         var rows = emptyList<MobileCredentialChange>()
@@ -320,7 +320,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 rows = listOf(put(value, own))
                 entries += CredListEntry(item.name, item.service, item.description, listOf(own))
                 // The page's list may be old: a default set meanwhile stays.
-                if (item.isDefault && item.service != null && defaults.none { it.projectId == null && sameService(it.service, item.service) })
+                if (item.isDefault && item.service != null && defaults.none { it.groupId == null && sameService(it.service, item.service) })
                     makeDefault(item.name, item.service)
             }
             MobileScopedChange.Op.CHANGE_VALUE -> {
@@ -413,7 +413,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             val defaults = overview.names.defaults.filter { key(it.reference) == key(ref) }
             ticked += item.id
             read.copy(description = entry.description, places = entry.scopes.mapNotNull(MobileConnectionPlace::of),
-                isDefault = defaults.any { it.projectId == null }, defaultIn = defaults.mapNotNull { it.projectId })
+                isDefault = defaults.any { it.groupId == null }, defaultIn = defaults.mapNotNull { it.groupId })
         }
         return connection.copy(only = ticked, items = items) to revision(overview)
     }
@@ -500,11 +500,11 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             val kept = entries.firstOrNull { key(it.reference) == key(old.reference) }?.scopes.orEmpty()
             old.scopes.filterNot { it in kept }.mapTo(rows) { MobileCredentialChange.Delete(it, old.reference) }
         }
-        val defaults = names.defaults.map { CredListDefault(it.service, it.ref, it.projectId) }
-        // A service has one default in each project and one with none, so a named value keeps its own only where no
+        val defaults = names.defaults.map { CredListDefault(it.service, it.ref, it.groupId) }
+        // A service has one default in each group and one with none, so a named value keeps its own only where no
         // connection has it now.
         val others = stored.defaults.filter { other ->
-            !isConnection(other.reference) && defaults.none { it.projectId == other.projectId && sameService(it.service, other.service) }
+            !isConnection(other.reference) && defaults.none { it.groupId == other.groupId && sameService(it.service, other.service) }
         }
         return rows + MobileCredentialChange.Names(CredNamesList(entries + stored.entries.filterNot { isConnection(it.reference) },
             defaults + others))
@@ -530,7 +530,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         val place = scope(when (answer) {
             CredAnswer.SESSION, CredAnswer.HOST -> MobileConnectionPlace("host", host)
             CredAnswer.REPO -> request.repo?.let { MobileConnectionPlace("repo", it) }
-            CredAnswer.PROJECT -> request.projectId?.let { MobileConnectionPlace("project", it) }
+            CredAnswer.GROUP -> request.groupId?.let { MobileConnectionPlace("group", it) }
             CredAnswer.GLOBAL -> MobileConnectionPlace("global", null)
             CredAnswer.DENIED -> null
         })
@@ -667,8 +667,8 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 "Start over, then enter them again."
             MobileCredentialFailure.WAITING_FOR_KEYS -> "This device is waiting for the credential keys from another manager of this " +
                 "account. Nothing was changed."
-            MobileCredentialFailure.LOCAL_PROJECT -> "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."
-            MobileCredentialFailure.INVALID_PROJECT -> "Enter a Git remote or a project key such as github.com/owner/repo."
+            MobileCredentialFailure.LOCAL_REPO -> "A folder with no Git remote has no credential scope. Use Global, or a repository with a remote."
+            MobileCredentialFailure.INVALID_REPO -> "Enter a Git remote such as github.com/owner/repo."
             MobileCredentialFailure.INVALID_NAME -> "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."
             MobileCredentialFailure.INVALID_VALUE -> "Enter a value of 1 to 65,536 bytes with no NUL character."
             MobileCredentialFailure.INVALID_URL -> "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment."

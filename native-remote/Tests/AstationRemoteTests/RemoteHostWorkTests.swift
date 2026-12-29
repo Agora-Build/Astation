@@ -11,7 +11,7 @@ private final class HostWorkFixture {
     var time: UInt64 = 1_793_620_800_000
     var failSave = false
     var failSend = false
-    let workspace = ["root": "/projects", "path": "backend"]
+    let workspace = ["root": "/groups", "path": "backend"]
     var starts = 0
     var attachment = UUID().uuidString.lowercased()
     lazy var client = makeClient()
@@ -76,7 +76,7 @@ final class RemoteHostWorkTests: XCTestCase {
                 XCTAssertEqual(f.sent.last?["op"] as? String, "workspace_list")
                 if let answer { XCTAssertTrue(f.client.receive(f.reply(answer))) } else {
                     let busy: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "re": f.sent.last!["id"]!,
-                        "code": "busy", "detail": "reading the workspaces' projects"]]
+                        "code": "busy", "detail": "reading the workspaces' repos"]]
                     f.client.receive(String(decoding: try JSONSerialization.data(withJSONObject: busy), as: UTF8.self))
                 }
             }
@@ -108,26 +108,26 @@ final class RemoteHostWorkTests: XCTestCase {
         XCTAssertEqual(f.starts, 1)
     }
 
-    /// The core takes a launch with a project's ID, and one with none (projects.md §4).
+    /// The core takes a launch with a group's ID, and one with none (groups.md §4).
     @MainActor
-    func testALaunchNamesItsProjectAndSaysWhyAProjectWasRefused() {
-        let f = HostWorkFixture(), project = "0b6c1f0e-5a7d-4c1b-9f3e-2d8a4b6c7e10"
+    func testALaunchNamesItsGroupAndSaysWhyAGroupWasRefused() {
+        let f = HostWorkFixture(), group = "0b6c1f0e-5a7d-4c1b-9f3e-2d8a4b6c7e10"
         _ = f.launch()
-        XCTAssertNil(f.sent.last?["project_id"])
+        XCTAssertNil(f.sent.last?["group_id"])
         for (named, detail, code) in [
-            (nil, "the workspace is in several projects; name one", "several_projects"),
-            (project, "the workspace isn't in that project", "other_project"),
-            (project, "not allowed", "forbidden"),
+            (nil, "the workspace is in several groups; name one", "several_groups"),
+            (group, "the workspace isn't in that group", "other_group"),
+            (group, "not allowed", "forbidden"),
         ] {
             let error: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "id": UUID().uuidString.lowercased(),
                 "re": f.sent.last?["id"] ?? "", "code": "forbidden", "detail": detail]]
             XCTAssertTrue(f.client.receive(String(decoding: try! JSONSerialization.data(withJSONObject: error), as: UTF8.self)))
             XCTAssertEqual(f.saved.last?.refusal, code)
             f.time += 1
-            XCTAssertNotNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, project: named))
-            XCTAssertEqual(f.sent.last?["project_id"] as? String, named)
+            XCTAssertNotNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, group: named))
+            XCTAssertEqual(f.sent.last?["group_id"] as? String, named)
         }
-        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, project: "not an ID"))
+        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, group: "not an ID"))
     }
 
     @MainActor

@@ -78,7 +78,7 @@ struct Launch {
     expires_at: u64,
     workspace: WorkspaceSpec,
     #[serde(default)]
-    project_id: Option<String>,
+    group_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +155,7 @@ async fn launch(
         workspace: call.workspace,
         auth: None,
         model: None,
-        project_id: call.project_id,
+        group_id: call.group_id,
     };
     execute(state.0, id, host, headers, Operation::Launch, Some(request))
         .await
@@ -405,8 +405,8 @@ mod tests {
         assert!(serde_json::from_value::<Launch>(valid.clone()).is_err());
         valid["workspace"] = json!({"id":"ws-aaaaaaaaaaaa"});
         assert!(serde_json::from_value::<Launch>(valid.clone()).is_ok());
-        valid["project_id"] = json!(new_id());
-        assert!(serde_json::from_value::<Launch>(valid.clone()).unwrap().project_id.is_some());
+        valid["group_id"] = json!(new_id());
+        assert!(serde_json::from_value::<Launch>(valid.clone()).unwrap().group_id.is_some());
         for field in ["command", "cwd", "args", "env", "takeover", "text"] {
             let mut bad = valid.clone();
             bad[field] = json!("unapproved");

@@ -876,7 +876,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         offer.device = "tablet"
         offer.render(.none, offerable: true)
         XCTAssertEqual(try shown(offer), ["Make tablet a manager?",
-            "It will be able to pair hosts, add or remove devices, change projects and unlock credentials. "
+            "It will be able to pair hosts, add or remove devices, change groups and unlock credentials. "
                 + "You confirm here, then accept on tablet.", "Cancel", "Continue with Touch ID"])
         offer.render(.none)
         XCTAssertEqual(try shown(offer), ["Can’t make tablet a manager",

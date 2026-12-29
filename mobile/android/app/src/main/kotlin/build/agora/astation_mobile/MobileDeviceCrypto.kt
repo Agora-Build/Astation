@@ -10,6 +10,10 @@ import com.google.crypto.tink.subtle.X25519
 import com.google.crypto.tink.util.Bytes
 import java.math.BigInteger
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -92,18 +96,38 @@ internal object MobileP256Signature {
  * One owner confirmation covers this phone's agent and custody channels for five minutes (R9.6), so a key need's
  * quiet custody channel opens under the confirmation the owner gave for a host's agents. Lock and background clear it.
  */
-internal class MobileChannelApproval(private val now: () -> Long) {
+internal class MobileChannelApproval(private val scope: CoroutineScope, private val now: () -> Long) {
     private val lock = Any()
     private var at: Long? = null
     private var generation = 0L
+    /** The prompt that [confirm]'s callers share, and how many of them wait. */
+    private var prompt: Deferred<Boolean>? = null
+    private var waiting = 0
+
+    private val open get() = prompt?.takeIf { !it.isCompleted && !it.isCancelled }
+
+    /** The owner is being asked for connections that wait. */
+    val asking: Boolean get() = synchronized(lock) { open != null }
 
     val live: Boolean get() = synchronized(lock) { at }?.let { now() - it in 0 until 300_000 } == true
 
     /** A key need's channel: only under a live confirmation, never asking. */
     fun quietly() { if (!live) throw MobileCustody.NeedsOwner() }
 
-    /** Asks the owner only when no confirmation is live. A clear while they're asked voids their answer. */
-    suspend fun confirm(ask: suspend () -> Boolean): Boolean = live || fresh(ask)
+    /**
+     * Asks the owner only when no confirmation is live, and once for all who wait: the answer is everyone's. The prompt
+     * runs in [scope], so it stays when one of them is cancelled and closes with the last. A clear while they're asked
+     * voids their answer.
+     */
+    suspend fun confirm(ask: suspend () -> Boolean): Boolean {
+        if (live) return true
+        val answer = synchronized(lock) {
+            waiting++
+            open ?: scope.async(start = CoroutineStart.LAZY) { fresh(ask) }.also { prompt = it }
+        }
+        try { return answer.await() }
+        finally { synchronized(lock) { if (--waiting == 0) prompt?.cancel() } }
+    }
 
     /** Always asks, for what needs a confirmation of its own. That one counts for the channels too. */
     suspend fun fresh(ask: suspend () -> Boolean): Boolean {

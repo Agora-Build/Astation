@@ -398,9 +398,9 @@ relay-server/
 Settings > Credentials manages named API keys and passwords for Atem hosts,
 end-to-end encrypted on the Station: this Mac encrypts and signs each change, and
 a host reads a value with `atem cred get`. Each credential is in one scope: a Git
-repo, a project, a host, or Global, and only the hosts of that scope get its
-value. No hosts are ticked per credential: a project's hosts and repos are set in
-Settings > Projects. Saves, copies, scope changes and deletion need Touch ID or the
+repo, a group, a host, or Global, and only the hosts of that scope get its
+value. No hosts are ticked per credential: a group's hosts and repos are set in
+the Agents window. Saves, copies, scope changes and deletion need Touch ID or the
 Mac password. See the [credentials guide](docs/credentials.md) for setup, scopes
 and what each missing step means.
 

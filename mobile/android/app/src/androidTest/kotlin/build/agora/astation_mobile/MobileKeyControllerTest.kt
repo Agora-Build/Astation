@@ -88,8 +88,8 @@ class MobileKeyControllerTest {
             override fun readBook(scope: MobileCustody.Scope) = book?.copy()
             override fun writeBook(scope: MobileCustody.Scope, book: MobileKeyBook) { this@MobileKeyControllerTest.book = book.copy() }
             override suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T) = block(signer())
-            override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
-                if (!reseals) throw MobileProjectReposFailure("unavailable")
+            override suspend fun resealGroups(scope: MobileCustody.Scope, kid: String) {
+                if (!reseals) throw MobileGroupReposFailure("unavailable")
                 resealed += kid to signatures
             }
             override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
@@ -233,7 +233,7 @@ class MobileKeyControllerTest {
         assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
     }
 
-    @Test fun noOnIsSignedBeforeTheProjectsReposAreSealedAgain() = runBlocking<Unit> {
+    @Test fun noOnIsSignedBeforeTheGroupsReposAreSealedAgain() = runBlocking<Unit> {
         committedEnabling()
         assertTrue("an enabling needs none", resealed.isEmpty())
         val keys = controller(this)

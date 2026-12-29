@@ -14,19 +14,19 @@ struct SessionAccess: Equatable, Identifiable {
     let host: String
     /// The session's agent: "Claude Code".
     var agent: String?
-    /// The session's project, when it has one.
-    var project: String?
+    /// The session's group, when it has one.
+    var group: String?
 
     /// "Claude Code on Genie"
-    func who(hosts: [ProjectHost]) -> String { AgentRequest.who(agent: agent, host: host, hosts: hosts) }
+    func who(hosts: [GroupHost]) -> String { AgentRequest.who(agent: agent, host: host, hosts: hosts) }
 
-    /// "Claude Code on Genie · truck-genie". A project this Mac doesn't have is left out.
-    func detail(projects: [AccountProject], hosts: [ProjectHost]) -> String {
-        [who(hosts: hosts), projects.first { $0.id == project }?.name].compactMap { $0 }.joined(separator: " · ")
+    /// "Claude Code on Genie · truck-genie". A group this Mac doesn't have is left out.
+    func detail(groups: [AccountGroup], hosts: [GroupHost]) -> String {
+        [who(hosts: hosts), groups.first { $0.id == group }?.name].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// What Remove says once it went.
-    func removed(hosts: [ProjectHost]) -> String { "\(who(hosts: hosts)) can’t use \(name) any more" }
+    func removed(hosts: [GroupHost]) -> String { "\(who(hosts: hosts)) can’t use \(name) any more" }
 }
 
 /// How what agents have for one session is read and removed.
@@ -64,7 +64,7 @@ final class SessionAccesses: ObservableObject {
     }
 
     /// The row goes once the removal went, and the list is read again. One that doesn't go stays.
-    func remove(_ access: SessionAccess, hosts: [ProjectHost]) async {
+    func remove(_ access: SessionAccess, hosts: [GroupHost]) async {
         busy = true
         defer { busy = false }
         do {

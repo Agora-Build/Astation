@@ -12,7 +12,7 @@ struct AgentPageView: View {
     @ObservedObject var terminal: AgentTerminalController
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var activity: ActivityModel
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     let opened: AgentTerminalController.Opened
 
     private var tab: AgentPageTab { terminal.tab }
@@ -98,7 +98,7 @@ struct AgentPageView: View {
                     HStack(spacing: 8) {
                         AgentStatusView(agent: agent)
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
-                        if let project = projects.name(agent?.projectID) { ProjectPill(project) }
+                        if let group = groups.name(agent?.groupID) { GroupPill(group) }
                     }
                     .font(.callout)
                 }

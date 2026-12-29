@@ -173,7 +173,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
         switch result {
         case .none:
             if offerable {
-                show("Make \(name(device)) a manager?", "It will be able to pair hosts, add or remove devices, change projects "
+                show("Make \(name(device)) a manager?", "It will be able to pair hosts, add or remove devices, change groups "
                     + "and unlock credentials. You confirm here, then accept on \(name(device)).")
             } else {
                 show("Can’t make \(name(device)) a manager", "It’s a manager already, or it’s no longer on your device list.")

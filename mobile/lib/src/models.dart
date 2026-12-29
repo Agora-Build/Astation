@@ -494,6 +494,33 @@ class ChatMessage {
   final String markdown;
   final DateTime createdAt;
   final List<ToolActivity> tools;
+
+  // What Claude Code adds to the agent's prompts in tags of its own, the size
+  // of each picture, and the lines it puts around pasted text.
+  static final _notes = RegExp(
+    r'^<(system-reminder|task-notification|agent-message|'
+    r'local-command-[a-z]+|command-[a-z]+)\b[^>]*>'
+    // Atem may have cut a long one short.
+    r'[\s\S]*?(?:</\1>|(?![\s\S]))'
+    r'|^\[Image: (?:original|source)[^\n]*\]$'
+    r'|^</?pasted_content[^>\n]*>$',
+    multiLine: true,
+  );
+
+  /// The message as its sender wrote it, or null when nobody did.
+  ChatMessage? get withoutNotes {
+    if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
+    final words = markdown.replaceAll(_notes, '').trim();
+    if (words.isEmpty && tools.isEmpty) return null;
+    return ChatMessage(
+      id: id,
+      role: role,
+      markdown: words,
+      createdAt: createdAt,
+      tools: tools,
+    );
+  }
+
   factory ChatMessage.fromJson(Map<String, Object?> json) => ChatMessage(
     id: _string(json, 'id'),
     role: _enum(json, 'role', MessageRole.values),
@@ -503,23 +530,28 @@ class ChatMessage {
   );
 }
 
-/// A task as Atem frames it for the agent (host-work prompt framing v1): a
-/// tagged header naming the task, then the sender's text between the tag's
-/// begin and end prompt lines, with a `|` added before lines that look like
-/// a tag. Display only: it decides nothing about who sent the text.
+/// A task or another agent's message as Atem frames it for the agent
+/// (host-work prompt framing v1): a tagged header naming the item and its
+/// sender, then the sender's text between the tag's begin and end prompt
+/// lines, with a `|` added before lines that look like a tag. Display only:
+/// it decides nothing about who sent the text.
 @immutable
-class FramedTask {
-  const FramedTask(this.taskId, this.prompt);
-  final String taskId;
-  final String prompt;
+class FramedPrompt {
+  const FramedPrompt._(this.isTask, this.id, this.sender, this.text);
+  final bool isTask;
+  final String id;
+
+  /// The sender's principal, such as `host:genie`.
+  final String sender;
+  final String text;
 
   static final _header = RegExp(
-    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem task '
+    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem (task|message) '
     r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) '
-    r'/ workflow ',
+    r'/ workflow \S+ from ([^\s,]+)',
   );
 
-  static FramedTask? parse(String text) {
+  static FramedPrompt? parse(String text) {
     final lines = text.split('\n');
     final header = _header.firstMatch(lines.first);
     if (header == null) return null;
@@ -532,7 +564,7 @@ class FramedTask {
     final end = lines.indexOf('$tag end prompt', start + 1);
     if (end < 0) return null;
     final prompt = lines.sublist(start + 1, end).map(_unescape).join('\n');
-    return FramedTask(header[2]!, prompt);
+    return FramedPrompt._(header[2] == 'task', header[3]!, header[4]!, prompt);
   }
 
   // Atem's fold also catches look-alike letters; a line it escaped that
@@ -643,12 +675,20 @@ class Conversation {
   Map<String, String> get framedTasks => {
     for (final message in messages)
       if (message.role == MessageRole.user)
-        if (FramedTask.parse(message.markdown) case final framed?)
-          framed.taskId: framed.prompt,
+        if (FramedPrompt.parse(message.markdown) case final framed?
+            when framed.isTask)
+          framed.id: framed.text,
   };
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
-    messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
+    messages: [
+      for (final message in _list(
+        json['messages'],
+        ChatMessage.fromJson,
+        maximum: 500,
+      ))
+        ?message.withoutNotes,
+    ],
     requests: _list(
       json['requests'] ?? [],
       ChatRequestStatus.fromJson,
@@ -1080,7 +1120,7 @@ class WorkspaceCatalog {
           id: _string(row, 'id'),
           root: _string(row, 'root'),
           path: _string(row, 'path'),
-          repo: row['project'] as String?,
+          repo: row['repo'] as String?,
         ),
     ];
     final unavailable = rows.where((row) => row['state'] != 'ready');
@@ -1103,12 +1143,12 @@ class WorkspaceCatalog {
 class WorkspaceFolder {
   const WorkspaceFolder(
     this.name, {
-    this.project,
+    this.repo,
     this.workspaceId,
     this.inUse = false,
   });
   final String name;
-  final String? project;
+  final String? repo;
   final String? workspaceId;
   final bool inUse;
 
@@ -1126,7 +1166,7 @@ class WorkspaceFolder {
     }
     return WorkspaceFolder(
       name,
-      project: json['project'] == null ? null : _string(json, 'project'),
+      repo: json['repo'] == null ? null : _string(json, 'repo'),
       workspaceId: json['workspace_id'] as String?,
       inUse: _bool(json, 'in_use'),
     );
@@ -1155,7 +1195,7 @@ class WorkspaceDirectory {
             ? folder.name
             : '${workspace.path}/${folder.name}',
         id: folder.workspaceId,
-        repo: folder.project ?? repo,
+        repo: folder.repo ?? repo,
       );
 
   LaunchWorkspace? childNamed(
@@ -1528,13 +1568,13 @@ class ApprovedIntegrationAccess {
       hosts = List<String>.unmodifiable(json['hosts'] as List),
       operations = List<String>.unmodifiable(json['operations'] as List),
       sessions = List<String>.unmodifiable(json['sessions'] as List),
-      projects = List<String>.unmodifiable(json['projects'] as List),
+      groups = List<String>.unmodifiable(json['groups'] as List),
       expires = DateTime.fromMillisecondsSinceEpoch(
         _integer(json, 'expiresAtMs'),
         isUtc: true,
       );
   final String head;
-  final List<String> hosts, operations, sessions, projects;
+  final List<String> hosts, operations, sessions, groups;
   final DateTime expires;
 }
 
@@ -1565,7 +1605,7 @@ class IntegrationAccessReview {
       service = _string(json, 'service'),
       hosts = List<String>.unmodifiable(json['hosts'] as List),
       sessions = List<String>.unmodifiable(json['sessions'] as List),
-      projects = List<String>.unmodifiable(json['projects'] as List),
+      groups = List<String>.unmodifiable(json['groups'] as List),
       operations = List<String>.unmodifiable(json['operations'] as List),
       expires = DateTime.fromMillisecondsSinceEpoch(
         _integer(json, 'expiresAtMs'),
@@ -1579,7 +1619,7 @@ class IntegrationAccessReview {
   final DateTime? previousExpiry;
 
   final String integration, name, head, service, fingerprint;
-  final List<String> hosts, sessions, projects, operations;
+  final List<String> hosts, sessions, groups, operations;
   final DateTime expires;
 }
 
@@ -1755,6 +1795,7 @@ class WorkspaceSnapshot {
     this.account,
     this.access = DeviceAccess.notEnrolled,
     this.appVersion,
+    this.groupsFolded = false,
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
@@ -1800,6 +1841,9 @@ class WorkspaceSnapshot {
 
   /// The app's own version, "0.20.0".
   final String? appVersion;
+
+  /// Whether the owner folded the groups in Agents, as this phone keeps it.
+  final bool groupsFolded;
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
@@ -1920,6 +1964,7 @@ class WorkspaceSnapshot {
           : AccountSummary.fromJson(_object(json['account'])),
       access: access,
       appVersion: json['appVersion'] as String?,
+      groupsFolded: json['groupsFolded'] == true,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,

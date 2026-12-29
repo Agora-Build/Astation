@@ -70,7 +70,7 @@ final class DeviceCheckStation: RemoteDeviceCheck.Station, @unchecked Sendable {
 }
 
 enum DeviceCheckTestSupport {
-    static let projectChange = VerifierRequirement(action: "project_set", minimumVersion: verifierInventory().version)
+    static let groupChange = VerifierRequirement(action: "group_set", minimumVersion: verifierInventory().version)
 
     /// An answer one version behind this build's.
     static var older: VerifierInventory {
@@ -137,7 +137,7 @@ private final class DeviceCheckFixture {
     var reached: [Set<String>] = []
     /// The hosts that answer when the check reaches them, with what their welcome says.
     var online: [String: VerifierInventory?] = [:]
-    let need = DeviceCheckTestSupport.projectChange
+    let need = DeviceCheckTestSupport.groupChange
     private(set) lazy var check = makeCheck()
 
     init(tablet: Curve25519.Signing.PrivateKey = .init()) throws {
@@ -526,7 +526,7 @@ final class RemoteDeviceCheckTests: XCTestCase {
         try await f.check.askSilent(in: f.log, device: "manager", station: f.station, origin: f.origin, current: {})
         XCTAssertEqual(f.station.minted.count, 1)
         XCTAssertEqual(try f.blockers().last, .deviceOld("tablet"))
-        // It has an answer now, though one too old for a project change: only a save asks it again.
+        // It has an answer now, though one too old for a group change: only a save asks it again.
         try await f.check.askSilent(in: f.log, device: "manager", station: f.station, origin: f.origin, current: {})
         XCTAssertEqual(f.station.minted.count, 1)
         // The app itself is never asked.

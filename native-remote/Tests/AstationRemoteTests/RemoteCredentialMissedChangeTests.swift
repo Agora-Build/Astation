@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-/// The account of the core's vectors with a second host, dev-2, both in the project "Shop". What fails to follow a
+/// The account of the core's vectors with a second host, dev-2, both in the group "Shop". What fails to follow a
 /// device-list entry signed here is made up for later.
 final class RemoteCredentialMissedChangeTests: XCTestCase {
     private var log: MembershipLog!
@@ -24,7 +24,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         }
     }
 
-    private static let shop = ProjectInfo(id: CredVectors.projectID, name: "Shop", address: "Shop", hosts: ["dev-1", "dev-2"],
+    private static let shop = GroupInfo(id: CredVectors.groupID, name: "Shop", address: "Shop", hosts: ["dev-1", "dev-2"],
         messaging: false, reposHash: nil)
     /// dev-2's device key before and after it is paired again.
     private static let firstKey = Data(repeating: 0x42, count: 32), secondKey = Data(repeating: 0x43, count: 32)
@@ -33,21 +33,21 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         let list = try CredVectors.list()
         (log, now) = (list.log, list.now)
         try CredVectors.addHost("dev-2", to: log, now: now)
-        try CredVectors.setProject(Self.shop, to: log, now: now)
+        try CredVectors.setGroup(Self.shop, to: log, now: now)
         (station, storage, signer) = (CredMemoryStation(log: log), CredMemoryStorage(), CredTestSigner())
         let log = self.log!, now = self.now!, held = held
         held.all = [:]
         custodian = RemoteCredentialCustodian(account: CredVectors.account, genesis: list.genesis, signer: "mgr-1",
             keyID: signer.keyID, station: station, storage: storage, membership: { log },
             listView: { log in
-                CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: log.projects().map {
-                    CredLiveProject(projectId: $0.id, hosts: $0.hosts, repos: [])
+                CredListView(hosts: RemoteCredentialHostCheck.hosts(log), groups: log.groups().map {
+                    CredLiveGroup(groupId: $0.id, hosts: $0.hosts, repos: [])
                 })
             }, signing: signer, clock: { now }, certificates: { held.all }, nameOf: { $0 == "dev-2" ? "Laptop" : $0 })
         try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log))
         try await custodian.uploadCertificate(device: "dev-2", certificate: certificate(Self.firstKey))
         try await custodian.save("TOKEN", "global")
-        try await custodian.save("SHOP_KEY", "project", in: CredVectors.project)
+        try await custodian.save("SHOP_KEY", "group", in: CredVectors.group)
     }
 
     private func certificate(_ devicePub: Data, signer: Data = CredVectors.managerSecret) throws -> RemoteCredentialCertificate {
@@ -87,13 +87,13 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
 
     private func unfinished() async throws -> Bool { try await custodian.unfinished() }
 
-    /// dev-2 leaves the project and the owner declines the new key. The next entry signed here has nothing to do with it,
+    /// dev-2 leaves the group and the owner declines the new key. The next entry signed here has nothing to do with it,
     /// and makes the change all the same.
     func testAMissedEntryIsFollowedWithTheNextOne() async throws {
         let before = try await keys()
         var left = Self.shop
         left.hosts = ["dev-1"]
-        try CredVectors.setProject(left, to: log, now: now)
+        try CredVectors.setGroup(left, to: log, now: now)
         let missed = place - 1
         await declined { try await follow() }
         XCTAssertEqual(try storage.keystore().behind, missed)
@@ -104,22 +104,22 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
 
         try CredVectors.addHost("dev-3", to: log, now: now)
         let calls = try await follow()
-        XCTAssertEqual(calls.newKeys, [CredVectors.project])
+        XCTAssertEqual(calls.newKeys, [CredVectors.group])
         XCTAssertNil(try storage.keystore().behind)
         open = try await unfinished()
         XCTAssertFalse(open)
         after = try await keys()
-        XCTAssertNotEqual(after[CredVectors.project], before[CredVectors.project])
+        XCTAssertNotEqual(after[CredVectors.group], before[CredVectors.group])
         XCTAssertEqual(after[.global], before[.global])
         let holders = try await holders()
-        XCTAssertEqual(holders, [.global: ["dev-1", "dev-2"], CredVectors.project: ["dev-1"]])
+        XCTAssertEqual(holders, [.global: ["dev-1", "dev-2"], CredVectors.group: ["dev-1"]])
     }
 
     /// Finishing goes up to the list as it is now, in one commit, and has nothing to do after that.
     func testFinishingMakesTheMissedChangeOnce() async throws {
         let nothing = try await custodian.finish()
         XCTAssertNil(nothing)
-        try CredVectors.setProject(ProjectInfo(id: CredVectors.projectID, name: "Shop", address: "Shop", hosts: ["dev-1"],
+        try CredVectors.setGroup(GroupInfo(id: CredVectors.groupID, name: "Shop", address: "Shop", hosts: ["dev-1"],
             messaging: false, reposHash: nil), to: log, now: now)
         await declined { try await follow() }
         try CredVectors.removeHost("dev-2", from: log, now: now)
@@ -130,12 +130,12 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         var open = try await unfinished()
         XCTAssertTrue(open, "it is still to do")
         let calls = try await custodian.finish()
-        XCTAssertEqual(Set(calls?.newKeys ?? []), [.global, CredVectors.project])
+        XCTAssertEqual(Set(calls?.newKeys ?? []), [.global, CredVectors.group])
         XCTAssertEqual(station.locked { station.commitBodies.count }, commits + 1)
         let after = try await keys()
         for (scope, kid) in before { XCTAssertNotEqual(after[scope], kid) }
         let holders = try await holders()
-        XCTAssertEqual(holders, [.global: ["dev-1"], CredVectors.project: ["dev-1"]])
+        XCTAssertEqual(holders, [.global: ["dev-1"], CredVectors.group: ["dev-1"]])
         open = try await unfinished()
         XCTAssertFalse(open)
         let again = try await custodian.finish()
@@ -152,7 +152,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         held.all = ["dev-2": try certificate(Self.secondKey)]
 
         let calls = try await follow()
-        XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.project])
+        XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.group])
         XCTAssertEqual(calls.indexKey, true)
         let after = try await keys()
         XCTAssertEqual(Set(after.keys), Set(before.keys))
@@ -198,27 +198,27 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         XCTAssertNil(try storage.keystore().behind)
     }
 
-    /// The owner reads the names the pages use, also of the project the list no longer has. A host with no name keeps
+    /// The owner reads the names the pages use, also of the group the list no longer has. A host with no name keeps
     /// its ID.
-    func testTheConfirmationNamesHostsAndProjects() async throws {
+    func testTheConfirmationNamesHostsAndGroups() async throws {
         try await custodian.save("HOST_KEY", "host", in: .host("dev-2"))
         XCTAssertEqual(signer.summaries.last?.title, "Save HOST_KEY in host Laptop.")
-        try await custodian.save("SHOP_TOKEN", "project", in: CredVectors.project)
-        XCTAssertEqual(signer.summaries.last?.title, "Save SHOP_TOKEN in project Shop.")
+        try await custodian.save("SHOP_TOKEN", "group", in: CredVectors.group)
+        XCTAssertEqual(signer.summaries.last?.title, "Save SHOP_TOKEN in group Shop.")
         try CredVectors.removeHost("dev-1", from: log, now: now)
         try await follow()
         let granted = try XCTUnwrap(signer.summaries.last?.details.last)
         XCTAssertTrue(granted.hasPrefix("Grants Laptop: "), granted)
-        for key in ["the credential index", "Global", "project Shop", "host Laptop"] { XCTAssertTrue(granted.contains(key), granted) }
-        try CredVectors.removeProject(CredVectors.projectID, from: log, now: now)
+        for key in ["the credential index", "Global", "group Shop", "host Laptop"] { XCTAssertTrue(granted.contains(key), granted) }
+        try CredVectors.removeGroup(CredVectors.groupID, from: log, now: now)
         try await follow()
-        XCTAssertEqual(signer.summaries.last?.title, "Delete project Shop and its credentials.")
-        for summary in signer.summaries { XCTAssertFalse(summary.text.contains(CredVectors.projectID), summary.text) }
+        XCTAssertEqual(signer.summaries.last?.title, "Delete group Shop and its credentials.")
+        for summary in signer.summaries { XCTAssertFalse(summary.text.contains(CredVectors.groupID), summary.text) }
     }
 
     // MARK: - A removed host
 
-    /// dev-2 left the account, whose scopes were global, the project's, dev-1's and dev-2's, and dev-3 is another host.
+    /// dev-2 left the account, whose scopes were global, the group's, dev-1's and dev-2's, and dev-3 is another host.
     private func removeSecondHost() async throws {
         try CredVectors.addHost("dev-3", to: log, now: now)
         try await custodian.uploadCertificate(device: "dev-3", certificate: CredVectors.certificate(log: log, device: "dev-3",
@@ -245,7 +245,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         let directory = try XCTUnwrap(station.directoryStatement), overview = try await custodian.overview()
         XCTAssertNotEqual(directory.indexKid, old.indexKid)
         XCTAssertTrue(Set(directory.entries.map(\.scopeHmac)).isDisjoint(with: old.entries.map(\.scopeHmac)))
-        XCTAssertEqual(Set(overview.scopes.map(\.scope)), [.global, CredVectors.project, .host("dev-1")])
+        XCTAssertEqual(Set(overview.scopes.map(\.scope)), [.global, CredVectors.group, .host("dev-1")])
         for scope in overview.scopes {
             // dev-1's own key was never dev-2's.
             if scope.scope == .host("dev-1") { XCTAssertEqual(scope.kid, kids[scope.scope]) } else {
@@ -255,9 +255,9 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         XCTAssertEqual(overview.names.entries.map(\.reference), ["TOKEN", "SHOP_KEY", "FIRST_KEY"])
         XCTAssertEqual(overview.grantsDue, 0)
         let holders = try await holders()
-        XCTAssertEqual(holders, [.global: ["dev-1", "dev-3"], CredVectors.project: ["dev-1"], .host("dev-1"): ["dev-1"]])
+        XCTAssertEqual(holders, [.global: ["dev-1", "dev-3"], CredVectors.group: ["dev-1"], .host("dev-1"): ["dev-1"]])
         XCTAssertEqual(try station.hostValue("TOKEN"), "global")
-        XCTAssertEqual(try station.hostValue("SHOP_KEY", in: CredVectors.project), "project")
+        XCTAssertEqual(try station.hostValue("SHOP_KEY", in: CredVectors.group), "group")
         XCTAssertEqual(try station.hostValue("FIRST_KEY", in: .host("dev-1")), "first")
         XCTAssertNil(try storage.keystore().behind)
     }
@@ -270,7 +270,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         let commits = station.locked { station.commitBodies.count }, asked = signer.summaries.count
         let calls = try await follow()
         XCTAssertEqual(calls.indexKey, true)
-        XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.project])
+        XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.group])
         XCTAssertEqual(calls.deleted, [.host("dev-2")])
         let sent = station.locked { Array(station.commitBodies.dropFirst(commits)) }
         XCTAssertEqual(sent.count, 2)
@@ -279,7 +279,7 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         XCTAssertEqual(try grants(in: sent[0]), [:])
         let scopes = try await custodian.overview().scopes
         func hmac(_ scope: CredScope) -> String? { scopes.first { $0.scope == scope }?.scopeHmac }
-        XCTAssertEqual(try grants(in: sent[1]), ["dev-1": [nil, hmac(.global), hmac(CredVectors.project), hmac(.host("dev-1"))],
+        XCTAssertEqual(try grants(in: sent[1]), ["dev-1": [nil, hmac(.global), hmac(CredVectors.group), hmac(.host("dev-1"))],
             "dev-3": [nil, hmac(.global)]])
         // The grants came with the rotation, so nothing was sent after it.
         XCTAssertNotNil(station.locked { station.journal.last }?["commit"])
@@ -301,14 +301,14 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         let between = try XCTUnwrap(station.directoryStatement), scopes = try await keys()
         XCTAssertEqual(between.counter, old.counter + 1)
         XCTAssertEqual(between.indexKid, old.indexKid)
-        XCTAssertEqual(Set(scopes.keys), [.global, CredVectors.project, .host("dev-1")])
+        XCTAssertEqual(Set(scopes.keys), [.global, CredVectors.group, .host("dev-1")])
         XCTAssertEqual(try storage.keystore().behind, place)
         let open = try await unfinished()
         XCTAssertTrue(open)
 
         let commits = station.locked { station.commitBodies.count }, calls = try await custodian.finish()
         XCTAssertEqual(calls?.indexKey, true)
-        XCTAssertEqual(Set(calls?.newKeys ?? []), [.global, CredVectors.project])
+        XCTAssertEqual(Set(calls?.newKeys ?? []), [.global, CredVectors.group])
         XCTAssertEqual(calls?.deleted, [], "it went with the first commit")
         XCTAssertEqual(station.locked { station.commitBodies.count }, commits + 1)
         try await checkRotated(from: old, kids: kids)
@@ -409,16 +409,16 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         XCTAssertFalse(open)
     }
 
-    /// The project went and the credentials missed it. A Connections page opened before still has the project's access:
+    /// The group went and the credentials missed it. A Connections page opened before still has the group's access:
     /// its save brings the credentials up to date and leaves that access out.
-    func testAConnectionsSaveLeavesOutAProjectThatWent() async throws {
+    func testAConnectionsSaveLeavesOutAGroupThatWent() async throws {
         let store = RemoteCredentialStore(custodian), item = RemoteAccountConnection.Item(id: "0123456789abcdef0123456789abcdef", name: "Dev")
         let connection = RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", only: [item.id], items: [item])
-        let project = try XCTUnwrap(RemoteConnectionPlace(CredVectors.project))
+        let group = try XCTUnwrap(RemoteConnectionPlace(CredVectors.group))
         func names(_ description: String) -> RemoteConnectionNames {
-            RemoteConnectionNames(entries: [.init(ref: "Agora:Dev", description: description, scopes: [project])],
-                defaults: [.init(service: "Agora", ref: "Agora:Dev", projectID: CredVectors.projectID),
-                    .init(service: "Agora", ref: "Agora:Dev", projectID: nil)])
+            RemoteConnectionNames(entries: [.init(ref: "Agora:Dev", description: description, scopes: [group])],
+                defaults: [.init(service: "Agora", ref: "Agora:Dev", groupID: CredVectors.groupID),
+                    .init(service: "Agora", ref: "Agora:Dev", groupID: nil)])
         }
         func save(_ description: String, _ revision: String?) async throws {
             try await store.save([connection], names: names(description), revision: revision) {
@@ -427,14 +427,14 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         }
         try await save("First", store.read(connection).revision)
         let revision = try await store.read(connection).revision
-        try CredVectors.removeProject(CredVectors.projectID, from: log, now: now)
+        try CredVectors.removeGroup(CredVectors.groupID, from: log, now: now)
         await declined { try await follow() }
 
         try await save("Second", revision)
         let list = try await custodian.names()
         XCTAssertEqual(list.entries.filter { isConnection($0.reference) },
             [CredListEntry(reference: "Agora:Dev", service: nil, description: "Second", scopes: [])])
-        XCTAssertEqual(list.defaults, [CredListDefault(service: "Agora", reference: "Agora:Dev", projectId: nil)])
+        XCTAssertEqual(list.defaults, [CredListDefault(service: "Agora", reference: "Agora:Dev", groupId: nil)])
         XCTAssertNil(try storage.keystore().behind)
     }
 }

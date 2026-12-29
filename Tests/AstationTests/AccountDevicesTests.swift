@@ -92,7 +92,7 @@ final class AccountDevicesTests: XCTestCase {
     @MainActor func testTheAccessSheetShowsTheTwoChoicesAndWaitsForOneOnAManager() {
         let phone = SettingsWindowController.accessAlert(name: "iPad", role: .control)
         XCTAssertEqual(phone.alert.messageText, "Access for iPad")
-        XCTAssertEqual(phone.alert.informativeText, "To let it change devices, hosts and projects, use Make Manager… instead.")
+        XCTAssertEqual(phone.alert.informativeText, "To let it change devices, hosts and groups, use Make Manager… instead.")
         XCTAssertEqual(phone.alert.buttons.map(\.title), ["Save with Touch ID", "Cancel"])
         XCTAssertEqual(phone.choice.role, .control, "what it has now is chosen")
         XCTAssertTrue(phone.alert.buttons[0].isEnabled)

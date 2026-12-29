@@ -49,7 +49,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     }
     private var requestsChange: AnyCancellable?
     /// Every paired host, for the names of the ones that ask.
-    var pairedHosts: () -> [ProjectHost] = { [] }
+    var pairedHosts: () -> [GroupHost] = { [] }
     /// Opens the Settings page that answers a request.
     var openRequests: (AgentRequests.Page) -> Void = { _ in }
     /// Every approval and request that waits for the owner.
