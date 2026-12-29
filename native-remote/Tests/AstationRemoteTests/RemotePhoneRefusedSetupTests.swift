@@ -219,6 +219,11 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
         return phone
     }
 
+    private func unfinished() throws -> Bool {
+        let phone = try phone()
+        return try phone.setupUnfinished(in: phone.localMembership())
+    }
+
     private func setUpList() async throws -> RemoteRecoveryKit {
         try await phone(settingUp: true).prepareHomeManager(name: "Phone", current: { true }) { self.approvals.append($0); return true }
     }
@@ -227,7 +232,7 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
         try phone().confirmHomeKitSaved(await setUpList())
         XCTAssertEqual(approvals, [.setup, .backup])
         XCTAssertEqual(owners.asked, ["challenge", "commit"])
-        XCTAssertFalse(try phone().setupUnfinished())
+        XCTAssertFalse(try unfinished())
         try await phone().finishSetup(current: { true }) { XCTFail("nothing is left to finish"); return true }
         XCTAssertEqual(owners.asked.count, 2)
     }
@@ -235,7 +240,7 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
     func testAnOwnersRecordWhoseAnswerWasLostGoesAgainWithNobodyAskedAndAnExpiredOneIsFinishedOnce() async throws {
         owners.answers = [.lost, .unavailable, .expired, .recorded]
         try phone().confirmHomeKitSaved(await setUpList())
-        XCTAssertFalse(try phone().setupUnfinished(), "one is on its way")
+        XCTAssertFalse(try unfinished(), "one is on its way")
         for expected in [["challenge", "commit", "receipt"], ["challenge", "commit", "receipt", "receipt"]] {
             let phone = try phone(settingUp: true)
             let serving = Task { try await phone.serveHome(label: "Phone", current: { true }) }
@@ -245,14 +250,14 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
             XCTAssertEqual(owners.asked, expected)
         }
         XCTAssertEqual(Set(owners.proofs).count, 1, "the same signed record each time")
-        XCTAssertTrue(try phone().setupUnfinished())
+        XCTAssertTrue(try unfinished())
         do { try await phone().finishSetup(current: { true }) { false }; XCTFail("declined") }
         catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
-        XCTAssertTrue(try phone().setupUnfinished())
+        XCTAssertTrue(try unfinished())
         var asked = 0
         try await phone().finishSetup(current: { true }) { asked += 1; return true }
         XCTAssertEqual(asked, 1)
-        XCTAssertFalse(try phone().setupUnfinished())
+        XCTAssertFalse(try unfinished())
     }
 
     func testAStationThatCantRecordTheOwnerDoesntStopTheSetup() async throws {

@@ -19,6 +19,7 @@ private final class OwnerStation: AccountOIDCHTTP, @unchecked Sendable {
     enum Answer { case recorded, lost, unavailable, expired }
     let origin: String, claims: AuthClaims
     var answers: [Answer] = []
+    var onRequest: ((String) async throws -> Void)?
     private(set) var asked: [String] = []
     private(set) var proofs: [Data] = []
 
@@ -27,6 +28,7 @@ private final class OwnerStation: AccountOIDCHTTP, @unchecked Sendable {
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         let parts = request.url!.pathComponents, body = try XCTUnwrap(request.httpBody)
         asked.append(parts.last!)
+        try await onRequest?(parts.last!)
         let genesis = parts[parts.count - 3]
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         if parts.last == "challenge" {
@@ -813,6 +815,43 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await last.recordOwner(session: session, under: OwnerConfirmation(), current: { true })
         XCTAssertEqual(h.setupRequests, [.genesis, .stationBinding])
         XCTAssertEqual(last.ownerRecord, .recorded)
+    }
+
+    func testTheOwnersRecordAndWorkOnTheDeviceListDontHoldEachOtherUp() async throws {
+        let h = RecoveryCoordinatorHarness(), station = owners(), session = try ownerSession(station.claims)
+        let coordinator = try h.coordinator(relayURL: ownerStation)
+        coordinator.ownershipHTTP = station
+        h.allowNewDataKey = false
+        _ = try await coordinator.exportedKit(under: OwnerConfirmation())
+        h.allowNewDataKey = true
+        // A lost answer, while the credentials and a pairing read the list.
+        station.answers = [.lost, .recorded]
+        station.onRequest = { _ in _ = try await coordinator.credentialLog() }
+        do { try await coordinator.recordOwner(session: session, under: OwnerConfirmation(), current: { true }); XCTFail("lost") } catch {}
+        XCTAssertEqual(coordinator.ownerRecord, .waiting)
+        station.onRequest = nil
+        // The key's backup holds the account's lock while its owner is asked.
+        h.ownerConfirmation = { request in
+            XCTAssertEqual(request.purpose, .keyBackup)
+            XCTAssertTrue(coordinator.isBusy)
+            try await coordinator.recordOwner(session: session, under: nil, current: { true })
+            return true
+        }
+        _ = try await coordinator.setup()
+        XCTAssertEqual(station.asked, ["challenge", "commit", "receipt"])
+        let reopened = try h.coordinator(relayURL: ownerStation)
+        XCTAssertEqual(reopened.ownerRecord, .recorded)
+        XCTAssertEqual(reopened.committedHead?.seq, 2)
+    }
+
+    func testAMacThatNoLongerManagesTheListIsntAskedToFinish() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(relayURL: ownerStation)
+        _ = try await coordinator.setup()
+        XCTAssertEqual(coordinator.ownerRecord, .missing)
+        _ = try await addNativeMember("manager-b", roles: ["control", "manage", "view"], harness: h)
+        try await append(["action": "set_roles", "device_id": "manager-a", "roles": ["control", "view"]], harness: h)
+        do { _ = try await coordinator.credentialLog(); XCTFail("not a manager") } catch {}
+        XCTAssertEqual(coordinator.ownerRecord, .recorded)
     }
 
     func testAnotherKindOfStationKeepsNoOwners() async throws {

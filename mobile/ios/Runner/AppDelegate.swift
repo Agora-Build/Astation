@@ -261,7 +261,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               shown: EncryptionRecoveryShown.kid(account: membership.accountId()), current: device.currentKeyID())
           }
           canExportKit = try device.canExportRecoveryKit(in: membership)
-          setupUnfinished = (try? device.setupUnfinished()) == true
+          setupUnfinished = (try? device.setupUnfinished(in: membership)) == true
           switch try? device.managerActivation(in: membership) {
           case .waitingForHandoff?: managerSetup = "waitingForHandoff"
           case .staleHandoff?: managerSetup = "staleHandoff"

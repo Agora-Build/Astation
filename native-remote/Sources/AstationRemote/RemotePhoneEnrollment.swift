@@ -1844,10 +1844,11 @@ public final class RemotePhoneEnrollment {
             client: RemoteStationBindingApproval(origin: station, http: ownershipHTTP), read: store.read, write: store.write, now: now)
     }
 
-    /// This phone started the account's device list, and Station has no record yet of which account owns its hosts.
-    /// Until it does, hosts can't message each other.
-    public func setupUnfinished() throws -> Bool {
-        guard case .home(let home) = try saved(), home.kitSaved else { return false }
+    /// This phone started the account's device list and manages it, and Station has no record yet of which account owns
+    /// its hosts. Until it does, hosts can't message each other.
+    public func setupUnfinished(in log: MembershipLog) throws -> Bool {
+        guard case .home(let home) = try saved(), home.kitSaved,
+              try activeMemberRoles(in: log).contains("manage") else { return false }
         return try ownerState(genesis: homeBootstrap(home).genesisHash, account: home.account) == .missing
     }
 
@@ -1861,7 +1862,7 @@ public final class RemotePhoneEnrollment {
     /// Finish Setup: records the owner, which the setup couldn't.
     public func finishSetup(current: () -> Bool, confirm: () async -> Bool) async throws {
         let log = try await currentMembership(current: current)
-        guard try setupUnfinished() else { return }
+        guard try setupUnfinished(in: log) else { return }
         try await recordOwner(log: log, current: current, confirm: confirm)
     }
 

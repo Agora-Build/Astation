@@ -319,13 +319,15 @@ class AstationHubManager: ObservableObject {
 
     /// Sends a signed record Station never answered until it does. Its receipt comes even after the request expired.
     @MainActor func resendOwnerRecord() {
-        guard ownerRecordTask == nil, !needsAccountSignIn, let coordinator = try? recoveryCoordinator(),
-              coordinator.ownerRecord == .waiting else { return }
+        guard !needsAccountSignIn, let coordinator = try? recoveryCoordinator(), coordinator.ownerRecord == .waiting else { return }
+        ownerRecordTask?.cancel()
         ownerRecordTask = Task { @MainActor [weak self] in
-            defer { self?.ownerRecordTask = nil }
-            while let self, self.accountRecovery === coordinator, coordinator.ownerRecord == .waiting {
+            while !Task.isCancelled, let self, self.accountRecovery === coordinator, !self.needsAccountSignIn,
+                  coordinator.ownerRecord == .waiting {
                 do { try await self.recordOwner(coordinator, under: nil) } catch {
                     Log.info("[Account] Station hasn't recorded the hosts' owner yet: \(error.localizedDescription)")
+                    // Only the account that signed it can send it; the next sign-in starts this again.
+                    if error as? AccountLoginError == .changed { return }
                 }
                 guard coordinator.ownerRecord == .waiting else { return }
                 try? await Task.sleep(for: .seconds(30))
@@ -338,7 +340,10 @@ class AstationHubManager: ObservableObject {
         let current = { [weak self] in
             self?.accountGeneration == epoch && self?.stationRelayUrl == origin && self?.accountRecovery === coordinator
         }
-        defer { NotificationCenter.default.post(name: .accountLoginChanged, object: nil) }
+        let before = coordinator.ownerRecord
+        defer {
+            if coordinator.ownerRecord != before { NotificationCenter.default.post(name: .accountLoginChanged, object: nil) }
+        }
         _ = try await auth.accessToken(relayURL: origin)
         guard let session = try await auth.current()?.session, current(), session.subject == account else {
             throw AccountLoginError.changed

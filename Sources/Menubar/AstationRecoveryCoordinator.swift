@@ -2645,17 +2645,22 @@ final class AstationRecoveryCoordinator {
     /// Without it hosts can't message each other. `waiting`: signed, but Station hasn't answered.
     var ownerRecord: OwnerRecord {
         guard RemoteStationBindingApproval.serves(relayURL), saved.restoreKit == nil,
-              (try? securitySetupComplete) == true, saved.stationBindingReceipts?[relayURL] == nil else { return .recorded }
+              (try? securitySetupComplete) == true, saved.stationBindingReceipts?[relayURL] == nil,
+              let member = membershipLog?.member(deviceId: managerID), member.status == .active,
+              member.roles.contains("manage") else { return .recorded }
         return saved.stationBindingProofs?[relayURL] == nil ? .missing : .waiting
     }
 
     var ownershipHTTP: AccountOIDCHTTP = AccountURLSessionHTTP(maximumResponseBytes: 8192)
+    private var recordingOwner = false
 
     /// Records `session`'s account as the hosts' owner, signed under `owner`'s answer. The proof is saved before it's
-    /// sent: one whose answer was lost goes again as it is, with nobody asked.
+    /// sent: one whose answer was lost goes again as it is, with nobody asked. It never changes the device list, so it
+    /// doesn't take `busy`: a pairing or a host's channel goes on meanwhile.
     func recordOwner(session: AccountLoginSession, under owner: OwnerConfirmation?, current: () -> Bool) async throws {
-        try begin()
-        defer { busy = false }
+        guard !recordingOwner else { throw RemoteRecoveryError.busy }
+        recordingOwner = true
+        defer { recordingOwner = false }
         try requireDurableRecoveryCheckpoint()
         guard let kit = try currentKit(), current() else { throw RemoteRecoveryError.notCommitted }
         let client = try RemoteStationBindingApproval(origin: relayURL, http: ownershipHTTP)
