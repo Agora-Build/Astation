@@ -16,7 +16,8 @@ struct DictationSettings: Codable, Equatable {
     var polishing = false
     var provider: DictationLLMProvider = .local
     var typeInActiveTextField = true
-    var sendToAtem = false
+    /// Shows the words in a window first, to edit or polish.
+    var reviewFirst = true
     var saveToFiles = false
     var folderPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         .appendingPathComponent("Astation/Dictation", isDirectory: true).path
@@ -50,14 +51,13 @@ struct DictationSettings: Codable, Equatable {
     var outputSummary: String {
         var outputs = [String]()
         if typeInActiveTextField { outputs.append("Active text field") }
-        if sendToAtem { outputs.append("Active Atem") }
         if saveToFiles { outputs.append("Files") }
         outputs.append("Floating captions")
         return outputs.joined(separator: " + ")
     }
 
     private enum CodingKeys: String, CodingKey {
-        case polishing, provider, typeInActiveTextField, sendToAtem, saveToFiles, folderPath
+        case polishing, provider, typeInActiveTextField, reviewFirst, saveToFiles, folderPath
         case cloudModel, localEndpoint, localModel, customEndpoint, customModel, consentEndpoint
     }
 }
@@ -69,7 +69,7 @@ extension DictationSettings {
         polishing = try values.decodeIfPresent(Bool.self, forKey: .polishing) ?? polishing
         provider = try values.decodeIfPresent(DictationLLMProvider.self, forKey: .provider) ?? provider
         typeInActiveTextField = try values.decodeIfPresent(Bool.self, forKey: .typeInActiveTextField) ?? typeInActiveTextField
-        sendToAtem = try values.decodeIfPresent(Bool.self, forKey: .sendToAtem) ?? sendToAtem
+        reviewFirst = try values.decodeIfPresent(Bool.self, forKey: .reviewFirst) ?? reviewFirst
         saveToFiles = try values.decodeIfPresent(Bool.self, forKey: .saveToFiles) ?? saveToFiles
         folderPath = try values.decodeIfPresent(String.self, forKey: .folderPath) ?? folderPath
         cloudModel = try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? cloudModel

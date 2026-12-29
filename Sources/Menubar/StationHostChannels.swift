@@ -264,7 +264,7 @@ final class StationChannelSocket {
         closed(Self.refusal(status: status))
     }
 
-    static let notConnected = "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry."
+    static let notConnected = "This host isn't connected to Station right now. Try again in a moment. If that doesn't help, check that Atem is running on it (atem status)."
 
     /// Why Station refused the channel's upgrade; nil when it never answered or the channel had opened.
     static func refusal(status: Int?) -> String? {

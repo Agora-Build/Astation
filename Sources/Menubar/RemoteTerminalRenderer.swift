@@ -33,8 +33,12 @@ private final class WeakTerminalScriptHandler: NSObject, WKScriptMessageHandler 
     }
 }
 
-private final class TerminalWebView: WKWebView {
+private final class TerminalWebView: WKWebView, DictationBox {
     var configureContextMenu: ((NSMenu) -> Void)?
+    weak var renderer: RemoteTerminalRenderer?
+
+    var takesDictation: Bool { renderer?.takesInput == true }
+    func insertDictation(_ text: String) { renderer?.type(DictationKeys.line(text)) }
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
@@ -63,6 +67,7 @@ final class RemoteTerminalRenderer: NSObject, WKNavigationDelegate, WKUIDelegate
         pageURL = RemoteTerminalAssets.pageURL
         super.init()
         handler.renderer = self
+        terminalView.renderer = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -89,6 +94,8 @@ final class RemoteTerminalRenderer: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     func paste(_ text: String, epoch: String, submit: Bool = false) { call("paste", arguments: [text, epoch, submit]) }
+    func type(_ text: String) { call("type", arguments: [text]) }
+    var takesInput: Bool { isReady && inputEnabled }
     func copySelection() { call("copySelection", arguments: []) }
 
     private func configureContextMenu(_ menu: NSMenu) {

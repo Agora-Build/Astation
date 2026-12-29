@@ -137,7 +137,10 @@ extension RemoteRowsStore {
             sign: { try identity.signRowsRequest($0, expectedPublicKey: signing) },
             accessToken: { try await auth.accessToken(relayURL: relay) }),
             keys: try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: coordinator.accountID).map { AccountKey(kid: $0.kid, k: $0.key) },
-            kid: keyCurrentKid(log: list), name: { [weak hub] id in
+            kid: keyCurrentKid(log: list), repos: { [weak hub] in
+                guard let hub else { throw CancellationError() }
+                return try await hub.accountGroups.repos(in: list) + hub.seenRepos.names.values
+            }, name: { [weak hub] id in
                 // Its ID stands in for a name it doesn't have.
                 hub.map { $0.name(of: id) }.flatMap { $0 == id ? nil : $0 }
             }, log: { Log.info("[Memory] \($0)") })

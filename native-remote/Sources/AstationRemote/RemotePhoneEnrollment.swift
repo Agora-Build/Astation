@@ -82,9 +82,9 @@ public final class RemotePhoneEnrollment {
     /// The credentials are signed again under a list change that holds the list's turn.
     private var signingAgain = false
     /// Opened repos documents by group and digest: a digest never names another text.
-    private var openedRepos: [String: [String]] = [:]
-    /// The repos' names as Git spells them, by key, as the groups were last read. The credentials' device checks use them.
-    private var repoLabels: [String: String] = [:]
+    private var openedRepos: [String: [String: String]] = [:]
+    /// The repos the account's hosts have said they have.
+    var seenRepos: @MainActor () -> RemoteSeenRepos = { RemoteSeenRepos() }
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
@@ -434,7 +434,7 @@ public final class RemotePhoneEnrollment {
         try requireScope(scope)
         try await repos().resealAll(in: log, keys: heldKeys(in: log), under: kid, device: deviceID,
             time: { [now] in now().wallMs }, sign: rowsSigner())
-        return try await rows(in: log, http) { _ in nil }.sealAgain(listed: keyListedKids(log: log), retired: retired, deleting: count)
+        return try await rows(in: log, http, documents: repos()) { _ in nil }.sealAgain(listed: keyListedKids(log: log), retired: retired, deleting: count)
     }
 
     /// Signs a manager's write of an account row. A Station call signs off the main actor; the identity lives on it.
@@ -1701,31 +1701,21 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Account › Groups, in the page's JSON: the list's live groups with their repos, the hosts whose
-    /// messaging key is on the list, the repos in the account's directory, the repos' names, and the head the read was
-    /// made at.
+    /// messaging key is on the list, the repos seen on the hosts, the repos' names, and the head the read was made at.
     public func accountGroups(current: () -> Bool) async throws -> [String: Any] {
-        try await accountGroups(station: transport.groupRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
-            current: current)
+        try await accountGroups(station: transport.groupRepos(), current: current)
     }
 
-    func accountGroups(station: @autoclosure () throws -> RemoteGroupReposHTTP,
-        rows: (MembershipLog) throws -> RemoteRowsStore, current: () -> Bool) async throws -> [String: Any] {
-        let log = try await currentMembership(current: current)
-        // Any active device reads them. The Station gives the repos' names, from the hosts, only to a manager.
-        let manages = try activeMemberRoles(in: log).contains("manage")
-        let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        let page = try await RemotePhoneGroupPage.read(log, manages: manages, labels: {
-            // The page is whole without them: it shows a repo as its group spells it.
-            manages ? (try? await rows(log).repoLabels()) ?? [:] : [:]
-        }) { group, hash in
+    func accountGroups(station: @autoclosure () throws -> RemoteGroupReposHTTP, current: () -> Bool) async throws -> [String: Any] {
+        let log = try await currentMembership(current: current), station = try station()
+        // Any active device reads them.
+        return try await RemotePhoneGroupPage.read(log, manages: activeMemberRoles(in: log).contains("manage"),
+            seen: seenRepos().names) { group, hash in
             // The Station keeps a document while a live group names it. A missing one fails the read: shown as
             // "no repos", the next save would sign the group without them.
-            guard let repos = try await station.read(groupID: group, reposHash: hash, keys: keys, genesis: genesis,
-                device: device) else { throw RemoteGroupReposError.refused(404) }
+            guard let repos = try await liveRepos(group, hash, in: log, from: station) else { throw RemoteGroupReposError.refused(404) }
             return repos
         }
-        repoLabels = page["names"] as? [String: String] ?? [:]
-        return page
     }
 
     /// Account › Groups' save of the page's `group`, based on its read at `revision` (designs/groups §4.1):
@@ -1830,10 +1820,12 @@ public final class RemotePhoneEnrollment {
         return try rows(in: log, name: name)
     }
 
-    private func rows(in log: MembershipLog, _ http: RemoteRowsHTTP? = nil, name: @escaping @MainActor (String) -> String?) throws
-        -> RemoteRowsStore {
-        RemoteRowsStore(try http ?? transport.rows(device: deviceID, genesis: log.genesisHash(), time: { [now] in now().wallMs },
-            sign: rowsSigner()), keys: heldKeys(in: log), kid: keyCurrentKid(log: log), name: name,
+    private func rows(in log: MembershipLog, _ http: RemoteRowsHTTP? = nil, documents: RemoteGroupReposHTTP? = nil,
+        name: @escaping @MainActor (String) -> String?) throws -> RemoteRowsStore {
+        let documents = try documents ?? transport.groupRepos()
+        return RemoteRowsStore(try http ?? transport.rows(device: deviceID, genesis: log.genesisHash(), time: { [now] in now().wallMs },
+            sign: rowsSigner()), keys: heldKeys(in: log), kid: keyCurrentKid(log: log),
+            repos: { [self] in try await knownRepos(in: log, from: documents) }, name: name,
             log: { Logger(subsystem: "build.agora.astation.ios", category: "memory").notice("\($0, privacy: .public)") })
     }
 
@@ -2495,7 +2487,9 @@ public final class RemotePhoneEnrollment {
                 return log.snapshot()
             }, listView: { @MainActor [weak self] log in
                 guard let self, app.current() else { throw AccountLoginError.changed }
-                return try await RemotePhoneCredentialFollow.view(log) { try await self.liveRepos($0, $1, from: documents) }
+                return try await RemotePhoneCredentialFollow.view(log) {
+                    try await self.liveRepos($0, $1, in: log, from: documents)?.keys.sorted()
+                }
             }, signing: signer,
             handedKeys: { @MainActor [weak self] log in try await self?.credentialKeysHanded(in: log) ?? [] },
             keysChanged: { [weak self] in
@@ -2507,7 +2501,7 @@ public final class RemotePhoneEnrollment {
             }, certificates: { @MainActor in
                 try RemotePhoneHostCertificates(account: account, genesis: genesis, device: device).kept()
             }, nameOf: { @MainActor [weak self] id in
-                if let label = self?.repoLabels[id] { return label }
+                if let label = self?.repoNames[id] { return label }
                 return HostNameCache().name(for: id).map(HostDisplayName.isolated) ?? id
             })
         credentialClient = (genesis, custodian)
@@ -2552,15 +2546,29 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    /// The repos of a group's document at `hash`; nil when the Station keeps no copy.
-    private func liveRepos(_ group: String, _ hash: String, from station: RemoteGroupReposHTTP) async throws -> [String]? {
+    /// The repos of a group's document at `hash`, as Git spells them by their keys; nil when the Station keeps no copy.
+    private func liveRepos(_ group: String, _ hash: String, in log: MembershipLog, from station: RemoteGroupReposHTTP) async throws
+        -> [String: String]? {
         let id = group + "/" + hash
         if let opened = openedRepos[id] { return opened }
-        let log = try localMembership()
         let repos = try await station.read(groupID: group, reposHash: hash, keys: heldKeys(in: log),
-            genesis: log.genesisHash(), device: deviceID)?.keys.sorted()
+            genesis: log.genesisHash(), device: deviceID)
         openedRepos[id] = repos
         return repos
+    }
+
+    /// Every repo this phone knows, as Git spells it: those of the groups in `log`, and those seen on the hosts.
+    private func knownRepos(in log: MembershipLog, from station: RemoteGroupReposHTTP) async throws -> [String] {
+        for group in log.groups() {
+            guard let hash = group.reposHash else { continue }
+            guard try await liveRepos(group.id, hash, in: log, from: station) != nil else { throw RemoteGroupReposError.refused(404) }
+        }
+        return Array(repoNames.values)
+    }
+
+    /// The names it has read so far, by key.
+    private var repoNames: [String: String] {
+        openedRepos.values.reduce(into: seenRepos().names) { $0.merge($1, uniquingKeysWith: RemoteGroupRepo.spelling) }
     }
 
     /// `RemoteCredentialCustodian.signAgain` under the answer of `credentials`, on the list whose turn this phone holds.

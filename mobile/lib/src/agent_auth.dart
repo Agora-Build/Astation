@@ -48,7 +48,8 @@ String launchKeyLine(
   List<AccountGroup> groups,
   List<ScopedItem> credentials,
 ) {
-  final repo = workspace.repo;
+  final name = workspace.repo;
+  final repo = name == null ? null : AccountGroup.keyOf(name);
   final holding = groups.where((row) => row.repos.contains(repo));
   final own = group ?? holding.singleOrNull?.id;
   final scopes = [

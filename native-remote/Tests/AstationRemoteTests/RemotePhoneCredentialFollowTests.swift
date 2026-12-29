@@ -523,7 +523,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
     }
 
     /// Before the `on` of a new account key, with the phone's own keys and signature: the group's document is stored
-    /// again under it, then every row. What nobody can seal is counted. A document that can't be stored, or another
+    /// again under it, then every row, a repo's named by the group and by a connected host. What nobody can seal is counted. A document that can't be stored, or another
     /// list's scope, throws, so no `on` is signed.
     func testWhatNoHostSealedIsStoredAgainUnderANewAccountKey() async throws {
         let f = try FollowFixture()
@@ -540,6 +540,12 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         try memory.skill("build", version: 1, in: rowScopeHost(atemId: "host-b"), files: ["SKILL.md": "make"], key: old)
         try memory.vault("Plans", in: rowScopeGlobal(), entries: ["one"], key: old)
         let lost = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
+        for named in [repo, "github.com/agora-build/vox"] {
+            try memory.fact("Named", in: rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: named), key: old)
+        }
+        var seen = RemoteSeenRepos()
+        seen.read(["workspaces": [["repo": "github.com/Agora-Build/Vox"]]], from: "host-b")
+        phone.seenRepos = { seen }
         try memory.fact("Lost", in: lost, key: old)
         let host = "reseal-rows.station.invalid", config = URLSessionConfiguration.ephemeral, identity = f.phones.identity
         config.protocolClasses = [RecoveryHTTPStub.self]

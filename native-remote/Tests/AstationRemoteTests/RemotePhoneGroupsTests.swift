@@ -67,7 +67,7 @@ final class RemotePhoneGroupsTests: XCTestCase {
         var opened: [String] = []
         let vox = "github.com/agora-build/vox", astation = "github.com/agora-build/astation", atem = "github.com/agora-build/atem"
         let labels = [vox: "github.com/Agora-Build/Vox", atem: "github.com/Agora-Build/Atem"]
-        let page = try await RemotePhoneGroupPage.read(list.log, manages: true, labels: { labels }) { group, hash in
+        let page = try await RemotePhoneGroupPage.read(list.log, manages: true, seen: labels) { group, hash in
             opened.append(group + " " + hash)
             return [atem: atem, astation: "github.com/Agora-Build/Astation"]
         }
@@ -81,7 +81,7 @@ final class RemotePhoneGroupsTests: XCTestCase {
             "revision": list.log.head().hash] as NSDictionary)
 
         do {
-            _ = try await RemotePhoneGroupPage.read(list.log, manages: true, labels: { [:] }) { _, _ in throw RemoteGroupReposError.refused(404) }
+            _ = try await RemotePhoneGroupPage.read(list.log, manages: true, seen: [:]) { _, _ in throw RemoteGroupReposError.refused(404) }
             XCTFail("a document that can't be opened fails the read")
         } catch { XCTAssertEqual(error as? RemoteGroupReposError, .refused(404)) }
     }
@@ -417,7 +417,8 @@ final class RemotePhoneGroupCallsTests: XCTestCase {
                 genesis: log.genesisHash(), time: { f.list.now.wallMs }, sign: { input in
                     try DispatchQueue.main.sync { try MainActor.assumeIsolated { try identity.signRowsRequest(input) } }
                 }, accessToken: { "test-account-token" })
-            return RemoteRowsStore(http, keys: [f.key], kid: keyCurrentKid(log: log), name: { _ in nil }, log: { XCTFail($0) })
+            return RemoteRowsStore(http, keys: [f.key], kid: keyCurrentKid(log: log), repos: { [] }, name: { _ in nil },
+                log: { XCTFail($0) })
         }
     }
 
@@ -447,26 +448,24 @@ final class RemotePhoneGroupCallsTests: XCTestCase {
 
         let phone = f.phone()
         _ = try await phone.activateManager(current: { true }) { _ in true }
-        let memory = RowsStation(device: f.phoneID, genesis: f.list.kit.genesisHash, key: f.identity.publicIdentity.authKey)
-        let rows = rows(f, memory)
         func expect(_ seen: [String: String]) async throws {
-            let read = try await phone.accountGroups(station: station(state), rows: rows, current: { true })
+            let read = try await phone.accountGroups(station: station(state), current: { true })
             XCTAssertEqual(read as NSDictionary, ["groups": [page(group, repos: repos)], "keys": ["host-b"],
                 "repos": seen.keys.sorted(), "names": names.merging(seen) { $1 }, "revision": f.list.log.head().hash] as NSDictionary)
         }
         try await expect([:])
-        try memory.directory(["github.com/agora-build/vox", "github.com/Agora-Build/Atem"], key: f.key)
-        try memory.directory(["github.com/Agora-Build/Vox"], key: f.key)
+        // What a host said it has when the phone connected to it.
+        var seen = RemoteSeenRepos()
+        seen.read(["workspaces": [["repo": "github.com/Agora-Build/Atem"], ["repo": "github.com/Agora-Build/Vox"], ["repo": "local:notes"]]],
+            from: "host-a")
+        phone.seenRepos = { seen }
         try await expect(["github.com/agora-build/atem": "github.com/Agora-Build/Atem",
             "github.com/agora-build/vox": "github.com/Agora-Build/Vox"])
-        XCTAssertEqual(memory.refused, 0)
-        memory.answer = { _, _ in (503, [:]) }
-        // The repos' names can't be read: the page is whole without them.
-        try await expect([:])
 
         // The Station lost the copy: the page fails, never showing the group without its repos.
+        let fresh = f.phone()
         do {
-            _ = try await phone.accountGroups(station: station(ReposStation()), rows: rows, current: { true })
+            _ = try await fresh.accountGroups(station: station(ReposStation()), current: { true })
             XCTFail("the document is missing")
         } catch { XCTAssertEqual(error as? RemoteGroupReposError, .refused(404)) }
     }
@@ -490,11 +489,9 @@ final class RemotePhoneGroupCallsTests: XCTestCase {
             encryption: RemoteEnrollmentCoding.text(device.encryptionKey.raw), membership: f.list.log.storedJson(),
             keys: [.init(kid: f.key.kid, k: RemoteEnrollmentCoding.text(f.key.k))]))))
 
-        let phone = f.phone()
         func read() async throws -> [String: Any] {
-            // The names of the repos on the hosts are a manager's to read, so the Station isn't asked for them.
-            try await phone.accountGroups(station: station(state), rows: { _ in throw RemoteRecoveryError.notCommitted },
-                current: { true })
+            // Opened again each time, as after a new account key.
+            try await f.phone().accountGroups(station: station(state), current: { true })
         }
         let answer = try await read()
         XCTAssertEqual(answer as NSDictionary, ["groups": [page(group, repos: repos)], "keys": [], "repos": [],

@@ -127,11 +127,8 @@ struct AgentPageView: View {
     private var taskField: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Give this agent a task", text: $terminal.task, axis: .vertical)
-                    .lineLimit(1...5)
-                    .textFieldStyle(.roundedBorder)
+                MessageBox(placeholder: "Give this agent a task", text: $terminal.task) { Task { await terminal.sendTask() } }
                     .disabled(terminal.sendingTask)
-                    .onSubmit { Task { await terminal.sendTask() } }
                     .accessibilityLabel("Task")
                 Button("Send") { Task { await terminal.sendTask() } }
                     .buttonStyle(.borderedProminent)
@@ -148,11 +145,8 @@ struct AgentPageView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(terminal.composer.placeholder, text: $terminal.prompt, axis: .vertical)
-                    .lineLimit(1...5)
-                    .textFieldStyle(.roundedBorder)
+                MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send)
                     .disabled(!terminal.composer.editable)
-                    .onSubmit(terminal.send)
                     .accessibilityLabel("Message")
                 Button(terminal.composer.title, action: terminal.send)
                     .buttonStyle(.borderedProminent)
@@ -167,6 +161,37 @@ struct AgentPageView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
+    }
+}
+
+/// Return sends, Shift-Return starts a new line, and the box grows with the lines.
+struct MessageBox: View {
+    let placeholder: String
+    @Binding var text: String
+    let send: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var focused: Bool
+    @State private var returnsCursor = false
+
+    var body: some View {
+        TextField(placeholder, text: $text, axis: .vertical)
+            .lineLimit(1...8)
+            .textFieldStyle(.roundedBorder)
+            .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
+                // An input method takes Return itself while one still composes.
+                guard press.modifiers.contains(.shift), let editor = NSApp.currentEvent?.window?.firstResponder as? NSTextView,
+                      !editor.hasMarkedText() else { return .ignored }
+                editor.insertNewlineIgnoringFieldEditor(nil)
+                return .handled
+            }
+            .onSubmit(send)
+            .focused($focused)
+            // The box is off while a message is on its way, which takes the cursor from it.
+            .onChange(of: isEnabled) { _, enabled in
+                guard enabled else { returnsCursor = focused; return }
+                if returnsCursor, NSApp.keyWindow.map({ $0.firstResponder === $0 }) != false { focused = true }
+            }
+            .help("Return sends. Shift-Return starts a new line.")
     }
 }
 

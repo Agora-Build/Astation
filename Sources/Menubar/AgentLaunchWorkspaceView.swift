@@ -5,7 +5,7 @@ struct HostFolder: Hashable {
     let root: String
     let path: String
     let id: String?
-    /// The key of the repo it is a checkout of.
+    /// The repo it is a checkout of, as Git spells it.
     var repo: String?
     var displayPath: String { path.isEmpty ? root : (root as NSString).appendingPathComponent(path) }
     var selection: [String: String] { id.map { ["id": $0] } ?? ["root": root, "path": path] }

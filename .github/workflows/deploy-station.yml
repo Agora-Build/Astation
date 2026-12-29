@@ -1,8 +1,13 @@
 name: Deploy Station
 
 on:
+  # A deployment drops every app's and host's connection for a while, so a merge that leaves Station alone skips it.
+  # Run it by hand after a change to the deployment itself, or a merge of over 300 files: GitHub checks no more.
   push:
     branches: [main]
+    paths:
+      - 'relay-server/**'
+      - 'webapp/**'
   workflow_dispatch:
 
 permissions:

@@ -115,7 +115,6 @@ final class AccountGroups: ObservableObject {
     private func group(_ group: GroupInfo, in log: MembershipLog) async throws -> AccountGroup {
         var repos: [String: String] = [:]
         if let hash = group.reposHash { repos = try await document(hash, of: group.id, in: log) }
-        RepoLabels.shared.add(repos)
         return AccountGroup(id: group.id, name: group.name, address: group.address, hosts: group.hosts,
             messaging: group.messaging, repos: repos.keys.sorted(), revision: log.head().hash)
     }
@@ -133,10 +132,22 @@ final class AccountGroups: ObservableObject {
         return created
     }
 
+    /// A group's repos as Git spells them, by key. Pages then show them by those names.
     func document(_ hash: String, of group: String, in log: MembershipLog) async throws -> [String: String] {
-        if let known = documents[hash] { return known }
-        guard let repos = try await access.readRepos(group, hash, log) else { throw RemoteGroupReposError.refused(404) }
+        var repos = documents[hash]
+        if repos == nil { repos = try await access.readRepos(group, hash, log) }
+        guard let repos else { throw RemoteGroupReposError.refused(404) }
         documents[hash] = repos
+        RepoLabels.shared.add(repos)
+        return repos
+    }
+
+    /// The repos of every group in `log`, as Git spells them.
+    func repos(in log: MembershipLog) async throws -> [String] {
+        var repos: [String] = []
+        for group in log.groups() {
+            if let hash = group.reposHash { repos += try await document(hash, of: group.id, in: log).values }
+        }
         return repos
     }
 

@@ -1579,6 +1579,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         workspace.channelReady = { [weak self] in self?.custody?.channelReady(host.atem_device_id) }
         workspace.activityChanged = { [weak self] entry in self?.custody?.activity(entry, host: host.atem_device_id) }
         workspace.agentsChanged = { [weak self] in self?.custody?.agentsChanged(host.atem_device_id) }
+        workspace.workspacesListed = { [weak login] in login?.seenRepos.read($0, from: host.atem_device_id) }
         agents.append(workspace)
         agentApplicant = applicant
         publish()

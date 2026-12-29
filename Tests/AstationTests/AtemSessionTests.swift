@@ -2111,11 +2111,9 @@ final class AtemSessionTerminalTests: XCTestCase {
             guard case .bound(_, let binding) = message else { return XCTFail("Unbound terminal request") }
             XCTAssertEqual(binding.target, f.protocolFixture.target)
         }
-        XCTAssertTrue(f.terminal.sendScopedInput(kind: "text", value: "run tests"))
-        XCTAssertTrue(f.terminal.sendScopedInput(kind: "key", value: "ctrl-c"))
         f.terminal.stop()
-        XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["prompt", "interrupt", "stop"])
-        XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 3)
+        XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["stop"])
+        XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 1)
         XCTAssertFalse(f.sent.contains { if case .control = $0 { return true }; if case .stop = $0 { return true }; return false })
     }
 
@@ -2149,7 +2147,6 @@ final class AtemSessionTerminalTests: XCTestCase {
             let count = f.sent.count
             f.terminal.input(Data("late queued key".utf8))
             XCTAssertFalse(f.terminal.canInput)
-            XCTAssertFalse(f.terminal.sendScopedInput(kind: "text", value: "late voice"))
             XCTAssertEqual(f.sent.count, count)
         }
     }
@@ -2337,16 +2334,18 @@ final class AtemR9PresentationTests: XCTestCase {
     /// they read, and follows new ones only from the bottom.
     @MainActor
     func testTheChatOpensAtTheNewestMessageAndLoadsOlderOnesInPlace() throws {
-        final class Model: ObservableObject { @Published var revision: UInt64 = 0 }
+        final class Hub: ObservableObject {}
         struct Page: View {
-            @ObservedObject var model: Model
+            @ObservedObject var hub: Hub
             let client: AtemSessionClient, target: AtemSessionTarget
-            var body: some View { AgentChatTimeline(client: client, target: target, revision: model.revision) }
+            var body: some View { AgentChatTimeline(client: client, target: target) }
         }
         _ = NSApplication.shared
         let f = SessionFixture(); try f.ready()
-        let model = Model()
-        let hosting = NSHostingView(rootView: Page(model: model, client: f.client, target: f.target))
+        let hub = Hub()
+        // All that the hub tells its views when a message arrives.
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
         window.orderBack(nil)
@@ -2367,7 +2366,6 @@ final class AtemR9PresentationTests: XCTestCase {
             page["end"] = !more; page["next"] = more ? "cursor-\(sequence)" : nil
             var fields: [String: Any] = ["page": page]; fields["page_id"] = pageID
             try event(f, "history_end", sequence, fields: fields); sequence += 1
-            model.revision += 1
         }
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         func scroll() throws -> NSScrollView { try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first) }
@@ -2389,7 +2387,7 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 400)
         XCTAssertEqual(asked.count, 0, "older messages wait until the reader nears them")
 
-        try add(151...151, history: false); model.revision += 1; settle()
+        try add(151...151, history: false); settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "follows a new message from the bottom")
 
         var nearest = CGFloat.infinity, highest: CGFloat = 0
@@ -2403,7 +2401,7 @@ final class AtemR9PresentationTests: XCTestCase {
         settle()
         XCTAssertEqual(asked.count, 1, "one page at a time")
         let gap = try below()
-        try add(152...152, history: false); model.revision += 1; settle()
+        try add(152...152, history: false); settle()
         XCTAssertGreaterThan(try below(), gap, "a new message doesn't move a reader further up")
 
         // They arrive while the reader still scrolls.
@@ -2420,13 +2418,13 @@ final class AtemR9PresentationTests: XCTestCase {
         try turn(400) { asked.count > 1 }
         XCTAssertNotNil(asked.last?.next)
         let failed = try XCTUnwrap(asked.last?.page_id)
-        try event(f, "error", sequence, fields: ["page_id": failed, "code": "busy"]); sequence += 1; model.revision += 1
+        try event(f, "error", sequence, fields: ["page_id": failed, "code": "busy"]); sequence += 1
         settle()
         XCTAssertEqual(asked.count, 2, "a failed page waits for Retry")
 
         try turn(-600) { try below() < 1 }
         settle()
-        try add(153...153, history: false); model.revision += 1; settle()
+        try add(153...153, history: false); settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
     }
 

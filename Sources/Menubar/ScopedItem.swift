@@ -185,7 +185,7 @@ enum ScopedList {
     /// agents. A repo or a host with nothing is left out until the filter asks for its scope.
     static func parts(_ kind: ScopedItem.Kind, _ items: [ScopedItem], in group: AccountGroup?, groups: [AccountGroup],
         hosts: [GroupHost], filter: String? = nil) -> [Part] {
-        let all = items.filter { item in !isRepoDirectory(item) && (group.map { item.scope.applies(to: $0) } ?? true) }
+        let all = items.filter { item in group.map { item.scope.applies(to: $0) } ?? true }
         var repos = group?.repos ?? []
         if group == nil {
             for case .repo(let repo) in all.map(\.scope) where !repos.contains(repo) { repos.append(repo) }
@@ -204,9 +204,6 @@ enum ScopedList {
                 })
         }
     }
-
-    /// The vault Atem keeps its directory of repo names in. The apps read it for the names and never list it.
-    static func isRepoDirectory(_ item: ScopedItem) -> Bool { item.kind == .vault && item.name == ScopePick.reservedVault }
 
     /// What closer scopes do to a credential in a group, where one of the same name is used instead: every
     /// scope that has its own, in the lookup's order (Git repo, group, host). nil when the group's agents
@@ -311,8 +308,6 @@ struct ScopePick: Equatable, Identifiable {
     static let sameScope = "It’s already in this scope. Pick another."
     static let reservedName = "atem.names"
     static let nameReserved = "Atem keeps its list of names under that name. Pick another."
-    static let reservedVault = "atem.repos"
-    static let vaultReserved = "Atem keeps its list of repo names under that name. Pick another."
     /// Atem's bound for a credential as it is sealed.
     static let sealedBytes = 65_536
     static let valueTooLong = "That value is too long. Atem keeps at most 65,536 bytes, counting what it adds to store it."
@@ -422,7 +417,6 @@ struct ScopePick: Equatable, Identifiable {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return .refused(kind == .credential ? Self.noName : Self.noText) }
             guard kind == .credential else {
-                guard kind != .vault || name.lowercased() != Self.reservedVault else { return .refused(Self.vaultReserved) }
                 return .save(.add(ScopedItem(kind: kind, name: name, scope: place), value: nil), reason: nil)
             }
             guard credNameValid(name: name) else { return .refused(RemoteCredentialError.invalidName.errorDescription ?? "") }

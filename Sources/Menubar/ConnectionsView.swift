@@ -144,8 +144,7 @@ struct ConnectionsView: View {
                 work.run(groups.saving) { try await groups.saving.set(group, reason); terminal.selectedGroup = group.id }
             }
             .groupBoxStyle(CardGroupBoxStyle())
-            .onAppear { hubManager.seenReposShown(true) }
-            .onDisappear { hubManager.seenReposShown(group != nil) }
+            .onAppear { hubManager.readRepos() }
         }
         .modifier(GroupFailureAlert(work: work))
         // The page belongs to its host's row: another row, or none, leaves the agent.
@@ -159,7 +158,7 @@ struct ConnectionsView: View {
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
-        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await groups.refresh() }
+        .task(id: hubManager.listedHostIDs) { await groups.refresh() }
         .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
         .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in

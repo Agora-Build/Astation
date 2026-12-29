@@ -312,7 +312,7 @@ final class RemoteKeyControllerTests: XCTestCase {
         memory = RemoteRowsStore(try RemoteRowsHTTP(relayURL: "https://" + host, configuration: config, device: "dev-mac",
             genesis: genesis, time: { 1_793_264_500_000 }, sign: { try signer.signature(for: $0).rawRepresentation },
             accessToken: { "synthetic-test-token" }), keys: held.map { AccountKey(kid: $0.key, k: $0.value) }, kid: kid2,
-            name: { _ in nil }, log: { _ in })
+            repos: { [] }, name: { _ in nil }, log: { _ in })
         let old = AccountKey(kid: kid1, k: try XCTUnwrap(held[kid1])), new = AccountKey(kid: kid2, k: try XCTUnwrap(held[kid2]))
         let lost = try rowScopeRepo(kid: kid1, accountKey: old.k, repoKey: "github.com/agora-build/lost")
         try rows.fact("For another host", in: rowScopeHost(atemId: "host-b"), key: old)

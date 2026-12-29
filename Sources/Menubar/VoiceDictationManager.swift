@@ -15,6 +15,14 @@ private final class DictationResults: @unchecked Sendable {
     var segments: [TranscriptSegment] { lock.withLock { buffer.segments } }
 }
 
+/// Dictated words on their way to the review window.
+struct DictationWords: Equatable {
+    var text: String
+    /// As recognized, before polishing.
+    var raw: String
+    var problem: String?
+}
+
 /// Local-mic dictation. Neither its capture lifetime nor utterance boundaries control RTC.
 final class VoiceDictationManager {
     static let defaultsKey = "AstationVoiceDictation.v1"
@@ -22,8 +30,6 @@ final class VoiceDictationManager {
     private let captureFactory: (String?) throws -> NativeAudioCapturing
     private let permission: () async -> Bool
     private let engineFactory: () async throws -> LiveTranscribing
-    private let resolveTarget: () -> String?
-    private let sendText: (String, String) -> Bool
     private let showStatus: (String) -> Void
     private let defaults: UserDefaults
     private let secrets: TranscriptionSecretStoring
@@ -48,7 +54,6 @@ final class VoiceDictationManager {
     private var task: Task<Void, Never>?
     private var worker: Task<Void, Error>?
     private var generation = UUID()
-    private var target: String?
     private var textTarget: DictationTextTarget?
     private var textTargetError: String?
     private var sentKeys = Set<String>()
@@ -60,21 +65,23 @@ final class VoiceDictationManager {
     private var deliveries: [Delivery] = []
     private var deliveryTask: Task<Void, Never>?
     private var captureComplete = false
+    /// Takes the words when they are reviewed first; `insertReviewed` then types them.
+    var review: ((DictationWords) -> Void)?
+    var isReviewing = false { didSet { if isReviewing != oldValue { notify() } } }
+    private var reviewsFirst: Bool { settings.reviewFirst && settings.typeInActiveTextField && review != nil }
 
     init(transcription: AudioTranscriptionManager,
          captureFactory: @escaping (String?) throws -> NativeAudioCapturing = { try SharedMicrophoneCapture.shared.makeCapture(deviceUID: $0) },
          permission: @escaping () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
          engineFactory: (() async throws -> LiveTranscribing)? = nil,
-         resolveTarget: @escaping () -> String? = { nil },
-         sendText: @escaping (String, String) -> Bool = { _, _ in false },
          showStatus: @escaping (String) -> Void = { VoiceCodingHUD.shared.show($0, autoHideAfter: 4) },
          defaults: UserDefaults = .standard,
          secrets: TranscriptionSecretStoring = KeychainTranscriptionSecrets(service: "build.agora.astation.dictation-llm"),
          polish: ((String, DictationSettings) async throws -> String)? = nil,
-         captureTextTarget: @escaping () throws -> DictationTextTarget = { try AccessibilityDictationTarget.capture() }) {
+         captureTextTarget: @escaping () throws -> DictationTextTarget = { try DictationTextBox.focused() }) {
         self.transcription = transcription; self.captureFactory = captureFactory; self.permission = permission
         self.engineFactory = engineFactory ?? { try await transcription.makeDictationEngine() }
-        self.resolveTarget = resolveTarget; self.sendText = sendText; self.showStatus = showStatus
+        self.showStatus = showStatus
         self.defaults = defaults; self.secrets = secrets; self.captureTextTarget = captureTextTarget
         settings = defaults.data(forKey: Self.defaultsKey).flatMap { try? JSONDecoder().decode(DictationSettings.self, from: $0) } ?? DictationSettings()
         let polisher = DictationPolisher(secrets: secrets)
@@ -86,7 +93,7 @@ final class VoiceDictationManager {
     }
 
     func updateSettings(_ value: DictationSettings) {
-        if mode != .off && (value.typeInActiveTextField != settings.typeInActiveTextField || value.sendToAtem != settings.sendToAtem
+        if mode != .off && (value.typeInActiveTextField != settings.typeInActiveTextField
             || value.saveToFiles != settings.saveToFiles || value.folderPath != settings.folderPath || value.provider != settings.provider
             || value.endpoint != settings.endpoint || value.model != settings.model) {
             cancel(message: "Dictation stopped because its model or outputs changed. Start again with the new settings.")
@@ -125,7 +132,7 @@ final class VoiceDictationManager {
             catch { textTargetError = error.localizedDescription }
         }
         let id = UUID(); generation = id
-        mode = requested; isWaitingForResponse = false; target = settings.sendToAtem ? resolveTarget() : nil; sentKeys.removeAll()
+        mode = requested; isWaitingForResponse = false; sentKeys.removeAll()
         lastDictationText = ""
         lastRawDictationText = ""; lastPolishedDictationText = nil; captureComplete = false
         fileMessage = nil; fileSaver?.finish(); fileSaver = nil
@@ -276,7 +283,7 @@ final class VoiceDictationManager {
                     let final = TranscriptSegment(id: delivery.segment.id, sourceID: "microphone", language: delivery.segment.language,
                         text: result, isFinal: true, offset: delivery.segment.offset)
                     self.transcription.displayDictationCaption(final, replacingKeys: delivery.replacingKeys, refreshReceipt: true)
-                    self.deliverResult(final, settings: delivery.settings)
+                    self.deliverResult(final, raw: raw, settings: delivery.settings)
                 } catch {
                     guard self.generation == id, !Task.isCancelled else { return }
                     self.lastDictationText = self.lastPolishedDictationText ?? raw
@@ -284,6 +291,7 @@ final class VoiceDictationManager {
                     if self.lastPolishedDictationText == nil {
                         self.transcription.displayDictationCaption(delivery.segment, replacingKeys: delivery.replacingKeys, refreshReceipt: true)
                         if delivery.settings.saveToFiles { self.fileSaver?.append(delivery.segment) }
+                        if self.reviewsFirst { self.review?(DictationWords(text: raw, raw: raw, problem: error.localizedDescription)) }
                     }
                     self.setMessage(error.localizedDescription)
                 }
@@ -294,11 +302,12 @@ final class VoiceDictationManager {
             if self.captureComplete { self.finishDelivery() }
         }
     }
-    private func deliverResult(_ segment: TranscriptSegment, settings: DictationSettings) {
-        let result = segment.text
+    private func deliverResult(_ segment: TranscriptSegment, raw: String, settings: DictationSettings) {
+        let result = segment.text, reviewed = reviewsFirst
         var outcomes = [String]()
+        if reviewed { review?(DictationWords(text: result, raw: raw)) }
         // Each selected output is attempted independently after polishing succeeds.
-        if settings.typeInActiveTextField {
+        if settings.typeInActiveTextField, !reviewed {
             do {
                 guard let textTarget else {
                     throw DictationError.message(textTargetError ?? "No original text field is available. Result kept in captions.")
@@ -307,30 +316,37 @@ final class VoiceDictationManager {
                 outcomes.append("Dictation inserted in the original text field.")
             } catch { outcomes.append(error.localizedDescription) }
         }
-        if settings.sendToAtem {
-            if let target, resolveTarget() == target, sendText(result, target) {
-                outcomes.append("Dictation sent to the active Atem.")
-            } else { outcomes.append("The original Atem is no longer active or connected. Result kept in captions.") }
-        }
         if settings.saveToFiles {
             fileSaver?.append(segment)
             outcomes.append(fileMessage ?? "Dictation file saving is unavailable. Result kept in captions.")
         }
         setMessage(outcomes.isEmpty ? "Dictation ready." : outcomes.joined(separator: " "))
     }
-    private func finishDelivery() {
-        fileSaver?.finish(); fileSaver = nil
-        mode = .off; isWaitingForResponse = false; isPolishing = false; textTarget = nil; textTargetError = nil; target = nil; notify()
+    /// Types the reviewed words, or says why it can't.
+    func insertReviewed(_ text: String) -> String? {
+        do { try captureTextTarget().insert(text) } catch { return error.localizedDescription }
+        lastDictationText = text
+        setMessage("Dictation inserted.")
+        return nil
     }
 
-    /// Mode switches discard unfinished speech; they never silently submit it to Atem.
+    func polished(_ text: String) async throws -> String {
+        try DictationPolishing.validate(settings)
+        return try DictationPolishing.output(try await polish(text, settings))
+    }
+    private func finishDelivery() {
+        fileSaver?.finish(); fileSaver = nil
+        mode = .off; isWaitingForResponse = false; isPolishing = false; textTarget = nil; textTargetError = nil; notify()
+    }
+
+    /// Mode switches discard unfinished speech; they never silently type it.
     func cancel(message: String? = nil) {
         generation = UUID()
         task?.cancel(); worker?.cancel(); inbox?.finish(); stream?.stop()
         deliveryTask?.cancel(); deliveryTask = nil; deliveries.removeAll(); isPolishing = false
         stream = nil; inbox = nil; task = nil; worker = nil
         fileSaver?.finish(); fileSaver = nil
-        mode = .off; isWaitingForResponse = false; target = nil; textTarget = nil; textTargetError = nil
+        mode = .off; isWaitingForResponse = false; textTarget = nil; textTargetError = nil
         if let message { setMessage(message) } else { notify() }
     }
     private func setMessage(_ text: String) { message = text; showStatus(text); notify() }

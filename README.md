@@ -343,14 +343,18 @@ cloud, or a custom OpenAI-compatible endpoint. Polishing defaults off; remote te
 uploads require endpoint-specific consent and API keys stay in Keychain. Local
 Qwen requires a separately installed runtime/model; there is no silent cloud fallback.
 
-Choose independent outputs: typing into the original active text field (default on,
-Accessibility permission required; no Return/key/clipboard injection) and sending
-to the active connected Atem (default off), and saving to files (default off).
+Words open first in a small window in the captions' place, to correct, polish or add
+to. Return puts them into the text box you were in and Esc drops them. Turn off
+**Show the words first, to edit or polish** to skip the window.
+
+Choose independent outputs: typing into the active text box of any app, terminals
+included (default on; other apps need the Accessibility permission; never into
+password boxes, never Return or the clipboard), and saving to files (default off).
 Choose any combination, including file-only operation. Dictation TXT/JSONL files
 default to `~/Documents/Astation/Dictation`, independently of transcription saving.
-Turn all three off for captions only. Results always remain in floating
+Turn both off for captions only. Results always remain in floating
 captions. If an output becomes unavailable, the other still works; polishing failure
-keeps raw text local without typing or sending it. See the
+never types raw text by itself. See the
 [dictation guide](docs/live-transcription.md#voice-dictation-and-optional-llm-polishing).
 
 RTC and local recording/dictation share native microphone capture by device but

@@ -267,8 +267,33 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(groups.groups.first?.repos, [])
     }
 
-    /// The account's directory names a repo as Git spells it: the next save keeps that in the group, and a device that
-    /// can't read the directory shows it from there.
+    /// Memory and vaults are named by these.
+    func testTheReposOfEveryGroupAreKnownOrWhyNot() async throws {
+        RepoLabels.shared.byKey = [:]
+        defer { RepoLabels.shared.byKey = [:] }
+        let list = try GroupListFixture(), groups = AccountGroups(access: list.access)
+        await groups.refresh()
+        for (name, repos) in [("Web", [astation]), ("App", [astation, atem]), ("Empty", [])] {
+            let (group, reason) = try created(name, hosts: ["truck"], repos: repos)
+            try await groups.saving.set(group, reason)
+        }
+        let other = AccountGroups(access: list.access)
+        list.unreachable = RemoteGroupReposError.unavailable
+        do {
+            _ = try await other.repos(in: list.log)
+            XCTFail("a group's repos can't be read now")
+        } catch { XCTAssertEqual(error as? RemoteGroupReposError, .unavailable) }
+        list.unreachable = nil
+        for (hash, labels) in list.documents where labels.contains(atem) {
+            list.documents[hash] = ["github.com/Agora-Build/Astation", "github.com/Agora-Build/Atem"]
+        }
+        let known = try await other.repos(in: list.log)
+        XCTAssertEqual(Set(known), [astation, "github.com/Agora-Build/Astation", "github.com/Agora-Build/Atem"])
+        XCTAssertEqual(AccountGroup.label(repo: atem), "github.com/Agora-Build/Atem", "pages show it so from now on")
+    }
+
+    /// A host names a repo as Git spells it: the next save keeps that in the group, and a device that isn't connected to
+    /// that host shows it from there.
     func testASaveKeepsTheReposAsGitSpellsThem() async throws {
         RepoLabels.shared.byKey = [:]
         defer { RepoLabels.shared.byKey = [:] }
@@ -287,7 +312,7 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(list.documents[second], ["github.com/Agora-Build/Astation", atem])
         XCTAssertEqual(groups.groups.first?.repos, [astation, atem], "the page and the credentials use the keys")
 
-        // Another Mac, whose directory isn't read: the group's own names show, and a save keeps them.
+        // Another Mac: the group's own names show, and a save keeps them.
         RepoLabels.shared.byKey = [:]
         let other = AccountGroups(access: list.access)
         await other.refresh()

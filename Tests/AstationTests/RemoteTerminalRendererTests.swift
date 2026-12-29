@@ -7,8 +7,8 @@ import XCTest
 final class RemoteTerminalRendererTests: XCTestCase {
     private func host(_ renderer: RemoteTerminalRenderer) -> NSWindow {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 550),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 550),
+                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = renderer.webView
         window.contentView?.layoutSubtreeIfNeeded()
@@ -75,6 +75,21 @@ final class RemoteTerminalRendererTests: XCTestCase {
         _ = try await evaluate(renderer, shortcut)
         _ = try await evaluate(renderer, "window.astationTerminal.inspect()")
         XCTAssertEqual(pastes.count, 2, "Viewing cannot request paste")
+    }
+
+    func testDictatedWordsReachTheTerminalWhileItIsControlled() async throws {
+        let renderer = RemoteTerminalRenderer()
+        let window = host(renderer)
+        defer { window.close() }
+        await load(renderer)
+        var typed = ""
+        renderer.onAction = { if case .input(let data, _) = $0 { typed += String(decoding: data, as: UTF8.self) } }
+        window.makeFirstResponder(renderer.webView)
+        XCTAssertNil(OwnTextBox(window), "a terminal one only watches")
+        renderer.setControl(true, epoch: "dictation")
+        try XCTUnwrap(OwnTextBox(window)).insert("run the\ntests 测试")
+        for _ in 0..<50 where typed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(typed, "run the tests 测试")
     }
 
     func testPasteAndGoAppendsEnterToOneWriteAndOrdinaryPasteRemainsUnsubmitted() async throws {

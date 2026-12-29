@@ -8,16 +8,20 @@ struct AgentChatView: View {
     let target: AtemSessionTarget
 
     var body: some View {
-        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, revision: hub.hostWorkRevision)
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target)
     }
 }
 
 struct AgentChatTimeline: View {
     let client: AtemSessionClient?
     let target: AtemSessionTarget
-    /// Counts what the client received, so its news shows.
-    let revision: UInt64
+    /// SwiftUI draws this again only when one of its values differs, and the client stays the same object.
+    private let changes: UInt64
     @State private var historyPageID: String?
+
+    init(client: AtemSessionClient?, target: AtemSessionTarget) {
+        (self.client, self.target, changes) = (client, target, client?.changes ?? 0)
+    }
 
     var body: some View {
         let snapshot = client?.activitySnapshot(target)
@@ -36,6 +40,7 @@ struct AgentChatTimeline: View {
         }
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
+        .modifier(NoScrollEdge())
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
         }
@@ -118,6 +123,13 @@ struct AgentChatTimeline: View {
             Text("Not captured by this agent: " + snapshot.unavailable.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", "))
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// macOS 26 draws an edge across the space above a short chat.
+private struct NoScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.scrollEdgeEffectHidden(true, for: .top) } else { content }
     }
 }
 
@@ -263,7 +275,7 @@ private struct AgentActivityMessageView: View, Equatable {
             Text(note.summary + (message.createdAt?.date.map { " · " + ActivityListView.when($0) } ?? ""))
                 .lineLimit(3).help(note.summary).textSelection(.enabled)
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.callout).foregroundStyle(.secondary)
         .padding(.horizontal, 60)
         .frame(maxWidth: .infinity)
     }

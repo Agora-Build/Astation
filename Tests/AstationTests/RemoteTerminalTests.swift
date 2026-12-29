@@ -84,21 +84,23 @@ final class RemoteTerminalWireTests: XCTestCase {
 }
 
 final class RemoteTerminalControllerTests: XCTestCase {
-    func testVoiceAndShortcutInputReuseHeldLeaseAndSequence() {
+    func testInputReusesHeldLeaseAndSequence() {
         let f = TerminalFixture()
         f.viewing()
-        XCTAssertFalse(f.controller.sendScopedInput(kind: "text", value: "do not send"))
+        f.controller.input(Data("do not send".utf8))
+        XCTAssertFalse(f.sent.contains { if case .input = $0.0 { return true }; return false })
         f.controller.takeControl()
         f.receive(.controller(terminalStream(), leaseId: "lease"))
-        XCTAssertTrue(f.controller.sendScopedInput(kind: "text", value: "inspect logs"))
+        f.controller.input(Data("inspect logs\r".utf8))
         XCTAssertEqual(f.sent.last?.0, .input(terminalStream(), leaseId: "lease", sequence: 0,
             bytes: Data("inspect logs\r".utf8).base64EncodedString()))
-        XCTAssertTrue(f.controller.sendScopedInput(kind: "key", value: "ctrl-c"))
+        f.controller.input(Data([3]))
         XCTAssertEqual(f.sent.last?.0, .input(terminalStream(), leaseId: "lease", sequence: 1,
             bytes: Data([3]).base64EncodedString()))
-        XCTAssertFalse(f.controller.sendScopedInput(kind: "key", value: "unknown"))
         f.time = 15
-        XCTAssertFalse(f.controller.sendScopedInput(kind: "text", value: "expired"))
+        let count = f.sent.count
+        f.controller.input(Data("expired".utf8))
+        XCTAssertFalse(f.sent.dropFirst(count).contains { if case .input = $0.0 { return true }; return false })
     }
 
     func testLegacySessionAllowsViewingButDoesNotOfferNonExpiringControl() {

@@ -65,11 +65,6 @@ private object RowsCore : MobileRowsCore() {
     override fun sealEntry(key: AccountKey, vault: String, content: String) = seal(key, vault, "content", content)
     override fun openEntry(key: AccountKey, vault: String, text: String) = open(key, vault, "content", text)
 
-    override fun directorySummary() = "atem.repos"
-    override fun sealRepo(key: AccountKey, vault: String, label: String) = sealEntry(key, vault, label)
-    override fun readRepos(key: AccountKey, vault: String, entries: List<String>) = entries.mapNotNull {
-        try { openEntry(key, vault, it) } catch (_: AtemException) { null }
-    }.sortedDescending().associateBy { hash(key, repoKey(it)) }
     override fun repoKey(label: String) = label.lowercase()
 
     /** Every kid a row was sealed again with. */
@@ -155,6 +150,12 @@ class MobileRowsTest {
     private val signed = mutableListOf<ByteArray>()
     private val signature = ByteArray(64) { 1 }
     private val logged = mutableListOf<String>()
+
+    /** The repos of the groups and the hosts, how often they were asked for, and what stands in their way. */
+    private var known = emptyList<String>()
+    private var asked = 0
+    private var unread: Exception? = null
+
     private val station = LoopbackStation { call -> (instead(call) ?: answer(call)).let { (status, text) -> status to text.toByteArray() } }
 
     @After fun close() = station.close()
@@ -252,7 +253,8 @@ class MobileRowsTest {
         { input -> signed += input; signature }, { time }) { token }
 
     private fun store(http: MobileRowsHTTP = http()) =
-        MobileRowsStore(http, phone, key, listOf(old, key), names::get, RowsCore, { time }) { logged += it }
+        MobileRowsStore(http, phone, key, listOf(old, key), names::get, { asked++; unread?.let { throw it }; known }, RowsCore,
+            { time }) { logged += it }
 
     private fun items(kind: MobileScopedItem.Kind) = runBlocking { store().items(kind) { "at ${it / 1000}" } }
     private fun facts() = items(MobileScopedItem.Kind.FACT)
@@ -542,56 +544,48 @@ class MobileRowsTest {
 
     // Repo names
 
-    @Test fun rowsInARepoAreNamedByEveryDirectoryUnderEveryKey() {
+    @Test fun rowsInARepoAreNamedByTheKnownReposUnderEveryKey() {
         fact("mem_1", "In atem", RowsCore.repo(old, atem), with = old)
         fact("mem_2", "In astation", RowsCore.repo(key, astation))
-        vault("atem.repos", global, atem, with = old)
+        fact("mem_3", "In a repo nobody named", RowsCore.repo(key, "github.com/agora-build/vox"))
         vault("Notes", RowsCore.repo(key, astation))
-        vault("atem.repos", global, astation)
-        vault("atem.repos", inGroup, atem)
-        assertEquals(listOf(repoPlace(atem), repoPlace(astation)), facts().map { it.scope })
-        assertEquals("the ones a group's sheets offer", mapOf(astation to astation, atem to atem), runBlocking { store().repoLabels() })
-        assertEquals("a directory isn't listed; only Global holds one", listOf("Notes" to repoPlace(astation), "atem.repos" to groupPlace),
-            listed().map { it.name to it.scope })
+        // A group and a host may spell one repo differently: it has one key.
+        known = listOf("github.com/Agora-Build/Atem", atem, "github.com/Agora-Build/Astation")
+        assertEquals("by its key", listOf("mem_1" to repoPlace(atem), "mem_2" to repoPlace(astation)), facts().map { it.id to it.scope })
+        assertEquals(listOf("Left out fact mem_3: its repo has no name"), logged)
+        assertEquals(listOf("Notes" to repoPlace(astation)), listed().map { it.name to it.scope })
     }
 
-    @Test fun aRepoIsNamedAsGitSpellsItAndKeepsItsKey() {
-        val label = "github.com/Agora-Build/Atem"
-        fact("mem_1", "In atem", RowsCore.repo(key, atem))
-        // The spelling with capitals counts, in whichever vault it is and under whichever key.
-        vault("atem.repos", global, atem)
-        vault("atem.repos", global, label, "github.com/Agora-Build/Astation")
-        vault("atem.repos", global, astation, atem)
-        assertEquals(mapOf(atem to label, astation to "github.com/Agora-Build/Astation"), runBlocking { store().repoLabels() })
-        assertEquals(listOf(repoPlace(atem)), facts().map { it.scope })
-
+    @Test fun theKnownReposAreAskedForOnlyForARowInARepo() {
+        fact("mem_1", "On a host", RowsCore.host(genie))
+        vault("Notes", inGroup)
+        facts()
+        listed()
         save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Use Rust", repoPlace(atem)))
-        assertEquals("saved under the key's hash", RowsCore.repo(key, atem), scope(facts.values.last()))
-        assertEquals("its key isn't written beside its name", listOf(1, 2, 2), vaults.map { it.entries.size })
+        assertEquals("a row to save has its repo's key", RowsCore.repo(key, atem), scope(facts.values.last()))
+        moveToGlobal()
+        assertEquals(0, asked)
+        facts()
+        assertEquals(1, asked)
+        listed()
+        assertEquals("no vault is in a repo", 1, asked)
     }
 
-    @Test fun aReposFirstRowPutsItsNameInTheDirectory() {
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Use Rust", repoPlace(atem)))
-        assertEquals("the name first", listOf("POST /api/vault", "POST /api/vault/v-1/summary", "POST /api/vault/v-1", "POST /api/memory/batch"), changes())
-        assertEquals(global, vaults.single().scope)
-        assertEquals(RowsCore.sealSummary(key, "v-1", "atem.repos"), vaults.single().summary)
-        assertEquals(listOf(repoPlace(atem)), facts().map { it.scope })
-
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Use tokio", repoPlace(atem)))
-        assertEquals("it is named already", 1, vaults.single().entries.size)
-        vault("atem.repos")
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Swift notes", repoPlace(astation)))
-        assertEquals("the first directory gets the next", listOf(2, 0, 0), vaults.map { it.entries.size })
-        assertEquals(listOf("Swift notes" to repoPlace(astation)), listed().map { it.name to it.scope })
+    @Test fun aRowIsNotTakenForUnnamedWhileTheReposCantBeRead() {
+        fact("mem_1", "In atem", RowsCore.repo(old, atem), with = old)
+        unread = MobileGroupReposFailure("unavailable")
+        val read = assertThrows(MobileGroupReposFailure::class.java) { facts() }
+        assertEquals("The list didn’t load.", MobileRowsStore.failure(read, MobileScopedItem.Kind.FACT, saving = false).second)
+        assertThrows(MobileGroupReposFailure::class.java) { reseal() }
+        assertThrows("nor deleted for it", MobileGroupReposFailure::class.java) { reseal(delete = 1) }
+        assertTrue(changes().isEmpty())
         assertTrue(logged.isEmpty())
     }
 
-    @Test fun aRepoNamedUnderAnOlderKeyGetsItsNameUnderTheNewOne() {
-        fact("mem_1", "In atem", RowsCore.repo(old, atem), with = old)
-        vault("atem.repos", global, atem, with = old)
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Use Rust", repoPlace(atem)))
-        assertEquals("a hash is named only under its own key", RowsCore.sealRepo(key, "v-1", atem), vaults.single().entries.last())
-        assertEquals(listOf(repoPlace(atem), repoPlace(atem)), facts().map { it.scope })
+    @Test fun aVaultNamedAsTheOldListOfReposIsAnOrdinaryOne() {
+        vault("atem.repos", global, atem)
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "atem.repos", groupPlace))
+        assertEquals(listOf("atem.repos" to here, "atem.repos" to groupPlace), listed().map { it.name to it.scope })
     }
 
     // A group's memory to Global
@@ -668,8 +662,7 @@ class MobileRowsTest {
 
     @Test fun everyRowUnderAnOlderKeyIsSealedAgain() {
         val inRepo = RowsCore.repo(old, atem)
-        val label = "github.com/Agora-Build/Atem"
-        vault("atem.repos", global, label, with = old)
+        known = listOf("github.com/Agora-Build/Atem")
         vault("Release notes", inRepo, "one", "two", with = old)
         vault("Empty", with = old)
         vault("New already", global, "three")
@@ -690,9 +683,9 @@ class MobileRowsTest {
         assertEquals(listOf(there, there), skills.map(::scope))
         val file = skills.first().getJSONObject("files").let { files -> files.keys().asSequence().associateWith(files::getString) }
         assertEquals("x", String(RowsCore.openSkill(key, there, "deploy", 1, file).single().bytes))
-        assertEquals(listOf(global, there, global, global), vaults.map { it.scope })
-        assertEquals(listOf("atem.repos", "Release notes", "Empty", "New already"), vaults.map { RowsCore.openSummary(key, it.id, it.summary) })
-        assertEquals("the repo's name stays as Git spells it", listOf(listOf(label), listOf("one", "two"), emptyList(), listOf("three")),
+        assertEquals(listOf(there, global, global), vaults.map { it.scope })
+        assertEquals(listOf("Release notes", "Empty", "New already"), vaults.map { RowsCore.openSummary(key, it.id, it.summary) })
+        assertEquals(listOf(listOf("one", "two"), emptyList(), listOf("three")),
             vaults.map { vault -> vault.entries.map { RowsCore.openEntry(key, vault.id, it) } })
 
         val sent = changes().size
@@ -701,11 +694,12 @@ class MobileRowsTest {
     }
 
     @Test fun aRetiredKeyIsNeverUsed() {
-        vault("atem.repos", global, atem, with = old)
+        known = listOf(atem)
+        vault("Notes", with = old)
         fact("mem_1", "A removed device may have forged this", with = old)
         fact("mem_2", "In a repo that only the older key names", RowsCore.repo(lost, atem), with = key)
         RowsCore.used.clear()
-        assertEquals("the directory, and both facts", 3, reseal(older = emptyList()))
+        assertEquals("the vault, and both facts", 3, reseal(older = emptyList()))
         assertEquals("though this phone still holds the other one", setOf(key.kid), RowsCore.used)
         assertTrue(changes().isEmpty())
     }

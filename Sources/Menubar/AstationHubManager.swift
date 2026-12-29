@@ -1436,7 +1436,6 @@ class AstationHubManager: ObservableObject {
     private var approvalPushRegistration: ApprovalPushRegistration?
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
-    var remoteAgentInputHandler: ((RemoteTerminalConnection, String?, String, String) -> Bool)?
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
@@ -2512,35 +2511,20 @@ class AstationHubManager: ObservableObject {
         return work
     }
 
-    /// The repos seen on the hosts, for the Groups page's suggestions.
+    /// The repos seen on the hosts: a group's page suggests them, and they name the memory and vaults of their repos.
     @Published private(set) var seenRepos = RemoteSeenRepos()
-    /// The attachment each open host was asked on since a group's page opened.
+    /// The attachment each host was last asked on.
     @MainActor private var reposAsked: [String: String] = [:]
-    @MainActor private var readsSeenRepos = false
 
-    /// While a group's page or New Group… is open, the hosts with an open session say which repos they have, and the
-    /// account's directory names the ones the rest have used.
-    @MainActor func seenReposShown(_ shown: Bool) {
-        readsSeenRepos = shown
-        guard shown else { return }
+    /// A page that suggests repos opened: every connected host says again which it has.
+    @MainActor func readRepos() {
         reposAsked = [:]
         for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
-        readRepoLabels()
     }
 
-    /// A page that shows repos opened: the account's directory says how Git spells each one.
-    @MainActor func readRepoLabels() {
-        let epoch = accountGeneration
-        Task { @MainActor [weak self] in
-            guard let self, let labels = try? await RemoteRowsStore(hub: self).repoLabels(), epoch == self.accountGeneration else { return }
-            self.seenRepos.named = Set(labels.keys)
-            RepoLabels.shared.add(labels)
-        }
-    }
-
-    /// A host lists its workspaces once its launch profiles are read.
+    /// Once a connection, as soon as a host's launch profiles are read: it lists its workspaces after them.
     @MainActor private func readRepos(clientID: String) {
-        guard readsSeenRepos, let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
+        guard let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
               let attachment = work.workspaceAttachment, reposAsked[clientID] != attachment, !work.loadingProfiles, !work.profiles.isEmpty
         else { return }
         reposAsked[clientID] = attachment
@@ -2548,6 +2532,7 @@ class AstationHubManager: ObservableObject {
         Task { @MainActor [weak self] in
             guard let listing = await work.listWorkspaces(), let self, epoch == self.accountGeneration else { return }
             self.seenRepos.read(listing, from: host)
+            RepoLabels.shared.add(self.seenRepos.names)
         }
     }
 
@@ -2693,6 +2678,8 @@ class AstationHubManager: ObservableObject {
             self.agentsByClientId[id] = client.hasRegistrySnapshot
                 ? client.registry.values.sorted { $0.session_id < $1.session_id }.map(AtemAgentInfo.init(session:)) : []
             MainActor.assumeIsolated {
+                // Every connected host says which repos it has.
+                if client.hasRegistrySnapshot { _ = self.hostWorkClient(for: id) }
                 self.updateHostWork(clientID: id)
                 if let context = client.context, context.account == self.e2eDataAccount {
                     self.atemCustody.requests()?.agentsChanged(context.device)
@@ -3200,32 +3187,6 @@ class AstationHubManager: ObservableObject {
         case .agentChat(let payload): nativeSessionClients[context.route.clientId]?.receiveChat(payload, from: context.route)
         default: break
         }
-    }
-
-    /// Input without the exact process target and current control lease is refused, never sent unscoped.
-    @discardableResult
-    func sendAgentText(_ text: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
-        sendScopedAgentInput(clientId: clientId ?? routeToFocusedAtem(), agentId: agentId, kind: "text", value: text)
-    }
-
-    @discardableResult
-    func sendAgentKey(_ key: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
-        sendScopedAgentInput(clientId: clientId ?? routeToFocusedAtem(), agentId: agentId, kind: "key", value: key)
-    }
-
-    @discardableResult
-    private func sendScopedAgentInput(clientId: String?, agentId: String?, kind: String, value: String) -> Bool {
-        dispatchPrecondition(condition: .onQueue(.main))
-        if let clientId, let route = terminalConnection(for: clientId),
-           remoteAgentInputHandler?(route, agentId, kind, value) == true {
-            remoteInputStatusMessage = nil
-            return true
-        }
-        remoteInputStatusMessage = clientId.flatMap { remoteAccessBlockReason(for: $0)?.localizedDescription }
-            ?? "Open the agent in the Agents window and choose Take Control in its Terminal before sending voice or shortcut input."
-        if clientId == nil { remoteInputStatusMessage = RemoteAccessBlockReason.offline.localizedDescription }
-        Log.info("[AgentInput] Rejected input without a session control lease")
-        return false
     }
 
     // MARK: - Local RTC Dev Commands

@@ -234,31 +234,6 @@ final class RemoteTerminalController {
         changed()
     }
 
-    @discardableResult
-    func sendScopedInput(kind: String, value: String) -> Bool {
-        guard canInput else { return false }
-        if let client = sessionClient, let target = protocolTarget {
-            if kind == "text" {
-                guard !value.isEmpty else { return false }
-                return client.submit(target, kind: "prompt", text: value) != nil
-            }
-            if kind == "key", value == "ctrl-c" { return client.submit(target, kind: "interrupt") != nil }
-        }
-        let bytes: Data
-        if kind == "text" {
-            guard !value.isEmpty, value.utf8.count < 16 * 1024 else { return false }
-            bytes = Data((value + "\r").utf8)
-        } else if kind == "key" {
-            let keys = ["enter": "\r", "esc": "\u{1b}", "ctrl-c": "\u{3}",
-                        "up": "\u{1b}[A", "down": "\u{1b}[B", "y": "y", "n": "n"]
-            guard let key = keys[value] else { return false }
-            bytes = Data(key.utf8)
-        } else { return false }
-        let before = nextSequence
-        input(bytes)
-        return nextSequence > before && canInput
-    }
-
     func resize(rows: Int, cols: Int) {
         desiredSize = (max(2, min(200, rows)), max(2, min(400, cols)))
         sendResizeIfNeeded()

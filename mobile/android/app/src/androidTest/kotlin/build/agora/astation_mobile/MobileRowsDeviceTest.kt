@@ -50,14 +50,4 @@ class MobileRowsDeviceTest {
         assertEquals(summary.getString("plain"), core.openSummary(key, id, sealed(summary)))
         for (entry in objects(vault.getJSONArray("entries"))) assertEquals(entry.getString("plain"), core.openEntry(key, id, sealed(entry)))
     }
-
-    @Test fun theDirectoryNamesRepos() {
-        val directory = vectors.getJSONObject("directory")
-        val id = directory.getString("id")
-        assertEquals(core.directorySummary(), core.openSummary(key, id, sealed(directory.getJSONObject("summary"))))
-        val read = directory.getJSONObject("read")
-        val names = objects(read.getJSONArray("names")).associate { it.getString("repo") to it.getString("name") }
-        assertEquals(names, core.readRepos(key, id, read.getJSONArray("entries").let { all -> (0 until all.length()).map(all::getString) }))
-        for ((repo, name) in names) assertEquals(repo, core.repo(key, core.repoKey(name)).repo)
-    }
 }

@@ -116,12 +116,6 @@ final class AgentTerminalController: NSObject, ObservableObject {
             self.terminal.connectionChanged()
             self.terminal.sessionStateChanged()
         }
-        hubManager.remoteAgentInputHandler = { [weak self] route, agentId, kind, value in
-            guard let self, route == self.terminal.connection,
-                  route == self.hubManager.terminalConnection(for: route.clientId),
-                  agentId == nil || agentId == self.terminal.session?.agentId else { return false }
-            return self.terminal.sendScopedInput(kind: kind, value: value)
-        }
     }
 
     /// Opens `agent`'s session on `clientId`, viewing only. With no agent, the host's first terminal.

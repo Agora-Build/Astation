@@ -263,8 +263,8 @@ private struct NewVault: Decodable {
     let vault_id: String
 }
 
-/// What is done with a row that nobody can seal again under a new account key: its repo isn't in the directory of repo
-/// names, or a text of it doesn't open.
+/// What is done with a row that nobody can seal again under a new account key: this device doesn't know its repo, or a
+/// text of it doesn't open.
 private enum UnreadableRow {
     /// Deletes it, once the owner chose that.
     case fact(FactOp), skill(SkillPurge), vault(String)
@@ -299,17 +299,20 @@ public struct RemoteRowsStore: RemoteScopedStore {
     private let http: RemoteRowsHTTP
     private let keys: [AccountKey]
     private let kid: String?
+    private let repos: () async throws -> [String]
     private let name: @MainActor (String) -> String?
     private let log: (String) -> Void
 
     /// `kid` is the account key the device list names now, which rows are sealed under, and `keys` are the ones this
-    /// device holds. `name` is a host's or a device's, by its id; nil when it has none. `log` gets the ids of the rows
+    /// device holds. `repos` gives the ones it knows, by name or key: a row has only its repo's hash, so any other repo's
+    /// rows have no name. It throws when it can't say, since in a key change such a row counts as lost. `name` is a host's or a device's, by its id; nil when it has none. `log` gets the ids of the rows
     /// that can't be shown.
-    public init(_ http: RemoteRowsHTTP, keys: [AccountKey], kid: String?, name: @escaping @MainActor (String) -> String?,
-        log: @escaping (String) -> Void) {
+    public init(_ http: RemoteRowsHTTP, keys: [AccountKey], kid: String?, repos: @escaping () async throws -> [String],
+        name: @escaping @MainActor (String) -> String?, log: @escaping (String) -> Void) {
         self.http = http
         self.keys = keys
         self.kid = kid
+        self.repos = repos
         self.name = name
         self.log = log
     }
@@ -332,13 +335,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
         }
     }
 
-    /// The repos the account's directory names, the ones hosts have written memory or vaults for: each one's name as Git
-    /// spells it, by its key.
-    public func repoLabels() async throws -> [String: String] { try await directory(in: vaultRows()).labels }
-
     private func facts(_ when: (Date) -> String) async throws -> [RemoteScopedItem] {
         let rows = try await validFacts()
-        let repos = rows.contains { $0.scope == "repo" } ? try await directory(in: vaultRows()).names : [:]
+        let repos = try await repos(of: rows)
         var items: [RemoteScopedItem] = []
         for row in rows {
             guard let place = place(row, repos), let text = try? opened(row) else {
@@ -354,9 +353,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
 
     private func vaults(_ when: (Date) -> String) async throws -> [RemoteScopedItem] {
         let rows = try await vaultRows()
-        let repos = rows.contains { $0.scope == "repo" } ? try await directory(in: rows).names : [:]
+        let repos = try await repos(of: rows)
         var items: [RemoteScopedItem] = []
-        for row in rows where !isDirectory(row) {
+        for row in rows {
             guard let place = place(row, repos), let summary = try? opened(row) else {
                 log("A vault couldn't be shown: \(row.vault_id)")
                 continue
@@ -390,7 +389,18 @@ public struct RemoteRowsStore: RemoteScopedStore {
         return formatter.date(from: text)
     }
 
-    /// A row's scope for the page. nil for a repo that `repos` has no name for.
+    /// The key of each repo this device knows, by the hash its rows have. While the account key changes, a row's hash can
+    /// be under an older one.
+    private func repos(of rows: [some ScopedRow]) async throws -> [String: String] {
+        guard rows.contains(where: { $0.scope == "repo" }) else { return [:] }
+        var names: [String: String] = [:]
+        for repo in Set(try await repos().compactMap(RemoteGroupRepo.key)) {
+            for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
+        }
+        return names
+    }
+
+    /// A row's scope for the page. nil for a repo that isn't in `repos`.
     private func place(_ row: some ScopedRow, _ repos: [String: String]) -> RemoteConnectionPlace? {
         switch row.scope {
         case "global": return RemoteConnectionPlace(scope: row.scope, id: nil)
@@ -401,26 +411,14 @@ public struct RemoteRowsStore: RemoteScopedStore {
         }
     }
 
-    /// The scope fields of a place. A repo's key joins the account's directory first when it isn't there, because the
-    /// Station and the other devices see only its hash.
-    private func fields(_ place: RemoteConnectionPlace?) async throws -> RowScopeData {
+    private func fields(_ place: RemoteConnectionPlace?) throws -> RowScopeData {
         switch (place?.scope, place?.id) {
         case ("global", _): return rowScopeGlobal()
         case ("host", let id?): return try rowScopeHost(atemId: id)
         case ("group", let id?): return try rowScopeGroup(groupId: id)
         case ("repo", let repo?):
             let key = try sealing()
-            let scope = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo)
-            let directory = try await directory(in: vaultRows())
-            guard directory.names[scope.repo] == nil else { return scope }
-            if let id = directory.ids.first {
-                try await append(try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo), to: id)
-            } else {
-                try await create(repoDirectorySummary(), in: rowScopeGlobal()) { id in
-                    [try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo)]
-                }
-            }
-            return scope
+            return try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo)
         default: throw RemoteChannelError.invalidInput
         }
     }
@@ -496,15 +494,15 @@ public struct RemoteRowsStore: RemoteScopedStore {
         switch change.op {
         case .add:
             // "medium" is what `atem memory add` gives.
-            let fact = try fact(item.name, in: await fields(item.scope), confidence: "medium", agent: "astation",
+            let fact = try fact(item.name, in: fields(item.scope), confidence: "medium", agent: "astation",
                 machine: http.device)
             try await apply([FactOp(op: "add", memory: fact)])
         case .copy:
-            let copy = try copy(await row(), to: await fields(change.to))
+            let copy = try copy(await row(), to: fields(change.to))
             try await apply([FactOp(op: "add", memory: copy)])
         case .move:
             let row = try await row()
-            try await move([(row, copy(row, to: await fields(change.to)))])
+            try await move([(row, copy(row, to: fields(change.to)))])
         case .delete:
             try await apply([FactOp(op: "delete", id: item.id)])
         case .changeValue, .makeDefault: throw RemoteChannelError.invalidInput
@@ -571,30 +569,6 @@ public struct RemoteRowsStore: RemoteScopedStore {
         return rows.map(\.content)
     }
 
-    /// The reserved Global vault that names the account's repos. There can be more than one.
-    private func isDirectory(_ row: VaultRow) -> Bool { row.scope == "global" && (try? opened(row)) == repoDirectorySummary() }
-
-    /// The directory vaults among `rows`, the repo keys they hold by hash, and the repos' labels by key.
-    private func directory(in rows: [VaultRow]) async throws -> (ids: [String], names: [String: String], labels: [String: String]) {
-        let ids = rows.filter(isDirectory).map(\.vault_id)
-        var names: [String: String] = [:], labels: [String: String] = [:]
-        for id in ids {
-            let entries = try await entries(of: id)
-            for key in keys {
-                for label in try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: id, entries: entries).names.values {
-                    guard let repo = RemoteGroupRepo.key(label) else { continue }
-                    // The core's rule within one read: the lesser of two spellings, which is the one with capitals.
-                    labels[repo] = min(label, labels[repo] ?? label)
-                }
-            }
-        }
-        // While the account key changes, a row's hash can be under another key than the entry that names it.
-        for repo in labels.keys {
-            for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
-        }
-        return (ids, names, labels)
-    }
-
     private func append(_ sealed: String, to vault: String) async throws {
         try await http.call("POST", path(vault), body: encode(["text": sealed]), .vault)
     }
@@ -629,7 +603,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
         let item = change.item
         do {
             switch change.op {
-            case .add: try await create(item.name, in: await fields(item.scope))
+            case .add: try await create(item.name, in: fields(item.scope))
             case .copy:
                 // The page shows words of its own for a blank summary.
                 guard let row = try await vaultRows().first(where: { $0.vault_id == item.id }) else {
@@ -639,10 +613,10 @@ public struct RemoteRowsStore: RemoteScopedStore {
                 let texts = try await entries(of: item.id).map { text in
                     try open(text, .vault) { try vaultEntryOpen(kid: $0.kid, accountKey: $0.k, id: item.id, text: text) }
                 }
-                try await create(summary, in: await fields(change.to)) { id in
+                try await create(summary, in: fields(change.to)) { id in
                     try texts.map { try vaultEntrySeal(kid: key.kid, accountKey: key.k, id: id, content: $0) }
                 }
-            case .move: try await move(item.id, to: await fields(change.to))
+            case .move: try await move(item.id, to: fields(change.to))
             case .delete: try await delete(item.id)
             case .changeValue, .makeDefault: throw RemoteChannelError.invalidInput
             }
@@ -704,7 +678,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
             guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteRowsError.missingKey }
             return key
         }
-        let store = RemoteRowsStore(http, keys: usable, kid: kid, name: name, log: log)
+        let store = RemoteRowsStore(http, keys: usable, kid: kid, repos: repos, name: name, log: log)
         let key = try store.sealing()
         var left = try await store.sealAll(under: older, key), live = left.filter { !$0.deleted }
         if !live.isEmpty, live.count <= most {
@@ -719,7 +693,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
     }
 
     private func sealAll(under older: Set<String>, _ key: AccountKey) async throws -> [UnreadableRow] {
-        let names = try await Array(directory(in: vaultRows()).labels.values)
+        let names = try await repos()
         return try await settled(.memory) { try await sealFacts(under: older, key, names) }
             + settled(.memory) { try await sealSkills(under: older, key, names) }
             + settled(.vault) { try await sealVaults(under: older, key.kid, names) }

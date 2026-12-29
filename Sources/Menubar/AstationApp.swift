@@ -17,6 +17,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var androidDeviceManager: AndroidDeviceManager?
     private var audioRecordingManager: AudioRecordingManager?
     private var transcriptionToast: TranscriptionToastController?
+    private var dictationReview: DictationReviewController?
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
     private var pausedTasks: AnyCancellable?
@@ -109,6 +110,8 @@ class AstationApp: NSObject, NSApplicationDelegate {
                                                 hotkeyManager: shortcuts, recordingManager: recorder)
         voiceDictationManager = statusBarController.dictationManager
         transcriptionToast?.attachDictation(statusBarController.dictationManager)
+        dictationReview = DictationReviewController(dictation: statusBarController.dictationManager,
+            shortcut: { shortcuts.bindings[.voice]?.displayName ?? "" })
         
         // Connect the saved global shortcuts to voice and video actions.
         hotkeyManager?.onVoiceKeyDown = { [weak self] in

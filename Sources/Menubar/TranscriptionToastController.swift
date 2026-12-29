@@ -4,6 +4,55 @@ final class TranscriptionCaptionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// The dark window that captions and dictation share, low on the screen the pointer is on.
+    static func floating(_ title: String) -> (panel: TranscriptionCaptionPanel, content: NSView) {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let bounds = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let width = min(620, bounds.width - 48)
+        let frame = NSRect(x: bounds.midX - width / 2, y: bounds.minY + 72, width: width, height: 140)
+        let panel = TranscriptionCaptionPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = title
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovableByWindowBackground = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        let backdrop = NSVisualEffectView()
+        backdrop.material = .hudWindow
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .active
+        backdrop.appearance = NSAppearance(named: .darkAqua)
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = 16
+        backdrop.layer?.masksToBounds = true
+        backdrop.layer?.borderWidth = 1
+        backdrop.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        panel.contentView = backdrop
+        return (panel, backdrop)
+    }
+
+    static func heading(_ title: String) -> NSTextField {
+        let header = NSTextField(labelWithString: title)
+        header.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        header.textColor = .systemTeal
+        return header
+    }
+
+    static func style(_ button: NSButton, symbol: String? = nil) {
+        button.bezelStyle = .inline
+        button.font = .systemFont(ofSize: 10)
+        button.contentTintColor = .white.withAlphaComponent(0.8)
+        guard let symbol else { return }
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: button.title)
+        button.imagePosition = .imageLeading
+    }
 }
 private final class CaptionTextView: NSTextView {
     var copyPasteboard: NSPasteboard = .general
@@ -185,7 +234,7 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
     func attachDictation(_ dictation: VoiceDictationManager) {
         if let dictationObserver { NotificationCenter.default.removeObserver(dictationObserver) }
         self.dictation = dictation
-        dictationObserver = NotificationCenter.default.addObserver(forName: .voiceDictationChanged, object: dictation, queue: .main) { [weak self] _ in self?.refreshPolishKnob() }
+        dictationObserver = NotificationCenter.default.addObserver(forName: .voiceDictationChanged, object: dictation, queue: .main) { [weak self] _ in self?.refresh() }
         refreshPolishKnob()
     }
     private func refreshPolishKnob() {
@@ -302,7 +351,7 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
         // Text expires after 20 seconds; the source control remains available until Hide.
         updateRefreshTimer(shouldRun: manager.settings.floatingCaptions
             && (speechOngoing || !segments.isEmpty || reviewing))
-        guard manager.settings.floatingCaptions else {
+        guard manager.settings.floatingCaptions, dictation?.isReviewing != true else {
             reviewUntil = nil
             panel?.orderOut(nil)
             textView.isSelectable = false
@@ -402,51 +451,16 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
     }
 
     private func createPanel() {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        let bounds = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let width = min(620, bounds.width - 48)
-        let frame = NSRect(x: bounds.midX - width / 2, y: bounds.minY + 72, width: width, height: 140)
-        let panel = TranscriptionCaptionPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Astation Live Captions"
-        panel.isFloatingPanel = true
+        let (panel, backdrop) = TranscriptionCaptionPanel.floating("Astation Live Captions")
         panel.becomesKeyOnlyIfNeeded = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.isMovableByWindowBackground = true
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.animationBehavior = .none
-        let backdrop = NSVisualEffectView()
-        backdrop.material = .hudWindow
-        backdrop.blendingMode = .behindWindow
-        backdrop.state = .active
-        backdrop.appearance = NSAppearance(named: .darkAqua)
-        backdrop.wantsLayer = true
-        backdrop.layer?.cornerRadius = 16
-        backdrop.layer?.masksToBounds = true
-        backdrop.layer?.borderWidth = 1
-        backdrop.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        panel.contentView = backdrop
-        let header = NSTextField(labelWithString: "LIVE CAPTIONS")
-        header.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
-        header.textColor = .systemTeal
+        let header = TranscriptionCaptionPanel.heading("LIVE CAPTIONS")
         header.setAccessibilityLabel("Live captions. Drag this header to move the window to any display.")
         copyButton.target = self
         copyButton.action = #selector(copyCaptions)
-        copyButton.bezelStyle = .inline
-        copyButton.font = .systemFont(ofSize: 10)
-        copyButton.contentTintColor = .white.withAlphaComponent(0.8)
-        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
-        copyButton.imagePosition = .imageLeading
+        TranscriptionCaptionPanel.style(copyButton, symbol: "doc.on.doc")
         copyButton.setAccessibilityLabel("Copy captions")
         let hide = NSButton(title: "Hide", target: self, action: #selector(hideCaptions))
-        hide.bezelStyle = .inline
-        hide.font = .systemFont(ofSize: 10)
-        hide.contentTintColor = .white.withAlphaComponent(0.8)
+        TranscriptionCaptionPanel.style(hide)
         hide.toolTip = "Hide this window without stopping transcription. Use Show Floating Captions in the Astation menu or settings to restore it."
         polishKnob.compact = true
         polishKnob.target = self; polishKnob.action = #selector(togglePolish)

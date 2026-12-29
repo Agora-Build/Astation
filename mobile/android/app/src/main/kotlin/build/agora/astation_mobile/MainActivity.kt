@@ -83,6 +83,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
     /** What each host's agents need from a person, by the same. */
     private val hostNeeds = mutableMapOf<Pair<String, Long>, MobileAgentNeeds>()
+    /** The repos the hosts named in this run. */
+    private var hostRepos = MobileHostRepos()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private var endedSessionsJob: Job? = null
@@ -327,6 +329,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             disconnectAgents()
             hostTasks.clear()
             hostNeeds.clear()
+            // A new one, so nothing a closing connection still hears is kept for the next account.
+            hostRepos = MobileHostRepos()
             recentChats = emptyList()
             directoryJob?.cancel()
             homeJob?.cancel()
@@ -1262,7 +1266,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
         override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
             val active = requireNotNull(account)
-            return withManager(scope, active) { manager, _ -> manager.resealRows(kids, delete) { current(scope, active) } }
+            return withManager(scope, active) { manager, _ ->
+                manager.resealRows(kids, delete, hostRepos.names) { current(scope, active) }
+            }
         }
 
         override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)
@@ -1597,7 +1603,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = isKept(workspace) && contextId == context && account === active && active.subject == owner &&
             agentsInUse && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), ::current, object : MobileAgentWorkspace.Listener {
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos, ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
             override fun creds(event: MobileCustody.ChannelEvent) {
                 accountScope.launch { custody.agentEvent(host, workspace, event) }
@@ -2368,7 +2374,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        if (kind != MobileScopedItem.Kind.CREDENTIAL) manager.withRows(::current, ::nameOf) { store ->
+                        if (kind != MobileScopedItem.Kind.CREDENTIAL) manager.withRows(::current, ::nameOf, hostRepos.names) { store ->
                             if (change != null) {
                                 store.save(change)
                                 null
@@ -2519,7 +2525,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             manager.setGroup(requireNotNull(group), requireNotNull(revision), ::current, ::confirmConnections,
                                 credentials, ::confirm)
                             null
-                        } else manager.accountGroups(::current).also { repoLabels = it["names"] as Map<*, *> }
+                        } else manager.accountGroups(hostRepos.names, ::current).also { repoLabels = it["names"] as Map<*, *> }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")

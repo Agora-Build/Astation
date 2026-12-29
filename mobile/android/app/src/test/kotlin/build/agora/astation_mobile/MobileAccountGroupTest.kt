@@ -116,7 +116,7 @@ class MobileAccountGroupTest {
         val astation = "github.com/agora-build/astation"
         val seen = mapOf(portal to "github.com/Agora-Build/Portal", atem to "github.com/Agora-Build/Atem")
         val answer = MobileGroupsPage.read(MobileGroupList(head, listOf(group.info(kept), bare), setOf(mac, linux)), true,
-            repoLabels = { seen }) { group, hash ->
+            seen) { group, hash ->
             read += group to hash
             MobileGroupRepos.names(repos)
         }
@@ -129,17 +129,10 @@ class MobileAccountGroupTest {
             "names" to seen + (astation to "github.com/Agora-Build/Astation"), "revision" to head), answer)
     }
 
-    @Test fun thePageReadsWithoutTheHostsRepos() = runBlocking {
-        val answer = MobileGroupsPage.read(MobileGroupList(head, emptyList(), emptySet()), true,
-            repoLabels = { throw MobileRowsFailure(MobileRowsFailure.UNAVAILABLE) }) { _, _ -> null }
-        assertEquals(mapOf("groups" to emptyList<Any>(), "keys" to emptyList<String>(), "repos" to emptyList<String>(),
-            "names" to emptyMap<String, String>(), "revision" to head), answer)
-    }
-
     @Test fun aGroupWhoseReposDocumentIsGoneFailsTheRead() {
         val failure = assertThrows(MobileGroupReposFailure::class.java) {
             runBlocking {
-                MobileGroupsPage.read(MobileGroupList(head, listOf(group.info(kept)), emptySet()), true, { emptyMap() }) { _, _ -> null }
+                MobileGroupsPage.read(MobileGroupList(head, listOf(group.info(kept)), emptySet()), true, emptyMap()) { _, _ -> null }
             }
         }
         assertEquals(MobileGroupsPage.UNAVAILABLE to "The Station didn’t give a group’s repos.",
@@ -148,7 +141,7 @@ class MobileAccountGroupTest {
 
     @Test fun onlyAManagersReadFailsWithoutTheNewestAccountKey() {
         fun read(manages: Boolean) = runBlocking {
-            MobileGroupsPage.read(MobileGroupList(head, listOf(group.info(kept)), emptySet()), manages, { emptyMap() }) { _, _ ->
+            MobileGroupsPage.read(MobileGroupList(head, listOf(group.info(kept)), emptySet()), manages, emptyMap()) { _, _ ->
                 throw MobileGroupReposFailure("missing_key", kid = "k2")
             }
         }

@@ -85,8 +85,9 @@ kids they retire, the last committed kid, and the states the Station keeps.
   opened with the current key and the older ones no `on` has retired. A retired
   key opens nothing, also when the backup still lists it, because a removed
   device may have forged rows under it.
-- A row that doesn't open, or whose repo no name in the repo directory matches,
-  holds the `on` back. Settings and the phones show how many there are, and
+- A row has only its repo's hash. The app names it from the repos of every group
+  and those its connected hosts have. A row that doesn't open, or whose repo is
+  none of these, holds the `on` back. Settings and the phones show how many there are, and
   **Delete Unreadable Items…** (Mac) or **Delete unreadable items** (phones)
   deletes them after one in-app confirmation; when more are found by then,
   nothing is deleted and the new number shows. Of a deleted row in such a repo

@@ -398,6 +398,8 @@ void main() {
   });
 
   test('a launch names the closest scope with a key', () {
+    // The host names a repo as Git spells it. Groups and scopes have its key.
+    const label = 'github.com/Agora-Build/Atem';
     const repo = 'github.com/agora-build/atem';
     const scope = (
       context: 'c',
@@ -407,7 +409,7 @@ void main() {
       attachment: 'a',
       head: 'h',
     );
-    LaunchWorkspace listed(String? repo) => WorkspaceCatalog.fromJson(scope, {
+    LaunchWorkspace listed(String? name) => WorkspaceCatalog.fromJson(scope, {
       'kind': 'workspaces',
       'roots': ['~/Dev'],
       'workspaces': [
@@ -415,7 +417,7 @@ void main() {
           'id': 'ws-aaaaaaaaaaaa',
           'root': '~/Dev',
           'path': 'atem',
-          'repo': ?repo,
+          'repo': ?name,
           'state': 'ready',
           'last_used': 1,
         },
@@ -428,14 +430,14 @@ void main() {
       '~/Dev',
       '',
       const [],
-    ).child(const WorkspaceFolder('atem', repo: repo));
+    ).child(const WorkspaceFolder('atem', repo: label));
     final folder = WorkspaceDirectory(
       scope,
       '~/Dev',
       'atem',
       const [],
     ).child(const WorkspaceFolder('docs'), repo: checkout.repo);
-    expect(folder.repo, repo);
+    expect(folder.repo, label);
 
     const group = AccountGroup(
       id: 'p1',
@@ -462,7 +464,7 @@ void main() {
       List<AccountGroup> groups = const [group],
     }) => launchKeyLine(
       provider,
-      workspace ?? listed(repo),
+      workspace ?? listed(label),
       'Truck',
       picked,
       groups,
@@ -481,10 +483,16 @@ void main() {
     expect(line([everywhere]), uses('ANTHROPIC_API_KEY', 'Global'));
 
     // Outside a group's repo there is only what is picked, then the host.
-    expect(
-      line(all, workspace: listed(null)),
-      uses('anthropic_auth_token', 'Truck'),
-    );
+    for (final name in const [
+      null,
+      'local:Atem',
+      'github.com/Agora-Build/Vox',
+    ]) {
+      expect(
+        line(all, workspace: listed(name)),
+        uses('anthropic_auth_token', 'Truck'),
+      );
+    }
     expect(line(all, groups: []), uses('anthropic_auth_token', 'Truck'));
     expect(
       line(all, workspace: listed(null), picked: 'p1'),
@@ -543,7 +551,7 @@ void main() {
           name: 'truck-genie',
           address: 'truck-genie',
           hosts: ['genie-preview'],
-          repos: ['agora-build/astation'],
+          repos: ['github.com/agora-build/astation'],
           messaging: false,
         ),
       ]
@@ -590,6 +598,29 @@ void main() {
     await choose(tester, 'Claude');
     await tester.pumpAndSettle();
     expect(unknown, findsOneWidget);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets('a folder shows its repo as the host spells it', (tester) async {
+    await setUpView(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Browse folders');
+    await tester.pumpAndSettle();
+    // The sheet behind has it too.
+    await tester.tap(find.text('Dev').last);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Agora.Build');
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'github.com/Agora-Build/Astation · Saved workspace · Agent running',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
     await closeSheet(tester);
     await tearDownView(tester);
   });

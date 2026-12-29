@@ -189,7 +189,7 @@ actor DictationPolisher {
             }
         } catch {
             if Task.isCancelled { throw CancellationError() }
-            throw DictationError.message("The polishing request failed. Check the endpoint, network, and API key. Nothing was sent to Atem or typed.")
+            throw DictationError.message("The polishing request failed. Check the endpoint, network, and API key. Nothing was typed.")
         }
         try Task.checkCancellation()
         return try DictationPolishing.response(data, response)
