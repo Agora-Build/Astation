@@ -145,6 +145,34 @@ async fn postgres_replacement_cannot_hide_a_live_replica_or_downgrade_it() {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
+async fn postgres_migration_0071_lets_a_replica_with_the_earlier_action_names_start() {
+    let db = TestDatabase::new("RECOVERY_TEST_DATABASE_URL", 5).await;
+    let migrations = sqlx::migrate!("./migrations");
+    for migration in migrations.iter().filter(|m| m.version < 71) {
+        sqlx::raw_sql(&migration.sql).execute(&db.pool).await.unwrap();
+    }
+    let binding = Binding::new(ORIGIN, 1).unwrap();
+    assert!(binding.initialize(&db.pool, false).await.unwrap().ready);
+    let start = || ReplicaRegistry::register(db.pool.clone(), binding.clone(), config("a"));
+    start().await.unwrap().withdraw().await.unwrap();
+    let ours = VerifierInventory::ours().to_json();
+    let earlier: Value = serde_json::from_str(&ours.to_string().replace("group_", "project_")).unwrap();
+    assert_ne!(earlier, ours);
+    sqlx::query("UPDATE station_verifier_replicas SET highest_inventory=$1")
+        .bind(earlier)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(start().await.is_err());
+
+    let again = migrations.iter().find(|m| m.version == 71).unwrap();
+    sqlx::raw_sql(&again.sql).execute(&db.pool).await.unwrap();
+    start().await.unwrap();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
 async fn postgres_roster_changes_retire_old_connections_and_cannot_roll_back() {
     let (db, binding) = setup().await;
     let a = ReplicaRegistry::register(db.pool.clone(), binding.clone(), config("a"))
