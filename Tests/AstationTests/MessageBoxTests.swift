@@ -12,8 +12,11 @@ final class MessageBoxTests: XCTestCase {
     private struct Page: View {
         @ObservedObject var model: Model
         var body: some View {
-            MessageBox(placeholder: "Message", text: $model.text) { model.sent.append(model.text) }
-                .disabled(model.sending).padding()
+            VStack(spacing: 0) {
+                ScrollView { Text("Chat").frame(maxWidth: .infinity) }
+                MessageBox(placeholder: "Message", text: $model.text) { model.sent.append(model.text) }
+                    .disabled(model.sending).padding()
+            }
         }
     }
 
@@ -27,7 +30,7 @@ final class MessageBoxTests: XCTestCase {
         func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         settle()
-        let box = try XCTUnwrap(views(hosting).first { $0.acceptsFirstResponder && $0 !== hosting })
+        let box = try XCTUnwrap(views(hosting).first { $0 is NSTextView })
         window.makeFirstResponder(box); settle()
         return (try XCTUnwrap(window.firstResponder as? NSTextView), { characters, code, flags in
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
@@ -41,15 +44,43 @@ final class MessageBoxTests: XCTestCase {
     }
 
     func testShiftReturnStartsANewLineAndReturnSendsThemAll() throws {
-        let model = Model(), (editor, press) = try open(model), line = editor.frame.height
+        let model = Model(), (editor, press) = try open(model), box = try XCTUnwrap(editor.enclosingScrollView)
+        XCTAssertEqual(box.frame.height, 24)
         try press("a", 0, []); try press("\r", 36, .shift); try press("b", 11, [])
         XCTAssertEqual(model.text, "a\nb")
         XCTAssertEqual(model.sent, [])
         try press("\r", 36, .option); try press("c", 8, [])
-        XCTAssertEqual(editor.frame.height, line * 3, accuracy: 1, "the box shows all three lines")
+        XCTAssertEqual(box.frame.height, 56, "the box shows all three lines")
         try press("\r", 36, [])
         XCTAssertEqual(model.sent, ["a\nb\nc"])
         XCTAssertEqual(model.text, "a\nb\nc", "the box is emptied once the host has the message")
+        model.text = ""; try press("", 63, [])
+        XCTAssertEqual(box.frame.height, 24)
+        try press("\r", 36, .shift)
+        XCTAssertEqual(box.frame.height, 40, "an empty second line shows too")
+    }
+
+    func testTheBoxGrowsToEightLinesAndALongLineWraps() throws {
+        let model = Model(), (editor, press) = try open(model), box = try XCTUnwrap(editor.enclosingScrollView)
+        model.text = String(repeating: "word ", count: 20); try press("", 63, [])
+        XCTAssertEqual(box.frame.height, 40)
+        model.text = String(repeating: "a\n", count: 20); try press("", 63, [])
+        XCTAssertEqual(box.frame.height, 136)
+    }
+
+    func testTheKeypadsEnterDoesTheSame() throws {
+        let model = Model(), (_, press) = try open(model)
+        try press("a", 0, []); try press("\u{3}", 76, .shift); try press("b", 11, [])
+        XCTAssertEqual(model.text, "a\nb")
+        try press("\u{3}", 76, [])
+        XCTAssertEqual(model.sent, ["a\nb"])
+    }
+
+    /// macOS shows the rest of a word it suggests as text that isn't typed yet, and that would take the key.
+    func testMacOSDoesNotChangeOrSuggestWords() throws {
+        let (editor, _) = try open(Model())
+        XCTAssertEqual(editor.inlinePredictionType, .no)
+        XCTAssertFalse(editor.isAutomaticQuoteSubstitutionEnabled || editor.isAutomaticDashSubstitutionEnabled || editor.isAutomaticSpellingCorrectionEnabled)
     }
 
     /// The box is off until the host has the message.

@@ -86,6 +86,21 @@ class AccountGroup {
           (capital) => capital[0]!.toLowerCase(),
         );
 
+  /// Keeps how [remote], as typed, spells the repo [key] was made of: the
+  /// core keeps the path as it is but for its capitals. Of two spellings the
+  /// lesser one is shown, as on every device.
+  static void learn(String remote, String key) {
+    final path = key.substring(key.indexOf('/') + 1);
+    final at = keyOf(remote).lastIndexOf(path);
+    if (at < 0) return;
+    final name =
+        key.substring(0, key.length - path.length) +
+        remote.substring(at, at + path.length);
+    if (name.compareTo(label(key)) < 0) {
+      repoLabels = {...repoLabels, key: name};
+    }
+  }
+
   /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
   static String shortName(String repo) => repo.startsWith('github.com/')
       ? label(repo).substring('github.com/'.length)

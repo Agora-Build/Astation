@@ -675,6 +675,7 @@ Future<String?> _saveTyped(
       return error.message;
     }
     if (key == null) return GroupRules.noRepoKey;
+    AccountGroup.learn(remote, key);
   }
   final change = edit(key);
   return change.group == null ? change.text : onSave(change);
