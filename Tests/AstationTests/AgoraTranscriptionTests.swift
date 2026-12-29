@@ -113,7 +113,7 @@ final class AgoraTranscriptionTests: XCTestCase {
         XCTAssertEqual(id, "test-agent")
         let request = try XCTUnwrap(requests.requests.first)
         XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(request.url?.path, "/api/speech-to-text/v1/groups/\(tokens.appID)/join")
+        XCTAssertEqual(request.url?.path, "/api/speech-to-text/v1/projects/\(tokens.appID)/join")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "agora token=\"007publisher\"")
         // URLProtocol may expose upload bytes as a stream; build the same body directly for schema assertions.
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: AgoraTranscriptionClient.joinBody(tokens: tokens, settings: settings, name: "test")) as? [String: Any])
