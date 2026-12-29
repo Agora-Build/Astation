@@ -82,6 +82,8 @@ final class AtemSessionClient {
     private var regrantedAfterRevoke: Set<String> = []
     var approvalActivities: [AtemApprovalActivity] { canReviewApprovals ? chat.activities : [] }
     var onChange: (() -> Void)?
+    /// Counts what `onChange` reported, so a view knows there is something new to read here.
+    private(set) var changes: UInt64 = 0
     var onDiagnostic: ((String) -> Void)?
 
     private struct Pending {
@@ -1079,5 +1081,5 @@ final class AtemSessionClient {
         fail("This Atem version is not supported. Upgrade Atem, then reconnect.")
         changed()
     }
-    private func changed() { onChange?() }
+    private func changed() { changes &+= 1; onChange?() }
 }

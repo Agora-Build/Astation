@@ -400,7 +400,7 @@ final class StationHostSessionsTests: XCTestCase {
         XCTAssertNil(StationChannelSocket.refusal(status: nil))
         XCTAssertNil(StationChannelSocket.refusal(status: 101))
         XCTAssertEqual(StationChannelSocket.refusal(status: 503),
-            "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry.")
+            "This host isn't connected to Station right now. Try again in a moment. If that doesn't help, check that Atem is running on it (atem status).")
         XCTAssertEqual(StationChannelSocket.refusal(status: 418), "Station declined the connection (HTTP 418).")
     }
 

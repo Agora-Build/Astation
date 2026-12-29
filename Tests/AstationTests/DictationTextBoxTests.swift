@@ -55,7 +55,7 @@ final class DictationTextBoxTests: XCTestCase {
         final class Model: ObservableObject { @Published var text = "" }
         struct Box: View {
             @ObservedObject var model: Model
-            var body: some View { TextField("Message", text: $model.text, axis: .vertical) }
+            var body: some View { MessageBox(placeholder: "Message", text: $model.text) {} }
         }
         let model = Model(), hosting = NSHostingView(rootView: Box(model: model)), window = window(hosting)
         window.orderBack(nil); RunLoop.main.run(until: Date().addingTimeInterval(0.1))
