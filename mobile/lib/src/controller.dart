@@ -9,6 +9,7 @@ import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
+import 'read_aloud.dart';
 
 enum WorkspaceTab { chats, agents, account }
 
@@ -77,7 +78,17 @@ class WorkspaceController extends ChangeNotifier {
   OpenTarget? openTarget;
   Timer? _openTargetExpiry;
   bool _openTargetChecked = false;
-  AgentTarget? selected;
+
+  /// The open chat. Leaving it ends the reading aloud.
+  AgentTarget? get selected => _selected;
+  AgentTarget? _selected;
+  set selected(AgentTarget? target) {
+    if (target != _selected) readAloud.stop();
+    _selected = target;
+  }
+
+  late final readAloud = ReadAloud(gateway);
+
   String? selectedHost;
 
   /// The pages open in Agents, the one that shows last. They are kept here
@@ -220,7 +231,13 @@ class WorkspaceController extends ChangeNotifier {
 
   /// "Reply with AI": puts a draft answer to [message] in [target]'s empty
   /// message box. Answers why it didn't, null once done.
-  Future<String?> draftReply(AgentTarget target, ChatMessage message) async {
+  ///
+  /// [asked]: what the owner asked about the message before.
+  Future<String?> draftReply(
+    AgentTarget target,
+    ChatMessage message, {
+    List<AiAsked> asked = const [],
+  }) async {
     if (draftingReply != null) return null;
     if (draft(target).trim().isNotEmpty) {
       return 'Empty the message box to use Reply with AI.';
@@ -228,7 +245,12 @@ class WorkspaceController extends ChangeNotifier {
     final generation = _generation;
     draftingReply = (target: target, message: message.id);
     notifyListeners();
-    final (:text, :problem) = await _askAi(AiAction.reply, message);
+    final (:text, :problem) = await _askAi(
+      AiAction.reply,
+      target,
+      message,
+      asked: asked,
+    );
     draftingReply = null;
     if (_disposed || generation != _generation) return null;
     final written = draft(target).trim().isNotEmpty;
@@ -239,21 +261,43 @@ class WorkspaceController extends ChangeNotifier {
         : problem;
   }
 
-  /// "Explain with AI": what [message] says, in the phone's language.
-  Future<({String? text, String? problem})> explain(ChatMessage message) =>
-      _askAi(AiAction.explain, message);
+  /// "Explain with AI": what [message] says, in the phone's language, or the
+  /// answer to a further [question] about it.
+  Future<({String? text, String? problem})> explain(
+    AgentTarget target,
+    ChatMessage message, {
+    List<AiAsked> asked = const [],
+    String? question,
+  }) => _askAi(
+    AiAction.explain,
+    target,
+    message,
+    asked: asked,
+    question: question,
+  );
 
   Future<({String? text, String? problem})> _askAi(
     AiAction action,
-    ChatMessage message,
-  ) async {
+    AgentTarget target,
+    ChatMessage message, {
+    List<AiAsked> asked = const [],
+    String? question,
+  }) async {
     try {
       final text = await gateway.askAi(
         snapshot?.context ?? '',
-        action,
-        message.markdown,
-        language: WidgetsBinding.instance.platformDispatcher.locale
-            .toLanguageTag(),
+        AiAsk(
+          action,
+          message.markdown,
+          language: WidgetsBinding.instance.platformDispatcher.locale
+              .toLanguageTag(),
+          before: _saidBefore(target, message, [
+            question ?? '',
+            for (final (:question, :answer) in asked) ...[question, answer],
+          ]),
+          asked: asked,
+          question: question,
+        ),
       );
       return (text: text, problem: null);
     } on GatewayFailure catch (failure) {
@@ -270,6 +314,36 @@ class WorkspaceController extends ChangeNotifier {
         },
       );
     }
+  }
+
+  /// Up to 5 messages with words just before [message], oldest first, as far
+  /// as they fit: the Station takes 100,000 bytes in all, [others] included.
+  List<({bool agent, String text})> _saidBefore(
+    AgentTarget target,
+    ChatMessage message,
+    List<String> others,
+  ) {
+    int size(String text) => utf8.encode(text).length;
+    var room =
+        90000 -
+        size(message.markdown) -
+        others.map(size).fold(0, (a, b) => a + b);
+    final messages = conversation(target)?.messages ?? const <ChatMessage>[];
+    final before = <({bool agent, String text})>[];
+    for (final earlier
+        in messages.reversed
+            .skipWhile((earlier) => earlier.id != message.id)
+            .skip(1)) {
+      final agent = earlier.role == MessageRole.assistant;
+      if (!agent && earlier.role != MessageRole.user) continue;
+      final text =
+          FramedPrompt.parse(earlier.markdown)?.text ?? earlier.markdown;
+      if (text.trim().isEmpty) continue;
+      room -= size(text);
+      if (before.length == 5 || room < 0) break;
+      before.insert(0, (agent: agent, text: text));
+    }
+    return before;
   }
 
   bool canOperate(AgentTarget target) =>
@@ -2001,6 +2075,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setForeground(bool value) async {
     foreground = value;
+    if (!value) readAloud.stop();
     if (value) _keysWait = 0;
     _owesReconnect = value;
     _reconnectWaits = false;
@@ -2225,6 +2300,9 @@ class WorkspaceController extends ChangeNotifier {
     _settleRetry?.cancel();
     _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
+    readAloud
+      ..stop()
+      ..dispose();
     super.dispose();
   }
 }
@@ -2236,10 +2314,10 @@ String latestLine(List<ChatMessage> messages) {
   for (final message in messages.reversed) {
     final user = message.role == MessageRole.user;
     final framed = user ? FramedPrompt.parse(message.markdown) : null;
-    var text = _plain(framed?.text ?? message.markdown);
+    var text = plainLine(framed?.text ?? message.markdown);
     if (text.isEmpty && message.tools.isNotEmpty) {
       final tool = message.tools.last;
-      text = _plain(
+      text = plainLine(
         tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
       );
     }
@@ -2257,7 +2335,8 @@ String latestLine(List<ChatMessage> messages) {
   return '';
 }
 
-String _plain(String markdown) => markdown
+/// [markdown] as one line of plain text.
+String plainLine(String markdown) => markdown
     .split('\n')
     .where((line) => !line.trimLeft().startsWith('```'))
     .map(

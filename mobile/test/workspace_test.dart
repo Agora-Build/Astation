@@ -356,6 +356,7 @@ void main() {
     }
 
     await up(() => gateway.earlierAsks > 0);
+    await up(() => spinner.evaluate().isNotEmpty);
     await tester.pump(const Duration(milliseconds: 400));
     expect(gateway.earlierAsks, 1);
     expect(spinner, findsOneWidget);

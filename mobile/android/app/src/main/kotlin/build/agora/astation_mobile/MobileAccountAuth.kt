@@ -540,11 +540,10 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         return MobileHostPresence.parse(reply)
     }
 
-    /** "Reply with AI" and "Explain with AI": what the Station's AI writes about [message], the one chat message [owner] tapped. */
-    suspend fun askAI(owner: String, action: String, message: String, language: String, current: () -> Boolean): String =
-        MobileMessageAI.read(stationJSON(owner, "/api/remote/v1/message-ai",
-            JSONObject().put("action", action).put("message", message).put("language", language), current,
-            readTimeout = 30_000, checkStatus = MobileMessageAI::check))
+    /** "Reply with AI" and "Explain with AI": what the Station's AI writes about the chat message in [ask], the one [owner] tapped. */
+    suspend fun askAI(owner: String, ask: JSONObject, current: () -> Boolean): String =
+        MobileMessageAI.read(stationJSON(owner, "/api/remote/v1/message-ai", ask, current, readTimeout = 30_000,
+            checkStatus = MobileMessageAI::check))
 
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
         val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current)

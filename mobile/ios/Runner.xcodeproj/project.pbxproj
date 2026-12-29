@@ -26,6 +26,7 @@
 		B7A287EDBF684165AC2EAFA2 /* PhoneRecoveryKitReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A287EDBF684165AC2EAFA1 /* PhoneRecoveryKitReview.swift */; };
 		F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */; };
 		A41D7C2E58B64F0E9C3D2B10 /* PhonePageStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */; };
+		A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */; };
 		C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */; };
 		AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */; };
 		D2A6F09B1E3C4A7DB5E8C900 /* PhoneManagerReviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */; };
@@ -80,6 +81,7 @@
 		B7A287EDBF684165AC2EAFA1 /* PhoneRecoveryKitReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRecoveryKitReview.swift; sourceTree = "<group>"; };
 		F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHostPairingViewController.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePageStyle.swift; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneReadAloud.swift; sourceTree = "<group>"; };
 		C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDeviceInvitationViewController.swift; sourceTree = "<group>"; };
 		AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneManagerAccessViewController.swift; sourceTree = "<group>"; };
 		D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneManagerReviewViewController.swift; sourceTree = "<group>"; };
@@ -170,6 +172,7 @@
 				B7A287EDBF684165AC2EAFA1 /* PhoneRecoveryKitReview.swift */,
 				F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */,
 				A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */,
+				A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */,
 				C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */,
 				AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */,
 				D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */,
@@ -349,6 +352,7 @@
 				B7A287EDBF684165AC2EAFA2 /* PhoneRecoveryKitReview.swift in Sources */,
 				F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B10 /* PhonePageStyle.swift in Sources */,
+				A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */,
 				C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */,
 				AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */,
 				D2A6F09B1E3C4A7DB5E8C900 /* PhoneManagerReviewViewController.swift in Sources */,

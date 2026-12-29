@@ -13,12 +13,21 @@ import 'package:astation_mobile/src/session_access.dart';
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
   @override
-  Future<String> askAi(
-    String context,
-    AiAction action,
-    String message, {
+  Future<String> askAi(String context, AiAsk ask) async =>
+      throw const GatewayFailure('ai_not_set_up', '');
+
+  @override
+  Future<void> share(String text) async {}
+
+  @override
+  Future<bool> speak(
+    String text, {
     required String language,
-  }) async => throw const GatewayFailure('ai_not_set_up', '');
+    required double speed,
+  }) async => throw const GatewayFailure('no_voice', '');
+
+  @override
+  Future<void> stopSpeaking() async {}
 
   @override
   Future<void> removeRevokedIntegration(
