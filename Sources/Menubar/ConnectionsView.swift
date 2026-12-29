@@ -123,7 +123,7 @@ struct ConnectionsView: View {
                         showHost: { terminal.select(client: hubManager.clientID(host: $0)) }, showConnections: showConnections)
                 } else if let opened = terminal.opened, opened.clientID == selectedClientId {
                     AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
-                        groups: groups, opened: opened)
+                        groups: groups, help: terminal.help, opened: opened)
                 } else {
                     AgentListPanel(hubManager: hubManager, activity: hubManager.activity, groups: groups,
                         clientId: selectedClientId,

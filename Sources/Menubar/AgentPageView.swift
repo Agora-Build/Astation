@@ -13,9 +13,15 @@ struct AgentPageView: View {
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var activity: ActivityModel
     @ObservedObject var groups: AccountGroups
+    @ObservedObject var help: ChatHelp
     let opened: AgentTerminalController.Opened
+    /// Wide enough for the explanation to stand beside the chat. In a narrower window it covers a part of it.
+    @State private var isWide = true
 
     private var tab: AgentPageTab { terminal.tab }
+    private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
+    /// Taken from the header and the chat, not from the terminal behind them, which keeps its size.
+    private var beside: CGFloat { explanation != nil && isWide ? ExplainPanel.width : 0 }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -36,7 +42,7 @@ struct AgentPageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header.padding(.trailing, beside)
             ZStack {
                 // The terminal stays in the window while another tab shows, so it keeps its size and its screen.
                 AgentTerminalHost(view: terminal.terminalView)
@@ -53,7 +59,7 @@ struct AgentPageView: View {
                                 taskField
                             }
                         } else if let session = terminal.session {
-                            AgentChatView(hub: hub, clientID: session.clientID, target: session.target)
+                            AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0)
                         } else {
                             Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
                                 .foregroundStyle(.secondary)
@@ -73,10 +79,15 @@ struct AgentPageView: View {
                             composer
                         }
                     }
+                    .padding(.trailing, beside)
                     .background(Color(WindowLook.page))
                 }
             }
         }
+        .overlay(alignment: .trailing) {
+            if let explanation { ExplainPanel(help: help, explanation: explanation).id(explanation.id) }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
             if tab != .terminal, let view = terminal.terminalView, let window = view.window,
@@ -151,6 +162,9 @@ struct AgentPageView: View {
                 Button(terminal.composer.title, action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend)
+            }
+            if let note = help.note {
+                Text(note).font(.caption).foregroundStyle(.red)
             }
             if !terminal.composer.receipt.isEmpty {
                 Text(terminal.composer.receipt)

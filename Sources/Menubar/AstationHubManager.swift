@@ -540,6 +540,15 @@ class AstationHubManager: ObservableObject {
         })
     }
 
+    /// What the Station's AI writes about a chat's message.
+    @MainActor func askAI(_ ask: RemoteAIAsk) async throws -> String {
+        guard !needsAccountSignIn, let owner = signedInAccount else { throw AccountLoginError.signInRequired }
+        let epoch = accountGeneration, origin = stationRelayUrl
+        return try await verifierTransport { [weak self] in
+            self?.accountGeneration == epoch && self?.signedInAccount == owner && self?.stationRelayUrl == origin
+        }.askAI(ask)
+    }
+
     /// Runs `body` with `reach`, which opens r9 channels through Station to the given hosts of a signed list
     /// that this Mac holds no channel to and waits for their welcomes. They close when `body` returns.
     /// `confirm` asks the owner in place of the channel signer's own prompt.
