@@ -1963,9 +1963,9 @@ private final class SessionTerminalFixture {
         terminal.consumed(try XCTUnwrap(rendered.last).1)
         XCTAssertEqual(terminal.phase, .viewing)
     }
-    func control() throws {
+    func control(epoch: UInt64 = 1) throws {
         terminal.takeControl()
-        try protocolFixture.lease(replyTo: XCTUnwrap(protocolFixture.sent.last(where: { $0.op == "acquire" })).id)
+        try protocolFixture.lease(replyTo: XCTUnwrap(protocolFixture.sent.last(where: { $0.op == "acquire" })).id, epoch: epoch)
         XCTAssertTrue(terminal.canInput)
     }
 }
@@ -2115,6 +2115,23 @@ final class AtemSessionTerminalTests: XCTestCase {
         XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["stop"])
         XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 1)
         XCTAssertFalse(f.sent.contains { if case .control = $0 { return true }; if case .stop = $0 { return true }; return false })
+    }
+
+    func testOnlyATerminalInSightSizesTheAgents() throws {
+        let f = SessionTerminalFixture()
+        var sizes: [Int] { f.sent.compactMap { if case .bound(.resize(_, _, let rows, _), _) = $0 { return rows }; return nil } }
+        f.terminal.isShown = false
+        try f.viewing(); f.terminal.resize(rows: 50, cols: 100); try f.control()
+        XCTAssertTrue(f.terminal.canInput)
+        XCTAssertEqual(sizes, [], "a message from Chat takes control, and the agent keeps its host's size")
+        f.terminal.isShown = true
+        XCTAssertEqual(sizes, [50])
+        f.terminal.isShown = false; f.terminal.isShown = true
+        XCTAssertEqual(sizes, [50])
+        f.terminal.release()
+        XCTAssertFalse(f.terminal.canInput)
+        try f.control(epoch: 2)
+        XCTAssertEqual(sizes, [50, 50], "the host had its own size back meanwhile")
     }
 
     func testRegistryDrivesDiscoveryAndOnlyAnOutstandingSubscriptionCanAttach() throws {
@@ -2381,7 +2398,12 @@ final class AtemR9PresentationTests: XCTestCase {
 
         settle { !f.chats.isEmpty }
         try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
-        try add(101...150); try end(50, more: true)
+        settle()
+        let waiting = f.client.changes, empty = try scroll().documentView?.frame.height
+        try add(101...150); settle()
+        XCTAssertEqual(f.client.changes, waiting, "nothing is drawn again for each message of a page")
+        XCTAssertEqual(try scroll().documentView?.frame.height, empty, "the first page shows as a whole")
+        try end(50, more: true)
         settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "opens at the newest message")
         XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 400)

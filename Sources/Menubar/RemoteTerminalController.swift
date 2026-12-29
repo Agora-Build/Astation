@@ -22,6 +22,8 @@ final class RemoteTerminalController {
     var onChange: (() -> Void)?
     var render: ((RemoteTerminalFrame, String) -> Void)?
     var sessionClient: AtemSessionClient?
+    /// Only a terminal in sight sizes the agent's: a message sent from Chat takes control too.
+    var isShown = true { didSet { if isShown, !oldValue { sendResizeIfNeeded() } } }
 
     private var protocolTarget: AtemSessionTarget? {
         guard let session else { return nil }
@@ -539,7 +541,7 @@ final class RemoteTerminalController {
     }
 
     private func sendResizeIfNeeded() {
-        guard canInput, let stream, let leaseId, let size = desiredSize,
+        guard isShown, canInput, let stream, let leaseId, let size = desiredSize,
               sentSize?.rows != size.rows || sentSize?.cols != size.cols else { return }
         sentSize = size
         if !send(.resize(stream, leaseId: leaseId, rows: size.rows, cols: size.cols)) { disconnectedSend() }
@@ -617,6 +619,7 @@ final class RemoteTerminalController {
             sendResizeIfNeeded()
         } else if restored, phase != .exited, phase != .stopping {
             leaseId = nil
+            sentSize = nil
             wantsControl = protocolTarget.map(client.acquiring) == true
             phase = .viewing
             status = client.status

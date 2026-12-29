@@ -32,7 +32,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published var selectedGroup: String?
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
-    @Published var tab = AgentPageTab.chat
+    @Published var tab = AgentPageTab.chat { didSet { terminal.isShown = tab == .terminal } }
     @Published private(set) var composer = Composer()
     @Published private(set) var canStop = false
     @Published private(set) var session: OpenSession?

@@ -24,12 +24,12 @@ struct AgentChatTimeline: View {
     }
 
     var body: some View {
-        let snapshot = client?.activitySnapshot(target)
+        let snapshot = client?.activitySnapshot(target), messages = snapshot.map(shown) ?? []
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
             VStack(alignment: .leading, spacing: 9) {
                 if let client {
-                    chat(client, snapshot)
+                    chat(client, snapshot, messages)
                 } else {
                     Text("This agent's connection is no longer available. Go back and open the agent again.")
                         .foregroundStyle(.secondary)
@@ -37,7 +37,7 @@ struct AgentChatTimeline: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
-            .background(PlaceKeeper(first: snapshot?.messages.first(where: \.isShown)?.rowID))
+            .background(PlaceKeeper(first: messages.first?.rowID))
         }
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
@@ -48,8 +48,13 @@ struct AgentChatTimeline: View {
         .onChange(of: snapshot?.chat_id) { _, _ in historyPageID = nil }
     }
 
+    /// The first page shows as a whole, not message by message.
+    private func shown(_ snapshot: AtemSessionChat.Snapshot) -> [AgentChatWire] {
+        snapshot.loaded || snapshot.closed ? snapshot.messages.filter(\.isShown) : []
+    }
+
     @ViewBuilder
-    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?) -> some View {
+    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?, _ messages: [AgentChatWire]) -> some View {
         let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
         if let snapshot {
             historyNotice(snapshot)
@@ -79,7 +84,7 @@ struct AgentChatTimeline: View {
                 .frame(maxWidth: .infinity)
                 .id("older than " + first)
             }
-            ForEach(snapshot.messages.filter(\.isShown), id: \.rowID) { message in
+            ForEach(messages, id: \.rowID) { message in
                 AgentActivityMessageView(message: message).equatable()
             }
             if snapshot.loaded && snapshot.messages.isEmpty {

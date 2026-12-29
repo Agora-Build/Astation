@@ -209,6 +209,14 @@ final class AtemSessionChat {
         return changed
     }
 
+    /// Whether a message only fills a page that hasn't ended yet. A page shows as a whole.
+    func fillsPage(_ event: AgentChatWire) -> Bool {
+        guard event.op == "message", let view = views[event.agentId], !view.snapshot.closed,
+              view.snapshot.chat_id == event.conversationId else { return false }
+        if let page = event.page_id { return view.replies[page]?.pending == true }
+        return event.history == true && !view.snapshot.loaded
+    }
+
     @discardableResult
     func receive(_ input: AgentChatWire) -> Bool {
         var event = input
