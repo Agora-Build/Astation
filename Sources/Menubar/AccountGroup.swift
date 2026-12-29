@@ -47,6 +47,15 @@ struct AccountGroup: Equatable, Identifiable {
     /// remote.
     static func repo(_ input: String) -> String? { RemoteGroupRepo.key(input) }
 
+    /// `repo`, the key of the remote `input`, as `input` spells it: the core keeps the path as it is but for its capitals.
+    static func spelled(_ input: String, repo: String) -> String {
+        guard let slash = repo.firstIndex(of: "/"),
+              let path = input.range(of: repo[repo.index(after: slash)...], options: [.literal, .caseInsensitive, .backwards])
+        else { return repo }
+        let name = String(repo[...slash] + input[path])
+        return RemoteGroupRepo.names([name])[repo] ?? repo
+    }
+
     /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until that is read, or when no group
     /// and no host has it.
     static func label(repo: String) -> String { RepoLabels.shared.byKey[repo] ?? repo }
@@ -136,8 +145,12 @@ struct GroupDraft: Equatable {
     private(set) var removedHosts: [String] = []
     private(set) var addedRepos: [String] = []
     private(set) var removedRepos: [String] = []
+    /// Repos the group has, typed with capitals it didn't know.
+    private(set) var renamedRepos: [String] = []
 
-    var isEmpty: Bool { addedHosts.isEmpty && removedHosts.isEmpty && addedRepos.isEmpty && removedRepos.isEmpty }
+    var isEmpty: Bool {
+        addedHosts.isEmpty && removedHosts.isEmpty && addedRepos.isEmpty && removedRepos.isEmpty && renamedRepos.isEmpty
+    }
 
     /// The draft as it applies now: without a host added that is no longer paired or is already in the group,
     /// or one removed that is already gone, and the same for repos.
@@ -147,6 +160,7 @@ struct GroupDraft: Equatable {
         draft.removedHosts.removeAll { !group.hosts.contains($0) }
         draft.addedRepos.removeAll { group.repos.contains($0) }
         draft.removedRepos.removeAll { !group.repos.contains($0) }
+        draft.renamedRepos.removeAll { !group.repos.contains($0) }
         return draft
     }
 
@@ -170,8 +184,19 @@ struct GroupDraft: Equatable {
     mutating func keep(repo: String, _ on: Bool, in group: AccountGroup) {
         addedRepos.removeAll { $0 == repo }
         removedRepos.removeAll { $0 == repo }
+        renamedRepos.removeAll { $0 == repo }
         guard on != group.repos.contains(repo) else { return }
         if on { addedRepos.append(repo) } else { removedRepos.append(repo) }
+    }
+
+    /// Adds the repo of a remote as typed, whose spelling the group then keeps. False when it is none.
+    mutating func add(_ input: String, to group: AccountGroup) -> Bool {
+        guard let repo = AccountGroup.repo(input) else { return false }
+        let before = AccountGroup.label(repo: repo)
+        RepoLabels.shared.add([repo: AccountGroup.spelled(input, repo: repo)])
+        keep(repo: repo, true, in: group)
+        if group.repos.contains(repo), AccountGroup.label(repo: repo) != before { renamedRepos.append(repo) }
+        return true
     }
 }
 
@@ -232,6 +257,7 @@ enum GroupPage {
         if !draft.removedHosts.isEmpty { parts.append("removing " + names(draft.removedHosts, in: hosts)) }
         if !draft.addedRepos.isEmpty { parts.append("adding " + AccountGroup.counted(draft.addedRepos.count, "repo")) }
         if !draft.removedRepos.isEmpty { parts.append("removing " + AccountGroup.counted(draft.removedRepos.count, "repo")) }
+        if !draft.renamedRepos.isEmpty { parts.append("renaming " + AccountGroup.counted(draft.renamedRepos.count, "repo")) }
         let text = parts.joined(separator: ", ")
         return text.isEmpty ? nil : "Unsaved: " + text.prefix(1).uppercased() + text.dropFirst() + "."
     }
@@ -246,12 +272,13 @@ enum GroupPage {
             : "Let \(names(ticked, in: hosts)) send each other messages and tasks."
     }
 
-    /// "github.com/Agora-Build/Astation · checked out on Truck, Genie". That it is on none is said once they all reported.
+    /// "github.com/Agora-Build/Astation · checked out on Truck, Genie". A host reports only the checkouts an agent has
+    /// worked in. That it is on none is said once they all reported.
     static func repoDetail(_ repo: String, ticked: [String], hosts: [GroupHost], seen: RemoteSeenRepos) -> String {
         let on = seen.hosts(with: repo, of: ticked), label = AccountGroup.label(repo: repo)
         if !on.isEmpty { return label + " · checked out on " + list(on, in: hosts) }
         let reported = !ticked.isEmpty && ticked.allSatisfy { seen.byHost[$0] != nil }
-        return reported ? label + " · not checked out on these hosts yet" : label
+        return reported ? label + " · no agent has worked in it on these hosts yet" : label
     }
 
     /// Under a repo that New Group offers, which can be on a host that isn't offered.
@@ -348,6 +375,7 @@ struct GroupSave: Equatable, Identifiable {
     static let keyOnFile = "Messaging key on file"
     static let keyFetched = "Key fetched from the host over its verified link"
     static let leaves = "Leaves the group. It stays paired."
+    static let renamed = "Spelled as you typed it"
 
     /// What an added host gets. nil: the group's credentials couldn't be read.
     static func joins(getting credentials: Int?) -> String {
@@ -427,8 +455,9 @@ struct GroupSave: Equatable, Identifiable {
         lines += draft.removedHosts.map {
             Line(mark: .removed, title: host($0)?.label ?? $0, note: Self.leaves(reading: credentials ?? []))
         }
-        lines += draft.addedRepos.sorted().map { Line(mark: .added, title: $0) }
-        lines += draft.removedRepos.sorted().map { Line(mark: .removed, title: $0) }
+        lines += draft.addedRepos.sorted().map { Line(mark: .added, title: AccountGroup.label(repo: $0)) }
+        lines += draft.renamedRepos.sorted().map { Line(mark: .kept, title: AccountGroup.label(repo: $0), note: Self.renamed) }
+        lines += draft.removedRepos.sorted().map { Line(mark: .removed, title: AccountGroup.label(repo: $0)) }
         self.lines = lines
     }
 }

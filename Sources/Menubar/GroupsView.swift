@@ -534,12 +534,9 @@ struct GroupsView: View {
 
     private func addRepo(_ input: String, to group: AccountGroup) {
         guard !busy else { return }
-        guard let repo = AccountGroup.repo(input) else {
-            repoRefusal = GroupPage.badRepo
-            return
-        }
-        change(group) { $0.keep(repo: repo, true, in: group) }
-        closeRepoField()
+        var added = false
+        change(group) { added = $0.add(input, to: group) }
+        if added { closeRepoField() } else { repoRefusal = GroupPage.badRepo }
     }
 
     private func closeRepoField() {

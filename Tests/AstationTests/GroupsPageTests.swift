@@ -105,6 +105,35 @@ final class GroupsPageTests: XCTestCase {
         XCTAssertEqual(AccountGroup.shortName(repo: atem), "Agora-Build/Atem")
     }
 
+    func testATypedRepoKeepsItsCapitals() {
+        defer { RepoLabels.shared.byKey = [:] }
+        for (typed, name) in ["github.com/Agora-Build/Astation": "github.com/Agora-Build/Astation",
+            " git@github.com:Agora-Build/Astation.git ": "github.com/Agora-Build/Astation",
+            "https://user:TOKEN@GitHub.com:443/Agora-Build/Astation.git/": "github.com/Agora-Build/Astation", astation: astation] {
+            XCTAssertEqual(AccountGroup.spelled(typed, repo: AccountGroup.repo(typed) ?? ""), name, typed)
+        }
+        XCTAssertEqual(AccountGroup.spelled("elsewhere", repo: astation), astation)
+
+        // One the group has in lowercase, taken out and typed again, or only typed: there is a change to save.
+        RepoLabels.shared.byKey = [astation: astation]
+        let group = group()
+        var draft = GroupDraft()
+        draft.keep(repo: astation, false, in: group)
+        XCTAssertTrue(draft.add("github.com/Agora-Build/Astation", to: group))
+        XCTAssertTrue(draft.add("git@github.com:Agora-Build/Atem.git", to: group))
+        XCTAssertFalse(draft.add("the portal repo", to: group))
+        draft = draft.current(for: group, paired: hosts.map(\.id))
+        XCTAssertEqual(GroupPage.unsaved(draft, hosts: hosts), "Unsaved: Adding 1 repo, renaming 1 repo.")
+        let save = GroupSave(group, draft: draft, mode: .changes, hosts: hosts)
+        XCTAssertEqual(save.group.repos, [astation, atem])
+        XCTAssertEqual(save.lines.suffix(2).map(\.title), ["github.com/Agora-Build/Atem", "github.com/Agora-Build/Astation"])
+
+        // Nothing to save once the group knows it.
+        draft = GroupDraft()
+        XCTAssertTrue(draft.add("github.com/Agora-Build/Astation", to: group))
+        XCTAssertTrue(draft.isEmpty)
+    }
+
     func testCredentialsInARemoteNeverReachThePage() {
         let key = AccountGroup.repo("https://user:TOKEN@github.com/Org/Repo.git")
         XCTAssertEqual(key, "github.com/org/repo")
@@ -259,7 +288,7 @@ final class GroupsPageTests: XCTestCase {
         XCTAssertEqual(GroupPage.repoDetail(astation, ticked: ticked, hosts: hosts, seen: seen),
             astation + " · checked out on Truck, Genie")
         XCTAssertEqual(GroupPage.repoDetail(atem, ticked: ticked, hosts: hosts, seen: seen),
-            atem + " · not checked out on these hosts yet")
+            atem + " · no agent has worked in it on these hosts yet")
         XCTAssertEqual(GroupPage.repoDetail(atem, ticked: ticked + ["CI-7a8b"], hosts: hosts, seen: seen), atem,
             "CI Runner hasn't said")
         XCTAssertEqual(GroupPage.example(group(), ticked: ticked, repos: [astation]), "truck-genie/Genie-3c4d/astation")

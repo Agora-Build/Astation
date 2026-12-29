@@ -275,6 +275,24 @@ void main() {
       });
     });
 
+    test('a typed repo keeps its capitals', () {
+      addTearDown(() => AccountGroup.repoLabels = const {});
+      const key = 'github.com/agora-build/atem';
+      const name = 'github.com/Agora-Build/Atem';
+      for (final remote in const [
+        name,
+        'git@github.com:Agora-Build/Atem.git',
+        'https://user:TOKEN@GitHub.com:443/Agora-Build/Atem.git/',
+      ]) {
+        AccountGroup.repoLabels = const {key: key};
+        AccountGroup.learn(remote, key);
+        expect(AccountGroup.repoLabels, {key: name}, reason: remote);
+      }
+      // One typed in lowercase doesn't undo it.
+      AccountGroup.learn(key, key);
+      expect(AccountGroup.label(key), name);
+    });
+
     test('a repo key is what the gateway makes of a remote', () async {
       final gateway = ManagerGateway();
       const key = 'github.com/agora-build/atem';
@@ -867,6 +885,10 @@ void main() {
     expect(saved.address, 'Portal-release');
     expect(saved.hosts, [_genie, _truck]);
     expect(saved.repos, [_atem, 'github.com/agora-build/portal']);
+    expect(gateway.repoLabels, {
+      _atem: 'github.com/Agora-Build/Atem',
+      'github.com/agora-build/portal': 'github.com/Agora-Build/Portal',
+    });
     expect(saved.messaging, isTrue);
 
     // The sheet is gone and the new group's page shows.
@@ -1255,7 +1277,7 @@ void main() {
     expect(
       _in(
         _key('group-repo-github.com/agora-build/portal'),
-        'agora-build/portal',
+        'Agora-Build/Portal',
       ),
       findsOneWidget,
     );
@@ -1273,6 +1295,8 @@ void main() {
       _atem,
       'github.com/agora-build/portal',
     ]);
+    // The page shows it as typed.
+    expect(_in(_key('group-repo-$_atem'), 'Agora-Build/Atem'), findsOneWidget);
     await gateway.dispose();
   });
 

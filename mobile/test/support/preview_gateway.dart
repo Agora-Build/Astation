@@ -182,6 +182,11 @@ class PreviewGateway implements AstationGateway {
       for (final (at, row) in groups.indexed) at == index ? group : row,
       if (index < 0) group,
     ];
+    // The group keeps its repos as they were sent.
+    repoLabels = {
+      ...repoLabels,
+      for (final repo in group.repos) repo: AccountGroup.label(repo),
+    };
     if (groupCredentialsUnchanged) {
       throw const GatewayFailure(
         GatewayFailure.credentialsUnchanged,
