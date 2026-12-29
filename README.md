@@ -429,7 +429,10 @@ Settings > Devices and Security has four tabs:
   the key in the background and each connected host moves to it. This does not
   change Atem credentials. See [account key](docs/credentials.md#account-key).
 - **Recovery** has the Recovery Kit, the encryption recovery key and both
-  restores.
+  restores. **Set Up Account Security…** there, or the first host you pair, sets
+  the account up and records your Agora.Build account at the Station as your
+  hosts' owner, which hosts need to message each other. If that record couldn't
+  be made, Settings > Account shows **Finish Setup…**.
 - **This Mac** has **Rename…**, which sets the name your phones and other Macs
   show for it (an empty name goes back to the computer's own), the Station
   check, and a repair button only when a repair is needed.

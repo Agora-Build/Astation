@@ -72,6 +72,22 @@ sent to an old/new environment interchangeably, to the Agora BFF, or to an Atem
 (the retired `credentialSync` message no longer exists). Device keys, paired Atems, trust records, Recovery Kit and
 encrypted data are retained. Login does not enroll or verify devices.
 
+## The owner of your hosts
+
+The Station keeps which Agora.Build account owns the hosts of a device list, and
+gives those hosts a mailbox only once it has that record. The Mac or phone that
+sets the account up makes it as the last step, under the Touch ID, Face ID or
+fingerprint that backs up the account key. Nothing else asks for it:
+
+- If the Station doesn't answer, setup still finishes. Astation keeps the signed
+  record and sends it again by itself, with nobody asked.
+- If that request expires before the Station took it, Settings > Account shows
+  **Finish Setup…** (**Finish setup** on Account on a phone), which asks once
+  more. When the Station needs a newer sign-in, the Mac opens the browser first.
+
+Only the device that started the list makes the record. A device that joined
+later, or was restored with the Recovery Kit, doesn't offer it.
+
 ## Using linked Agora projects
 
 1. Choose **Sign in to Agora.Build...** from the menu bar, or sign in from

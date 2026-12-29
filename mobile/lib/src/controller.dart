@@ -994,68 +994,16 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  Future<String?> reviewStationOwnership(WorkspaceSnapshot reviewed) async {
+  Future<void> finishSetup(WorkspaceSnapshot reviewed) async {
     final account = reviewed.account?.id;
-    bool isCurrent() =>
-        !_disposed &&
-        snapshot?.context == reviewed.context &&
-        snapshot?.account?.id == account;
-    if (account == null || !isCurrent() || !foreground || busy) return null;
-    String? outcome;
-    await _perform(() async {
-      final reply = await gateway.reviewStationOwnership(
-        reviewed.context,
-        account,
-      );
-      outcome = switch (reply) {
-        'none' => 'No ownership requests are waiting for this account.',
-        'recorded' => 'Station recorded your consent.',
-        'cancelled' => 'Ownership review cancelled.',
-        _ => throw const GatewayFailure(
-          'invalid_response',
-          'Station returned an unexpected response.',
-        ),
-      };
-    });
-    return isCurrent() ? outcome ?? error : null;
-  }
-
-  Future<StationOwnership?> stationOwnership(
-    WorkspaceSnapshot reviewed, {
-    StationOwnership? change,
-    StationOwnershipReceipt? reference,
-  }) async {
-    final owner = reviewed.account?.id;
-    bool current() =>
-        !_disposed &&
-        snapshot?.context == reviewed.context &&
-        snapshot?.account?.id == owner &&
-        snapshot?.enrolled == true &&
-        snapshot?.managesDeviceList == true &&
-        snapshot?.enrollmentAvailable == true;
-    if (owner == null || !current() || !foreground || busy) return null;
-    StationOwnership? result;
-    await _perform(() async {
-      if (change == null) {
-        result = await gateway.stationOwnership(reviewed.context, owner);
-      } else {
-        if (reference != null &&
-            (change.pending || !reference.matches(change))) {
-          throw const GatewayFailure(
-            'invalid_receipt',
-            'Use a receipt for this device list.',
-          );
-        }
-        result = await gateway.changeStationOwnership(
-          reviewed.context,
-          owner,
-          change.action(owner, reference),
-          change.revision,
-          reference?.json,
-        );
-      }
-    });
-    return current() ? result : null;
+    if (account == null ||
+        busy ||
+        !foreground ||
+        snapshot?.context != reviewed.context ||
+        snapshot?.setupUnfinished != true) {
+      return;
+    }
+    await _perform(() => gateway.finishSetup(reviewed.context, account));
   }
 
   /// A custody answer for what [reviewed] showed, while it is still shown.

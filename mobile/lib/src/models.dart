@@ -64,59 +64,6 @@ extension HostReach on HostStatus? {
   bool get reachable => this != null && this != HostStatus.offline;
 }
 
-enum StationOwnershipAction { bind, transfer, unbind, retry }
-
-class StationOwnershipReceipt {
-  StationOwnershipReceipt(String text)
-    : json = text,
-      _fields = _object(jsonDecode(text)) {
-    for (final key in ['bindingId', 'account', 'accountId', 'genesisHash']) {
-      _string(_fields, key);
-    }
-    if (!['bound', 'unbound'].contains(_fields['bindingState']) ||
-        _integer(_fields, 'version') < 1) {
-      throw const FormatException('Invalid Station receipt.');
-    }
-  }
-  final String json;
-  final Map<String, Object?> _fields;
-  String get owner => _fields['account'] as String;
-  int get version => _fields['version'] as int;
-  bool get bound => _fields['bindingState'] == 'bound';
-  bool matches(StationOwnership ownership) =>
-      _fields['accountId'] == ownership.accountId &&
-      _fields['genesisHash'] == ownership.genesis;
-}
-
-class StationOwnership {
-  StationOwnership.fromJson(Map<String, Object?> json)
-    : accountId = _string(json, 'accountId'),
-      genesis = _string(json, 'genesis'),
-      revision = _string(json, 'revision'),
-      pending = _bool(json, 'pending'),
-      receipt = json['receipt'] == null
-          ? null
-          : StationOwnershipReceipt(_string(json, 'receipt'));
-
-  final String accountId;
-  final String genesis;
-  final String revision;
-  final bool pending;
-  final StationOwnershipReceipt? receipt;
-
-  StationOwnershipAction action(
-    String owner,
-    StationOwnershipReceipt? reference,
-  ) {
-    if (pending) return StationOwnershipAction.retry;
-    final previous = reference ?? receipt;
-    if (previous == null || !previous.bound) return StationOwnershipAction.bind;
-    return previous.owner == owner
-        ? StationOwnershipAction.unbind
-        : StationOwnershipAction.transfer;
-  }
-}
-
 enum AgentLifecycle { running, stopped }
 
 enum ApprovalState { pending, answered, expired, autoAllowed }
@@ -1809,6 +1756,7 @@ class WorkspaceSnapshot {
     this.managerRequestAvailable = false,
     this.managerRequestApproved = false,
     this.managerSetup,
+    this.setupUnfinished = false,
     this.managerOffer,
     this.managerOfferReceived = false,
     this.recoveryKitAvailable = false,
@@ -1863,6 +1811,10 @@ class WorkspaceSnapshot {
   /// Set once this device holds `manage` but did not create the list:
   /// `waitingForHandoff`, `staleHandoff` or `ready`.
   final String? managerSetup;
+
+  /// Station has no record of which account owns the hosts of the list this
+  /// phone started; Finish setup makes it.
+  final bool setupUnfinished;
   bool get managerSetupPending =>
       managerSetup != null && managerSetup != 'ready';
 
@@ -1929,6 +1881,7 @@ class WorkspaceSnapshot {
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managerRequestAvailable: json['managerRequestAvailable'] == true,
       managerRequestApproved: json['managerRequestApproved'] == true,
+      setupUnfinished: json['setupUnfinished'] == true,
       managerSetup: switch (json['managerSetup']) {
         final String value
             when const {

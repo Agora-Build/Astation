@@ -840,12 +840,16 @@ void main() {
     await _tap(tester, _saveButton);
     expect(find.text(GroupRules.noName), findsOneWidget);
     await tester.enterText(_key('group-name'), 'Portal release');
+    await tester.pump();
+    expect(find.text(GroupRules.noName), findsNothing);
     await _tap(tester, _key('tick-host-$_genie'));
     await _tap(tester, _saveButton);
     expect(find.text(GroupRules.needsTwoHosts), findsOneWidget);
     expect(gateway.groups, isEmpty);
 
+    // The refusal goes with the next edit.
     await _tap(tester, _key('tick-host-$_truck'));
+    expect(find.text(GroupRules.needsTwoHosts), findsNothing);
     await _tap(tester, _key('tick-repo-$_atem'));
     // What isn't a remote is refused, as in the group's own Repos sheet.
     await tester.enterText(_key('group-repo'), 'the portal repo');

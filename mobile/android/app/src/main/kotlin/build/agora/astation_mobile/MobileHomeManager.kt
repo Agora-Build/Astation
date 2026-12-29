@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
@@ -21,7 +22,6 @@ import uniffi.atem_client_ffi.KeyHost
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.membershipRequiredVersion
-import uniffi.atem_client_ffi.BindingAction
 import uniffi.atem_client_ffi.EntryPublisher
 import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -53,7 +53,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * straight to `on`: [markCommitted] records the kid in the key book (genesis, kid) before the key joins the ring.
      */
     suspend fun prepare(current: () -> Boolean, confirm: suspend () -> Boolean, confirmBackup: suspend () -> Boolean,
-        markCommitted: (String, String) -> Unit): String {
+        confirmOwnership: suspend () -> Boolean, markCommitted: (String, String) -> Unit): String {
         reviewedMembership = null
         val job = currentCoroutineContext()
         fun check() {
@@ -91,7 +91,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             try {
                 RecoveryKitHandle.make(secret, account, genesis).use { kit ->
                     require(kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
-                    MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, confirmBackup)
+                    var backedUpAt: Long? = null
+                    MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, {
+                        confirmBackup().also { if (it) backedUpAt = SystemClock.elapsedRealtime() }
+                    })
                     refreshMembership(state, log, ::check)
                     requireManager(log)
                     require(MobileAccountBackup.matchesKey(state, log))
@@ -102,6 +105,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                             identity.homeCheckpoint(station, state)
                         } finally { first.k.fill(0) }
                     }
+                    if (MobileStationOwnership.serves(station)) tryRecordingOwner(state, log, current) {
+                        // The answer for the backup covers this too, while it's fresh.
+                        backedUpAt?.let { SystemClock.elapsedRealtime() - it < 25_000 } == true || confirmOwnership()
+                    }
+                    check()
                     reviewedMembership = state.getString("membership")
                     MobileRecoveryKit.text(kit, station)
                 }
@@ -221,7 +229,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
         val recentChats: List<MobileRecentChat>, val canExportKit: Boolean, val managerRequestAvailable: Boolean,
         val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?, val managerOffers: Boolean,
-        val managerOfferMade: MobileManagerOfferMade?, val managerOfferReceived: Boolean?)
+        val managerOfferMade: MobileManagerOfferMade?, val managerOfferReceived: Boolean?, val setupUnfinished: Boolean)
 
     private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
         !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
@@ -440,6 +448,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val job = currentCoroutineContext()
         val hosts = hosts(log)
         val manages = isActiveManager(log)
+        if (manages && state.has(MobileStationOwnership.PROOF)) tryRecordingOwner(state, log, current, null)
         val offerable = !manages && log.frozen() == null &&
             log.member(identity.deviceId)?.let { it.kind == "native" && it.status == MemberStatusKind.ACTIVE } == true
         // An open offer to this phone, shown on Account; a failed check is answered null and keeps the last answer.
@@ -466,7 +475,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
             manages && hasSavedKit(state), requestable, requestable && MobileManagerAccessJournal.approved(
                 state.optJSONObject(MobileManagerAccessJournal.KEY), log.genesisHash(), identity.deviceId, log.head().hash),
-            managerSetup(state, log), offerable, made, offered)
+            managerSetup(state, log), offerable, made, offered, manages && MobileStationOwnership.missing(state, station))
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -486,62 +495,39 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             }, append = { genesis, entry -> auth.appendManagerEntry(owner, genesis, entry) }, now = ::now, check = ::check)
     }
 
-    private fun ownership(state: JSONObject, log: MembershipLog) = MobileOwnershipView(state, log, station, owner, identity.deviceId)
+    /** Finish Setup: records the owner, which the setup couldn't. */
+    suspend fun finishSetup(current: () -> Boolean, confirm: suspend () -> Boolean) = withList(current) { state, log ->
+        if (MobileStationOwnership.missing(state, station)) recordOwner(state, log, current, confirm)
+    }
 
-    suspend fun stationOwnership(current: () -> Boolean) = withList(current) { state, log -> ownership(state, log).presentation() }
-
-    suspend fun changeStationOwnership(action: String, revision: String, reference: String?, current: () -> Boolean,
-        confirm: suspend (String) -> Boolean): Map<String, Any?> {
+    /**
+     * Records this account at Station as its hosts' owner; until then hosts can't message each other. The signed proof is
+     * saved before it's sent: one whose answer was lost goes again as it is, and without [confirm] only such a one goes.
+     */
+    private suspend fun recordOwner(state: JSONObject, log: MembershipLog, current: () -> Boolean, confirm: (suspend () -> Boolean)?) {
+        val saved = state.has(MobileStationOwnership.PROOF)
+        if (state.has(MobileStationOwnership.RECEIPT) || !saved && confirm == null) return
         val client = auth.stationOwnership(owner, current)
-        val (before, snapshot) = withList(current) { state, log -> ownership(state, log) to log.snapshot() }
-        val proof = snapshot.use { log ->
-            require(before.revision == revision)
-            val pending = before.proof
-            if (pending != null) {
-                require(action == "retry" && reference == null)
-                pending
-            } else {
-                val previous = before.previous(reference)
-                val operation = BindingAction.valueOf(action.uppercase())
-                val wire = client.challenge(operation, previous, log, identity.deviceId)
-                val question = when (operation) {
-                    BindingAction.BIND -> "Bind ${before.account} to $owner?"
-                    BindingAction.UNBIND -> "Unbind ${before.account} from $owner?"
-                    BindingAction.TRANSFER -> "Transfer ${before.account} from ${previous?.owner} to $owner?"
-                }
-                val consequence = "This decides which account controls whether $station serves these hosts."
-                val roomConsent = if (previous == null)
-                    " Rooms owned by other Agora.Build accounts move only with their owners' consent." else ""
-                if (!confirm("$question $consequence$roomConsent")) {
-                    throw MobileDeviceIdentityFailure("confirmation_required")
-                }
-                withList(current) { state, latest ->
-                    require(ownership(state, latest).revision == revision)
-                    client.signConfirmed(wire, latest, identity).also {
-                        identity.homeCheckpoint(station, state.put("binding_proof", it))
-                    }
-                }
-            }
-        }
-        val receipt = try { client.submit(proof, before, before.proof != null) }
+        val proof = if (saved) state.getString(MobileStationOwnership.PROOF)
+            else client.prove(log, identity.deviceId, requireNotNull(confirm)) { identity.signStationBinding(it, log) }
+                .also { identity.homeCheckpoint(station, state.put(MobileStationOwnership.PROOF, it)) }
+        val receipt = try { client.submit(proof, log.accountId(), log.genesisHash(), saved) }
         catch (failure: MobileLoginFailure) {
-            if (failure.code == "ownership_expired_without_commit") {
-                withList(current) { state, _ ->
-                    require(state.getString("binding_proof") == proof)
-                    state.remove("binding_proof")
-                    identity.homeCheckpoint(station, state)
-                }
+            if (failure.code == "ownership_expired") {
+                state.remove(MobileStationOwnership.PROOF)
+                identity.homeCheckpoint(station, state)
             }
             throw failure
         }
-        return withList(current) { state, log ->
-            require(state.getString("binding_proof") == proof)
-            if (receipt != null) {
-                state.remove("binding_proof")
-                identity.homeCheckpoint(station, state.put("binding_receipt", receipt.json))
-            }
-            ownership(state, log).presentation()
-        }
+        state.remove(MobileStationOwnership.PROOF)
+        identity.homeCheckpoint(station, state.put(MobileStationOwnership.RECEIPT, receipt))
+    }
+
+    /** The record is never why a setup or a refresh fails: it's sent again, or Account offers Finish Setup. */
+    private suspend fun tryRecordingOwner(state: JSONObject, log: MembershipLog, current: () -> Boolean, confirm: (suspend () -> Boolean)?) {
+        try { recordOwner(state, log, current, confirm) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { Log.i("AstationAccount", "The hosts' owner isn't recorded at Station: ${failure.message}") }
     }
 
     private fun fields(entry: AppendRequest) = JSONObject(signedObjectInfo(entry.entryJson).bodyJcs)

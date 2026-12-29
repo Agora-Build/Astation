@@ -17,6 +17,7 @@ class _Gateway extends ManagerGateway {
   List<ManagerRequestNotice> requests = [];
   String? setup;
   bool approved = false;
+  bool ownerMissing = false;
   final calls = <String>[];
 
   @override
@@ -39,6 +40,7 @@ class _Gateway extends ManagerGateway {
       managerRequestAvailable: !manager,
       managerRequestApproved: approved,
       managerSetup: setup,
+      setupUnfinished: ownerMissing,
       managesDeviceList: manager,
       trustedDevices: manager ? base.trustedDevices : const [],
       managerRequests: manager ? requests : const [],
@@ -171,6 +173,29 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('back-to-account')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('security-needs')), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('Finish setup shows only until Station knows the hosts’ owner', (
+    tester,
+  ) async {
+    final gateway = _Gateway();
+    await launch(tester, gateway, 'account');
+    final button = find.byKey(const ValueKey('finish-setup'));
+    expect(button, findsNothing);
+    gateway
+      ..ownerMissing = true
+      ..emit();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(gateway.setupsFinished, 1);
+    gateway
+      ..ownerMissing = false
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
     await gateway.dispose();
   });
 

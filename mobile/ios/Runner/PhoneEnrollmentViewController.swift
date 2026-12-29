@@ -233,7 +233,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     guard task == nil, valid(generation) else { return }
     let id = generation
     let review = UIAlertController(title: "Start with this phone?",
-      message: "Account: " + owner + "\n\nThis phone becomes your account's first manager. If you use Astation on another device, scan a setup code from it instead.",
+      message: "Account: " + owner + "\n\nThis phone becomes your account's first manager, and this account will own your hosts. If you use Astation on another device, scan a setup code from it instead.",
       preferredStyle: .alert)
     review.addAction(UIAlertAction(title: "Cancel", style: .cancel))
     review.addAction(UIAlertAction(title: "Continue", style: .default) { [weak self] _ in
@@ -246,8 +246,11 @@ final class PhoneEnrollmentViewController: UIViewController {
           let kit = try await applicant.prepareHomeManager(name: PhoneDeviceName.current, current: { self.valid(id) }) { approval in
             let context = LAContext()
             self.auth = context
-            let reason = approval == .backup ? "Back up this account's data key to your Recovery Kit." :
-              "Authorize this phone's manager setup and show its Recovery Kit."
+            let reason = switch approval {
+            case .setup: "Authorize this phone's manager setup and show its Recovery Kit."
+            case .backup: "Back up this account's data key to your Recovery Kit, and record this account as your hosts' owner."
+            case .owner: "Record this account as your hosts' owner."
+            }
             return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
               localizedReason: reason)) == true
           }

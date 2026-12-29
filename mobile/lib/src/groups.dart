@@ -739,7 +739,7 @@ class _AddGroupSheetState extends State<_AddGroupSheet> with SheetSaving {
         inputFormatters: [LengthLimitingTextInputFormatter(64)],
         textInputAction: TextInputAction.done,
         decoration: const InputDecoration(hintText: 'Name'),
-        onChanged: (value) => name = value,
+        onChanged: (value) => setState(() => name = value),
       ),
       if (widget.hosts.isNotEmpty) ...[
         sheetLabel('Hosts'),
@@ -762,7 +762,7 @@ class _AddGroupSheetState extends State<_AddGroupSheet> with SheetSaving {
               setState(() => on ? repos.add(repo) : repos.remove(repo)),
         ),
       const SizedBox(height: 8),
-      _repoField((value) => added = value),
+      _repoField((value) => setState(() => added = value)),
       const SizedBox(height: 8),
       SheetTick(
         key: const ValueKey('group-messaging-tick'),
@@ -901,7 +901,7 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
                 setState(() => on ? ticked.add(repo) : ticked.remove(repo)),
           ),
         const SizedBox(height: 8),
-        _repoField((value) => added = value),
+        _repoField((value) => setState(() => added = value)),
       ],
     );
   }
@@ -944,7 +944,7 @@ class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
         autofocus: true,
         inputFormatters: [LengthLimitingTextInputFormatter(64)],
         textInputAction: TextInputAction.done,
-        onChanged: (value) => name = value,
+        onChanged: (value) => setState(() => name = value),
       ),
     ],
   );

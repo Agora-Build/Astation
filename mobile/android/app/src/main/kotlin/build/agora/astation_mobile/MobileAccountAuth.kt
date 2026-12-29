@@ -18,11 +18,8 @@ import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
 import org.json.JSONObject
-import uniffi.atem_client_ffi.BindingAction
 import uniffi.atem_client_ffi.AuthClaims
-import uniffi.atem_client_ffi.ExpectedBinding
 import uniffi.atem_client_ffi.canonicalJson
-import uniffi.atem_client_ffi.parseStationBindingChallenge
 import uniffi.atem_client_ffi.signedObjectInfo
 import java.net.HttpURLConnection
 import java.net.URI
@@ -48,11 +45,11 @@ internal open class MobileLoginFailure(val code: String) : Exception(when (code)
     "integration_changed" -> "The integration or device list changed. Reopen integrations."
     "host_work_not_verified" -> "Agent launch and messaging are not enabled on this Station yet."
     "invalid_target" -> "This account cannot access the selected Station. Check its registered address in Portal."
-    "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
-    "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
-    "ownership_refused" -> "Station could not match this ownership change. Check the last receipt and try again."
-    "ownership_expired_without_commit" -> "The previous approval expired before Station applied it. Review the change again."
-    "ownership_check_receipt" -> "Check the previously approved request again for its receipt."
+    "ownership_unavailable" -> "Station couldn’t record this account as your hosts’ owner. Try again later."
+    "ownership_refused" -> "Station didn’t record this account as your hosts’ owner. Try again."
+    "ownership_expired" -> "Station didn’t record this in time. Try again."
+    "ownership_waiting" -> "Station hasn’t confirmed this yet. Astation checks again by itself."
+    "ownership_other_owner" -> "One of your hosts still belongs to another Agora.Build account at this Station."
     "unavailable" -> "The account service is unavailable. Try again."
     else -> "The account service returned an invalid sign-in."
 })
@@ -421,50 +418,6 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             { System.currentTimeMillis().toULong() }, ::check) { path, body ->
             http(config.station + path, token = token, jsonBody = body, method = "POST", maximumBytes = 4096)
         }
-    }
-
-    suspend fun reviewStationOwnership(owner: String, current: () -> Boolean, confirm: suspend (String) -> Boolean): String {
-        val epoch = generation
-        if (subject != owner || !current()) throw MobileLoginFailure("changed")
-        val access = accessToken()
-        val login = session ?: throw MobileLoginFailure("sign_in_required")
-        fun checkLogin() {
-            checked(epoch)
-            val seconds = System.currentTimeMillis() / 1000
-            if (!current() || subject != owner || session?.authTime != login.authTime || login.access != access ||
-                login.authTime !in 0..seconds || login.expires <= seconds) throw MobileLoginFailure("changed")
-        }
-        checkLogin()
-        val (status, value) = http(config.station + "/agora-build/v1/binding/consent-request", token = access, maximumBytes = 8192)
-        checkLogin()
-        if (status != 200) throw MobileLoginFailure("ownership_unavailable")
-        if (value.length() != 1 || !value.has("request")) throw MobileLoginFailure("invalid_response")
-        if (value.isNull("request")) return "none"
-        val body = value.getJSONObject("request")
-        val challenge = parseStationBindingChallenge(body.toString())
-        val previous = challenge.expectedBinding
-        val eligible = when (challenge.action) {
-            BindingAction.BIND -> previous == ExpectedBinding.NeverBound
-            BindingAction.TRANSFER -> previous is ExpectedBinding.Bound && previous.owner == owner
-            BindingAction.UNBIND -> false
-        }
-        if (!eligible || challenge.origin != config.station || challenge.issuer != config.issuer ||
-            challenge.subject == owner) throw MobileLoginFailure("invalid_response")
-        fun checkReview() {
-            checkLogin()
-            if (System.currentTimeMillis().toULong() >= challenge.expiresAt) throw MobileLoginFailure("ownership_expired")
-        }
-        checkReview()
-        val message = "Allow ${challenge.subject} to own device list ${challenge.accountId} on ${challenge.origin}? " +
-            "This account will control whether Station serves its hosts."
-        if (!confirm(message)) return "cancelled"
-        checkReview()
-        val (code, receipt) = http(config.station + "/agora-build/v1/logs/${challenge.genesisHash}/binding/transfer-consent",
-            token = access, jsonBody = body, method = "POST", maximumBytes = 4096)
-        checkLogin()
-        if (code != 200) throw MobileLoginFailure("ownership_unavailable")
-        if (receipt.length() != 1 || receipt.opt("consented") != true) throw MobileLoginFailure("invalid_response")
-        return "recorded"
     }
 
     suspend fun memberRelay(owner: String, genesis: String, host: String): MobileMemberRelay {

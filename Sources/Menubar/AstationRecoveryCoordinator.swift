@@ -202,6 +202,8 @@ final class AstationRecoveryCoordinator {
     let relayURL: String
     private let allowNewDataKey: () -> Bool
     private let confirmOwner: (SignRequest) async -> Bool
+    /// Asks for what an account's setup signs (`OwnerConfirmation`).
+    private let confirmSetup: ((SigningPurpose) async -> Bool)?
     private let confirmServiceOwner: (RemoteServiceApproval, SignRequest) async -> Bool
     private let authorizeDelegatedControl: ((MembershipLog) throws -> Void)?
     private let controlSigningJournal: @MainActor (MembershipLog, String) throws -> RemoteControlSigningJournal
@@ -323,6 +325,14 @@ final class AstationRecoveryCoordinator {
                         continuation.resume(returning: $0)
                     }
                 }
+            }, confirmSetup: { purpose in
+                await withCheckedContinuation { continuation in
+                    let owner = "record your Agora.Build account as your hosts’ owner"
+                    let reason = purpose == .stationBinding ? owner
+                        : purpose != .keyBackup ? "set up account security"
+                        : "back up this account’s key" + (RemoteStationBindingApproval.serves(relayURL) ? " and " + owner : "")
+                    DeviceOwnerAuth.authenticate(reason: reason) { continuation.resume(returning: $0) }
+                }
             }, confirmReplacement: { account in
                 await withCheckedContinuation { continuation in
                     DeviceOwnerAuth.authenticate(reason: "add this Mac as the replacement device for account \(account)") { continuation.resume(returning: $0) }
@@ -351,6 +361,7 @@ final class AstationRecoveryCoordinator {
     init(accountID: String, managerID: String, identity: AtemE2EIdentity, relayURL: String,
         store: AstationRecoveryCheckpointStorage, transport: RemoteRecoveryTransport, dataKeys: AstationRecoveryDataKeys,
         allowNewDataKey: @escaping () -> Bool, confirmOwner: @escaping (SignRequest) async -> Bool,
+        confirmSetup: ((SigningPurpose) async -> Bool)? = nil,
         confirmReplacement: @escaping (String) async -> Bool, saveKit: @escaping (String) async -> Bool,
         confirmServiceOwner: ((RemoteServiceApproval, SignRequest) async -> Bool)? = nil,
         authorizeDelegatedControl: ((MembershipLog) throws -> Void)? = nil,
@@ -371,6 +382,7 @@ final class AstationRecoveryCoordinator {
         http = transport
         self.dataKeys = dataKeys
         self.confirmOwner = confirmOwner
+        self.confirmSetup = confirmSetup
         self.confirmServiceOwner = confirmServiceOwner ?? { _, request in await confirmOwner(request) }
         self.authorizeDelegatedControl = authorizeDelegatedControl
         self.controlRecoveryAuthority = controlRecoveryAuthority
@@ -539,12 +551,18 @@ final class AstationRecoveryCoordinator {
         AstationMembershipKeyProvider(identity: identity, keyID: managerID, publicKey: try identity.remotePublicKeys().signing)
     }
 
-    private func confirmed(_ request: SignRequest, at time: UInt64? = nil) async throws -> RemoteConfirmedSigner {
-        if time == nil {
-            let ok = await confirmOwner(request)
-            guard ok else { throw RemoteRecoveryError.confirmationRequired }
+    private func confirmed(_ request: SignRequest, at time: UInt64? = nil,
+        under owner: OwnerConfirmation? = nil) async throws -> RemoteConfirmedSigner {
+        let confirmedAt: UInt64
+        if let time { confirmedAt = time } else if let owner, let confirmSetup {
+            guard let answered = await owner.answer({ await confirmSetup(request.purpose) }) else {
+                throw RemoteRecoveryError.confirmationRequired
+            }
+            confirmedAt = answered
+        } else {
+            guard await confirmOwner(request) else { throw RemoteRecoveryError.confirmationRequired }
+            confirmedAt = Self.clock().monoMs
         }
-        let confirmedAt = time ?? Self.clock().monoMs
         // A rotation by rule signs its `k_backup` with nobody asked.
         if request.purpose != .keyBackup, let body = request.bodyJson { ownerAnswers[body] = confirmedAt }
         return try RemoteConfirmedSigner(provider: provider(), request: request,
@@ -567,7 +585,8 @@ final class AstationRecoveryCoordinator {
         try await setup(backup: .required)
     }
 
-    private func setup(backup policy: KeyBackupPolicy) async throws -> RemoteRecoveryKit {
+    /// `owner`: one answer for all it signs within 25 seconds.
+    private func setup(backup policy: KeyBackupPolicy, under owner: OwnerConfirmation? = nil) async throws -> RemoteRecoveryKit {
         try begin(); defer { busy = false }
         if let text = saved.restoreKit {
             let kit = try RemoteRecoveryKit(text: text)
@@ -575,7 +594,7 @@ final class AstationRecoveryCoordinator {
             guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
             if log.member(deviceId: managerID)?.status == .active {
                 try requireManager(log)
-                if policy != .importingKey { try await finishBackup() }
+                if policy != .importingKey { try await finishBackup(under: owner) }
             }
             return try kit.replacingRelayURL(relayURL)
         }
@@ -594,7 +613,7 @@ final class AstationRecoveryCoordinator {
             let request: AppendRequest
             if let outstanding = try operation.outstanding() { request = outstanding }
             else {
-                let signer = try await confirmed(operation.signingRequest())
+                let signer = try await confirmed(operation.signingRequest(), under: owner)
                 request = try operation.sign(provider: signer, now: now())
             }
             do {
@@ -630,7 +649,7 @@ final class AstationRecoveryCoordinator {
            try dataKeys.recoveryKeys(dataAccount: accountID).isEmpty {
             return kit
         }
-        if policy != .importingKey { try await finishBackup() }
+        if policy != .importingKey { try await finishBackup(under: owner) }
         return kit
     }
 
@@ -705,8 +724,8 @@ final class AstationRecoveryCoordinator {
         }
     }
 
-    func exportedKit() async throws -> RemoteRecoveryKit {
-        try await setup(backup: .allowEmptyGenesis)
+    func exportedKit(under owner: OwnerConfirmation? = nil) async throws -> RemoteRecoveryKit {
+        try await setup(backup: .allowEmptyGenesis, under: owner)
     }
 
     var securitySetupComplete: Bool {
@@ -717,8 +736,8 @@ final class AstationRecoveryCoordinator {
         }
     }
 
-    func pairingKeys(nonce: Data) async throws -> AtemVerifyKeys {
-        let kit = try await setup(backup: .allowEmptyGenesis)
+    func pairingKeys(nonce: Data, under owner: OwnerConfirmation? = nil) async throws -> AtemVerifyKeys {
+        let kit = try await setup(backup: .allowEmptyGenesis, under: owner)
         let log = try await refreshedLog(genesis: kit.genesisHash)
         let keys = try identity.remotePublicKeys()
         try requireManager(log)
@@ -2620,77 +2639,71 @@ final class AstationRecoveryCoordinator {
         publication = nil
     }
 
-    /// A proof requires a foreground owner confirmation even for a recently unlocked Mac.
-    func approveStationBinding(action: BindingAction, previous: ExpectedBinding, session: AccountLoginSession,
-                               current: () -> Bool) async throws -> String {
-        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
-        let approvals = try RemoteStationBindingApproval(origin: relayURL)
-        return try await approvals.prove(action: action, previous: previous, session: session, managerID: managerID,
-            membership: {
+    enum OwnerRecord { case missing, waiting, recorded }
+
+    /// Station's record of which Agora.Build account owns the list's hosts, which the Mac that started the list makes.
+    /// Without it hosts can't message each other. `waiting`: signed, but Station hasn't answered.
+    var ownerRecord: OwnerRecord {
+        guard RemoteStationBindingApproval.serves(relayURL), saved.restoreKit == nil,
+              (try? securitySetupComplete) == true, saved.stationBindingReceipts?[relayURL] == nil,
+              let member = membershipLog?.member(deviceId: managerID), member.status == .active,
+              member.roles.contains("manage") else { return .recorded }
+        return saved.stationBindingProofs?[relayURL] == nil ? .missing : .waiting
+    }
+
+    var ownershipHTTP: AccountOIDCHTTP = AccountURLSessionHTTP(maximumResponseBytes: 8192)
+    private var recordingOwner = false
+
+    /// Records `session`'s account as the hosts' owner, signed under `owner`'s answer. The proof is saved before it's
+    /// sent: one whose answer was lost goes again as it is, with nobody asked. It never changes the device list, so it
+    /// doesn't take `busy`: a pairing or a host's channel goes on meanwhile.
+    func recordOwner(session: AccountLoginSession, under owner: OwnerConfirmation?, current: () -> Bool) async throws {
+        guard !recordingOwner else { throw RemoteRecoveryError.busy }
+        recordingOwner = true
+        defer { recordingOwner = false }
+        try requireDurableRecoveryCheckpoint()
+        guard let kit = try currentKit(), current() else { throw RemoteRecoveryError.notCommitted }
+        let client = try RemoteStationBindingApproval(origin: relayURL, http: ownershipHTTP)
+        let proof: String, retry: Bool
+        switch ownerRecord {
+        case .recorded: return
+        case .waiting:
+            guard let saved = saved.stationBindingProofs?[relayURL] else { return }
+            (proof, retry) = (saved, true)
+        case .missing:
+            guard let owner else { return }
+            proof = try await client.prove(session: session, managerID: managerID, membership: {
                 try self.requireDurableRecoveryCheckpoint()
                 let log = try RemoteMembershipCheckpoint.load(accountID: self.accountID, genesisHash: kit.genesisHash,
                     entries: self.saved.entries, storedJSON: self.saved.membership, now: self.now())
                 _ = try log.advance(now: self.now())
                 try self.identity.requireVerifierManager(log: log, memberID: self.managerID)
                 return log
-            }, now: { self.now().wallMs }, current: current, confirm: { review in
-                await withCheckedContinuation { continuation in
-                    DeviceOwnerAuth.authenticate(reason: review.confirmation) { continuation.resume(returning: $0) }
-                }
+            }, now: { self.now().wallMs }, current: current, confirm: {
+                await owner.answer { await self.confirmSetup?(.stationBinding) ?? false } != nil
             }, sign: { try self.identity.signStationBinding($0, expectedKey: $1) })
-    }
-
-    var lastStationBindingReceipt: RemoteStationBindingReceipt? { saved.stationBindingReceipts?[relayURL] }
-    var hasPendingStationBinding: Bool { saved.stationBindingProofs?[relayURL] != nil }
-
-    enum StationBindingSubmission {
-        case retry
-        case change(BindingAction, ExpectedBinding)
-    }
-
-    func submitStationBinding(_ submission: StationBindingSubmission, session: AccountLoginSession,
-                              current: () -> Bool, awaitingConsent: () -> Void = {}) async throws -> RemoteStationBindingReceipt {
-        try begin()
-        defer { busy = false }
-        try requireDurableRecoveryCheckpoint()
-        guard let kit = try currentKit(), current() else { throw RemoteRecoveryError.notCommitted }
-        let client = try RemoteStationBindingApproval(origin: relayURL)
-        let proof: String
-        switch submission {
-        case .retry:
-            guard let pending = saved.stationBindingProofs?[relayURL] else { throw AccountLoginError.changed }
-            proof = pending
-        case let .change(action, previous):
-            guard !hasPendingStationBinding, (lastStationBindingReceipt?.ownership ?? .neverBound) == previous else {
-                throw AccountLoginError.changed
-            }
-            proof = try await approveStationBinding(action: action, previous: previous, session: session, current: current)
             guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
             try requireDurableRecoveryCheckpoint()
             try persist {
                 $0.version = max($0.version, 10)
                 $0.stationBindingProofs = ($0.stationBindingProofs ?? [:]).merging([relayURL: proof]) { _, new in new }
             }
+            retry = false
         }
-        let retry: Bool
-        switch submission { case .retry: retry = true; case .change: retry = false }
-        let result: RemoteStationBindingReceipt
+        let receipt: RemoteStationBindingReceipt
         do {
-            result = try await client.submit(proof: proof, session: session, accountID: accountID,
-                genesisHash: kit.genesisHash, retry: retry, now: { self.now().wallMs }, current: current, awaitingConsent: awaitingConsent)
+            receipt = try await client.submit(proof: proof, session: session, accountID: accountID,
+                genesisHash: kit.genesisHash, retry: retry, now: { self.now().wallMs }, current: current)
         } catch RemoteStationBindingError.expiredWithoutCommit {
             try requireDurableRecoveryCheckpoint()
-            guard current(), saved.stationBindingProofs?[relayURL] == proof else { throw AccountLoginError.changed }
             try persist { $0.stationBindingProofs?.removeValue(forKey: relayURL) }
             throw RemoteStationBindingError.expiredWithoutCommit
         }
         try requireDurableRecoveryCheckpoint()
-        guard saved.stationBindingProofs?[relayURL] == proof else { throw AccountLoginError.changed }
         try persist {
-            $0.stationBindingReceipts = ($0.stationBindingReceipts ?? [:]).merging([relayURL: result]) { _, new in new }
+            $0.stationBindingReceipts = ($0.stationBindingReceipts ?? [:]).merging([relayURL: receipt]) { _, new in new }
             $0.stationBindingProofs?.removeValue(forKey: relayURL)
         }
-        return result
     }
 
     private func refreshedLog(genesis: String, transport: RemoteRecoveryTransport? = nil) async throws -> MembershipLog {
@@ -2792,7 +2805,8 @@ final class AstationRecoveryCoordinator {
 
     /// `ownerPresent`: an owner-started step (setup, pairing, Settings) that may prompt. Without it nothing prompts
     /// and no first key is made: a step that needs the owner throws `confirmationRequired`.
-    private func finishBackup(current: () -> Bool = { true }, ownerPresent: Bool = true) async throws {
+    private func finishBackup(current: () -> Bool = { true }, ownerPresent: Bool = true,
+        under owner: OwnerConfirmation? = nil) async throws {
         func check() throws {
             try Task.checkCancellation()
             guard current() else { throw RemoteChannelError.staleLink }
@@ -2887,7 +2901,7 @@ final class AstationRecoveryCoordinator {
                     }
                     if silent { return try await self.confirmed(request, at: Self.clock().monoMs) }
                     guard ownerPresent else { throw RemoteRecoveryError.confirmationRequired }
-                    return try await self.confirmed(request)
+                    return try await self.confirmed(request, under: owner)
                 }
         } catch {
             // A writer that failed never resumes: its key is settled like a superseded one, so a rotation can start over.

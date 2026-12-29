@@ -290,6 +290,69 @@ class AstationHubManager: ObservableObject {
         try await prepareAccountSecurityAccess()
         guard epoch == accountGeneration, e2eDataAccount == account else { throw AtemIdentityError.identityChanged }
     }
+
+    /// The end of an account's setup, under the answer it just got: Station records which Agora.Build account owns the
+    /// hosts. The setup stands without it: a signed record is sent again, or Settings › Account offers Finish Setup….
+    @MainActor func recordOwnerAfterSetup(_ coordinator: AstationRecoveryCoordinator, under owner: OwnerConfirmation) async {
+        guard owner.at != nil, coordinator.ownerRecord == .missing else { return }
+        do { try await recordOwner(coordinator, under: owner) } catch {
+            Log.warn("[Account] Station hasn't recorded the hosts' owner: \(error.localizedDescription)")
+            resendOwnerRecord()
+        }
+    }
+
+    /// Finish Setup…: what's left of the account's setup, asked for once.
+    @MainActor func finishAccountSetup() async throws {
+        try await prepareAccountSecurityAccess()
+        let account = signedInAccount
+        if try await accountAuth.current()?.session.authenticatedAt == nil {
+            try await signInAccount()
+            guard signedInAccount == account else { throw AccountLoginError.changed }
+        }
+        let coordinator = try recoveryCoordinator(), owner = OwnerConfirmation()
+        _ = try await coordinator.exportedKit(under: owner)
+        do { try await recordOwner(coordinator, under: owner) } catch {
+            resendOwnerRecord()
+            throw error
+        }
+    }
+
+    /// Sends a signed record Station never answered until it does. Its receipt comes even after the request expired.
+    @MainActor func resendOwnerRecord() {
+        guard !needsAccountSignIn, let coordinator = try? recoveryCoordinator(), coordinator.ownerRecord == .waiting else { return }
+        ownerRecordTask?.cancel()
+        ownerRecordTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.accountRecovery === coordinator, !self.needsAccountSignIn,
+                  coordinator.ownerRecord == .waiting {
+                do { try await self.recordOwner(coordinator, under: nil) } catch {
+                    Log.info("[Account] Station hasn't recorded the hosts' owner yet: \(error.localizedDescription)")
+                    // Only the account that signed it can send it; the next sign-in starts this again.
+                    if error as? AccountLoginError == .changed { return }
+                }
+                guard coordinator.ownerRecord == .waiting else { return }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    @MainActor private func recordOwner(_ coordinator: AstationRecoveryCoordinator, under owner: OwnerConfirmation?) async throws {
+        let origin = stationRelayUrl, epoch = accountGeneration, account = signedInAccount, auth = accountAuth
+        let current = { [weak self] in
+            self?.accountGeneration == epoch && self?.stationRelayUrl == origin && self?.accountRecovery === coordinator
+        }
+        let before = coordinator.ownerRecord
+        defer {
+            if coordinator.ownerRecord != before { NotificationCenter.default.post(name: .accountLoginChanged, object: nil) }
+        }
+        _ = try await auth.accessToken(relayURL: origin)
+        guard let session = try await auth.current()?.session, current(), session.subject == account else {
+            throw AccountLoginError.changed
+        }
+        try await coordinator.recordOwner(session: session, under: owner, current: current)
+        if coordinator.ownerRecord == .recorded { Log.info("[Account] Station recorded the hosts' owner") }
+    }
+
+    private var ownerRecordTask: Task<Void, Never>?
     private var portalProjects: [String: PortalAPIClient.Project] = [:]
     private var projectCache: PortalProjectCache?
     @Published private(set) var projectCacheUpdatedAt: Date?
@@ -1291,7 +1354,11 @@ class AstationHubManager: ObservableObject {
                 do {
                     guard let self, self.e2eDataAccount == account else { throw AtemIdentityError.identityChanged }
                     try await self.prepareVerificationAccount(account: account)
-                    completion(.success(try await self.recoveryCoordinator(account: account).pairingKeys(nonce: nonce)))
+                    // A first pairing sets the account up too.
+                    let coordinator = try self.recoveryCoordinator(account: account), owner = OwnerConfirmation()
+                    let keys = try await coordinator.pairingKeys(nonce: nonce, under: owner)
+                    await self.recordOwnerAfterSetup(coordinator, under: owner)
+                    completion(.success(keys))
                 } catch { completion(.failure(error)) }
             }
         },
@@ -3645,7 +3712,10 @@ class AstationHubManager: ObservableObject {
                 let current = StationRegistrationContext(socket: identityRelaySocketGeneration,
                     account: accountGeneration, origin: stationRelayUrl, name: deviceNameRevision)
                 if pending == current {
-                    if ok { stationRegistration = current }
+                    if ok {
+                        stationRegistration = current
+                        Task { @MainActor [weak self] in self?.resendOwnerRecord() }
+                    }
                     finishStationRegistration(ok ? .success(()) : .failure(StationRegistrationRefusal(reason: message)))
                 } else if pending.socket == current.socket, pending.account == current.account,
                           pending.origin == current.origin {
