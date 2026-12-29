@@ -28,10 +28,18 @@ final class PromptNoteTests: XCTestCase {
             ("\n<pasted_content id=\"4d50\">\nPasted\n</pasted_content id=\"4d50\">\n", "Pasted", 0),
             ("\(done)\n\(done)\nIs it done?", "Is it done?", 2),
             ("Is it done?\n<system-reminder>\nnote\n</system-reminder>", "Is it done?", 0),
+            ("Why does this crash?\n<command-palette open />\nTell me", "Why does this crash?\n<command-palette open />\nTell me", 0),
         ] {
             let split = PromptNote.split(text)
             XCTAssertEqual(split.words, words)
             XCTAssertEqual(split.notes.count, notes, text)
         }
+    }
+
+    func testTagsThatNeverCloseDontHoldUpTheChat() {
+        let started = Date()
+        XCTAssertEqual(PromptNote.split("<task-notification>\n" + String(repeating: "<summary>\n", count: 25_000)).notes, [])
+        _ = PromptNote.split(String(repeating: "<system-reminder\n", count: 15_000))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 }

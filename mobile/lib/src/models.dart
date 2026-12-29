@@ -459,7 +459,8 @@ class ChatMessage {
   // `PromptNote.split`.
   static final _notes = RegExp(
     r'^<(system-reminder|task-notification|agent-message|'
-    r'local-command-[a-z]+|command-[a-z]+)\b[^>]*>'
+    r'local-command-(?:caveat|stdout|stderr)|'
+    r'command-(?:name|message|args|contents))\b[^>\n]*>'
     // Atem may have cut a long one short.
     r'([\s\S]*?)(?:</\1>|(?![\s\S]))'
     r'|^\[Image: (?:original|source)[^\n]*\]$'
@@ -467,17 +468,21 @@ class ChatMessage {
     multiLine: true,
   );
 
-  static final _summary = RegExp(r'<summary>([\s\S]*?)</summary>');
-  static final _status = RegExp(r'<status>([a-z_]+)</status>');
+  static String? _field(String note, String name) {
+    final start = note.indexOf('<$name>');
+    final end = start < 0 ? -1 : note.indexOf('</$name>', start);
+    if (end < 0) return null;
+    return note
+        .substring(start + name.length + 2, end)
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
 
   static ChatNote? _note(Match match) {
     if (match[1] != 'task-notification') return null;
-    final summary = _summary
-        .firstMatch(match[2]!)?[1]
-        ?.trim()
-        .replaceAll(RegExp(r'\s+'), ' ');
+    final summary = _field(match[2]!, 'summary');
     if (summary == null || summary.isEmpty) return null;
-    return ChatNote(summary, switch (_status.firstMatch(match[2]!)?[1]) {
+    return ChatNote(summary, switch (_field(match[2]!, 'status')) {
       'completed' => NoteOutcome.done,
       'failed' => NoteOutcome.failed,
       _ => NoteOutcome.news,

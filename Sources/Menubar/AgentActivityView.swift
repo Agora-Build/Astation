@@ -18,8 +18,6 @@ struct AgentChatTimeline: View {
     /// Counts what the client received, so its news shows.
     let revision: UInt64
     @State private var historyPageID: String?
-    @State private var topMessage: String?
-    @State private var atEnd = true
 
     var body: some View {
         let snapshot = client?.activitySnapshot(target)
@@ -31,15 +29,12 @@ struct AgentChatTimeline: View {
                     Text("This agent's connection is no longer available. Go back and open the agent again.")
                         .foregroundStyle(.secondary)
                 }
-                Color.clear.frame(height: 1).onAppear { atEnd = true }.onDisappear { atEnd = false }
             }
-            .scrollTargetLayout()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
+            .background(PlaceKeeper(first: snapshot?.messages.first(where: \.isShown)?.rowID))
         }
-        // A chat opens at its newest message and follows new ones from there. Further up, the top message
-        // holds its place while older ones load above it.
-        .scrollPosition(id: Binding(get: { atEnd ? nil : topMessage }, set: { topMessage = $0 }), anchor: .top)
+        // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
@@ -64,7 +59,8 @@ struct AgentChatTimeline: View {
                     if history?.error == nil {
                         ProgressView().controlSize(.small)
                             .task(id: history?.pending) {
-                                while !Task.isCancelled, !loadOlder(client, before: first) { try? await Task.sleep(for: .milliseconds(250)) }
+                                // First a moment for the reader's place to come back: then this row may be out of sight again.
+                                while (try? await Task.sleep(for: .milliseconds(100))) != nil, !loadOlder(client, before: first) {}
                             }
                     } else {
                         HStack(spacing: 8) {
@@ -125,6 +121,39 @@ struct AgentChatTimeline: View {
     }
 }
 
+/// Keeps what one reads in place when older messages load above it. SwiftUI's own scroll position does so only
+/// while nobody scrolls, and can pull the reader back later.
+private struct PlaceKeeper: NSViewRepresentable {
+    /// The oldest message shown.
+    let first: String?
+
+    func makeNSView(context: Context) -> Keeper { Keeper() }
+
+    func updateNSView(_ view: Keeper, context: Context) {
+        if view.first != nil, view.first != first { view.hold() }
+        view.first = first
+    }
+
+    final class Keeper: NSView {
+        var first: String?
+        private var fromEnd: CGFloat?
+
+        /// The new rows aren't laid out yet.
+        func hold() {
+            guard let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            fromEnd = content.frame.height - scroll.contentView.bounds.minY
+        }
+
+        override func setFrameSize(_ size: NSSize) {
+            super.setFrameSize(size)
+            guard let fromEnd, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            self.fromEnd = nil
+            scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: content.frame.height - fromEnd))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+}
+
 extension AstationHubManager {
     /// The host's session client while it still lists this process of the agent.
     func sessionClient(for clientID: String, at target: AtemSessionTarget) -> AtemSessionClient? {
@@ -156,7 +185,6 @@ extension AgentChatWire {
         return (parts, notes)
     }
 
-    /// The scroll position matches it, so it can't be optional.
     fileprivate var rowID: String { messageId ?? "" }
 
     fileprivate var isShown: Bool {

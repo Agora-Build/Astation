@@ -2392,7 +2392,13 @@ final class AtemR9PresentationTests: XCTestCase {
         try add(151...151, history: false); model.revision += 1; settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "follows a new message from the bottom")
 
-        try turn(200) { !asked.isEmpty }
+        var nearest = CGFloat.infinity, highest: CGFloat = 0
+        try turn(40) {
+            highest = max(highest, try below()); nearest = min(nearest, try below() - highest)
+            return !asked.isEmpty
+        }
+        XCTAssertGreaterThan(nearest, -100, "nothing pulls a reader back down")
+        XCTAssertGreaterThan(highest, 1000)
         XCTAssertEqual(asked.map(\.before), ["m101"])
         settle()
         XCTAssertEqual(asked.count, 1, "one page at a time")
@@ -2400,11 +2406,16 @@ final class AtemR9PresentationTests: XCTestCase {
         try add(152...152, history: false); model.revision += 1; settle()
         XCTAssertGreaterThan(try below(), gap, "a new message doesn't move a reader further up")
 
+        // They arrive while the reader still scrolls.
+        try turn(40) { try scroll().contentView.bounds.minY < 1 }
         let pageID = try XCTUnwrap(asked.last?.page_id), distance = try below()
         try add(51...100, page: pageID); try end(50, page: pageID, more: true)
-        settle()
+        var steps = 0
+        try turn(1) { steps += 1; return steps > 10 }
         XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 1000, "older messages load above")
-        XCTAssertEqual(try below(), distance, accuracy: 120, "and what they read stays in place")
+        XCTAssertEqual(try below(), distance, accuracy: 120, "and what they read stays in place, but for a line or two")
+        settle()
+        XCTAssertEqual(asked.count, 1, "the next page waits until the reader nears it")
 
         try turn(400) { asked.count > 1 }
         XCTAssertNotNil(asked.last?.next)

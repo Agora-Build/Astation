@@ -1037,9 +1037,21 @@ void main() {
         '<system-reminder>\nnote\n</system-reminder>\nIs it done?',
         '\n\n<pasted_content id="4d50">\nPasted\n</pasted_content id="4d50">\n',
         'Why does <system-reminder> show up?',
+        'Why?\n<command-palette open />\nTell me',
       ]),
-      ['Is it done?', 'Pasted', 'Why does <system-reminder> show up?'],
+      [
+        'Is it done?',
+        'Pasted',
+        'Why does <system-reminder> show up?',
+        'Why?\n<command-palette open />\nTell me',
+      ],
     );
+    final started = DateTime.now();
+    shown([
+      '<task-notification>\n${'<summary>\n' * 25000}',
+      '<system-reminder\n' * 15000,
+    ]);
+    expect(DateTime.now().difference(started).inSeconds, lessThan(2));
     expect(shown([done], role: 'assistant'), [done]);
 
     String note(String status) =>
