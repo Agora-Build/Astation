@@ -97,6 +97,8 @@ struct AgentChatTimeline: View {
                 Text("Chat: \(error.replacingOccurrences(of: "_", with: " ")).")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        } else if client.hasChat(target) {
+            ProgressView("Loading messages...")
         } else {
             Text("Chat isn't available for this agent. Use its terminal.")
                 .foregroundStyle(.secondary)

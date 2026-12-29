@@ -562,6 +562,9 @@ final class AtemSessionRuleTests: XCTestCase {
         let secondProcess = "99999999-9999-4999-8999-999999999999"
         try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(provider: "codex"),
             SessionFixture.descriptor(session: secondID, process: secondProcess)])
+        let otherTarget = AtemSessionTarget(account_id: f.target.account_id, atem_device_id: f.target.atem_device_id,
+            host_trust_gen: f.target.host_trust_gen, session_id: secondID, process_gen: secondProcess)
+        XCTAssertNotNil(f.client.readChat(otherTarget))
         let opens = f.chats.filter { $0.op == "open" }
         XCTAssertEqual(opens.count, 2)
         XCTAssertEqual(Set(opens.map(\.agentId)), [sessionID, secondID])
@@ -572,8 +575,6 @@ final class AtemSessionRuleTests: XCTestCase {
         XCTAssertNotNil(f.client.answerApproval(request, decision: .allowAlways, ruleID: rule.rule_id))
         XCTAssertEqual(f.sent.filter { $0.op == "submit" }.map { $0.binding?.target.session_id }, [sessionID])
         XCTAssertNil(f.client.approvalRules[secondID])
-        let otherTarget = AtemSessionTarget(account_id: f.target.account_id, atem_device_id: f.target.atem_device_id,
-            host_trust_gen: f.target.host_trust_gen, session_id: secondID, process_gen: secondProcess)
         XCTAssertNil(f.client.revokeRule(rule, target: otherTarget))
         XCTAssertFalse(f.client.controls(otherTarget))
     }
@@ -2197,6 +2198,48 @@ final class AtemR9PresentationTests: XCTestCase {
         ["selector": selector, "count": count, "content_bytes": 100, "wire_bytes": 1000,
          "end": true, "coverage": partial ? "partial" : "complete", "truncated": partial,
          "holes": [], "oldest_retained": "m0"]
+    }
+
+    func testTheOpenedChatLoadsBeforeTheOthers() throws {
+        let f = SessionFixture()
+        try f.handshake()
+        let others = ["ses-bbbbbbbbbbbb", "ses-cccccccccccc"]
+        try f.snapshot(descriptors: [SessionFixture.descriptor()] + others.map { try SessionFixture.descriptor(session: $0) })
+        var opened: [String] { f.chats.filter { $0.op == "open" }.map(\.agentId) }
+        func load(_ session: String) throws {
+            let chat = try XCTUnwrap(f.chats.last { $0.op == "open" && $0.agentId == session })
+            for (op, fields) in [("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]]), ("history_end", ["page": page(0)])] {
+                var data: [String: Any] = ["v": 1, "op": op, "conversationId": chat.conversationId, "agentId": session,
+                    "generation": processID, "sequence": op == "opened" ? 0 : 1]
+                data.merge(fields) { _, new in new }
+                let event = try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data))
+                f.client.receiveChat(event, from: f.route)
+            }
+        }
+        f.client.tick()
+        XCTAssertEqual(opened, [], "the owner may still open one")
+        let last = AtemSessionTarget(account_id: f.target.account_id, atem_device_id: f.target.atem_device_id,
+            host_trust_gen: f.target.host_trust_gen, session_id: others[1], process_gen: processID)
+        XCTAssertNotNil(f.client.readChat(last))
+        f.client.tick()
+        XCTAssertEqual(opened, [others[1]], "nothing else loads until it is there")
+        try load(others[1])
+        f.client.tick(); f.client.tick()
+        XCTAssertEqual(opened.count, 2, "one at a time")
+        try load(opened[1]); f.client.tick()
+        XCTAssertEqual(Set(opened), Set(others + [sessionID]))
+
+        f.client.refresh()
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor()] + others.map { try SessionFixture.descriptor(session: $0) })
+        XCTAssertEqual(opened.dropFirst(3), [others[1]], "a new list of agents starts with the opened chat again")
+
+        let idle = SessionFixture()
+        try idle.handshake()
+        try idle.snapshot(descriptors: [SessionFixture.descriptor(), SessionFixture.descriptor(session: others[0])])
+        idle.time += 9; idle.client.tick()
+        XCTAssertEqual(idle.chats.count, 0)
+        idle.time += 1; idle.client.tick()
+        XCTAssertEqual(idle.chats.map(\.op), ["open"], "with none opened, they start after 10 seconds")
     }
 
     func testSendAcquiresOnceAndReleasedViewNeverAdoptsItsLateReceipt() throws {
