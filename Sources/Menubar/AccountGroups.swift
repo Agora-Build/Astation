@@ -116,7 +116,8 @@ final class AccountGroups: ObservableObject {
         var repos: [String: String] = [:]
         if let hash = group.reposHash { repos = try await document(hash, of: group.id, in: log) }
         return AccountGroup(id: group.id, name: group.name, address: group.address, hosts: group.hosts,
-            messaging: group.messaging, repos: repos.keys.sorted(), revision: log.head().hash)
+            messaging: group.messaging, repos: repos.keys.sorted(), revision: log.head().hash,
+            savedNames: repos.filter { $0.key != $0.value })
     }
 
     /// The time on the first `group_set` of each group. A later one, such as a rename, keeps the group's ID.

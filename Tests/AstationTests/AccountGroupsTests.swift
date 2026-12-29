@@ -311,6 +311,7 @@ final class AccountGroupsTests: XCTestCase {
         let second = try XCTUnwrap(list.log.group(groupId: web.id)?.reposHash)
         XCTAssertEqual(list.documents[second], ["github.com/Agora-Build/Astation", atem])
         XCTAssertEqual(groups.groups.first?.repos, [astation, atem], "the page and the credentials use the keys")
+        XCTAssertEqual(groups.groups.first?.savedNames, [astation: "github.com/Agora-Build/Astation"])
 
         // Another Mac: the group's own names show, and a save keeps them.
         RepoLabels.shared.byKey = [:]

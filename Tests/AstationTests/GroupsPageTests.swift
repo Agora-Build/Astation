@@ -116,7 +116,7 @@ final class GroupsPageTests: XCTestCase {
 
         // One the group has in lowercase, taken out and typed again, or only typed: there is a change to save.
         RepoLabels.shared.byKey = [astation: astation]
-        let group = group()
+        var group = group()
         var draft = GroupDraft()
         draft.keep(repo: astation, false, in: group)
         XCTAssertTrue(draft.add("github.com/Agora-Build/Astation", to: group))
@@ -128,7 +128,14 @@ final class GroupsPageTests: XCTestCase {
         XCTAssertEqual(save.group.repos, [astation, atem])
         XCTAssertEqual(save.lines.suffix(2).map(\.title), ["github.com/Agora-Build/Atem", "github.com/Agora-Build/Astation"])
 
-        // Nothing to save once the group knows it.
+        // The name is known here now, from a draft that was dropped or from a host, but not to the other devices.
+        draft = GroupDraft()
+        for _ in 1...2 { XCTAssertTrue(draft.add("github.com/Agora-Build/Astation", to: group)) }
+        XCTAssertEqual(GroupPage.unsaved(draft, hosts: hosts), "Unsaved: Renaming 1 repo.")
+
+        // Nothing to save once the group's document has it.
+        group.savedNames = [astation: "github.com/Agora-Build/Astation"]
+        XCTAssertTrue(draft.current(for: group, paired: hosts.map(\.id)).isEmpty)
         draft = GroupDraft()
         XCTAssertTrue(draft.add("github.com/Agora-Build/Astation", to: group))
         XCTAssertTrue(draft.isEmpty)

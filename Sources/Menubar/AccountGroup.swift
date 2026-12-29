@@ -24,6 +24,8 @@ struct AccountGroup: Equatable, Identifiable {
     /// What its store read it at, passed back with a change so that one made elsewhere since isn't overwritten.
     /// nil for a group that isn't saved yet.
     var revision: String?
+    /// How its document spells the repos that have capitals there.
+    var savedNames: [String: String] = [:]
 
     /// "2 hosts · 1 repo · Messaging on"
     var summary: String { "\(detail) · Messaging \(messaging ? "on" : "off")" }
@@ -59,6 +61,9 @@ struct AccountGroup: Equatable, Identifiable {
     /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until that is read, or when no group
     /// and no host has it.
     static func label(repo: String) -> String { RepoLabels.shared.byKey[repo] ?? repo }
+
+    /// Whether every device reads the name shown here from the group's document.
+    func savesName(of repo: String) -> Bool { Self.label(repo: repo) == savedNames[repo] ?? repo }
 
     /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
     static func shortName(repo: String) -> String {
@@ -145,7 +150,7 @@ struct GroupDraft: Equatable {
     private(set) var removedHosts: [String] = []
     private(set) var addedRepos: [String] = []
     private(set) var removedRepos: [String] = []
-    /// Repos the group has, typed with capitals it didn't know.
+    /// Repos the group has, typed with capitals its document lacks.
     private(set) var renamedRepos: [String] = []
 
     var isEmpty: Bool {
@@ -160,7 +165,7 @@ struct GroupDraft: Equatable {
         draft.removedHosts.removeAll { !group.hosts.contains($0) }
         draft.addedRepos.removeAll { group.repos.contains($0) }
         draft.removedRepos.removeAll { !group.repos.contains($0) }
-        draft.renamedRepos.removeAll { !group.repos.contains($0) }
+        draft.renamedRepos.removeAll { !group.repos.contains($0) || group.savesName(of: $0) }
         return draft
     }
 
@@ -192,10 +197,9 @@ struct GroupDraft: Equatable {
     /// Adds the repo of a remote as typed, whose spelling the group then keeps. False when it is none.
     mutating func add(_ input: String, to group: AccountGroup) -> Bool {
         guard let repo = AccountGroup.repo(input) else { return false }
-        let before = AccountGroup.label(repo: repo)
         RepoLabels.shared.add([repo: AccountGroup.spelled(input, repo: repo)])
         keep(repo: repo, true, in: group)
-        if group.repos.contains(repo), AccountGroup.label(repo: repo) != before { renamedRepos.append(repo) }
+        if group.repos.contains(repo), !group.savesName(of: repo) { renamedRepos.append(repo) }
         return true
     }
 }
