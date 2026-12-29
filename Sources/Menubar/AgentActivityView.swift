@@ -65,11 +65,13 @@ struct AgentChatTimeline: View {
     }
 
     /// The agent still writes its newest message.
-    private var writing: Bool { client?.registry[target.session_id]?.activity == "working" }
+    private static func writing(_ client: AtemSessionClient?, _ target: AtemSessionTarget) -> Bool {
+        client?.registry[target.session_id]?.activity == "working"
+    }
 
     /// What stands under each message.
     private func feet(_ messages: [AgentChatWire]) -> [MessageFoot] {
-        let writing = writing
+        let writing = Self.writing(client, target)
         return messages.indices.map { index in
             let message = messages[index], unfinished = writing && index == messages.count - 1
             if message.messageId != nil, message.messageId == reader.message {
@@ -81,12 +83,13 @@ struct AgentChatTimeline: View {
         }
     }
 
+    /// The spots live as long as this view, so what they hold must not hold it.
     private func connect(_ spots: ChatSpots) {
         spots.reader = reader
         spots.offers = { [client, target] spot in
             guard let messages = client?.activitySnapshot(target)?.messages,
                   let index = messages.lastIndex(where: { $0.messageId == spot.message }) else { return nil }
-            let done = index < messages.count - 1 || !writing
+            let done = index < messages.count - 1 || !Self.writing(client, target)
             return (done && messages[index].words(at: spot).fromAgent, done)
         }
         spots.perform = { [client, target, help, weak spots] action, spot, words in

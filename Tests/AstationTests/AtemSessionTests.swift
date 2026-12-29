@@ -2602,6 +2602,30 @@ final class AtemR9PresentationTests: XCTestCase {
 
     /// The explanation takes its room from the chat, whose messages get longer. The one it is about stays in place.
     @MainActor
+    func testAClosedChatIsLetGo() throws {
+        _ = NSApplication.shared
+        weak var help: ChatHelp?
+        try autoreleasepool {
+            let f = SessionFixture(); try f.ready()
+            _ = f.client.readChat(f.target)
+            try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+            try event(f, "message", 1, fields: message("m1", text: "Done", history: true))
+            try event(f, "history_end", 2, fields: ["page": page(1)])
+            let theirs = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
+            help = theirs
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.alphaValue = 0
+            window.contentView = NSHostingView(rootView: AgentChatTimeline(client: f.client, target: f.target, help: theirs))
+            window.orderBack(nil)
+            for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            window.contentView = nil
+            window.close()
+        }
+        let end = Date().addingTimeInterval(3)
+        while help != nil, Date() < end { autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) } }
+        XCTAssertNil(help)
+    }
+
     func testTheChatKeepsItsPlaceWhenTheExplanationOpens() throws {
         final class Hub: ObservableObject { @Published var narrow = false }
         let help = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
