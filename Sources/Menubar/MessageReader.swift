@@ -87,7 +87,7 @@ final class MessageReader: NSObject, ObservableObject, AVSpeechSynthesizerDelega
     /// some English, but not the other way round. No code, and an address only as "link". The phones read the same.
     static func parts(_ markdown: String) -> [Part] {
         let paragraphs = paragraphs(markdown)
-        var language = paragraphs.lazy.compactMap { $0.flatMap(language) }.first ?? english
+        var language = paragraphs.lazy.compactMap { $0.flatMap(Self.language) }.first ?? english
         return paragraphs.map { words in
             language = words.flatMap(Self.language) ?? language
             let (code, link) = language == chinese ? ("跳过代码。", "链接") : ("Code skipped.", "link")
