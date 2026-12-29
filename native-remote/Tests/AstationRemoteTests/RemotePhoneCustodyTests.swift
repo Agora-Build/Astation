@@ -405,6 +405,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
     func testEveryAnswerEchoesItsUnlockID() async throws {
         let custody = subject()
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
         custody.linkRequest(host: "host-a", link: "link-1", try request("other-host", id: third))
         try await settle { custody.requests.count == 2 && linkSent.count == 1 }
