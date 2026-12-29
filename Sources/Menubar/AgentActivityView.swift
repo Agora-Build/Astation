@@ -26,7 +26,8 @@ struct AgentChatTimeline: View {
     var body: some View {
         let snapshot = client?.activitySnapshot(target)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 9) {
+            // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
+            VStack(alignment: .leading, spacing: 9) {
                 if let client {
                     chat(client, snapshot)
                 } else {
@@ -60,7 +61,8 @@ struct AgentChatTimeline: View {
                snapshot.messages.count < 500,
                history?.page?.end != true,
                !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
-                Group {
+                // Lazy, so it asks only once the reader is near.
+                LazyVStack {
                     if history?.error == nil {
                         ProgressView().controlSize(.small)
                             .task(id: history?.pending) {
@@ -133,8 +135,8 @@ private struct NoScrollEdge: ViewModifier {
     }
 }
 
-/// Keeps what one reads in place when older messages load above it. SwiftUI's own scroll position does so only
-/// while nobody scrolls, and can pull the reader back later.
+/// Keeps what one reads in place when older messages load above it, and the newest message in sight when the message
+/// box grows. SwiftUI's own scroll position does so only while nobody scrolls, and can pull the reader back later.
 private struct PlaceKeeper: NSViewRepresentable {
     /// The oldest message shown.
     let first: String?
@@ -149,6 +151,25 @@ private struct PlaceKeeper: NSViewRepresentable {
     final class Keeper: NSView {
         var first: String?
         private var fromEnd: CGFloat?
+        private var height: CGFloat = 0
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            height = clip.bounds.height
+            clip.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSView.frameDidChangeNotification, object: clip)
+        }
+
+        @objc private func resized() {
+            guard let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            let clip = scroll.contentView, before = height
+            height = clip.bounds.height
+            guard content.frame.height > height, abs(content.frame.height - clip.bounds.minY - before) < 2 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: content.frame.height - height))
+            scroll.reflectScrolledClipView(clip)
+        }
 
         /// The new rows aren't laid out yet.
         func hold() {
