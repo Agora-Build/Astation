@@ -1963,9 +1963,9 @@ private final class SessionTerminalFixture {
         terminal.consumed(try XCTUnwrap(rendered.last).1)
         XCTAssertEqual(terminal.phase, .viewing)
     }
-    func control() throws {
+    func control(epoch: UInt64 = 1) throws {
         terminal.takeControl()
-        try protocolFixture.lease(replyTo: XCTUnwrap(protocolFixture.sent.last(where: { $0.op == "acquire" })).id)
+        try protocolFixture.lease(replyTo: XCTUnwrap(protocolFixture.sent.last(where: { $0.op == "acquire" })).id, epoch: epoch)
         XCTAssertTrue(terminal.canInput)
     }
 }
@@ -2115,6 +2115,23 @@ final class AtemSessionTerminalTests: XCTestCase {
         XCTAssertEqual(f.protocolFixture.sent.filter { $0.op == "submit" }.map(\.kind), ["stop"])
         XCTAssertEqual(f.protocolFixture.disk.state.requests.count, 1)
         XCTAssertFalse(f.sent.contains { if case .control = $0 { return true }; if case .stop = $0 { return true }; return false })
+    }
+
+    func testOnlyATerminalInSightSizesTheAgents() throws {
+        let f = SessionTerminalFixture()
+        var sizes: [Int] { f.sent.compactMap { if case .bound(.resize(_, _, let rows, _), _) = $0 { return rows }; return nil } }
+        f.terminal.isShown = false
+        try f.viewing(); f.terminal.resize(rows: 50, cols: 100); try f.control()
+        XCTAssertTrue(f.terminal.canInput)
+        XCTAssertEqual(sizes, [], "a message from Chat takes control, and the agent keeps its host's size")
+        f.terminal.isShown = true
+        XCTAssertEqual(sizes, [50])
+        f.terminal.isShown = false; f.terminal.isShown = true
+        XCTAssertEqual(sizes, [50])
+        f.terminal.release()
+        XCTAssertFalse(f.terminal.canInput)
+        try f.control(epoch: 2)
+        XCTAssertEqual(sizes, [50, 50], "the host had its own size back meanwhile")
     }
 
     func testRegistryDrivesDiscoveryAndOnlyAnOutstandingSubscriptionCanAttach() throws {
@@ -2381,7 +2398,12 @@ final class AtemR9PresentationTests: XCTestCase {
 
         settle { !f.chats.isEmpty }
         try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
-        try add(101...150); try end(50, more: true)
+        settle()
+        let waiting = f.client.changes, empty = try scroll().documentView?.frame.height
+        try add(101...150); settle()
+        XCTAssertEqual(f.client.changes, waiting, "nothing is drawn again for each message of a page")
+        XCTAssertEqual(try scroll().documentView?.frame.height, empty, "the first page shows as a whole")
+        try end(50, more: true)
         settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "opens at the newest message")
         XCTAssertGreaterThan(try scroll().contentView.bounds.minY, 400)
@@ -2426,6 +2448,54 @@ final class AtemR9PresentationTests: XCTestCase {
         settle()
         try add(153...153, history: false); settle()
         XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
+    }
+
+    /// The list becomes shorter as the message box grows. One answer can be a hundred times as long as the next.
+    @MainActor
+    func testTheChatStaysInSightWhileTheMessageBoxGrows() throws {
+        final class Hub: ObservableObject { @Published var box: CGFloat = 24 }
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            let client: AtemSessionClient, target: AtemSessionTarget
+            var body: some View {
+                VStack(spacing: 0) {
+                    AgentChatTimeline(client: client, target: target)
+                    Color.clear.frame(height: hub.box)
+                }
+            }
+        }
+        _ = NSApplication.shared
+        let lengths = [0, 7, 300, 10, 6, 2, 900, 5, 1, 8, 400]
+        for count in [12, 50] {
+            let f = SessionFixture(); try f.ready()
+            let hub = Hub()
+            f.client.onChange = { hub.objectWillChange.send() }
+            let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+            window.orderBack(nil)
+            defer { window.close() }
+            func settle(_ done: () -> Bool = { false }) {
+                for _ in 0..<15 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            }
+            settle { !f.chats.isEmpty }
+            try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+            for index in 1...count {
+                try event(f, "message", UInt64(index), fields: message("m\(index)",
+                    text: "Message \(index) " + String(repeating: "with more to read ", count: lengths[index % lengths.count]), history: true))
+            }
+            try event(f, "history_end", UInt64(count + 1), fields: ["page": page(count)])
+            settle()
+
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let scroll = try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first)
+            let content = try XCTUnwrap(scroll.documentView), height = content.frame.height
+            for box in [40, 56, 72, 88, 104, 120, 136, 24, 40, 56] as [CGFloat] {
+                hub.box = box; settle()
+                XCTAssertEqual(content.frame.height, height, "\(count) messages, box \(box)")
+                XCTAssertEqual(content.frame.height - scroll.contentView.bounds.maxY, 0, accuracy: 2, "the newest message shows with a box of \(box)")
+            }
+        }
     }
 
     func testChatTextOpensWebAddressesOnly() throws {

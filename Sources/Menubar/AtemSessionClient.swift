@@ -543,7 +543,7 @@ final class AtemSessionClient {
             changed()
             return
         }
-        if chat.receive(event) { changed() }
+        if chat.receive(event), !chat.fillsPage(event) { changed() }
     }
 
     func chatSnapshot(_ target: AtemSessionTarget) -> AtemSessionChat.Snapshot? {

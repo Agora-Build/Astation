@@ -24,11 +24,12 @@ struct AgentChatTimeline: View {
     }
 
     var body: some View {
-        let snapshot = client?.activitySnapshot(target)
+        let snapshot = client?.activitySnapshot(target), messages = snapshot.map(shown) ?? []
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 9) {
+            // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
+            VStack(alignment: .leading, spacing: 9) {
                 if let client {
-                    chat(client, snapshot)
+                    chat(client, snapshot, messages)
                 } else {
                     Text("This agent's connection is no longer available. Go back and open the agent again.")
                         .foregroundStyle(.secondary)
@@ -36,7 +37,7 @@ struct AgentChatTimeline: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
-            .background(PlaceKeeper(first: snapshot?.messages.first(where: \.isShown)?.rowID))
+            .background(PlaceKeeper(first: messages.first?.rowID))
         }
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
@@ -47,8 +48,13 @@ struct AgentChatTimeline: View {
         .onChange(of: snapshot?.chat_id) { _, _ in historyPageID = nil }
     }
 
+    /// The first page shows as a whole, not message by message.
+    private func shown(_ snapshot: AtemSessionChat.Snapshot) -> [AgentChatWire] {
+        snapshot.loaded || snapshot.closed ? snapshot.messages.filter(\.isShown) : []
+    }
+
     @ViewBuilder
-    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?) -> some View {
+    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?, _ messages: [AgentChatWire]) -> some View {
         let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
         if let snapshot {
             historyNotice(snapshot)
@@ -60,7 +66,8 @@ struct AgentChatTimeline: View {
                snapshot.messages.count < 500,
                history?.page?.end != true,
                !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
-                Group {
+                // Lazy, so it asks only once the reader is near.
+                LazyVStack {
                     if history?.error == nil {
                         ProgressView().controlSize(.small)
                             .task(id: history?.pending) {
@@ -77,7 +84,7 @@ struct AgentChatTimeline: View {
                 .frame(maxWidth: .infinity)
                 .id("older than " + first)
             }
-            ForEach(snapshot.messages.filter(\.isShown), id: \.rowID) { message in
+            ForEach(messages, id: \.rowID) { message in
                 AgentActivityMessageView(message: message).equatable()
             }
             if snapshot.loaded && snapshot.messages.isEmpty {
@@ -133,8 +140,8 @@ private struct NoScrollEdge: ViewModifier {
     }
 }
 
-/// Keeps what one reads in place when older messages load above it. SwiftUI's own scroll position does so only
-/// while nobody scrolls, and can pull the reader back later.
+/// Keeps what one reads in place when older messages load above it, and the newest message in sight when the message
+/// box grows. SwiftUI's own scroll position does so only while nobody scrolls, and can pull the reader back later.
 private struct PlaceKeeper: NSViewRepresentable {
     /// The oldest message shown.
     let first: String?
@@ -149,6 +156,25 @@ private struct PlaceKeeper: NSViewRepresentable {
     final class Keeper: NSView {
         var first: String?
         private var fromEnd: CGFloat?
+        private var height: CGFloat = 0
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard window != nil, let clip = enclosingScrollView?.contentView else { return }
+            height = clip.bounds.height
+            clip.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSView.frameDidChangeNotification, object: clip)
+        }
+
+        @objc private func resized() {
+            guard let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+            let clip = scroll.contentView, before = height
+            height = clip.bounds.height
+            guard content.frame.height > height, abs(content.frame.height - clip.bounds.minY - before) < 2 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: content.frame.height - height))
+            scroll.reflectScrolledClipView(clip)
+        }
 
         /// The new rows aren't laid out yet.
         func hold() {
