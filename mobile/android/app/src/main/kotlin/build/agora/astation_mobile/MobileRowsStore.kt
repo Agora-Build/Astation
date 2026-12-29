@@ -12,35 +12,38 @@ import uniffi.atem_client_ffi.RowScopeData
 /**
  * The Memory and Vaults pages' store: the account's facts and vaults on the Station, sealed under the account key
  * (Atem's memory-and-vault-scopes.md). [device] is this manager, [key] the account key to seal with, and [held] every
- * one this phone has to open with. [name] is a host's or device's name, null without one.
+ * one this phone has to open with. [name] is a host's or device's name, null without one. [labels] gives the repos the
+ * account knows, as Git spells them. It reads from the Station, so it is asked only when a repo needs its name, and what
+ * it throws goes through: a repo that couldn't be read just now must not pass for one that nobody can name.
  */
 internal class MobileRowsStore(private val http: MobileRowsHTTP, private val device: String, private val key: AccountKey,
-    private val held: List<AccountKey>, private val name: (String) -> String?, private val core: MobileRowsCore = MobileRowsCore(),
+    private val held: List<AccountKey>, private val name: (String) -> String?, private val labels: suspend () -> Collection<String>,
+    private val core: MobileRowsCore = MobileRowsCore(),
     private val now: () -> Long = System::currentTimeMillis, private val log: (String) -> Unit = { Log.w("AstationMemory", it) }) {
 
     /** A listed vault with its summary opened, null when it doesn't open. */
     private class Vault(val row: MobileVaultRow, val summary: String?)
+
+    /** A fact or a vault to list. [text] is null when it doesn't open. */
+    private class Listed(val id: String, val scope: RowScopeData, val text: String?, val detail: String)
 
     /**
      * Every fact or vault on the account, in every scope. One that doesn't open, or whose repo has no name, is left
      * out and logged. [whenText] says a time (milliseconds since the Unix epoch): "at 21:40".
      */
     suspend fun items(kind: MobileScopedItem.Kind, whenText: (Long) -> String): List<MobileScopedItem> {
-        val vaults = vaults()
-        val repos = repos(vaults)
-        fun item(id: String, scope: RowScopeData, text: String?, detail: String): MobileScopedItem? {
-            val place = place(scope, repos)
-            if (text == null || place == null) {
-                log("Left out ${kind.wire} $id: " + if (text == null) "it doesn't open" else "its repo has no name")
-                return null
+        val rows = if (kind == MobileScopedItem.Kind.VAULT) vaults().map { vault ->
+            Listed(vault.row.id, vault.row.scope, vault.summary?.ifBlank { "Untitled vault" }, detail(vault.row, whenText))
+        } else facts().map { fact -> Listed(fact.id, fact.scope, readable { text(fact) }, detail(fact, whenText)) }
+        val repos = if (rows.any { it.scope.scope == "repo" }) repos() else emptyMap()
+        return rows.mapNotNull { row ->
+            val place = place(row.scope, repos)
+            if (row.text == null || place == null) {
+                log("Left out ${kind.wire} ${row.id}: " + if (row.text == null) "it doesn't open" else "its repo has no name")
+                return@mapNotNull null
             }
-            return MobileScopedItem(id, kind, text, detail = detail, scope = place)
+            MobileScopedItem(row.id, kind, row.text, detail = row.detail, scope = place)
         }
-        return if (kind == MobileScopedItem.Kind.VAULT)
-            vaults.filterNot(::isDirectory).mapNotNull { vault ->
-                item(vault.row.id, vault.row.scope, vault.summary?.ifBlank { "Untitled vault" }, detail(vault.row, whenText))
-            }
-        else facts().mapNotNull { fact -> item(fact.id, fact.scope, readable { text(fact) }, detail(fact, whenText)) }
     }
 
     /** One change, saved at once: memory and vaults ask for no device check. */
@@ -67,8 +70,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
     suspend fun reseal(kids: List<String>, delete: Int): Int {
         require(kids.first() == key.kid)
         val keys = held.filter { it.kid in kids }
-        return MobileRowReseal(http, core, keys, key.kid, repos(vaults(), keys).values.distinct())
-            .run(complete = keys.size == kids.size, delete)
+        return MobileRowReseal(http, core, keys, key.kid, labels().toList()).run(complete = keys.size == kids.size, delete)
     }
 
     // Facts
@@ -181,48 +183,27 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
 
     // Scopes and repo names
 
-    /** The Station sees a repo only as a hash. The global vaults with the reserved summary name them, and aren't shown. */
-    private fun isDirectory(vault: Vault) = vault.row.scope == core.global() && vault.summary == core.directorySummary()
-
-    /** The repos the directories name, the ones seen on the hosts: each one's name as Git spells it, by its key. */
-    suspend fun repoLabels(): Map<String, String> =
-        repos(vaults()).values.sortedDescending().associateBy(core::repoKey)
-
-    /**
-     * The label of each repo the directories hold, by its hash under every one of [keys]. Of two spellings the lesser
-     * counts, the one with capitals: the core's rule within one read.
-     */
-    private suspend fun repos(vaults: List<Vault>, keys: List<AccountKey> = held): Map<String, String> {
-        val names = mutableMapOf<String, String>()
-        for (vault in vaults.filter(::isDirectory)) {
-            val entries = http.entries(vault.row.id)
-            for (key in keys) for ((hash, label) in core.readRepos(key, vault.row.id, entries))
-                names.merge(hash, label) { one, other -> minOf(one, other) }
-        }
-        return names
+    /** The key of each repo the account knows, by its hash under every one of [held]: a row has only that hash. */
+    private suspend fun repos(): Map<String, String> {
+        val known = labels().map(core::repoKey).distinct()
+        return held.flatMap { key -> known.map { core.repo(key, it).repo to it } }.toMap()
     }
 
     private fun place(scope: RowScopeData, repos: Map<String, String>): MobileConnectionPlace? = when (scope.scope) {
         "host" -> MobileConnectionPlace("host", scope.host)
         "group" -> MobileConnectionPlace("group", scope.group)
-        "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", core.repoKey(it)) }
+        "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", it) }
         else -> MobileConnectionPlace("global", null)
     }
 
-    /** [place] as a row's scope. A repo's key is in a directory before its first row is saved, so others can name it. */
-    private suspend fun scope(place: MobileConnectionPlace?): RowScopeData {
+    /** [place] as a row's scope. */
+    private fun scope(place: MobileConnectionPlace?): RowScopeData {
         val id = place?.id.orEmpty()
         return when (place?.scope) {
             "global" -> core.global()
             "host" -> core.host(id)
             "group" -> core.group(id)
-            "repo" -> core.repo(key, id).also { scope ->
-                val vaults = vaults()
-                if (scope.repo !in repos(vaults)) {
-                    val directory = vaults.firstOrNull(::isDirectory)?.row?.id ?: newVault(core.directorySummary(), core.global())
-                    http.write(directory, core.sealRepo(key, directory, id))
-                }
-            }
+            "repo" -> core.repo(key, id)
             else -> throw IllegalArgumentException()
         }
     }

@@ -1493,10 +1493,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /**
      * Runs [use] on the account's memory and vaults ([MobileRowsStore]) at the refreshed list, as this manager. [name] is
-     * a host's or device's name. The Station's answers can be large and [use] opens and seals many texts, so it runs off
-     * the main thread, where [auth] stays.
+     * a host's or device's name, and [seen] the repos the hosts named ([MobileHostRepos.names]). The Station's answers can
+     * be large and [use] opens and seals many texts, so it runs off the main thread, where [auth] stays.
      */
-    suspend fun <T> withRows(current: () -> Boolean, name: (String) -> String?, use: suspend (MobileRowsStore) -> T): T =
+    suspend fun <T> withRows(current: () -> Boolean, name: (String) -> String?, seen: Map<String, String>,
+        use: suspend (MobileRowsStore) -> T): T =
         withList(current) { state, log ->
             val held = heldKeys(state, log)
             try {
@@ -1505,13 +1506,22 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 val http = MobileRowsHTTP(station, identity.deviceId, log.genesisHash(), identity::signRowsRequest) {
                     withContext(Dispatchers.Main.immediate) { auth.custodyToken(owner) }
                 }
-                withContext(Dispatchers.Default) { use(MobileRowsStore(http, identity.deviceId, key, held, name)) }
+                suspend fun labels() = withContext(Dispatchers.Main.immediate) { knownRepos(log, seen, current).values }
+                withContext(Dispatchers.Default) { use(MobileRowsStore(http, identity.deviceId, key, held, name, ::labels)) }
             } finally { held.forEach { it.k.fill(0) } }
         }
 
-    /** [MobileKeyController.Environment.resealRows], at the refreshed list. */
-    suspend fun resealRows(kids: List<String>, delete: Int, current: () -> Boolean): Int =
-        withRows(current, { null }) { it.reseal(kids, delete) }
+    /** The repos this account knows, as Git spells them, by key: [seen] and those of every live group on [log]. */
+    private suspend fun knownRepos(log: MembershipLog, seen: Map<String, String>, current: () -> Boolean): Map<String, String> =
+        log.groups().fold(seen) { known, group ->
+            val reposHash = group.reposHash ?: return@fold known
+            MobileGroupRepos.merged(known,
+                readGroupRepos(group.id, reposHash, current) ?: throw MobileGroupReposFailure("refused", 404))
+        }
+
+    /** [MobileKeyController.Environment.resealRows], at the refreshed list. [seen] is [withRows]'s. */
+    suspend fun resealRows(kids: List<String>, delete: Int, seen: Map<String, String>, current: () -> Boolean): Int =
+        withRows(current, { null }, seen) { it.reseal(kids, delete) }
 
     /**
      * This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is
@@ -1795,12 +1805,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /**
      * `accountGroups`: the groups on the refreshed device list, as the Groups page reads them. Any active device
-     * reads them. The Station gives the names of the repos seen on the hosts only to a manager.
+     * reads them. The repos the hosts named ([seen]) are for a manager, who can add them to a group.
      */
-    suspend fun accountGroups(current: () -> Boolean): Map<String, Any> {
+    suspend fun accountGroups(seen: Map<String, String>, current: () -> Boolean): Map<String, Any> {
         val (list, manages) = withList(current, managerRequired = false) { _, log -> groupList(log) to isActiveManager(log) }
-        return MobileGroupsPage.read(list, manages,
-            repoLabels = { if (manages) withRows(current, { null }) { it.repoLabels() } else emptyMap() }) { group, reposHash ->
+        return MobileGroupsPage.read(list, manages, if (manages) seen else emptyMap()) { group, reposHash ->
             readGroupRepos(group, reposHash, current)
         }
     }
@@ -1867,7 +1876,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         MobileGroupRemoving(
             list = { withList(current) { _, log -> groupList(log) } },
             confirm = ::asked,
-            moveToGlobal = { id -> withRows(current, name = { null }) { it.moveToGlobal(id) } },
+            moveToGlobal = { id -> withRows(current, name = { null }, seen = emptyMap()) { it.moveToGlobal(id) } },
             removeGroup = { id ->
                 val review = withList(current) { _, log -> MobileGroupRemoval(log.genesisHash(), log.head().hash, id) }
                 decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,

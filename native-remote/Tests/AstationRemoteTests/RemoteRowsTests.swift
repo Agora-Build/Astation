@@ -218,14 +218,6 @@ final class RowsStation: @unchecked Sendable {
         return id
     }
 
-    /// A reserved vault that names `repos`.
-    @discardableResult
-    func directory(_ repos: [String], key: AccountKey) throws -> String {
-        let id = try vault(repoDirectorySummary(), in: rowScopeGlobal(), key: key)
-        entries[id] = try repos.map { try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: $0) }
-        return id
-    }
-
     @discardableResult
     func skill(_ name: String, version: Int, in scope: RowScopeData, files: [String: String], key: AccountKey, deleted: Bool = false)
         throws -> Row {
@@ -291,8 +283,9 @@ final class RemoteRowsTests: XCTestCase {
             time: { [now] in now }, sign: { [signer] in try signer.signature(for: $0).rawRepresentation }, accessToken: { token })
     }
 
-    private func store(keys: [AccountKey]? = nil, kid: String? = nil, answer: RecoveryHTTPStub.Handler? = nil) throws -> RemoteRowsStore {
-        RemoteRowsStore(try http(answer: answer), keys: keys ?? [key, old], kid: kid ?? key.kid,
+    private func store(keys: [AccountKey]? = nil, kid: String? = nil, repos: (() async throws -> [String])? = nil,
+        answer: RecoveryHTTPStub.Handler? = nil) throws -> RemoteRowsStore {
+        RemoteRowsStore(try http(answer: answer), keys: keys ?? [key, old], kid: kid ?? key.kid, repos: repos ?? { [label] in [label] },
             name: { ["dev-1": "Genie", "dev-2": "Truck"][$0] }, log: { self.logged.append($0) })
     }
 
@@ -408,7 +401,6 @@ final class RemoteRowsTests: XCTestCase {
 
     func testAFactShowsItsTextScopeAndWhoSavedIt() async throws {
         let inRepo = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo)
-        try station.directory([label], key: key)
         let ids = [
             try station.fact("Station listens on 3000", in: rowScopeGlobal(), key: key, machine: "dev-2", at: 100),
             try station.fact("Builds need Java 17", in: rowScopeHost(atemId: "dev-1"), key: old, machine: station.device, at: 200),
@@ -429,32 +421,33 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(logged, [])
     }
 
-    func testTheDirectoryNamesTheReposAsGitSpellsThem() async throws {
-        var labels = try await store().repoLabels()
-        XCTAssertEqual(labels, [:])
-        // The name with capitals counts, in whichever vault it is and under whichever key.
-        try station.directory([repo, "github.com/Agora-Build/dialf"], key: key)
-        try station.directory([label, "github.com/agora-build/dialf"], key: old)
-        try station.directory([repo, "github.com/agora-build/vox"], key: key)
-        labels = try await store().repoLabels()
-        XCTAssertEqual(labels, [repo: label, "github.com/agora-build/dialf": "github.com/Agora-Build/dialf",
-            "github.com/agora-build/vox": "github.com/agora-build/vox"])
-    }
-
-    func testAFactSavedInANamedRepoKeepsItsKeyAndItsName() async throws {
-        let directory = try station.directory([label], key: key)
+    func testARowIsNamedByTheReposThisDeviceKnows() async throws {
+        let other = "github.com/agora-build/dialf"
         try await save(.add, item(.fact, "One", in: inRepo))
         XCTAssertEqual(station.facts.last?["repo"] as? String, try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo)
-        XCTAssertEqual(station.entries[directory]?.count, 1, "its key isn't written beside its name")
-        let facts = try await items(.fact), labels = try await store().repoLabels()
+        XCTAssertEqual(station.calls, ["POST /api/memory/batch"], "its name is written nowhere")
+        try station.vault("Under the older key", in: rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: other), key: old)
+
+        // Names and keys do, in any spelling.
+        let known = try store(repos: { [label] in [label, other, "github.com/Agora-Build/Dialf"] })
+        let facts = try await items(.fact, known), vaults = try await items(.vault, known)
         XCTAssertEqual(facts.map(\.scope), [inRepo])
-        XCTAssertEqual(labels, [repo: label])
+        XCTAssertEqual(vaults.map(\.scope), [RemoteConnectionPlace(scope: "repo", id: other)])
+        XCTAssertEqual(logged, [])
+
+        // No name isn't the same as not knowing: the page says why.
+        let error = await thrown { try await self.items(.fact, self.store(repos: { throw RemoteGroupReposError.unavailable })) }
+        XCTAssertEqual(error as? RemoteGroupReposError, .unavailable)
+        // Only a row of a repo needs one.
+        station.facts = []
+        try station.fact("Two", in: rowScopeGlobal(), key: key)
+        let global = try await items(.fact, store(repos: { throw RemoteGroupReposError.unavailable }))
+        XCTAssertEqual(global.map(\.name), ["Two"])
     }
 
     func testRowsThatCantBeShownAreLeftOutAndLoggedById() async throws {
         let stranger = AccountKey(kid: "89ab0123", k: Data(repeating: 0x77, count: 32))
         let unnamed = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: "github.com/agora-build/other")
-        try station.directory([repo], key: key)
         let facts = [try station.fact("no key", in: rowScopeGlobal(), key: stranger), try station.fact("no name", in: unnamed, key: key),
             try station.fact("not its text", in: rowScopeGlobal(), key: key)]
         station.facts[2]["content"] = station.facts[1]["content"]
@@ -465,7 +458,7 @@ final class RemoteRowsTests: XCTestCase {
         var shown = try await items(.fact)
         XCTAssertEqual(shown.map(\.name), ["shown"])
         shown = try await items(.vault)
-        XCTAssertEqual(shown.map(\.name), ["shown"], "and never the directory")
+        XCTAssertEqual(shown.map(\.name), ["shown"])
         XCTAssertEqual(logged, facts.map { "A fact couldn't be shown: \($0)" } + vaults.map { "A vault couldn't be shown: \($0)" })
     }
 
@@ -548,35 +541,6 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(error as? RemoteCredentialStoreError, .stale, "deleted since the page read it")
     }
 
-    // MARK: - Repo names
-
-    func testAReposFirstRowNamesItInTheDirectory() async throws {
-        // No directory yet: one is made in Global.
-        try await save(.add, item(.fact, "One", in: inRepo))
-        let directory = try XCTUnwrap(station.vaults.first)
-        XCTAssertEqual(directory["scope"] as? String, "global")
-        XCTAssertEqual(try station.summary(directory, key: key), repoDirectorySummary())
-        let id = directory["vault_id"] as! String
-        let hash = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo
-        XCTAssertEqual(try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: id, entries: station.entries[id]!).names, [hash: repo])
-        XCTAssertEqual(station.facts.last?["repo"] as? String, hash)
-        XCTAssertEqual(station.calls.last, "POST /api/memory/batch", "named before the row is saved")
-
-        // Named already: nothing is added.
-        try await save(.add, item(.fact, "Two", in: inRepo))
-        XCTAssertEqual(station.entries[id]?.count, 1)
-        // Another repo goes to the first directory, though there are two.
-        try station.directory(["github.com/agora-build/dialf"], key: old)
-        try await save(.add, item(.vault, "Notes", in: RemoteConnectionPlace(scope: "repo", id: "gitlab.example/tools/build")))
-        XCTAssertEqual(station.entries[id]?.count, 2)
-        XCTAssertEqual(station.vaults.filter { (try? station.summary($0, key: key)) == repoDirectorySummary() }.count, 1)
-
-        let facts = try await items(.fact), vaults = try await items(.vault)
-        XCTAssertEqual(facts.map(\.scope), [inRepo, inRepo])
-        XCTAssertEqual(vaults.map(\.scope), [RemoteConnectionPlace(scope: "repo", id: "gitlab.example/tools/build")])
-        XCTAssertEqual(logged, [])
-    }
-
     // MARK: - Vaults
 
     func testAVaultShowsWhatItIsForAndItsLastEntry() async throws {
@@ -590,7 +554,7 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(vaults.map(\.detail), ["2 entries · last written by Genie at 100", "1 entry · last written at 200",
             "1 entry · last written on this Mac at 200", "No entries yet"])
         XCTAssertEqual(vaults.map(\.scope), [global, self.inGroup, self.inGroup, global])
-        XCTAssertEqual(station.calls, ["GET /api/vault"], "no repo to name, so no directory is read")
+        XCTAssertEqual(station.calls, ["GET /api/vault"])
     }
 
     func testANewVaultGetsItsSummaryUnderTheIdItWasGiven() async throws {
@@ -736,17 +700,15 @@ final class RemoteRowsTests: XCTestCase {
             UInt8(secret.dropFirst(index).prefix(2), radix: 16)!
         })
         let key = AccountKey(kid: kid, k: bytes)
-        let fact = try object("fact"), skill = try object("skill"), vault = try object("vault"), directory = try object("directory")
+        let fact = try object("fact"), skill = try object("skill"), vault = try object("vault")
 
         station.facts = [try object("fact", "scope").merging(["id": fact["id"]!, "content": text(fact["sealed"]),
             "content_hash": fact["content_hash"]!, "confidence": "high", "source_agent": "codex", "source_machine": "dev-1",
             "created_at": 100, "seq": 1]) { $1 }]
-        for (row, scope) in [(vault, skill["scope"] as! [String: Any]), (directory, RowsStation.row(rowScopeGlobal()))] {
-            let entries = row["entries"] as! [[String: Any]], id = row["id"] as! String
-            station.vaults.append(try scope.merging(["vault_id": id, "summary": text((row["summary"] as! [String: Any])["sealed"]),
-                "entries": entries.count, "last_writer": NSNull(), "last_written_at": NSNull()]) { $1 })
-            station.entries[id] = try entries.map { try text($0["sealed"]) }
-        }
+        let entries = vault["entries"] as! [[String: Any]], id = vault["id"] as! String
+        station.vaults = [try object("skill", "scope").merging(["vault_id": id, "summary": text(object("vault", "summary")["sealed"]),
+            "entries": entries.count, "last_writer": NSNull(), "last_written_at": NSNull()]) { $1 }]
+        station.entries[id] = try entries.map { try text($0["sealed"]) }
         let files = skill["files"] as! [[String: Any]]
         station.skills = [try object("skill", "scope").merging(["name": skill["skill"]!, "version": skill["version"]!,
             "files": Dictionary(uniqueKeysWithValues: try files.map { (try text($0["sealed_path"]), try text($0["sealed_file"])) }),
@@ -755,12 +717,12 @@ final class RemoteRowsTests: XCTestCase {
         let store = try store(keys: [key], kid: kid)
         let facts = try await items(.fact, store), vaults = try await items(.vault, store)
         XCTAssertEqual(facts.map(\.name), [fact["content"] as! String])
-        XCTAssertEqual(facts.map(\.scope), [inRepo], "named by the directory's vector")
+        XCTAssertEqual(facts.map(\.scope), [inRepo])
         XCTAssertEqual(vaults.map(\.name), ["Release notes, v0.20.0"])
 
         try await store.save(RemoteScopedChange(op: .copy, item: vaults[0], to: global))
         XCTAssertEqual(try station.texts(station.vaults.last!["vault_id"] as! String, key: key),
-            (vault["entries"] as! [[String: Any]]).map { $0["plain"] as! String })
+            entries.map { $0["plain"] as! String })
         try await store.moveToGlobal(group: (skill["scope"] as! [String: Any])["group"] as! String)
         let pushed = try XCTUnwrap(station.ops.compactMap { $0["skill"] as? RowsStation.Row }.first)
         XCTAssertEqual(pushed["content_hash"] as? String, skill["content_hash"] as? String, "the same files")
@@ -788,8 +750,6 @@ final class RemoteRowsTests: XCTestCase {
         try station.skill("lint", version: 1, in: rowScopeGroup(groupId: group), files: ["SKILL.md": "lint", "a/b": ""], key: older)
         let notes = try station.vault("Notes", in: olderRepo, entries: ["one", "two"], key: older)
         try station.vault("Empty", in: rowScopeGlobal(), key: old)
-        // The directory names the repo under the older key only.
-        let directory = try station.directory([label], key: older)
         XCTAssertEqual(station.kids, [key.kid, old.kid, older.kid])
 
         let listed = [key.kid, old.kid, older.kid], store = try store(keys: [key, old, older])
@@ -800,8 +760,6 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(Set((station.facts + station.skills + station.vaults).map { $0["repo"] as! String }), ["", hash])
         XCTAssertEqual(try station.opened([key]).map(\.text), ["Global", "Host", "Repo", "Done"])
         XCTAssertEqual(try station.texts(notes, key: key), ["one", "two"])
-        XCTAssertEqual(try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: directory, entries: station.entries[directory]!).names,
-            [hash: label], "still as Git spells it")
         let files = station.skills[2]["files"] as! [String: String]
         XCTAssertEqual(try skillOpen(kid: key.kid, accountKey: key.k, scope: rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo),
             name: "build", version: 3, files: files).map { String(decoding: $0.bytes, as: UTF8.self) }, ["v3"])
@@ -819,20 +777,23 @@ final class RemoteRowsTests: XCTestCase {
         let ok = try station.fact("Ok", in: rowScopeGlobal(), key: old)
         try station.fact("Forged", in: rowScopeGlobal(), key: retired)
         try station.vault("Forged", in: rowScopeGlobal(), entries: ["x"], key: retired)
-        // Its repo names don't count either.
-        try station.directory([repo], key: retired)
-        let inRepo = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: repo)
-        try station.skill("build", version: 1, in: inRepo, files: ["SKILL.md": "v1"], key: old)
         let store = try store(keys: [key, old, retired]), listed = [key.kid, old.kid, retired.kid]
         let left = try await store.sealAgain(listed: listed, retired: [retired.kid])
-        XCTAssertEqual(left, 4, "the fact, the skill whose repo only that key names, and both vaults")
+        XCTAssertEqual(left, 2, "the fact and the vault")
         XCTAssertEqual(station.ops.map { $0["id"] as? String }, [ok])
         XCTAssertEqual(station.rewrites.count, 0)
         XCTAssertTrue((station.facts[1]["content"] as! String).hasPrefix("e1.\(retired.kid)."))
 
-        // A key this device should hold and doesn't is no reason to delete anything.
-        let error = await thrown { try await self.store(keys: [self.key, self.retired]).sealAgain(listed: listed, retired: [self.retired.kid]) }
+        // A key this device should hold and doesn't is no reason to delete anything, and neither are repos it can't read.
+        var error = await thrown { try await self.store(keys: [self.key, self.retired]).sealAgain(listed: listed, retired: [self.retired.kid]) }
         XCTAssertEqual(error as? RemoteRowsError, .missingKey)
+        station.forget()
+        error = await thrown {
+            try await self.store(repos: { throw RemoteGroupReposError.unavailable }).sealAgain(listed: [self.key.kid, self.old.kid],
+                retired: [], deleting: 9)
+        }
+        XCTAssertEqual(error as? RemoteGroupReposError, .unavailable)
+        XCTAssertEqual(station.calls, [])
     }
 
     func testAVaultTooLargeForOneCallGoesInParts() async throws {
@@ -922,7 +883,8 @@ final class RemoteRowsTests: XCTestCase {
         let unnamed = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
         try station.skill("deploy", version: 1, in: unnamed, files: ["SKILL.md": "x"], key: old)
         try station.skill("deploy", version: 2, in: unnamed, files: [:], key: old, deleted: true)
-        let listed = [key.kid, old.kid], store = try store()
+        var known = [label]
+        let listed = [key.kid, old.kid], store = try store(repos: { known })
         var left = try await store.sealAgain(listed: listed, retired: [])
         XCTAssertEqual(left, 1)
         XCTAssertEqual(station.ops.count, 0, "else a host that knows the name would bring version 1 back")
@@ -936,9 +898,9 @@ final class RemoteRowsTests: XCTestCase {
             "old_repo": unnamed.repo, "repo": station.skills[1]["repo"]!, "name": "deploy", "version": 2, "files": [String: String](),
             "content_hash": ""])
 
-        // A host named the repo while the owner read the question: what is left is sealed, not deleted.
+        // A host that has the repo connected while the owner read the question: what is left is sealed, not deleted.
         try station.skill("deploy", version: 3, in: unnamed, files: ["SKILL.md": "y"], key: old)
-        try station.directory(["github.com/agora-build/lost"], key: key)
+        known.append("github.com/Agora-Build/Lost")
         left = try await store.sealAgain(listed: listed, retired: [], deleting: 1)
         XCTAssertEqual(left, 0)
         XCTAssertEqual(station.skills[2]["deleted"] as? Bool, false)

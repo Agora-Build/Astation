@@ -134,7 +134,7 @@ struct AgentLaunchView: View {
               let host = hub.client(withId: clientID)?.atemId else {
             return AgentAuthText.modeLine(mode, provider: profile.provider)
         }
-        let places = RemoteConnectionPlace.session(on: host, repo: workspace.repo, group: group,
+        let places = RemoteConnectionPlace.session(on: host, repo: workspace.repo.flatMap(AccountGroup.repo), group: group,
             groups: groups.map { ($0.id, $0.repos) })
         let codex = AgentAuthText.provider(profile.provider) == "Codex"
         let key = RemoteScopedItem.signInKey(codex: codex, in: places, of: credentials).flatMap { ScopedItem($0) }

@@ -66,9 +66,10 @@ internal object MobileAgentLimit {
         if (connected.size < HOSTS) null else connected.first { it != chat }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it. */
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs] and
+ * [repos] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
-    private val needs: MobileAgentNeeds,
+    private val needs: MobileAgentNeeds, private val repos: MobileHostRepos,
     private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel {
     /** What the rest of the app hears of this host. */
     interface Listener {
@@ -151,13 +152,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     relay.frame(client.sendJson(json, now().toULong()))
                 }
                 tasks.opened(device)
-                val lists = "manage" in log.member(device)?.roles.orEmpty() && "host.activity" in info.features
+                val manages = "manage" in log.member(device)?.roles.orEmpty()
                 val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
-                    relay::frame, tasks, lists, ::changed, listener::needsChanged, agentNeeds = needs)
+                    relay::frame, tasks, manages && "host.activity" in info.features, ::changed, listener::needsChanged, agentNeeds = needs)
                 this.items = items
                 changed()
                 coroutineScope {
                     launch { items.follow() }
+                    if (manages) launch { repos.ask(host) { readWorkspaces(null) } }
                     launch {
                         while (true) {
                             delay(250)
@@ -253,7 +255,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         check(supportsWorkspaces && profiles.isNotEmpty())
         val fields = JSONObject()
         if (folder != null) fields.put("root", folder.first).put("path", folder.second)
-        return exchange(if (folder == null) "workspace_list" else "workspace_browse", fields).toString()
+        val page = exchange(if (folder == null) "workspace_list" else "workspace_browse", fields)
+        if (folder == null) repos.keep(host, page)
+        return page.toString()
     }
 
     private suspend fun exchange(op: String, fields: JSONObject): JSONObject {

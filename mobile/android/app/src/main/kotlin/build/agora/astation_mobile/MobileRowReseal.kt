@@ -13,7 +13,7 @@ import uniffi.atem_client_ffi.StoredVaultEntryData
  * The rows no host sealed again under the account key [kid], sealed by this manager before the key's `on`
  * (memory-and-vault-scopes.md, "Changing the account key"). [keys] are that key and the older ones no `on` has retired:
  * a removed device may have forged a row under a retired one, and every host would trust it under the new key.
- * [repoLabels] are the names in the directory of repo names.
+ * [repoLabels] are the repos this account knows.
  */
 internal class MobileRowReseal(private val http: MobileRowsHTTP, private val core: MobileRowsCore, private val keys: List<AccountKey>,
     private val kid: String, private val repoLabels: List<String>) {

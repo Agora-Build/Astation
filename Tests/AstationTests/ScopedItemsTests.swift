@@ -150,23 +150,6 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(parts[4].rows[0].detail, "Claude Code everywhere else")
     }
 
-    func testAtemsDirectoryOfRepoNamesIsNotListedAmongTheVaults() {
-        func vault(_ id: String, _ name: String, _ scope: ConnectionPlace) -> ScopedItem {
-            ScopedItem(id: id, kind: .vault, name: name, scope: scope)
-        }
-        let vaults = [vault("v1", "Release notes draft", .group("p1")), vault("v2", "atem.repos", .global), vault("v3", "Runbook", .global)]
-        XCTAssertTrue(ScopedList.isRepoDirectory(vaults[1]))
-        XCTAssertEqual(parts(vaults, in: nil).flatMap(\.rows).map(\.item.id), ["v1", "v3"])
-        XCTAssertEqual(parts(vaults, in: truckGenie, filter: "global").flatMap(\.rows).map(\.item.id), ["v3"])
-        XCTAssertFalse(ScopedList.isRepoDirectory(credential("c", "atem.repos", .global)), "only the vault is Atem's")
-
-        XCTAssertEqual(pick(.add(.vault)).edit(name: " atem.repos ", to: .global, among: vaults),
-            .refused("Atem keeps its list of repo names under that name. Pick another."))
-        XCTAssertEqual(pick(.add(.vault)).edit(name: "Atem.Repos", to: .group("p1"), among: []), .refused(ScopePick.vaultReserved))
-        XCTAssertEqual(pick(.add(.fact)).edit(name: "atem.repos", to: .global, among: []),
-            .save(.add(ScopedItem(kind: .fact, name: "atem.repos", scope: .global), value: nil), reason: nil), "a fact may say it")
-    }
-
     func testFactsAndVaultsShowEveryScopeThatApplies() {
         let facts = [fact("m1", "Relay tests need Valkey on :56379", .repo(astation)),
             fact("m2", "Run the delegated tests with one test thread", .repo(atem)),

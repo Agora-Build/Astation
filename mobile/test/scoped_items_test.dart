@@ -1066,52 +1066,22 @@ void main() {
       );
     });
 
-    test('the vault Atem keeps repo names in is neither listed nor made', () {
-      const directory = ScopedItem(
+    test('no vault name is reserved', () {
+      const vault = ScopedItem(
         id: 'v0',
         kind: ScopedKind.vault,
         name: 'atem.repos',
         scope: _global,
       );
-      const fact = ScopedItem(
-        id: 'm0',
-        kind: ScopedKind.fact,
-        name: 'atem.repos',
-        scope: _global,
-      );
+      expect([
+        for (final part in _parts(const [
+          vault,
+          _vault,
+        ], kind: ScopedKind.vault))
+          for (final row in part.rows) row.item.id,
+      ], unorderedEquals(['v0', 'v1']));
       expect(
-        [
-          for (final part in _parts(const [
-            directory,
-            _vault,
-            fact,
-          ], kind: ScopedKind.vault))
-            for (final row in part.rows) row.item.id,
-        ],
-        ['v1'],
-      );
-      expect(
-        _parts(const [directory], kind: ScopedKind.vault, group: _truckGenie),
-        isEmpty,
-      );
-      // A fact may say it.
-      expect(_parts(const [fact], kind: ScopedKind.fact), hasLength(1));
-
-      final add = _add(ScopedKind.vault);
-      for (final name in const ['atem.repos', ' Atem.Repos ']) {
-        for (final to in const [_global, _inP1]) {
-          expect(
-            add.edit(name: name, to: to, among: const []),
-            const ScopedEdit.refused(ScopePick.vaultReserved),
-          );
-        }
-      }
-      expect(
-        add.edit(name: 'atem.repos notes', to: _global, among: const []).change,
-        isNotNull,
-      );
-      expect(
-        _add(ScopedKind.fact)
+        _add(ScopedKind.vault)
             .edit(name: 'atem.repos', to: _global, among: const [])
             .change,
         isNotNull,

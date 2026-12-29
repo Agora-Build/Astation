@@ -41,8 +41,7 @@ struct GroupsPage: View {
             .groupBoxStyle(CardGroupBoxStyle())
             // As this Mac last committed the list, then again once the credentials have read it from the Station.
             .task(id: hubManager.agoraProjectIDs) { await groups.refresh(); await pages.refresh(); await groups.refresh() }
-            .onAppear { hubManager.seenReposShown(true) }
-            .onDisappear { hubManager.seenReposShown(false) }
+            .onAppear { hubManager.readRepos() }
     }
 
     /// The host's own page shows how it goes.

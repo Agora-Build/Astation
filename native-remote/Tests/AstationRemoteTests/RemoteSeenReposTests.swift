@@ -3,6 +3,8 @@ import XCTest
 
 final class RemoteSeenReposTests: XCTestCase {
     private let atem = "github.com/agora-build/atem", astation = "github.com/agora-build/astation"
+    /// As Git spells them, and as Atem sends them.
+    private let atemLabel = "github.com/Agora-Build/Atem", astationLabel = "github.com/Agora-Build/Astation"
 
     /// `workspace_list`'s answer, as Atem's host-work.md writes it.
     private func listing(_ repos: [String?], configured: [String] = []) -> [String: Any] {
@@ -16,8 +18,9 @@ final class RemoteSeenReposTests: XCTestCase {
 
     func testAHostsListingSaysWhichReposItHas() {
         var seen = RemoteSeenRepos()
-        seen.read(listing([atem, atem, "local:scratch", nil]), from: "dev-1")
-        seen.read(listing([astation, atem], configured: ["github.com/agora-build/vox"]), from: "dev-2")
+        seen.read(listing([atem, atemLabel, "local:scratch", nil]), from: "dev-1")
+        seen.read(listing([astationLabel, atem], configured: ["github.com/Agora-Build/Vox"]), from: "dev-2")
+        XCTAssertEqual(seen.names, [astation: astationLabel, atem: atemLabel], "of two spellings, the one with capitals")
         XCTAssertEqual(seen.repos, [astation, atem], "no folder without a remote, and no repo it only may clone")
         XCTAssertEqual(seen.hosts(with: atem, of: ["dev-2", "dev-1", "dev-3"]), ["dev-2", "dev-1"])
         XCTAssertEqual(seen.hosts(with: astation, of: ["dev-1"]), [])
@@ -27,13 +30,5 @@ final class RemoteSeenReposTests: XCTestCase {
         XCTAssertEqual(seen.hosts(with: atem, of: ["dev-1"]), [], "the newest listing counts")
         seen.read(["kind": "refused"], from: "dev-2")
         XCTAssertEqual(seen.hosts(with: atem, of: ["dev-2"]), ["dev-2"], "an answer that is no listing says nothing")
-    }
-
-    func testTheDirectoryNamesReposWithoutTheirHosts() {
-        var seen = RemoteSeenRepos()
-        seen.named = [astation]
-        seen.read(listing([atem]), from: "dev-1")
-        XCTAssertEqual(seen.repos, [astation, atem])
-        XCTAssertEqual(seen.hosts(with: astation, of: ["dev-1"]), [])
     }
 }

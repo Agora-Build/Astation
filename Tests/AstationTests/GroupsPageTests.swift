@@ -91,7 +91,7 @@ final class GroupsPageTests: XCTestCase {
         XCTAssertEqual(AccountGroup.shortName(repo: astation), "Agora-Build/Astation")
         XCTAssertEqual(AccountGroup.shortName(repo: tool), "git.example.com/Team/Tool")
         XCTAssertEqual(AccountGroup.shortName(repo: atem), "agora-build/atem", "one with no name known")
-        XCTAssertEqual(GroupPage.repoDetail(astation, ticked: ["Truck-1a2b"], hosts: hosts, seen: seen(["Truck-1a2b": [astation]])),
+        XCTAssertEqual(GroupPage.repoDetail(astation, ticked: ["Truck-1a2b"], hosts: hosts, seen: seen(["Truck-1a2b": ["github.com/Agora-Build/Astation"]])),
             "github.com/Agora-Build/Astation · checked out on Truck")
         XCTAssertEqual(GroupPage.example(group(), ticked: group().hosts, repos: [astation]), "truck-genie/Genie-3c4d/Astation")
 
@@ -133,11 +133,10 @@ final class GroupsPageTests: XCTestCase {
     }
 
     func testOnlyReposAGroupCanHoldAreSuggested() {
-        var seen = seen(["Truck-1a2b": [atem], "Genie-3c4d": ["local:scratch", atem], "Mini-5e6f": []])
-        seen.named = [astation]
+        let seen = seen(["Truck-1a2b": [atem], "Genie-3c4d": ["local:scratch", atem], "Mini-5e6f": [], "Gone-0000": [astation]])
         XCTAssertEqual(seen.repos, [astation, atem], "a folder with no remote isn't offered")
         XCTAssertEqual(GroupPage.seenOn(atem, hosts: hosts, seen: seen), "Seen on Truck, Genie")
-        XCTAssertEqual(GroupPage.seenOn(astation, hosts: hosts, seen: seen), "Used on your hosts", "nothing says on which")
+        XCTAssertEqual(GroupPage.seenOn(astation, hosts: hosts, seen: seen), "Seen on your hosts", "its host isn't offered")
     }
 
     // MARK: - Hosts

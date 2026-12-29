@@ -200,15 +200,14 @@ internal object MobileGroupsPage {
      * `accountGroups`: `{groups, keys, repos, names, revision}`. Each live group comes with the repos [readRepos]
      * opens from its document; one with no `repos_hash` has none, and nothing is read for it. A document the Station
      * doesn't hold fails the read: a group shown without its repos would lose them at its next save. `repos` are the
-     * keys of [repoLabels], the repos seen on the hosts, or none when they can't be read. `names` are the repos of both
-     * as Git spells them, by key.
+     * keys of [seen], the repos the hosts named ([MobileHostRepos.names]). `names` are the repos of both as Git spells
+     * them, by key.
      *
      * A device that isn't a manager ([manages]) isn't given an account key made after it joined. A group whose repos
      * need one comes with null for them there; such a device saves nothing.
      */
-    suspend fun read(list: MobileGroupList, manages: Boolean, repoLabels: suspend () -> Map<String, String>,
+    suspend fun read(list: MobileGroupList, manages: Boolean, seen: Map<String, String>,
         readRepos: suspend (String, String) -> Map<String, String>?): Map<String, Any> {
-        val seen = try { repoLabels() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyMap() }
         var names = seen
         val groups = list.groups.map { group ->
             try {

@@ -10,14 +10,12 @@ public enum RemotePhoneGroupPage {
 
     /// `accountGroups`: `{groups: [...], keys, repos, names, revision}`. `keys` are the hosts whose messaging key
     /// is on the list and `revision` is the list's head. `repos` opens the document a group names. The page's own
-    /// `repos` are the keys of the ones `labels` gives, the account's repo directory's. `names` are the repos of both as
-    /// Git spells them, by key.
+    /// `repos` are the keys of the ones `seen` on the hosts. `names` are the repos of both as Git spells them, by key.
     ///
     /// A device that isn't a manager isn't given an account key made after it joined. A group whose repos need one
     /// comes with null for them there; such a device saves nothing.
-    static func read(_ log: MembershipLog, manages: Bool, labels: () async -> [String: String],
+    static func read(_ log: MembershipLog, manages: Bool, seen: [String: String],
         repos: (_ group: String, _ reposHash: String) async throws -> [String: String]) async throws -> [String: Any] {
-        let seen = await labels()
         var groups: [[String: Any]] = [], names = seen
         for group in log.groups().sorted(by: { ($0.name, $0.id) < ($1.name, $1.id) }) {
             var listed: Any = [String]()

@@ -92,6 +92,9 @@ final class PhoneAgentWorkspace {
   /// How many of the host's items it said changed on this connection.
   private(set) var activityChanges = 0
   var agentsChanged: (() -> Void)?
+  /// A host's `workspace_list` answer, once a connection on a manager's phone: it names the repos the host has.
+  var workspacesListed: (([String: Any]) -> Void)?
+  private var workspacesAsked = false
   private var closed = false
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
@@ -419,7 +422,10 @@ final class PhoneAgentWorkspace {
       return (try? relay.perform(.message(json))) != nil
     }
     hostWork = work
-    work.onChange = changed
+    work.onChange = { [weak self] in
+      self?.changed()
+      self?.listWorkspacesOnce()
+    }
     work.onStarted = { [weak self] launch in
       guard let self, isCurrent, let client = sessionClient else { return }
       let row = client.registry[launch.session_id]
@@ -430,6 +436,16 @@ final class PhoneAgentWorkspace {
     work.connected(host: host, attachment: welcome.attachmentGen,
       features: Set(welcome.features).intersection(["host.launch", "host.workspaces", "host.agent_options"]),
       control: welcome.permissions.contains("control"))
+  }
+
+  private func listWorkspacesOnce() {
+    guard !workspacesAsked, welcome?.permissions.contains("manage") == true, let hostWork,
+          hostWork.workspaceAttachment != nil, !hostWork.loadingProfiles, !hostWork.profiles.isEmpty else { return }
+    workspacesAsked = true
+    Task { [weak self] in
+      guard let listing = await hostWork.listWorkspaces(), let self, isCurrent else { return }
+      workspacesListed?(listing)
+    }
   }
 
   /// Gives the open agent a task. Answers once the host has it.

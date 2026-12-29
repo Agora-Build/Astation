@@ -76,6 +76,16 @@ class AccountGroup {
   /// doesn't have.
   static String label(String repo) => repoLabels[repo] ?? repo;
 
+  /// The key of a repo as a host names it: Git's own spelling, which only
+  /// differs from the key in its capitals. A folder with no remote
+  /// (`local:<folder>`) is its own key.
+  static String keyOf(String name) => name.startsWith('local:')
+      ? name
+      : name.replaceAllMapped(
+          RegExp('[A-Z]'),
+          (capital) => capital[0]!.toLowerCase(),
+        );
+
   /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
   static String shortName(String repo) => repo.startsWith('github.com/')
       ? label(repo).substring('github.com/'.length)

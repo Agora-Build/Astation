@@ -251,7 +251,7 @@ final class RemotePhoneCredentialsTests: XCTestCase {
         let http = try RemoteRowsHTTP(relayURL: "https://" + host, configuration: config, device: station.device, genesis: genesis,
             time: { 1_798_761_600_000 }, sign: { try signer.signature(for: $0).rawRepresentation }, accessToken: { "test-account-token" })
         let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
-        let store = RemoteRowsStore(http, keys: [key], kid: key.kid, name: { _ in nil }, log: { XCTFail($0) })
+        let store = RemoteRowsStore(http, keys: [key], kid: key.kid, repos: { [] }, name: { _ in nil }, log: { XCTFail($0) })
         for kind in ["fact", "vault"] {
             try await RemotePhoneCredentialPage.save(change("add", kind: kind, name: "Run tests first"), in: store)
             let read = try await RemotePhoneCredentialPage.items(kind, in: store)

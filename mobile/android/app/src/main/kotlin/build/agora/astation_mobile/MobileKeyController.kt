@@ -622,7 +622,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
     companion object {
         /** A refused or held-back step waits this long before `key_get` again. */
         const val RETRY_DELAY = 60_000L
-        /** As often as a host looks for new repo names, which may let a row be sealed after all. */
+        /** A repo that a host or a group names meanwhile may let a row be sealed after all. */
         const val ROWS_DELAY = 600_000L
     }
 }

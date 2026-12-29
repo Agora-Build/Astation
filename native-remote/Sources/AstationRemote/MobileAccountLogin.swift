@@ -53,13 +53,15 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     private let provider: AccountTokenProvider
     private var browser: ASWebAuthenticationSession?
     private var completeBrowser: ((Result<URL, Error>) -> Void)?
-    private var generation = UUID() { didSet { openEnrollment = nil } }
+    private var generation = UUID() { didSet { openEnrollment = nil; seenRepos = RemoteSeenRepos() } }
     private var authorizationMode: AccountAuthorizationMode?
     public var authorizing: Bool { authorizationMode != nil }
     public internal(set) var subject: String?
     public private(set) var profile: AccountProfile?
     /// The enrollment this sign-in opened last, while anything still uses it: its store's lock refuses a second one.
     public private(set) weak var openEnrollment: RemotePhoneEnrollment?
+    /// The repos the account's hosts said they have when this phone connected to them.
+    public var seenRepos = RemoteSeenRepos()
     /// The owner's device check for a change to Atem credentials, shown the change's summary. Without one, no
     /// change that needs confirming is signed.
     public var confirmCredentialChange: (@MainActor @Sendable (String) async -> Bool)?
@@ -189,6 +191,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         device.useCredentials(current: { [weak self] in self?.generation == epoch && self?.subject == owner },
             confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false },
             pairedWithout: { [weak self] host in self?.pairedWithoutCredentials?(host) })
+        device.seenRepos = { [weak self] in self?.seenRepos ?? RemoteSeenRepos() }
         device.accountSession = { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try await stationSession(owner: owner, epoch: epoch)

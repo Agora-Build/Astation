@@ -1044,7 +1044,8 @@ class LaunchWorkspace {
   final String root;
   final String path;
 
-  /// The key of the repo it is in, or null.
+  /// The repo it is in, as the host names it, or null. Compared by its key,
+  /// `AccountGroup.keyOf`.
   final String? repo;
   final WorkspaceBrowseScope? browseScope;
   Map<String, String> get selection =>
@@ -1136,6 +1137,8 @@ class WorkspaceFolder {
     this.inUse = false,
   });
   final String name;
+
+  /// As [LaunchWorkspace.repo], for a checkout only.
   final String? repo;
   final String? workspaceId;
   final bool inUse;

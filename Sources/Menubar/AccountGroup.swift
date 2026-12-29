@@ -47,8 +47,8 @@ struct AccountGroup: Equatable, Identifiable {
     /// remote.
     static func repo(_ input: String) -> String? { RemoteGroupRepo.key(input) }
 
-    /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until that is read, or when neither its
-    /// group nor the account's directory has it.
+    /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until that is read, or when no group
+    /// and no host has it.
     static func label(repo: String) -> String { RepoLabels.shared.byKey[repo] ?? repo }
 
     /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
@@ -57,8 +57,8 @@ struct AccountGroup: Equatable, Identifiable {
     }
 }
 
-/// The repos' names as Git spells them, by key, from the groups' documents and the account's directory of repos. For
-/// showing, and for a group's next document: a view that uses one follows it.
+/// The repos' names as Git spells them, by key, from the groups' documents and the hosts' workspaces. For showing, and
+/// for a group's next document: a view that uses one follows it.
 @Observable
 final class RepoLabels {
     static let shared = RepoLabels()
@@ -254,10 +254,10 @@ enum GroupPage {
         return reported ? label + " · not checked out on these hosts yet" : label
     }
 
-    /// Under a repo that New Group offers. The account's directory names some without saying where they are.
+    /// Under a repo that New Group offers, which can be on a host that isn't offered.
     static func seenOn(_ repo: String, hosts: [GroupHost], seen: RemoteSeenRepos) -> String {
         let on = seen.hosts(with: repo, of: hosts.map(\.id))
-        return on.isEmpty ? "Used on your hosts" : "Seen on " + list(on, in: hosts)
+        return on.isEmpty ? "Seen on your hosts" : "Seen on " + list(on, in: hosts)
     }
 
     private static func list(_ ids: [String], in hosts: [GroupHost]) -> String {

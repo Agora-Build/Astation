@@ -20,6 +20,8 @@ class MobileRowResealDeviceTest {
     private val old = key(2)
     private val older = key(3)
     private val atem = "github.com/agora-build/atem"
+    /** The repos of the groups and the hosts. */
+    private var known = emptyList<String>()
 
     private class Vault(val id: String, var scope: RowScopeData, var summary: String, val entries: MutableList<String>)
 
@@ -94,16 +96,14 @@ class MobileRowResealDeviceTest {
 
     /** The reseal of a phone that holds all three keys. */
     private fun reseal(station: Station, vararg kids: AccountKey): Int = runBlocking {
-        MobileRowsStore(station, "dev-phone", key, listOf(older, old, key), { null }, core).reseal(kids.map { it.kid }, delete = 0)
+        MobileRowsStore(station, "dev-phone", key, listOf(older, old, key), { null }, { known }, core).reseal(kids.map { it.kid }, delete = 0)
     }
 
     @Test fun aRowOfEachKindOpensUnderTheNewKeyAlone() {
         val station = Station()
         val there = core.repo(old, atem)
-        station.vault("v-1", core.directorySummary(), core.global(), old)
-        station.vaults.single().entries += core.sealRepo(old, "v-1", atem)
-        station.vault("v-2", "Notes", there, older, "one")
-        station.vaults.last().let { it.scope = core.repo(older, atem) }
+        known = listOf("github.com/Agora-Build/Atem")
+        station.vault("v-1", "Notes", core.repo(older, atem), older, "one")
         station.fact("mem_1", "Run tests before committing", there, old)
         station.skill("deploy", "Deploy it", there, old)
 
@@ -116,11 +116,10 @@ class MobileRowResealDeviceTest {
         assertEquals(now, scope(skill))
         val files = skill.getJSONObject("files").let { files -> files.keys().asSequence().associateWith(files::getString) }
         assertEquals("Deploy it", String(core.openSkill(key, now, "deploy", 1, files).single().bytes))
-        val (directory, notes) = station.vaults
-        assertEquals(mapOf(now.repo to atem), core.readRepos(key, "v-1", directory.entries))
+        val notes = station.vaults.single()
         assertEquals(now, notes.scope)
         assertEquals(listOf("Notes", "one"),
-            listOf(core.openSummary(key, "v-2", notes.summary), core.openEntry(key, "v-2", notes.entries.single())))
+            listOf(core.openSummary(key, "v-1", notes.summary), core.openEntry(key, "v-1", notes.entries.single())))
 
         station.sent.clear()
         assertEquals(0, reseal(station, key, old, older))

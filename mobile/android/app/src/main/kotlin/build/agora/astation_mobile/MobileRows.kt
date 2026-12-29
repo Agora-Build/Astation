@@ -22,9 +22,6 @@ import uniffi.atem_client_ffi.factOpen
 import uniffi.atem_client_ffi.factReseal
 import uniffi.atem_client_ffi.factSeal
 import uniffi.atem_client_ffi.fieldKid
-import uniffi.atem_client_ffi.repoDirectoryEntrySeal
-import uniffi.atem_client_ffi.repoDirectoryRead
-import uniffi.atem_client_ffi.repoDirectorySummary
 import uniffi.atem_client_ffi.repoKeyOfRemote
 import uniffi.atem_client_ffi.rowScopeGlobal
 import uniffi.atem_client_ffi.rowScopeGroup
@@ -65,16 +62,13 @@ internal open class MobileRowsCore {
     open fun sealEntry(key: AccountKey, vault: String, content: String): String = vaultEntrySeal(key.kid, key.k, vault, content)
     open fun openEntry(key: AccountKey, vault: String, text: String): String = vaultEntryOpen(key.kid, key.k, vault, text)
 
-    /** The summary of a vault that names repos. */
-    open fun directorySummary(): String = repoDirectorySummary()
-    open fun sealRepo(key: AccountKey, vault: String, label: String): String = repoDirectoryEntrySeal(key.kid, key.k, vault, label)
-    /** The repos' labels in a directory's sealed entries, by the hash under [key] that a `repo` scope carries. */
-    open fun readRepos(key: AccountKey, vault: String, entries: List<String>): Map<String, String> =
-        repoDirectoryRead(key.kid, key.k, vault, entries).names
     /** The key of a repo's label: its name as Git spells it, in lowercase. */
     open fun repoKey(label: String): String = requireNotNull(repoKeyOfRemote("https://$label"))
 
-    /** A stored row sealed again under the one of [keys] that [kid] names. [keys] never holds a retired key. */
+    /**
+     * A stored row sealed again under the one of [keys] that [kid] names. [keys] never holds a retired key, and [repoKeys]
+     * are the repos a row can be of, by label too.
+     */
     open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredFactData): ResealedRowData =
         factReseal(keys, kid, repoKeys, row)
     open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredSkillData): ResealedRowData =

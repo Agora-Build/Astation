@@ -277,10 +277,6 @@ abstract final class ScopedList {
   static const everyHost = 'Every paired host';
   static const deleted = 'Deleted.';
 
-  /// The Global vault where hosts look up repo names. Atem keeps it, so it
-  /// isn't listed among the owner's vaults.
-  static const repoDirectory = 'atem.repos';
-
   /// "Git repo", "Group", "Host" or "Global".
   static String label(ConnectionPlace place) => switch (place.scope) {
     'repo' => 'Git repo',
@@ -334,11 +330,7 @@ abstract final class ScopedList {
   }) {
     final all = [
       for (final item in items)
-        if (item.kind == kind &&
-            !(kind == ScopedKind.vault &&
-                item.scope == ConnectionPlace.global &&
-                item.name == repoDirectory) &&
-            (group == null || applies(item.scope, group)))
+        if (item.kind == kind && (group == null || applies(item.scope, group)))
           item,
     ];
     final repos =
@@ -582,8 +574,6 @@ class ScopePick {
       'This value has several lines, so it is shown while you edit it.';
   static const longValue =
       'Use a shorter value: it can have about 65,000 bytes at most.';
-  static const vaultReserved =
-      'Atem keeps its list of repos under that name. Pick another.';
 
   /// Atem's bound for a sealed value, the wrapping around it included.
   static const maxSealed = 65536;
@@ -714,11 +704,6 @@ class ScopePick {
       final named = name.trim();
       if (named.isEmpty) return const ScopedEdit.refused(noText);
       if (to == null) return const ScopedEdit.refused(noScope);
-      // In any scope, as a vault can move to Global.
-      if (kind == ScopedKind.vault &&
-          named.toLowerCase() == ScopedList.repoDirectory) {
-        return const ScopedEdit.refused(vaultReserved);
-      }
       if (kind != ScopedKind.credential) {
         return ScopedEdit.save(
           ScopedChange.add(ScopedItem(kind: kind, name: named, scope: to)),
