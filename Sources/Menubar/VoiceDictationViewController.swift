@@ -167,7 +167,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
     @objc private func saveKey() { changeSettings(); manager.saveKey(key.stringValue); key.stringValue = "" }
     @objc private func clearKey() { manager.saveKey(nil); key.stringValue = "" }
     @objc private func configureASR() { onConfigureTranscription?() }
-    @objc private func allowAccessibility() { AccessibilityDictationTarget.requestPermission() }
+    @objc private func allowAccessibility() { DictationTextBox.requestPermission() }
     @objc private func chooseFolder() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.directoryURL = URL(fileURLWithPath: manager.settings.folderPath, isDirectory: true)

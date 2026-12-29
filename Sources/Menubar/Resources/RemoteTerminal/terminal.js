@@ -118,6 +118,7 @@
       try { term.paste(text); }
       finally { pasteSuffix = ''; }
     },
+    type(text) { send(new TextEncoder().encode(text)); },
     copySelection,
     requestPaste,
     selectAll() { term.selectAll(); },

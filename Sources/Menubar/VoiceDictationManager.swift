@@ -71,7 +71,7 @@ final class VoiceDictationManager {
          defaults: UserDefaults = .standard,
          secrets: TranscriptionSecretStoring = KeychainTranscriptionSecrets(service: "build.agora.astation.dictation-llm"),
          polish: ((String, DictationSettings) async throws -> String)? = nil,
-         captureTextTarget: @escaping () throws -> DictationTextTarget = { try AccessibilityDictationTarget.capture() }) {
+         captureTextTarget: @escaping () throws -> DictationTextTarget = { try DictationTextBox.focused() }) {
         self.transcription = transcription; self.captureFactory = captureFactory; self.permission = permission
         self.engineFactory = engineFactory ?? { try await transcription.makeDictationEngine() }
         self.resolveTarget = resolveTarget; self.sendText = sendText; self.showStatus = showStatus

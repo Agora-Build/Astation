@@ -77,6 +77,21 @@ final class RemoteTerminalRendererTests: XCTestCase {
         XCTAssertEqual(pastes.count, 2, "Viewing cannot request paste")
     }
 
+    func testDictatedWordsReachTheTerminalWhileItIsControlled() async throws {
+        let renderer = RemoteTerminalRenderer()
+        let window = host(renderer)
+        defer { window.close() }
+        await load(renderer)
+        var typed = ""
+        renderer.onAction = { if case .input(let data, _) = $0 { typed += String(decoding: data, as: UTF8.self) } }
+        window.makeFirstResponder(renderer.webView)
+        XCTAssertNil(OwnTextBox(window), "a terminal one only watches")
+        renderer.setControl(true, epoch: "dictation")
+        try XCTUnwrap(OwnTextBox(window)).insert("run the\ntests 测试")
+        for _ in 0..<50 where typed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(typed, "run the tests 测试")
+    }
+
     func testPasteAndGoAppendsEnterToOneWriteAndOrdinaryPasteRemainsUnsubmitted() async throws {
         let renderer = RemoteTerminalRenderer()
         let window = host(renderer)
