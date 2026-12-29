@@ -9,7 +9,7 @@ import os
 @MainActor
 public final class RemotePhoneEnrollment {
     public enum SetupState: String { case notEnrolled, pending, enrolled }
-    public enum HomeApproval { case setup, backup }
+    public enum HomeApproval { case setup, backup, owner }
     public enum RestoreStatus { case waitingForHost, retryChangedList, awaitingApproval, active }
 
     private enum Checkpoint: Codable {
@@ -74,6 +74,11 @@ public final class RemotePhoneEnrollment {
     private var credentialApp: (current: @MainActor @Sendable () -> Bool, confirm: @MainActor @Sendable (String) async -> Bool,
         pairedWithout: @MainActor @Sendable (String) -> Void)?
     private var credentialClient: (genesis: String, custodian: RemoteCredentialCustodian)?
+    /// The sign-in Station records as the hosts' owner.
+    var accountSession: (@MainActor () async throws -> AccountLoginSession)?
+    var ownershipHTTP: AccountOIDCHTTP = AccountURLSessionHTTP(maximumResponseBytes: 8192)
+    /// The list whose owner Station has recorded, read once.
+    private var ownerRecorded: String?
     /// The credentials are signed again under a list change that holds the list's turn.
     private var signingAgain = false
     /// Opened repos documents by group and digest: a digest never names another text.
@@ -1164,8 +1169,13 @@ public final class RemotePhoneEnrollment {
         try requireHomeManager(in: log)
         let kit = try operation.kit(now: now())
         guard case .home(var updated) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        var backedUpAt: UInt64?
         try await RemotePhoneAccountBackup.prepare(saved: updated.offBackup, log: log, kit: kit,
-            identity: identity, transport: transport, now: now, check: check, confirm: { await confirm(.backup) }) { backup in
+            identity: identity, transport: transport, now: now, check: check, confirm: {
+                guard await confirm(.backup) else { return false }
+                backedUpAt = now().monoMs
+                return true
+            }) { backup in
                 updated.offBackup = backup
                 try self.save(.home(updated))
             }
@@ -1175,6 +1185,13 @@ public final class RemotePhoneEnrollment {
         // The first key goes straight to `on`, stored at the Station.
         try markCommitted(first.accountKey.kid, genesis: currentLog.genesisHash())
         custody?.keys.committed(kid: first.accountKey.kid)
+        if RemoteStationBindingApproval.serves(station) {
+            // The answer for the backup covers this too, while it's fresh.
+            await tryRecordingOwner(log: currentLog, current: current) {
+                if let backedUpAt, now().monoMs - backedUpAt < 25_000 { return true }
+                return await confirm(.owner)
+            }
+        }
         return kit
     }
 
@@ -1820,37 +1837,49 @@ public final class RemotePhoneEnrollment {
             log: { Logger(subsystem: "build.agora.astation.ios", category: "memory").notice("\($0, privacy: .public)") })
     }
 
-    private func binding(log: MembershipLog) throws -> RemotePhoneStationOwnership {
-        let fields = [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID]
+    private func ownership(genesis: String, account: String) throws -> RemotePhoneStationOwnership {
+        let fields = [issuer, owner, station, account, genesis, deviceID]
         let store = try RemoteRecoveryStore(accountID: hashFields(fields: fields.map { Data($0.utf8) }), operation: "phone-station-binding")
-        return try RemotePhoneStationOwnership(origin: station, identity: identity, client: RemoteStationBindingApproval(origin: station),
-            read: store.read, write: store.write, now: now)
+        return try RemotePhoneStationOwnership(identity: identity,
+            client: RemoteStationBindingApproval(origin: station, http: ownershipHTTP), read: store.read, write: store.write, now: now)
     }
 
-    public func stationOwnership(current: () -> Bool) async throws -> RemotePhoneOwnershipView? {
+    /// This phone started the account's device list, and Station has no record yet of which account owns its hosts.
+    /// Until it does, hosts can't message each other.
+    public func setupUnfinished() throws -> Bool {
+        guard case .home(let home) = try saved(), home.kitSaved else { return false }
+        return try ownerState(genesis: homeBootstrap(home).genesisHash, account: home.account) == .missing
+    }
+
+    private func ownerState(genesis: String, account: String) throws -> RemotePhoneStationOwnership.State {
+        guard RemoteStationBindingApproval.serves(station), ownerRecorded != genesis else { return .recorded }
+        let state = try ownership(genesis: genesis, account: account).state
+        if state == .recorded { ownerRecorded = genesis }
+        return state
+    }
+
+    /// Finish Setup: records the owner, which the setup couldn't.
+    public func finishSetup(current: () -> Bool, confirm: () async -> Bool) async throws {
         let log = try await currentMembership(current: current)
-        guard (try? requireHomeManager(in: log)) != nil else { return nil }
-        return try binding(log: log).status(log: log, subject: owner)
+        guard try setupUnfinished() else { return }
+        try await recordOwner(log: log, current: current, confirm: confirm)
     }
 
-    func changeStationOwnership(action: String, revision: String, reference: String?, session: AccountLoginSession,
-        current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
-        try await waitForMembershipRefresh(current: current)
-        guard !busy else { throw RemoteRecoveryError.busy }
-        busy = true
-        defer { busy = false }
-        let pinned = try localMembership()
-        try requireHomeManager(in: pinned)
-        guard session.subject == owner, session.configuration.issuer == issuer, session.configuration.resource == station
-        else { throw AccountLoginError.changed }
-        func verified() async throws -> MembershipLog {
-            let log = try await refreshMembership(current: current)
-            try requireHomeManager(in: log)
-            guard current(), log.genesisHash() == pinned.genesisHash() else { throw AccountLoginError.changed }
-            return log
+    private func recordOwner(log: MembershipLog, current: () -> Bool, confirm: () async -> Bool) async throws {
+        try requireHomeManager(in: log)
+        guard let accountSession else { throw AccountLoginError.signInRequired }
+        let session = try await accountSession()
+        guard current(), session.subject == owner, session.configuration.issuer == issuer else { throw AccountLoginError.changed }
+        try await ownership(genesis: log.genesisHash(), account: log.accountId())
+            .record(log: log, session: session, current: current, confirm: confirm)
+    }
+
+    /// The record is never why a setup or a connection fails: it's sent again, or Account offers Finish Setup.
+    private func tryRecordingOwner(log: MembershipLog, current: () -> Bool, confirm: () async -> Bool) async {
+        do { try await recordOwner(log: log, current: current, confirm: confirm) } catch {
+            Logger(subsystem: "build.agora.astation.ios", category: "setup")
+                .notice("The owner isn't recorded at Station: \(error.localizedDescription, privacy: .public)")
         }
-        return try await binding(log: pinned).change(action: action, revision: revision, reference: reference, session: session,
-            verified: verified, current: current, confirm: confirm)
     }
 
     public func recoveryRequests() throws -> [RemotePhoneRecoveryRequest] {
@@ -2246,6 +2275,9 @@ public final class RemotePhoneEnrollment {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
+        if (try? ownerState(genesis: membership.genesisHash(), account: membership.accountId())) == .waiting {
+            await tryRecordingOwner(log: membership, current: current) { false }
+        }
         let authority = try authority(for: membership)
         let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label,
             knownHost: authority.hasPin(host:), accountDevices: accountDevices) {

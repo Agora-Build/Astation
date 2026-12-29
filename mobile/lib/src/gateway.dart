@@ -110,15 +110,7 @@ abstract class AstationGateway {
   Future<void> selectStation(String context, String station);
   Future<void> refresh();
   Future<void> setForeground(bool foreground);
-  Future<String> reviewStationOwnership(String context, String account);
-  Future<StationOwnership?> stationOwnership(String context, String account);
-  Future<StationOwnership> changeStationOwnership(
-    String context,
-    String account,
-    StationOwnershipAction action,
-    String revision,
-    String? reference,
-  );
+  Future<void> finishSetup(String context, String account);
   Future<void> enrollDevice();
 
   /// Once the verified list removed this phone, forgets its enrollment and
@@ -1041,42 +1033,8 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> refresh() => _invoke<void>('refresh');
   @override
-  Future<String> reviewStationOwnership(String context, String account) async =>
-      (await _invoke<String>('reviewStationOwnership', {
-        'context': context,
-        'account': account,
-      }))!;
-  @override
-  Future<StationOwnership?> stationOwnership(
-    String context,
-    String account,
-  ) async {
-    final reply = await _invoke<Map>('stationOwnership', {
-      'context': context,
-      'account': account,
-    });
-    return reply == null
-        ? null
-        : StationOwnership.fromJson(Map<String, Object?>.from(reply));
-  }
-
-  @override
-  Future<StationOwnership> changeStationOwnership(
-    String context,
-    String account,
-    StationOwnershipAction action,
-    String revision,
-    String? reference,
-  ) async {
-    final reply = await _invoke<Map>('changeStationOwnership', {
-      'context': context,
-      'account': account,
-      'action': action.name,
-      'revision': revision,
-      'reference': ?reference,
-    });
-    return StationOwnership.fromJson(Map<String, Object?>.from(reply!));
-  }
+  Future<void> finishSetup(String context, String account) =>
+      _invoke<void>('finishSetup', {'context': context, 'account': account});
 
   @override
   Future<void> setForeground(bool foreground) =>

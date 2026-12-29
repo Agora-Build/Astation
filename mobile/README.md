@@ -217,10 +217,11 @@ for approval or the SDK's 24-hour recovery decision. After activation, open **Ag
 that list. The phone opens the current keys with the kit by itself, and then a
 recovered phone can pair hosts as any manager does.
 
-If a manager requests consent to bind or transfer a device list, its current
-room or account owner can sign in and open **Account → Station → Review
-ownership request**. Check the proposed owner, device list and Station, then
-confirm on the phone. Station reports when it has recorded consent.
+Setting up the first phone also records your Agora.Build account at Station as
+the owner of your hosts, under the same Face ID or fingerprint that backs up the
+key. Hosts can't message each other without it. If Station doesn't answer, setup
+still finishes and the phone sends the signed request again by itself. If the
+request expires first, **Account** shows **Finish setup**, which asks once more.
 
 On a new phone-managed list, tap **Pair host** in Chats or Agents. If
 setup is still pending, **Agents → Continue setup** reopens it. If the host uses

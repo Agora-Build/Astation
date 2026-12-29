@@ -14,6 +14,41 @@ import XCTest
     return RemoteDeviceCheck(account: "account-a", genesis: genesis, read: { saved }, write: { saved = $0 }, wait: { _ in })
 }
 
+/// The Station's owner records: it answers a challenge for the list's head, then records the proof or loses its answer.
+private final class OwnerStation: AccountOIDCHTTP, @unchecked Sendable {
+    enum Answer { case recorded, lost, unavailable, expired }
+    let origin: String, claims: AuthClaims
+    var answers: [Answer] = []
+    private(set) var asked: [String] = []
+    private(set) var proofs: [Data] = []
+
+    init(origin: String, claims: AuthClaims) { (self.origin, self.claims) = (origin, claims) }
+
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
+        let parts = request.url!.pathComponents, body = try XCTUnwrap(request.httpBody)
+        asked.append(parts.last!)
+        let genesis = parts[parts.count - 3]
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        if parts.last == "challenge" {
+            let head = try XCTUnwrap(fields["head"] as? [String: Any]), now = AstationRecoveryCoordinator.clock().wallMs
+            return (Data(try stationBindingChallenge(action: .bind, origin: origin, claims: claims,
+                accountId: XCTUnwrap(fields["account_id"] as? String), genesisHash: genesis,
+                head: LogHead(seq: XCTUnwrap(head["seq"] as? NSNumber).uint64Value, hash: XCTUnwrap(head["hash"] as? String)),
+                signer: XCTUnwrap(fields["signer"] as? String), expectedBinding: .neverBound,
+                issuedAt: now, expiresAt: now + 30_000).utf8), 200)
+        }
+        proofs.append(body)
+        switch answers.isEmpty ? .recorded : answers.removeFirst() {
+        case .lost: throw URLError(.networkConnectionLost)
+        case .unavailable: return (Data(), 503)
+        case .expired: return (Data(#"{"error":{"code":"binding_proof_expired"}}"#.utf8), 410)
+        case .recorded:
+            return (try JSONSerialization.data(withJSONObject: ["account": claims.subject, "accountId": "account-a",
+                "genesisHash": genesis, "bindingId": "binding-one", "version": 1, "bindingState": "bound"]), 200)
+        }
+    }
+}
+
 private final class RecoveryReportHTTPStub: URLProtocol {
     static let lock = NSLock()
     static var response: ((URLRequest, Data) throws -> Data)?
@@ -558,6 +593,7 @@ private final class RecoveryCoordinatorHarness {
     lazy var identity = AtemE2EIdentity(storage: identityStorage, crypto: identityCryptography,
         screenLocked: { [unowned self] in screenLocked })
     var ownerRequests: [SignRequest] = []
+    var setupRequests: [SigningPurpose] = []
     var savedKits: [String] = []
     var allowNewDataKey = true
     var approve = true
@@ -581,6 +617,9 @@ private final class RecoveryCoordinatorHarness {
                     do { return try await ownerConfirmation(request) }
                     catch { XCTFail("owner-confirmation test hook failed: \(error)"); return false }
                 }
+                return approve
+            }, confirmSetup: { [unowned self] purpose in
+                setupRequests.append(purpose)
                 return approve
             }, confirmReplacement: { _ in true }, saveKit: { [unowned self] kit in
                 savedKits.append(kit)
@@ -635,23 +674,23 @@ private final class RecoveryCoordinatorHarness {
 
 @MainActor
 final class AstationRecoveryCoordinatorTests: XCTestCase {
-    func testStationTransferUsesTheExistingMacManagerKeyToSignAFreshChallenge() async throws {
+    func testTheOwnersRecordIsSignedWithThisMacsManagerKeyForAFreshChallenge() async throws {
         let h = RecoveryCoordinatorHarness()
         var callsAtConfirmation: Int?
-        try await verifyStationTransfer(h) { _ in
+        try await verifyOwnersRecord(h) {
             callsAtConfirmation = h.identityCryptography.signingCalls
             return true
         }
         XCTAssertEqual(h.identityCryptography.signingCalls, try XCTUnwrap(callsAtConfirmation) + 1)
     }
 
-    func testProvisionedStationTransferWithDeviceOwnerAuthentication() async throws {
+    func testProvisionedOwnersRecordWithDeviceOwnerAuthentication() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["ASTATION_REQUIRE_KEYCHAIN_TESTS"] == "1",
               environment["ASTATION_TEST_OWNER_PRESENCE"] == "1" else {
             throw XCTSkip("Run the provisioned test with ASTATION_TEST_OWNER_PRESENCE=1 and the owner present.")
         }
-        let account = "station-transfer-test-" + UUID().uuidString
+        let account = "station-owner-test-" + UUID().uuidString
         let storage = AtemIdentityKeychainStorage(astationId: account)
         defer {
             let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -662,19 +701,19 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         let h = RecoveryCoordinatorHarness()
         h.identity = AtemE2EIdentity(storage: storage)
-        try await verifyStationTransfer(h) { review in
+        try await verifyOwnersRecord(h) {
             // The proof must use the same protected manager identity after a reload.
             h.identity = AtemE2EIdentity(storage: storage)
             return await withCheckedContinuation { continuation in
-                DeviceOwnerAuth.authenticate(reason: "Local Astation test with a disposable account. " + review.confirmation) {
+                DeviceOwnerAuth.authenticate(reason: "record a disposable account as the owner in a local Astation test") {
                     continuation.resume(returning: $0)
                 }
             }
         }
     }
 
-    private func verifyStationTransfer(_ h: RecoveryCoordinatorHarness,
-        confirm: (RemoteStationBindingApproval.Review) async -> Bool) async throws {
+    private func verifyOwnersRecord(_ h: RecoveryCoordinatorHarness,
+        confirm: () async -> Bool) async throws {
         let origin = "https://station-dev.agora.build"
         let coordinator = try h.coordinator(relayURL: origin)
         _ = try await coordinator.setup()
@@ -683,10 +722,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let now = AstationRecoveryCoordinator.clock().wallMs
         let claims = AuthClaims(issuer: "https://auth.dev.agora.build", subject: "ab00000000000000000000000001",
             authTime: now / 1000)
-        let previous = ExpectedBinding.bound(bindingId: "binding-one", version: 4, owner: "ab00000000000000000000000002")
-        let challenge = try stationBindingChallenge(action: .transfer, origin: origin, claims: claims,
+        let challenge = try stationBindingChallenge(action: .bind, origin: origin, claims: claims,
             accountId: log.accountId(), genesisHash: log.genesisHash(), head: log.head(), signer: "member:manager-a",
-            expectedBinding: previous, issuedAt: now, expiresAt: now + 30_000)
+            expectedBinding: .neverBound, issuedAt: now, expiresAt: now + 30_000)
         RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = { _, _ in Data(challenge.utf8) } }
         defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
         let network = URLSessionConfiguration.ephemeral
@@ -697,18 +735,90 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let session = AccountLoginSession(configuration: configuration, subject: claims.subject,
             accessToken: "fixture-token", refreshToken: "", expiresAt: Date().addingTimeInterval(60),
             authenticatedAt: Int64(claims.authTime))
-        let proof = try await approvals.prove(action: .transfer, previous: previous, session: session,
+        let proof = try await approvals.prove(session: session,
             managerID: "manager-a", membership: { log }, now: { AstationRecoveryCoordinator.clock().wallMs },
-            current: { true }, confirm: { review in
-                XCTAssertEqual(review.subject, session.subject)
-                XCTAssertEqual(review.previous, previous)
-                return await confirm(review)
-            }, sign: { try h.identity.signStationBinding($0, expectedKey: $1) })
+            current: { true }, confirm: confirm, sign: { try h.identity.signStationBinding($0, expectedKey: $1) })
         let checked = try verifyStationBinding(log: log, proofJson: proof, expectedChallengeJson: challenge,
             nowMs: AstationRecoveryCoordinator.clock().wallMs)
         XCTAssertTrue(checked.atHead)
-        XCTAssertEqual(checked.expectedBinding, previous)
+        XCTAssertEqual(checked.expectedBinding, .neverBound)
         XCTAssertEqual(checked.signer, "member:manager-a")
+    }
+
+    private let ownerStation = "https://station-dev.agora.build"
+
+    private func ownerSession(_ claims: AuthClaims) throws -> AccountLoginSession {
+        AccountLoginSession(configuration: try AccountOIDCConfiguration(issuer: claims.issuer, clientID: "astation",
+            resource: ownerStation, requiredScope: "astation.remote"), subject: claims.subject, accessToken: "fixture-token",
+            refreshToken: "", expiresAt: .distantFuture, authenticatedAt: Int64(claims.authTime))
+    }
+
+    private func owners() -> OwnerStation {
+        OwnerStation(origin: ownerStation, claims: AuthClaims(issuer: "https://auth.dev.agora.build", subject: "owner-a",
+            authTime: AstationRecoveryCoordinator.clock().wallMs / 1000))
+    }
+
+    func testOneAnswerCoversWhatTheAccountsSetupSignsAndTheHostsOwnersRecord() async throws {
+        let h = RecoveryCoordinatorHarness(), station = owners()
+        let coordinator = try h.coordinator(relayURL: ownerStation)
+        coordinator.ownershipHTTP = station
+        XCTAssertEqual(coordinator.ownerRecord, .recorded, "nothing to finish before the setup")
+        let owner = OwnerConfirmation()
+        _ = try await coordinator.exportedKit(under: owner)
+        XCTAssertEqual(coordinator.ownerRecord, .missing)
+        try await coordinator.recordOwner(session: ownerSession(station.claims), under: owner, current: { true })
+        XCTAssertEqual(h.setupRequests, [.genesis])
+        XCTAssertTrue(h.ownerRequests.isEmpty)
+        XCTAssertEqual(coordinator.ownerRecord, .recorded)
+        XCTAssertEqual(station.asked, ["challenge", "commit"])
+        XCTAssertEqual(try h.coordinator(relayURL: ownerStation).ownerRecord, .recorded, "after a relaunch")
+    }
+
+    func testAnAnswerOlderThan25SecondsIsAskedForAgain() async throws {
+        let h = RecoveryCoordinatorHarness(), station = owners()
+        let coordinator = try h.coordinator(relayURL: ownerStation)
+        coordinator.ownershipHTTP = station
+        func old() -> OwnerConfirmation { OwnerConfirmation(at: AstationRecoveryCoordinator.clock().monoMs - 25_000) }
+        _ = try await coordinator.exportedKit(under: old())
+        XCTAssertEqual(h.setupRequests, [.genesis])
+        try await coordinator.recordOwner(session: ownerSession(station.claims), under: old(), current: { true })
+        XCTAssertEqual(h.setupRequests, [.genesis, .stationBinding])
+        XCTAssertEqual(coordinator.ownerRecord, .recorded)
+    }
+
+    func testAnOwnersRecordWhoseAnswerWasLostGoesAgainWithNobodyAskedAndAnExpiredOneIsFinishedOnce() async throws {
+        let h = RecoveryCoordinatorHarness(), station = owners(), session = try ownerSession(station.claims)
+        func coordinator() throws -> AstationRecoveryCoordinator {
+            let made = try h.coordinator(relayURL: ownerStation)
+            made.ownershipHTTP = station
+            return made
+        }
+        station.answers = [.lost, .unavailable, .expired, .recorded]
+        let first = try coordinator(), owner = OwnerConfirmation()
+        _ = try await first.exportedKit(under: owner)
+        do { try await first.recordOwner(session: session, under: owner, current: { true }); XCTFail("the answer was lost") } catch {}
+        XCTAssertEqual(first.ownerRecord, .waiting)
+        for expected in [AstationRecoveryCoordinator.OwnerRecord.waiting, .missing] {
+            let next = try coordinator()
+            do { try await next.recordOwner(session: session, under: nil, current: { true }); XCTFail("not recorded") } catch {}
+            XCTAssertEqual(next.ownerRecord, expected)
+        }
+        XCTAssertEqual(station.asked, ["challenge", "commit", "receipt", "receipt"])
+        XCTAssertEqual(Set(station.proofs).count, 1, "the same signed record each time")
+        XCTAssertEqual(h.setupRequests, [.genesis])
+
+        let last = try coordinator()
+        try await last.recordOwner(session: session, under: nil, current: { true })
+        XCTAssertEqual(last.ownerRecord, .missing, "a new one needs the owner")
+        try await last.recordOwner(session: session, under: OwnerConfirmation(), current: { true })
+        XCTAssertEqual(h.setupRequests, [.genesis, .stationBinding])
+        XCTAssertEqual(last.ownerRecord, .recorded)
+    }
+
+    func testAnotherKindOfStationKeepsNoOwners() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.exportedKit(under: OwnerConfirmation())
+        XCTAssertEqual(coordinator.ownerRecord, .recorded)
     }
 
     func testTheMacAnswersOtherDevicesChecksOnTheOneSlotAndRetriesOnlyUnconfirmedReports() async throws {

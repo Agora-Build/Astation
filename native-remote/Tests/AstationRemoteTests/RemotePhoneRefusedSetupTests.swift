@@ -126,10 +126,45 @@ private final class RefusingStation: @unchecked Sendable {
     }
 }
 
-/// A phone's first list, refused by the Station.
+/// The Station's owner records: it answers a challenge for the list's head, then records the proof or loses its answer.
+private final class OwnerStation: AccountOIDCHTTP, @unchecked Sendable {
+    enum Answer { case recorded, lost, unavailable, expired }
+    let origin: String, claims: AuthClaims, now: () -> UInt64
+    var answers: [Answer] = []
+    private(set) var asked: [String] = []
+    private(set) var proofs: [Data] = []
+
+    init(origin: String, claims: AuthClaims, now: @escaping () -> UInt64) { (self.origin, self.claims, self.now) = (origin, claims, now) }
+
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
+        let parts = request.url!.pathComponents, body = try XCTUnwrap(request.httpBody)
+        asked.append(parts.last!)
+        let genesis = parts[parts.count - 3]
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        if parts.last == "challenge" {
+            let head = try XCTUnwrap(fields["head"] as? [String: Any])
+            return (Data(try stationBindingChallenge(action: .bind, origin: origin, claims: claims,
+                accountId: XCTUnwrap(fields["account_id"] as? String), genesisHash: genesis,
+                head: LogHead(seq: XCTUnwrap(head["seq"] as? NSNumber).uint64Value, hash: XCTUnwrap(head["hash"] as? String)),
+                signer: XCTUnwrap(fields["signer"] as? String), expectedBinding: .neverBound,
+                issuedAt: now(), expiresAt: now() + 30_000).utf8), 200)
+        }
+        proofs.append(body)
+        switch answers.isEmpty ? .recorded : answers.removeFirst() {
+        case .lost: throw URLError(.networkConnectionLost)
+        case .unavailable: return (Data(), 503)
+        case .expired: return (Data(#"{"error":{"code":"binding_proof_expired"}}"#.utf8), 410)
+        case .recorded:
+            return (try JSONSerialization.data(withJSONObject: ["account": claims.subject, "accountId": "account-a",
+                "genesisHash": genesis, "bindingId": "binding-one", "version": 1, "bindingState": "bound"]), 200)
+        }
+    }
+}
+
+/// A phone's first list, and what the Station refuses of it.
 @MainActor
 final class RemotePhoneRefusedSetupTests: XCTestCase {
-    private let origin = "https://station-setup.agora.build"
+    private let origin = "https://station-dev.agora.build"
     private let issuer = "https://auth.dev.agora.build"
     private let refusals = [#"{"error":{"code":"account_has_device_list"}}"#, #"{"error":{"code":"device_list_ended"}}"#]
     private let device = DeviceIdentityFixture()
@@ -139,13 +174,16 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
     private var stores: URL!
     private var loopback = ""
     private var checkpoint: Data?
+    private var owners: OwnerStation!
+    private var approvals: [RemotePhoneEnrollment.HomeApproval] = []
 
     override func setUp() async throws {
         room = try LoopbackRoom()
         loopback = "http://127.0.0.1:\(await room.start())"
         list = try HandoffFixture()
-        let station = RefusingStation(now: list.now)
+        let station = RefusingStation(now: list.now), wall = list.now.wallMs
         self.station = station
+        owners = OwnerStation(origin: origin, claims: AuthClaims(issuer: issuer, subject: "account-a", authTime: wall / 1000), now: { wall })
         for origin in [origin, loopback] {
             RecoveryHTTPStub.install(host: try XCTUnwrap(URL(string: origin)?.host)) { try station.answer($0) }
         }
@@ -171,12 +209,57 @@ final class RemotePhoneRefusedSetupTests: XCTestCase {
         config.protocolClasses = [RecoveryHTTPStub.self]
         let http = try RemoteRecoveryHTTP(relayURL: settingUp ? loopback : origin, configuration: config, accessToken: { "test-account-token" })
         let now = list.now
-        return RemotePhoneEnrollment(issuer: issuer, owner: "account-a", station: origin, transport: http,
+        let phone = RemotePhoneEnrollment(issuer: issuer, owner: "account-a", station: origin, transport: http,
             identity: try device.load(account: "account-a"), read: { self.checkpoint }, write: { self.checkpoint = $0 }, now: { now })
+        let session = AccountLoginSession(configuration: try AccountOIDCConfiguration(issuer: issuer, clientID: "astation",
+            resource: origin, requiredScope: "astation.remote"), subject: "account-a", accessToken: "test-account-token",
+            refreshToken: "", expiresAt: .distantFuture, authenticatedAt: Int64(now.wallMs / 1000))
+        phone.accountSession = { session }
+        phone.ownershipHTTP = owners
+        return phone
     }
 
     private func setUpList() async throws -> RemoteRecoveryKit {
-        try await phone(settingUp: true).prepareHomeManager(name: "Phone", current: { true }) { _ in true }
+        try await phone(settingUp: true).prepareHomeManager(name: "Phone", current: { true }) { self.approvals.append($0); return true }
+    }
+
+    func testSettingUpAPhoneRecordsItsAccountAsTheHostsOwnerUnderTheBackupsAnswer() async throws {
+        try phone().confirmHomeKitSaved(await setUpList())
+        XCTAssertEqual(approvals, [.setup, .backup])
+        XCTAssertEqual(owners.asked, ["challenge", "commit"])
+        XCTAssertFalse(try phone().setupUnfinished())
+        try await phone().finishSetup(current: { true }) { XCTFail("nothing is left to finish"); return true }
+        XCTAssertEqual(owners.asked.count, 2)
+    }
+
+    func testAnOwnersRecordWhoseAnswerWasLostGoesAgainWithNobodyAskedAndAnExpiredOneIsFinishedOnce() async throws {
+        owners.answers = [.lost, .unavailable, .expired, .recorded]
+        try phone().confirmHomeKitSaved(await setUpList())
+        XCTAssertFalse(try phone().setupUnfinished(), "one is on its way")
+        for expected in [["challenge", "commit", "receipt"], ["challenge", "commit", "receipt", "receipt"]] {
+            let phone = try phone(settingUp: true)
+            let serving = Task { try await phone.serveHome(label: "Phone", current: { true }) }
+            for _ in 0..<200 where owners.asked != expected { try await Task.sleep(for: .milliseconds(10)) }
+            serving.cancel()
+            _ = await serving.result
+            XCTAssertEqual(owners.asked, expected)
+        }
+        XCTAssertEqual(Set(owners.proofs).count, 1, "the same signed record each time")
+        XCTAssertTrue(try phone().setupUnfinished())
+        do { try await phone().finishSetup(current: { true }) { false }; XCTFail("declined") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertTrue(try phone().setupUnfinished())
+        var asked = 0
+        try await phone().finishSetup(current: { true }) { asked += 1; return true }
+        XCTAssertEqual(asked, 1)
+        XCTAssertFalse(try phone().setupUnfinished())
+    }
+
+    func testAStationThatCantRecordTheOwnerDoesntStopTheSetup() async throws {
+        owners.answers = [.unavailable, .expired]
+        try phone().confirmHomeKitSaved(await setUpList())
+        XCTAssertEqual(try phone().setupState(), .enrolled)
+        XCTAssertTrue(try phone().canPairHost())
     }
 
     private func refuse(_ body: String) async throws {

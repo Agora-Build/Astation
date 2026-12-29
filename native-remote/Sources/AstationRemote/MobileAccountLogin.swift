@@ -189,6 +189,10 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         device.useCredentials(current: { [weak self] in self?.generation == epoch && self?.subject == owner },
             confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false },
             pairedWithout: { [weak self] host in self?.pairedWithoutCredentials?(host) })
+        device.accountSession = { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await stationSession(owner: owner, epoch: epoch)
+        }
         openEnrollment = device
         return device
     }
@@ -282,31 +286,6 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             throw AccountLoginError.changed
         }
         return session
-    }
-
-    public func changeStationOwnership(on enrollment: RemotePhoneEnrollment, owner: String, action: String,
-        revision: String, reference: String?, current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
-        let epoch = generation
-        let session = try await stationSession(owner: owner, epoch: epoch)
-        return try await enrollment.changeStationOwnership(action: action, revision: revision, reference: reference,
-            session: session, current: { self.generation == epoch && self.subject == owner && current() }, confirm: confirm)
-    }
-
-    public func reviewStationOwnership(owner: String, current: () -> Bool, confirm: (String) async -> Bool) async throws -> String {
-        let epoch = generation
-        let session = try await stationSession(owner: owner, epoch: epoch)
-        let approval = try RemoteStationBindingApproval(origin: configuration.resource)
-        let outcome = try await approval.reviewConsent(session: session, now: { UInt64(Date().timeIntervalSince1970 * 1000) },
-            current: { self.generation == epoch && self.subject == owner && current() }) { challenge in
-                let reason = "Allow " + challenge.subject + " to own device list " + challenge.accountId +
-                    " on " + challenge.origin + "? This account will control whether Station serves its hosts."
-                return await confirm(reason)
-            }
-        switch outcome {
-        case .noRequest: return "none"
-        case .cancelled: return "cancelled"
-        case .recorded: return "recorded"
-        }
     }
 
     /// Redacted acceptance evidence. A missing membership log is expected before enrollment.

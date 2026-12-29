@@ -207,6 +207,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var managerRequestApproved = false
     var managerSetup: String?
     var canExportKit = false
+    var setupUnfinished = false
     var localDeviceID = ""
     var deviceListGenesis: String?
     var deviceListHead: String?
@@ -260,6 +261,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               shown: EncryptionRecoveryShown.kid(account: membership.accountId()), current: device.currentKeyID())
           }
           canExportKit = try device.canExportRecoveryKit(in: membership)
+          setupUnfinished = (try? device.setupUnfinished()) == true
           switch try? device.managerActivation(in: membership) {
           case .waitingForHandoff?: managerSetup = "waitingForHandoff"
           case .staleHandoff?: managerSetup = "staleHandoff"
@@ -339,6 +341,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         canRequestManager = false
         canExportKit = false
+        setupUnfinished = false
         recoveries = []
         managerRequests = []
         managerOffer = nil
@@ -374,7 +377,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "nativeScreen": enrollment != nil,
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
      "managerOffer": managerOffer as Any? ?? NSNull(), "managerOfferReceived": managerOfferReceived,
-     "managerSetup": managerSetup as Any? ?? NSNull(),
+     "managerSetup": managerSetup as Any? ?? NSNull(), "setupUnfinished": setupUnfinished,
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
@@ -1235,11 +1238,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try (device ?? login.phoneEnrollment()).forgetRemovedDevice()
         return nil
       }
-    case "reviewStationOwnership", "stationOwnership", "changeStationOwnership":
+    case "finishSetup":
       guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
             let epoch = args["context"] as? String, epoch == contextID, enrollment == nil,
             UIApplication.shared.applicationState == .active else {
-        reply(FlutterError(code: "context_changed", message: "Open Account again to review ownership.", details: nil)); return
+        reply(FlutterError(code: "context_changed", message: "Open Account again to finish setup.", details: nil)); return
       }
       let generation = homeGeneration
       accountOperation(reply: reply) { selected in
@@ -1248,26 +1251,12 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             && self.homeGeneration == generation && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
             && UIApplication.shared.applicationState != .background
         }
-        if call.method == "reviewStationOwnership" {
-          return try await login.reviewStationOwnership(owner: owner, current: current) { message in
-            await self.confirmManagerAction(message, current: current)
-          }
-        }
         guard self.enrollmentAvailable, current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        let result: RemotePhoneOwnershipView
-        if call.method == "stationOwnership" {
-          guard let view = try await device.stationOwnership(current: current) else { return nil }
-          result = view
-        } else {
-          guard let action = args["action"] as? String, let revision = args["revision"] as? String else { throw AccountLoginError.invalidResponse }
-          result = try await login.changeStationOwnership(on: device, owner: owner, action: action, revision: revision,
-            reference: args["reference"] as? String, current: current) { message in
-              await self.confirmManagerAction(message, current: current)
-            }
+        try await device.finishSetup(current: current) {
+          await self.confirmManagerAction("Record this account as your hosts' owner.", current: current)
         }
-        return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
-                "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
+        return nil
       }
     case "cancelIntegrationChange":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, integrationAction?.id == id {

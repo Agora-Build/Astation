@@ -1069,24 +1069,9 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> refresh() async => emit();
   @override
-  Future<String> reviewStationOwnership(String context, String account) async =>
-      'none';
-  @override
-  Future<StationOwnership?> stationOwnership(
-    String context,
-    String account,
-  ) async => null;
-  @override
-  Future<StationOwnership> changeStationOwnership(
-    String context,
-    String account,
-    StationOwnershipAction action,
-    String revision,
-    String? reference,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station Settings on an enrolled manager.',
-  );
+  Future<void> finishSetup(String context, String account) async =>
+      setupsFinished++;
+  int setupsFinished = 0;
   @override
   Future<void> setForeground(bool value) async {
     foreground = value;

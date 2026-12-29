@@ -91,6 +91,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
     private var recoveryKitAvailable = false
+    private var setupUnfinished = false
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
     /** The list head the background device round last ran at, since the app last came to the foreground. */
@@ -239,6 +240,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
                 (managerRequestAvailable || managerOfferAvailable)),
             "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
+            "setupUnfinished" to (managerSetupAvailable && managerAccess == "enrolled" && setupUnfinished),
             "managerOffer" to managerOfferMade?.takeIf { managesList }?.let {
                 mapOf("device" to it.target, "expires" to it.offer.body.expires, "accepted" to it.accepted)
             },
@@ -347,6 +349,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             hostPairingAvailable = false
             deviceInvitationAvailable = false
             recoveryKitAvailable = false
+            setupUnfinished = false
             managesList = false
             managerRequestAvailable = false
             managerRequestApproved = false
@@ -461,6 +464,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostPairingAvailable = directory.canPair
                     deviceInvitationAvailable = directory.canInvite
                     recoveryKitAvailable = directory.canExportKit
+                    setupUnfinished = directory.setupUnfinished
                     managesList = directory.managesList
                     managerRequestAvailable = directory.managerRequestAvailable
                     managerRequestApproved = directory.managerRequestApproved
@@ -502,6 +506,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostPairingAvailable = false
                     deviceInvitationAvailable = false
                     recoveryKitAvailable = false
+                    setupUnfinished = false
                     managesList = false
                     managerRequestAvailable = false
                     managerRequestApproved = false
@@ -763,7 +768,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "decideRecovery", "changeDeviceRole", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "offerManagerAccess" -> offerManagerAccess(call, result)
             "checkManagerOffer", "withdrawManagerOffer" -> managerOfferStatus(call, result)
-            "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
+            "finishSetup" -> finishSetup(call, result)
             "connectHost" -> connectAgents(call, result)
             "listWorkspaces", "browseWorkspace" -> accountScope.launch {
                 try {
@@ -1659,50 +1664,43 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         return workspace
     }
 
-    private fun reviewStationOwnership(call: MethodCall, result: MethodChannel.Result) {
+    private fun finishSetup(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
         if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
-            !foreground || managerJob != null) {
-            result.error("context_changed", "Open Account again to review ownership.", null); return
+            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Open Account again to finish setup.", null); return
         }
         fun current() = account === active && active.subject == owner && context == contextId &&
             (foreground || credential != null) && !isDestroyed && !isFinishing
         managerJob = accountScope.launch {
             try {
-                val confirm: suspend (String) -> Boolean = { message ->
-                    current() && foreground && confirmOwner("Review Station ownership", message)
-                }
-                val outcome: Any? = if (call.method == "reviewStationOwnership") {
-                    active.reviewStationOwnership(owner, ::current, confirm)
-                } else {
-                    require(managerSetupAvailable && managerAccess == "enrolled")
-                    directoryJob?.cancelAndJoin()
-                    identityLock.withLock {
-                        MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                            val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                            if (call.method == "stationOwnership") manager.stationOwnership(::current)
-                            else manager.changeStationOwnership(requireNotNull(call.argument("action")), requireNotNull(call.argument("revision")),
-                                call.argument("reference"), ::current, confirm)
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).finishSetup(::current) {
+                            current() && foreground && confirmHostOwner()
                         }
                     }
                 }
                 if (!current()) throw MobileLoginFailure("changed")
-                result.success(outcome)
+                result.success(null)
             } catch (error: Exception) {
-                val message = when {
+                result.error("setup_incomplete", when {
                     error is MobileLoginFailure -> error.message
-                    error is MobileDeviceIdentityFailure && error.reason == "confirmation_required" -> "Ownership change cancelled."
-                    else -> "Refresh the signed device list and check the ownership receipt before retrying."
-                }
-                result.error("ownership_review", message, null)
+                    error is MobileDeviceIdentityFailure && error.reason == "confirmation_required" ->
+                        "Device confirmation was cancelled. You can finish setup later."
+                    else -> "Setup isn’t finished. Unlock this phone and retry."
+                }, null)
             } finally {
                 managerJob = null
                 refreshHosts()
             }
         }
     }
+
+    private suspend fun confirmHostOwner() = confirmOwner("Finish setup", "Record this account as your hosts’ owner.")
 
     private fun showRecoveryDocument(call: MethodCall, result: MethodChannel.Result) {
         val active = account
@@ -2836,10 +2834,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
                             dialog("Waiting for device approval", requireNotNull(notice), "Done")
                     } else if (setup == Setup.CREATE && dialog("Start with this phone?",
-                        "Account: $owner\n\nThis phone becomes your account's first manager. If you use Astation on another device, scan a setup code from it instead.", "Continue") && current()) {
+                        "Account: $owner\n\nThis phone becomes your account's first manager, and this account will own your hosts. If you use Astation on another device, scan a setup code from it instead.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner, {
-                            confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
-                        }) { genesis, kid ->
+                            confirmOwner("Back up the account key",
+                                "Protect this account's data key with your Recovery Kit, and record this account as your hosts’ owner.")
+                        }, ::confirmHostOwner) { genesis, kid ->
                             custody.keyController.markCommitted(kid, MobileCustody.Scope(owner, genesis, identity.deviceId, active.config.station))
                         }
                         if (!current()) throw MobileDeviceIdentityFailure("context_changed")

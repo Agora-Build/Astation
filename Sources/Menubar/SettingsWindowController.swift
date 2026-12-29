@@ -80,6 +80,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var encryptionShowButton: NSButton?
     private var recoveryKeyDetailLabel: NSTextField?
     private var recoveryKitSavedState: NSView?
+    private var recoveryKitDetailLabel: NSTextField?
     private var recoveryKeySavedState: NSView?
     private var encryptionDeleteButton: NSButton?
     private var pendingEncryptionRecoveryKey: String?
@@ -742,6 +743,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         recoveryKeySavedState = keySaved
         let kit = roundedButton("Set Up Account Security…", #selector(showRecoveryKit))
         recoverySetupButton = kit
+        let kitDetail = labelled("")
+        recoveryKitDetailLabel = kitDetail
         let keyDetail = labelled("")
         recoveryKeyDetailLabel = keyDetail
         let showKey = roundedButton("Show…", #selector(showEncryptionRecoveryKey))
@@ -752,7 +755,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let restoreKey = roundedButton("Restore…", #selector(restoreEncryptionKey))
         restoreKey.setAccessibilityLabel("Restore the Encryption Key")
         let saved = group([
-            actionRow(title: rowTitle("Recovery Kit"), detail: labelled("Gets your account back if every manager is lost"),
+            actionRow(title: rowTitle("Recovery Kit"), detail: kitDetail,
                 trailing: [kitSaved, kit]),
             actionRow(title: rowTitle("Encryption recovery key"), detail: keyDetail, trailing: [keySaved, showKey])
         ]).box
@@ -1254,6 +1257,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         recoverySetupButton?.title = complete ? "Show…" : "Set Up Account Security…"
         recoverySetupButton?.setAccessibilityLabel(complete ? "Show Recovery Kit" : "Set Up Account Security")
         recoveryKitSavedState?.isHidden = !complete
+        let owner = hubManager.signedInAccount.map { StatusBarController.accountLabel(name: hubManager.signedInName, id: $0, full: true) }
+        recoveryKitDetailLabel?.stringValue = "Gets your account back if every manager is lost"
+            + (complete ? "" : ". \(owner ?? "Your Agora.Build account") will own your hosts.")
     }
 
     @MainActor @objc private func showDeviceEnrollment() {
@@ -1530,22 +1536,23 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
                 let coordinator = try hubManager.recoveryCoordinator()
                 let complete = try coordinator.securitySetupComplete
-                let authenticated = await withCheckedContinuation { continuation in
-                    DeviceOwnerAuth.authenticate(reason: complete ? "show your Astation recovery kit" : "set up account security") {
-                        continuation.resume(returning: $0)
-                    }
-                }
+                let owner = OwnerConfirmation()
+                let answer = await owner.answer(reason: complete ? "show your Astation recovery kit" : "set up account security")
                 guard epoch == hubManager.integrationAccountGeneration, origin == hubManager.stationRelayUrl else {
                     throw AccountLoginError.changed
                 }
-                guard authenticated else { throw RemoteRecoveryError.confirmationRequired }
+                guard answer != nil else { throw RemoteRecoveryError.confirmationRequired }
                 setRecoveryStatus("Preparing your Recovery Kit and encrypted key backup...", isError: false)
-                let kit = try await coordinator.exportedKit()
+                let kit = try await coordinator.exportedKit(under: owner)
+                if !complete { await hubManager.recordOwnerAfterSetup(coordinator, under: owner) }
                 guard epoch == hubManager.integrationAccountGeneration, origin == hubManager.stationRelayUrl else {
                     throw AccountLoginError.changed
                 }
                 if complete { presentRecoveryKit(kit.text()) }
-                else { setRecoveryStatus("Account security is set up and your Recovery Kit is saved. Return to Integrations and load requests.", isError: false) }
+                else {
+                    setRecoveryStatus("Account security is set up and your Recovery Kit is saved." + (coordinator.ownerRecord == .missing
+                        ? " Station hasn’t recorded who owns your hosts. Finish in Account." : ""), isError: false)
+                }
             } catch { setRecoveryStatus(error.localizedDescription, isError: true) }
         }
     }
