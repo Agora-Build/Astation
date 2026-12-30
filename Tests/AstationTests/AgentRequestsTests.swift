@@ -280,6 +280,16 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(access.parts.last?.rows.map(\.detail), ["Truck, Genie and Build Linux"], "as Change Access says it")
     }
 
+    func testAnMCPServerIsAskedForByItsName() {
+        let github = request("q", .connection, "MCP:GitHub", why: "Read the issues")
+        XCTAssertEqual(github.title(hosts: hosts), "Claude Code on Genie asks for MCP server GitHub")
+        let sheet = review(github)
+        XCTAssertEqual(sheet.title, "Let agents use MCP server GitHub?")
+        XCTAssertEqual(sheet.choices.first?.reason, "let agents use MCP server GitHub in agora-build/astation")
+        XCTAssertNil(sheet.initial, "a running session never gets it")
+        XCTAssertEqual(sheet.hint, "Agents never see its key. Every agent you start there afterwards gets it, until you remove it.")
+    }
+
     func testEachChoiceSaysWhatTouchIDConfirms() {
         XCTAssertEqual(review(token).choices.map(\.reason), ["let Claude Code on Genie use NPM_TOKEN until it stops",
             "let agents use NPM_TOKEN in agora-build/astation", "let agents use NPM_TOKEN in truck-genie",

@@ -13,6 +13,7 @@ import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.ClientIdentity
+import uniffi.atem_client_ffi.MachineLoad
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.PrincipalKind
@@ -21,6 +22,7 @@ import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultAnswers
 import uniffi.atem_client_ffi.itemTargetSession
+import uniffi.atem_client_ffi.loadRead
 import java.util.UUID
 
 internal class HostWorkRefused(val reason: String) : Exception()
@@ -63,6 +65,10 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
         }
     }
 }
+
+/** As the phone's pages read it. */
+internal val MachineLoad.presentation: Map<String, Any?> get() = mapOf("cpu" to cpu?.toInt(), "cpuLong" to cpuLong,
+    "memory" to memory?.toInt(), "disks" to disks.mapValues { it.value.toInt() })
 
 /** These chats, then those of [more] that aren't among them. */
 internal fun List<MobileRecentChat>.andNew(more: List<MobileRecentChat>) = (this + more).distinctBy { it.target }.take(MobileRecentChat.limit)
@@ -121,6 +127,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     private var items: MobileHostItems? = null
     /** How many changed messages and tasks the host has told of on this connection. */
     var activityChanges = 0
+        private set
+    /** How busy the host is, as it last said on this connection. */
+    var load: MachineLoad? = null
         private set
     private data class PendingExchange(val wire: String, val answer: CompletableDeferred<String>)
     private val hostExchanges = mutableMapOf<String, PendingExchange>()
@@ -467,6 +476,10 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op in CREDS ->
                     listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
+                event.family == "session" && event.op == "load" -> {
+                    val said = runCatching { loadRead(event.json) }.getOrNull()
+                    if (said != null && said != load) { load = said; update = true }
+                }
                 event.family == "session" && event.op == "activity_changed" ->
                     if (items?.receiveChange(event.json) == true) { activityChanges++; update = true }
                 event.family == "session" && event.op == "host_work_result" -> {

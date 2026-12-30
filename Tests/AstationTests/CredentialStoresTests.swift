@@ -1087,6 +1087,78 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(pages.saved?.revision, "2")
     }
 
+    func testAgentToolsAreSavedAndReadBack() async throws {
+        let account = try Account()
+        self.account = account
+        let pages = pages()
+        var tools = try await pages.tools.read()
+        XCTAssertEqual(appeared, 1)
+        XCTAssertNil(tools.revision)
+        XCTAssertEqual(Set(tools.entries.map(\.id)), Set(credToolsBuiltIn().map(\.id)), "with nothing saved, what comes with Atem")
+        XCTAssertEqual(account.station.commits, 0)
+
+        let first = tools.revision
+        tools.entries.append(RemoteAgentTool(kind: .tool, places: [RemoteConnectionPlace(.global)], name: "GitHub command line", command: "gh",
+            text: "For issues, use gh."))
+        try await pages.tools.save(tools.entries, tools.revision)
+        XCTAssertEqual(account.prompts.last?.hasPrefix("sign this change to Atem credentials: Save the agent tools"), true)
+        tools = try await pages.tools.read()
+        XCTAssertEqual([tools.revision, tools.entries.last?.name], ["1", "GitHub command line"])
+
+        // A tick asks nothing.
+        let asked = account.asked, dialf = try XCTUnwrap(tools.entries.firstIndex { $0.id == "dialf" })
+        tools.entries[dialf].on = true
+        try await pages.tools.save(tools.entries, tools.revision)
+        XCTAssertEqual(account.asked, asked)
+        let read = try await pages.tools.read()
+        XCTAssertEqual(read.entries, tools.entries)
+        do {
+            try await pages.tools.save(read.entries, first)
+            XCTFail("saved over a newer list")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+        let named = try await pages.items.read(.credential)
+        XCTAssertEqual(named, [], "it is no named value")
+    }
+
+    func testMCPServersAreReadAgainAfterEverySave() async throws {
+        let account = try Account()
+        self.account = account
+        let pages = pages(), saving = pages.serverSaving
+        await pages.refresh()
+        XCTAssertEqual(pages.servers, RemoteMcpServers(revision: nil, servers: []))
+
+        try await saving.save(RemoteMcpServer(name: "GitHub", places: [RemoteConnectionPlace(.global)], url: "https://mcp.example.com/",
+            keys: [RemoteMcpKey(kind: .header, name: "Authorization", value: "Bearer sample-1")]), pages.servers?.revision)
+        let github = try XCTUnwrap(pages.servers?.servers.first)
+        XCTAssertEqual([github.ref, github.name, github.url], ["MCP:GitHub", "GitHub", "https://mcp.example.com/"])
+        XCTAssertEqual(github.keys, [RemoteMcpKey(kind: .header, name: "Authorization")], "a page never gets the value")
+        XCTAssertEqual(pages.saved?.revision, "1", "Agora Console's connection is read with them")
+        XCTAssertEqual(pages.saved?.shown, [], "which they are no part of")
+
+        // Each save of the account's credentials is what the next one of either is based on.
+        try await tick(pages)
+        try await saving.changeKey(try XCTUnwrap(McpKeyChange.all([github]).first), "Bearer sample-2", pages.servers?.revision)
+        try await pages.items.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+        var off = github
+        off.on = false
+        let asked = account.asked
+        try await saving.save(off, pages.servers?.revision)
+        XCTAssertEqual(account.asked, asked, "a tick asks nothing")
+        XCTAssertEqual(pages.servers?.servers, [off])
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
+        let named = try await pages.items.read(.credential)
+        XCTAssertEqual(named.map(\.name), ["NPM_TOKEN"], "a server's row isn't a named value")
+
+        do {
+            try await saving.delete(github.id, "1")
+            XCTFail("deleted on an older list")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+        try await saving.delete(github.id, pages.servers?.revision)
+        XCTAssertEqual(pages.servers?.servers, [])
+        XCTAssertNil(try account.station.hostRead(.global, "MCP:GitHub"))
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
+    }
+
     func testEveryReadAndSaveIsOnTheAccountSignedInToNow() async throws {
         let first = try Account(), second = try Account()
         account = first
@@ -1172,13 +1244,13 @@ final class CredentialPagesTests: XCTestCase {
     func testConnectionsAndCredentialsAreSettingsPanesOnTheSameGroups() async throws {
         _ = NSApplication.shared
         let list = try GroupListFixture(), store = AccountGroups(access: list.access)
-        let (connections, credentials) = SettingsWindowController.credentialTabItems(
+        let (connections, tools, credentials) = SettingsWindowController.credentialTabItems(
             hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), groups: store)
-        XCTAssertEqual([connections, credentials].map { $0.identifier as? String }, ["connections", "credentials"])
-        XCTAssertEqual([connections, credentials].map(\.label), ["Connections", "Credentials"])
+        XCTAssertEqual([connections, tools, credentials].map { $0.identifier as? String }, ["connections", "agent-tools", "credentials"])
+        XCTAssertEqual([connections, tools, credentials].map(\.label), ["Connections", "Agent Tools", "Credentials"])
         // Each page has the design's colour behind its symbol.
-        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "groups": 0x6E56CF, "connections": 0x0B7285, "integrations": 0x2F9E57,
-            "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
+        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "groups": 0x6E56CF, "connections": 0x0B7285, "agent-tools": 0x6E56CF,
+            "integrations": 0x2F9E57, "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
             "security": 0x1C7ED6, "about": 0x8E8E93] {
             // Drawn as on a Retina screen: a thin symbol has no whole white pixel at 20.
             let tile = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4,
@@ -1222,6 +1294,7 @@ final class AgentRequestStoresTests: XCTestCase {
     private let session = "ses-abcdefgh2345", id = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private var answers: [CredAnswer] = []
     private var isAsking = true
+    private var asksFor = "NPM_TOKEN"
     private lazy var items = RemoteHostItems(host: RemoteWorkHost(account: "acct-1", device: "dev-1", trust: 1)) { [unowned self] in
         try perform($0)
     }
@@ -1231,7 +1304,7 @@ final class AgentRequestStoresTests: XCTestCase {
         let operationID = UUID().uuidString.lowercased(), op: String, fields: [String: Any]
         switch operation {
         case .credRequests:
-            (op, fields) = ("cred_requests_result", ["requests": isAsking ? [["request_id": id, "ref": "NPM_TOKEN",
+            (op, fields) = ("cred_requests_result", ["requests": isAsking ? [["request_id": id, "ref": asksFor,
                 "why": "Publish the package", "session_id": session, "group_id": Account.group, "repo": Account.repo,
                 "created_at": 1_799_999_999_000, "expires_at": 1_800_086_399_000] as [String: Any]] : []])
         case .credAnswer(let request, let answer):
@@ -1293,6 +1366,22 @@ final class AgentRequestStoresTests: XCTestCase {
         XCTAssertTrue(sessions.list.isEmpty)
         XCTAssertEqual(account.asked, asked + 1, "taking access away asks nothing")
         XCTAssertNil(try account.station.hostRead(host, "NPM_TOKEN"))
+    }
+
+    func testAnMCPServerForTheSessionIsListedByItsName() async throws {
+        let account = try Account(), host = CredScope.host("dev-1")
+        try await RemoteCredentialStore(account.custodian).save(RemoteMcpServer(name: "GitHub",
+            places: [RemoteConnectionPlace(.repo(Account.repo))], url: "https://mcp.example.com/",
+            keys: [RemoteMcpKey(kind: .header, name: "Authorization", value: "Bearer sample-1")]), revision: nil)
+        asksFor = "MCP:GitHub"
+        let (requests, sessions, shared) = pages(account)
+        await shared.read("dev-1")
+        await requests.read()
+        let request = try XCTUnwrap(requests.on(.connections).first, "Connections has it")
+        await requests.answer(request, .session, reason: nil)
+        XCTAssertNil(requests.failure)
+        XCTAssertNotNil(try account.station.hostRead(host, "MCP:GitHub"))
+        XCTAssertEqual(sessions.list.map(\.name), ["MCP server GitHub"])
     }
 
     func testTheAnswerThatOpenedTheChannelSignsTheApprovalToo() async throws {

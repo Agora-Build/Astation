@@ -42,6 +42,8 @@ final class AstationR9Connection {
     /// The host's own report of its lock, from its welcome and each `cred_changed`.
     private(set) var hostCred: CredState?
     private let credChanged: () -> Void
+    private(set) var hostLoad: HostLoad?
+    private let loadChanged: () -> Void
     private var lockOperations = UnlockOperations()
     /// The host's messages and tasks, from its welcome until the channel closes.
     private(set) var items: RemoteHostItems?
@@ -61,6 +63,7 @@ final class AstationR9Connection {
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          keyEvent: @escaping (KeyEvent) -> Void = { _ in },
          credChanged: @escaping () -> Void = {},
+         loadChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
          generation: UUID = UUID()) {
         self.context = context
@@ -76,6 +79,7 @@ final class AstationR9Connection {
         self.unlockEvent = unlockEvent
         self.keyEvent = keyEvent
         self.credChanged = credChanged
+        self.loadChanged = loadChanged
         self.activityChanged = activityChanged
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
@@ -221,6 +225,7 @@ final class AstationR9Connection {
         router.linkLost()
         channel = nil
         if hostCred != nil { hostCred = nil; credChanged() }
+        loaded(nil)
     }
 
     enum UnlockEvent {
@@ -283,6 +288,7 @@ final class AstationR9Connection {
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
             case .credChanged(let cred): reported(cred)
+            case .family("session", "load", let json): if let load = try? loadRead(messageJson: json) { loaded(HostLoad(load)) }
             case .family("session", "host_lock_result", let json):
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = lockOperations.remove(re) }
@@ -344,6 +350,12 @@ final class AstationR9Connection {
         guard cred != hostCred else { return }
         hostCred = cred
         credChanged()
+    }
+
+    func loaded(_ load: HostLoad?) {
+        guard load != hostLoad else { return }
+        hostLoad = load
+        loadChanged()
     }
 
     static func failureKind(_ error: Error?) -> AtemSessionClient.ChannelFailure {

@@ -826,7 +826,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                     for (final host in available)
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(host.displayName),
+                        title: Text(widget.controller.hostName(host.id)),
                         value: hosts.contains(host.id),
                         onChanged: busy
                             ? null

@@ -343,7 +343,9 @@ class _GroupsPageState extends State<GroupsPage> {
   ) {
     HostSummary? host(String id) =>
         hosts.where((row) => row.id == id).firstOrNull;
-    final names = [for (final id in group.hosts) host(id)?.shortName ?? id];
+    final names = [
+      for (final id in group.hosts) widget.controller.hostName(id),
+    ];
     final tabs = [
       const SizedBox(height: 8),
       SegmentedButton<_Tab>(

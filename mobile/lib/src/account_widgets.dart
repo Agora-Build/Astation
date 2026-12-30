@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -185,13 +186,6 @@ class _ManagerScopeState<T extends ChangeNotifier>
   Widget build(BuildContext context) => widget.builder(context, _open?.value);
 }
 
-/// A host's row title: its short name, with its ID when another host has the
-/// same one.
-String hostTitle(HostSummary host, List<HostSummary> all) =>
-    all.where((other) => other.shortName == host.shortName).length > 1
-    ? host.displayName
-    : host.shortName;
-
 /// A section's label and line, as [SectionLabel] draws them, with Change at
 /// the end of the line.
 class AccountSection extends StatelessWidget {
@@ -275,6 +269,8 @@ class AccountRow extends StatelessWidget {
     super.key,
     required this.title,
     required this.sub,
+    this.lines,
+    this.note,
     this.leading,
     this.dot,
     this.pills = const [],
@@ -284,6 +280,12 @@ class AccountRow extends StatelessWidget {
     this.wrapTitle = false,
   });
   final String title, sub;
+
+  /// The most lines [sub] takes when it wraps.
+  final int? lines;
+
+  /// A line of its own under [sub].
+  final String? note;
   final Widget? leading;
 
   /// Shown before [sub], on its line.
@@ -348,10 +350,13 @@ class AccountRow extends StatelessWidget {
                             TextSpan(text: sub),
                           ],
                         ),
-                        maxLines: wrap ? null : 1,
-                        overflow: wrap ? null : TextOverflow.ellipsis,
+                        maxLines: wrap ? lines : 1,
+                        overflow: wrap && lines == null
+                            ? null
+                            : TextOverflow.ellipsis,
                         style: smallText,
                       ),
+                    if (note case final note?) Text(note, style: smallText),
                   ],
                 ),
               ),
@@ -361,6 +366,84 @@ class AccountRow extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// A row's switch, which says what it is for with [label].
+class RowSwitch extends StatelessWidget {
+  const RowSwitch({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+  final String label;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    child: CupertinoSwitch(
+      value: value,
+      activeTrackColor: AppColors.deep,
+      onChanged: onChanged,
+    ),
+  );
+}
+
+/// A section's round "+", at the end of its [SectionLabel].
+class AddButton extends StatelessWidget {
+  const AddButton({super.key, required this.tooltip, required this.onPressed});
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Transform.translate(
+    // Its edge, not that of the larger area that takes the tap, ends the line.
+    offset: const Offset(4, 0),
+    child: IconButton(
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        backgroundColor: AppColors.surface,
+        foregroundColor: AppColors.ink,
+        side: const BorderSide(color: AppColors.line),
+      ),
+      onPressed: onPressed,
+      icon: const Icon(Icons.add, size: 18),
+    ),
+  );
+}
+
+/// A page whose switches save at once. One shows its new state right away,
+/// and goes back when the save fails.
+mixin SwitchSaving<T extends StatefulWidget> on State<T> {
+  final _turned = <String, bool>{};
+  Future<void> _saves = Future.value();
+
+  bool switched(String id, bool saved) => _turned[id] ?? saved;
+
+  /// The page's saves run one after another, each over what the one before it
+  /// left. [save] gives null once saved, else why not, and never throws.
+  Future<String?> inTurn(Future<String?> Function() save) {
+    final turn = _saves.then((_) => save());
+    _saves = turn;
+    return turn;
+  }
+
+  Future<String?> turn(
+    String id,
+    bool on,
+    Future<String?> Function() save,
+  ) async {
+    setState(() => _turned[id] = on);
+    final failure = await inTurn(save);
+    if (mounted) {
+      setState(() {
+        if (_turned[id] == on) _turned.remove(id);
+      });
+    }
+    return failure;
   }
 }
 
@@ -399,6 +482,7 @@ class AccountSheet extends StatelessWidget {
     required this.problem,
     required this.button,
     required this.onSave,
+    this.ready = true,
     this.destructive = false,
     this.outlined = false,
     this.second,
@@ -417,6 +501,9 @@ class AccountSheet extends StatelessWidget {
 
   /// Null while a save runs. The sheet stays open until it ends.
   final VoidCallback? onSave;
+
+  /// The fields have what a save needs.
+  final bool ready;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -451,7 +538,7 @@ class AccountSheet extends StatelessWidget {
             if (outlined)
               OutlinedButton(
                 key: const ValueKey('sheet-save'),
-                onPressed: onSave,
+                onPressed: ready ? onSave : null,
                 child: Text(button),
               )
             else
@@ -462,7 +549,7 @@ class AccountSheet extends StatelessWidget {
                         backgroundColor: Theme.of(context).colorScheme.error,
                       )
                     : null,
-                onPressed: onSave,
+                onPressed: ready ? onSave : null,
                 child: Text(button),
               ),
             if (second != null) ...[const SizedBox(height: 10), second!],

@@ -1016,9 +1016,19 @@ class AstationHubManager: ObservableObject {
         r9Connections(to: host).compactMap(\.hostCred).max { $0.since < $1.since }
     }
 
+    /// How busy the host of `clientID` is, while a channel to it says.
+    @MainActor func hostLoad(clientID: String) -> HostLoad? { r9Connections[clientID]?.hostLoad }
+
     /// The defaults that hosts set for themselves, of the hosts that report to this Mac now.
     @MainActor var hostDefaults: [(host: String, set: AtemClient.HostDefault)] {
         Set(r9Connections.values.map(\.context.device)).flatMap { host in (hostCred(host)?.pageDefaults ?? []).map { (host, $0) } }
+    }
+
+    /// What the hosts that report to this Mac now say of the agent tools, by host.
+    @MainActor var hostTools: [String: HostTools] {
+        let reports = r9Connections.values.filter { $0.context.account == e2eDataAccount }
+            .compactMap { connection in connection.hostCred?.tools.map { (connection.context.device, $0) } }
+        return Dictionary(reports, uniquingKeysWith: { $0.version > $1.version ? $0 : $1 })
     }
 
     @MainActor private func hostLockChanged(_ host: String) {
@@ -2913,7 +2923,7 @@ class AstationHubManager: ObservableObject {
                     // Connections shows the defaults it reports.
                     self.objectWillChange.send()
                     self.hostLockChanged(context.device)
-                }, activityChanged: { [weak self] entry in
+                }, loadChanged: { [weak self] in self?.objectWillChange.send() }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
                     self.atemCustody.requests()?.take(entry, host: context.device)
                     let entry = ActivityEntry(entry)

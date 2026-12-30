@@ -511,7 +511,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let target = try XCTUnwrap(controller.session?.target), chat = EarlierMessages.ChatID(target)
         var sent: [String] { client.journal.snapshot.requests.map(\.digest) }
 
-        controller.prompt = " /links\n"
+        controller.prompt = "/links \n"
         controller.send()
         XCTAssertEqual(controller.recall.list, .links)
         XCTAssertEqual(controller.prompt, "")

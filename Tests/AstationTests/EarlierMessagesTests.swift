@@ -60,6 +60,8 @@ final class EarlierMessagesTests: XCTestCase {
         XCTAssertEqual(ChatCommand.offered(for: "/history"), [.history])
         for text in ["", "/x", "//", "/links now", "see /", "https://my.cc/history", " /"] { XCTAssertEqual(ChatCommand.offered(for: text), [], text) }
 
+        XCTAssertEqual(["/links", "/history \n"].map(ChatCommand.of), [.links, .history])
+        XCTAssertEqual([" /links", "\n/history", "//links", "/links now", ""].map(ChatCommand.of), [nil, nil, nil, nil, nil])
         for (text, sent) in [("//links", "/links"), ("//model", "/model"), ("//model opus", "/model opus"), ("//mcp:run a\nb", "/mcp:run a\nb"), ("//model\n", "/model\n"),
                              ("/model", "/model"), ("//cdn.a.com/x.js", "//cdn.a.com/x.js"), ("// note", "// note"), ("///links", "///links"), ("see //links", "see //links")] {
             XCTAssertEqual(ChatCommand.sent(text), sent, text)
@@ -76,7 +78,8 @@ final class EarlierMessagesTests: XCTestCase {
                     try wire("m3", "user", " go on ", at: 3),
                     try wire("m4", "assistant", "See https://a.com/1", at: 4),
                     try wire("m5", "user", "Look at https://a.com/1", at: 5),
-                    try wire("m6", "user", " ", at: 6)], of: id, name: "Project setup", working: false)
+                    try wire("m6", "user", " ", at: 6),
+                    try wire("m7", "user", "<bash-input>open https://a.com/4</bash-input>", at: 7)], of: id, name: "Project setup", working: false)
         let chat = saved(store)
         XCTAssertEqual(chat, store.chat(id))
         XCTAssertEqual(chat.messages.map(\.text), ["Look at https://a.com/1", "go on"])

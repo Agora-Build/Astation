@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'mcp_server.dart';
+
 const _invalid = FormatException('Invalid session access.');
 
 /// What one running agent has from an approval for "This session": a
@@ -24,6 +26,9 @@ class SessionAccess {
   /// The credential or the connection, as the agent asked for it.
   final String name;
 
+  /// [name], as the page shows it.
+  String get shown => credentialName(name);
+
   /// The host the agent runs on.
   final String host;
 
@@ -38,7 +43,7 @@ class SessionAccess {
 
   /// What Remove says once it went.
   String removed(Map<String, String> hosts) =>
-      '${who(hosts)} can’t use $name any more.';
+      '${who(hosts)} can’t use $shown any more.';
 
   factory SessionAccess.fromJson(Map<String, Object?> json) {
     final id = json['id'], name = json['name'];

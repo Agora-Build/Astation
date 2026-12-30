@@ -145,36 +145,61 @@ void main() {
     }
   });
 
-  test(
-    'a host name shows in a bidi isolate beside the ID, never in its place',
-    () {
-      HostSummary host(String name) => HostSummary.fromJson({
-        'id': 'Genie-0fed43X-b744b8c3',
-        'name': 'Genie-0fed43X-b744b8c3',
-        'platform': 'Atem host',
-        'status': 'available',
-        'hostName': name,
-      });
-      expect(
-        host('私のパソコン').displayName,
-        '\u2068私のパソコン\u2069 · Genie-0fed43X-b744b8c3',
-      );
-      expect(
-        host('اللابتوب').displayName,
-        startsWith('\u2068اللابتوب\u2069 · '),
-      );
-      expect(host('اللابتوب').id, 'Genie-0fed43X-b744b8c3');
-      expect(
-        HostSummary.fromJson({
-          'id': 'Genie-0fed43X-b744b8c3',
-          'name': 'Genie-0fed43X-b744b8c3',
-          'platform': 'Atem host',
-          'status': 'available',
-        }).displayName,
-        'Genie-0fed43X-b744b8c3',
-      );
-    },
-  );
+  test('a host shows its name, and its ID’s end only beside a namesake', () {
+    HostSummary host(String id, String? name) => HostSummary.fromJson({
+      'id': id,
+      'name': id,
+      'platform': 'Atem host',
+      'status': 'available',
+      'hostName': ?name,
+    });
+    final genie = host('Genie-0fed43X-b744b8c3', '私のパソコン');
+    final unnamed = host('Genie-0fed43X-11112222', null);
+    expect(hostTitle(genie, [genie, unnamed]), '\u2068私のパソコン\u2069');
+    expect(hostTitle(unnamed, [genie, unnamed]), 'Genie-0fed43X-11112222');
+    final other = host('Truck-0fed43X-33334444', '私のパソコン');
+    expect(hostTitle(genie, [genie, other]), '\u2068私のパソコン\u2069 · b744b8c3');
+    expect(hostTitle(other, [genie, other]), '\u2068私のパソコン\u2069 · 33334444');
+  });
+
+  test('a host’s load is written as Atem writes it', () {
+    List<HostLoadPart> parts(Map<String, Object?> json) =>
+        HostLoad.fromJson(json).parts('a');
+    final full = parts({
+      'cpu': 7,
+      'cpuLong': false,
+      'memory': 43,
+      'disks': {'a': 100},
+    });
+    expect(full.map((part) => part.short), ['C07', 'M43', 'D99']);
+    expect(full.map((part) => part.words), [
+      'CPU 7 %',
+      'Memory 43 %',
+      'Disk 100 %',
+    ]);
+    expect(full.map((part) => part.high), [false, false, true]);
+    final busy = parts({
+      'cpu': 97,
+      'cpuLong': false,
+      'memory': 90,
+      'disks': {'b': 95},
+    });
+    expect(busy.map((part) => part.high), [
+      false,
+      false,
+      false,
+    ], reason: 'a short build stays quiet');
+    expect(busy.last.short, 'D--');
+    expect(
+      parts({
+        'cpu': null,
+        'cpuLong': true,
+        'memory': null,
+        'disks': <String, Object?>{},
+      }).map((part) => part.short),
+      ['C--', 'M--', 'D--'],
+    );
+  });
 
   test('an account keeps only a real name and an https picture', () {
     final full = AccountSummary.fromJson({
@@ -1109,6 +1134,7 @@ void main() {
     shown([
       '<task-notification>\n${'<summary>\n' * 25000}',
       '<system-reminder\n' * 15000,
+      '<bash-stdout>\n' * 15000,
     ]);
     expect(DateTime.now().difference(started).inSeconds, lessThan(2));
     expect(shown([done], role: 'assistant'), [done]);
@@ -1130,6 +1156,32 @@ void main() {
     ]);
     expect(noted.last.notes.single.outcome, NoteOutcome.news);
     expect(noted.last.notes.single.summary, 'Background command "Wait" ended');
+
+    List<List<String>> tools(List<String> sent) => [
+      for (final message in read(sent))
+        [for (final tool in message.tools) '${tool.title}: ${tool.detail}'],
+    ];
+    const command = "<bash-input> echo '&lt;' && ls</bash-input>";
+    const ran = [
+      command,
+      '<bash-stdout>Started.\n&lt;system-reminder&gt; &amp;lt;\n</bash-stdout>'
+          '<bash-stderr>\nno disk\n</bash-stderr>',
+      '<bash-stdout></bash-stdout><bash-stderr></bash-stderr>',
+      '<bash-stdout>cut short\n\n… (truncated)',
+      '$command\nIs it done?',
+      'What is <bash-input>ls</bash-input>?',
+      'Why?\n<bash-stdout>x</bash-stdout>',
+    ];
+    expect(tools(ran), [
+      ["Command: echo '&lt;' && ls"],
+      ['Output: Started.\n<system-reminder> &lt;', 'Errors: no disk'],
+      ['Output: cut short\n\n… (truncated)'],
+      ["Command: echo '&lt;' && ls"],
+      <String>[],
+      <String>[],
+    ]);
+    expect(shown(ran), ['', '', '', 'Is it done?', ran[5], ran[6]]);
+    expect(shown([command], role: 'assistant'), [command]);
   });
   group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset

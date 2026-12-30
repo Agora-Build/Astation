@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'account_connection.dart';
 import 'account_group.dart';
 import 'agent_request.dart';
+import 'agent_tool.dart';
 import 'host_lock.dart';
+import 'mcp_server.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'phone_speech.dart';
@@ -14,7 +16,7 @@ import 'session_access.dart';
 import 'voice_input.dart';
 
 class GatewayFailure implements Exception {
-  const GatewayFailure(this.code, this.message);
+  const GatewayFailure(this.code, this.message, [this.details]);
 
   /// The code of a save whose `revision` isn't the newest: what it was based
   /// on changed meanwhile, and nothing was written.
@@ -27,8 +29,14 @@ class GatewayFailure implements Exception {
   /// The code of a read or a save of the credentials that no device can open
   /// any more: only [AstationGateway.startCredentialsOver] helps.
   static const credentialsLost = 'credentials_lost';
+
+  /// The codes of a save that the shared core refuses. [details] say why, and
+  /// [message] in words.
+  static const toolsRefused = 'tools_refused';
+  static const mcpRefused = 'mcp_refused';
   final String code;
   final String message;
+  final Object? details;
   @override
   String toString() => message;
 }
@@ -310,6 +318,51 @@ abstract class AstationGateway {
     ScopedChange change,
     String? reason,
   );
+
+  /// What agents are told at their start, and what the connected hosts say of
+  /// it.
+  Future<AgentTools> agentTools(String context, String account);
+
+  /// The whole list in its order, based on the read [revision]. The device's
+  /// check comes first when the shared core asks for it: for new words, a new
+  /// entry and a new command, not for a tick, a place or a removal.
+  Future<void> saveAgentTools(
+    String context,
+    String account,
+    List<AgentTool> entries,
+    String revision,
+  );
+
+  /// The MCP servers with their keys' names, never a value.
+  Future<McpServers> mcpServers(String context, String account);
+
+  /// Adds [server], or changes the one with its reference. [keys] are the ones
+  /// it has from now on, each with its new value or the one it has; without
+  /// them all stay. Only a tick needs no check on the device.
+  Future<void> saveMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision, {
+    List<McpKeyEdit>? keys,
+  });
+  Future<void> changeMcpKey(
+    String context,
+    String account,
+    McpServer server,
+    McpKeyEdit key,
+    String revision,
+  );
+  Future<void> deleteMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision,
+  );
+
+  /// The servers in the JSON that a server's own instructions print, for the
+  /// form. Its values stay in memory.
+  Future<PastedServers> readMcpSettings(String text);
 
   /// `activity_list {group_id, after}` on [host]'s channel: one page of
   /// the group's messages and tasks as that host lists them. [after] is
@@ -847,6 +900,131 @@ class NativeGateway implements AstationGateway {
   });
 
   @override
+  Future<AgentTools> agentTools(String context, String account) async {
+    final data = await _invoke<Map>('agentTools', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', ToolRules.reopen);
+    }
+    return AgentTools.fromJson(Map<String, Object?>.from(data));
+  }
+
+  @override
+  Future<void> saveAgentTools(
+    String context,
+    String account,
+    List<AgentTool> entries,
+    String revision,
+  ) => _worded(
+    GatewayFailure.toolsRefused,
+    (details) => ToolRules.refusal((
+      code: '${details['code']}',
+      kind: ToolKind.values.asNameMap()[details['kind']],
+      index: details['index'] as int?,
+    ), entries),
+    () => _invoke<void>('saveAgentTools', {
+      'context': context,
+      'account': account,
+      'revision': revision,
+      'entries': [for (final entry in entries) entry.toJson()],
+    }),
+  );
+
+  @override
+  Future<McpServers> mcpServers(String context, String account) async {
+    final data = await _invoke<Map>('mcpServers', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', McpRules.reopen);
+    }
+    return (
+      servers: [
+        for (final row in (data['servers'] as List).cast<Map>())
+          McpServer.fromJson(Map<String, Object?>.from(row)),
+      ],
+      revision: data['revision'] as String,
+    );
+  }
+
+  @override
+  Future<void> saveMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision, {
+    List<McpKeyEdit>? keys,
+  }) => _mcp('saveMcpServer', {
+    'context': context,
+    'account': account,
+    'revision': revision,
+    'server': server.toJson(keys),
+  });
+
+  @override
+  Future<void> changeMcpKey(
+    String context,
+    String account,
+    McpServer server,
+    McpKeyEdit key,
+    String revision,
+  ) => _mcp('changeMcpKey', {
+    'context': context,
+    'account': account,
+    'revision': revision,
+    'ref': server.ref,
+    ...key.toJson(),
+  });
+
+  @override
+  Future<void> deleteMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision,
+  ) => _mcp('deleteMcpServer', {
+    'context': context,
+    'account': account,
+    'revision': revision,
+    'ref': server.ref,
+  });
+
+  Future<void> _mcp(String method, Map<String, Object?> args) => _worded(
+    GatewayFailure.mcpRefused,
+    (details) => McpRules.refusal(mcpRefusal(details)!),
+    () => _invoke<void>(method, args),
+  );
+
+  /// A refusal by the shared core, in this app's words.
+  Future<void> _worded(
+    String code,
+    String Function(Map details) words,
+    Future<void> Function() save,
+  ) async {
+    try {
+      await save();
+    } on GatewayFailure catch (failure) {
+      if (failure.code != code || failure.details is! Map) rethrow;
+      throw GatewayFailure(code, words(failure.details! as Map));
+    }
+  }
+
+  @override
+  Future<PastedServers> readMcpSettings(String text) async {
+    final data = (await _invoke<Map>('readMcpSettings', {'text': text}))!;
+    return (
+      servers: [
+        for (final row in (data['servers'] as List).cast<Map>())
+          PastedServer.fromJson(Map<String, Object?>.from(row)),
+      ],
+      refusal: mcpRefusal(data['refusal']),
+    );
+  }
+
+  @override
   Future<ActivityAnswer> groupActivity(
     String context,
     String account,
@@ -1066,6 +1244,7 @@ class NativeGateway implements AstationGateway {
       throw GatewayFailure(
         error.code,
         error.message ?? 'The operation could not be completed.',
+        error.details,
       );
     }
   }

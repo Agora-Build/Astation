@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'account_connection.dart';
 import 'account_group.dart';
+import 'mcp_server.dart';
 import 'scoped_item.dart';
 
 const _invalid = FormatException('Invalid request.');
@@ -78,10 +79,15 @@ class AgentRequest {
   }
 
   /// The card's title.
-  String get asks =>
-      kind == AgentRequestKind.need ? 'Needs something' : 'Asks for $ref';
+  String get asks => kind == AgentRequestKind.need
+      ? 'Needs something'
+      : 'Asks for ${credentialName(ref)}';
 
   String get quote => '“$why”';
+
+  /// An agent gets its MCP servers at its start, so access for a session that
+  /// runs already would do nothing.
+  bool get isMcpServer => credentialName(ref) != ref;
 
   /// Where an approval gives access. This session's row is in the asking
   /// host's scope and names the session. Null for a denial, and for a choice
@@ -90,7 +96,7 @@ class AgentRequest {
     final repo = this.repo, group = this.group;
     return switch (answer) {
       AgentAnswer.session =>
-        session == null ? null : ConnectionPlace.host(host),
+        session == null || isMcpServer ? null : ConnectionPlace.host(host),
       AgentAnswer.repo => repo == null ? null : ConnectionPlace.repo(repo),
       AgentAnswer.group => group == null ? null : ConnectionPlace.group(group),
       AgentAnswer.host => ConnectionPlace.host(host),
@@ -208,11 +214,11 @@ class AgentRequestReview {
     AgentRequest request,
     List<AccountGroup> groups,
     Map<String, String> hosts,
-  ) : title = 'Let agents use ${request.ref}?',
+  ) : title = 'Let agents use ${credentialName(request.ref)}?',
       text = '${request.who(hosts)} asks for it: ${request.quote}',
       hint =
           '${request.kind == AgentRequestKind.credential ? 'With access, an agent can also read the value. ' : ''}'
-          'With any other choice than this session, every agent there can use it until you remove it.',
+          '${request.isMcpServer ? 'Every agent you start there afterwards gets it, until you remove it.' : 'With any other choice than this session, every agent there can use it until you remove it.'}',
       choices = [
         for (final answer in AgentAnswer.values)
           ?_choice(request, answer, groups, hosts),
@@ -244,7 +250,7 @@ class AgentRequestReview {
   ) {
     final place = request.place(answer);
     if (place == null) return null;
-    final who = request.who(hosts), ref = request.ref;
+    final who = request.who(hosts), ref = credentialName(request.ref);
     if (answer == AgentAnswer.session) {
       return (
         answer: answer,

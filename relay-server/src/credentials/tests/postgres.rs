@@ -511,11 +511,12 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     let app = replica(database.pool.clone());
     let v = vectors();
     assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(Ceremony::dev1(&device_list()).upload())).await.status, StatusCode::OK);
-    // The last three cases are each built on another state than the one the history leaves.
-    let cases = v["commits"]["cases"].as_array().unwrap();
-    let (history, others) = cases.split_at(cases.len() - 3);
-    assert_eq!((history.len(), s(&history[17]["name"])), (18, "without_the_committed_row"));
-    let stale = &others[0];
+    // Three cases are each built on another state than the one the history leaves.
+    let (others, history): (Vec<&Value>, Vec<&Value>) = v["commits"]["cases"].as_array().unwrap().iter().partition(|case| {
+        ["a_sessions_row_put_for_every_session", "a_new_index_key", "a_host_was_removed"].contains(&s(&case["name"]))
+    });
+    assert_eq!((history.len(), others.len()), (34, 3));
+    let stale = others[0];
     let commit_of = |case: &Value, base: Value, grants: &[Value]| {
         let expect = &case["expect"];
         json!({"v": 1, "base": base, "directory": signed_hex(&expect["directory"]),
@@ -527,7 +528,7 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     let sealed: Vec<Value> = v["commits"]["grants"].as_array().unwrap().iter().map(grant_hex).collect();
     let at = |row: &Value| (s(&row["scope_hmac"]).to_string(), s(&row["name_hmac"]).to_string());
     // The first commit writes two scopes. Without one of its rows, none of it is taken.
-    let mut partial = commit_of(&history[0], Value::Null, &sealed[..3]);
+    let mut partial = commit_of(history[0], Value::Null, &sealed[..3]);
     partial["rows"].as_array_mut().unwrap().pop();
     let refused = manage(&app, &genesis, Method::POST, "/commit", Some(partial)).await;
     assert_eq!((refused.status, refused.body["detail"].clone()), (StatusCode::BAD_REQUEST, json!("a manifest lists a name with no row")));
@@ -535,7 +536,7 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     assert_eq!(nothing.body, json!({"v": 1, "directory": null, "manifests": {}}));
     let mut base = Value::Null;
     let mut left: BTreeMap<(String, String), Value> = BTreeMap::new();
-    for case in history {
+    for &case in &history {
         let grants = match s(&case["name"]) {
             "first" => &sealed[..3],
             "for_two_sessions" => &sealed[3..],
@@ -561,7 +562,7 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     let refused = manage(&app, &genesis, Method::POST, "/commit", Some(commit_of(stale, json!(other), &[]))).await;
     assert_eq!((refused.status, refused.body["detail"].clone()), (StatusCode::CONFLICT, json!("the directory moved on; read it again")));
     let state = manage(&app, &genesis, Method::GET, "", None).await;
-    assert_eq!(state.body["directory"], signed_hex(&history[17]["expect"]["directory"]));
+    assert_eq!(state.body["directory"], signed_hex(&history[33]["expect"]["directory"]));
 
     // The Station holds exactly the rows the history left, each as committed.
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_rows").fetch_one(&database.pool).await.unwrap();

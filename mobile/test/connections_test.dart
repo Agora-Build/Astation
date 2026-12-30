@@ -852,7 +852,7 @@ void main() {
         ],
       );
       final access = ConnectionAccess(item, _agora(), _groups, _hosts);
-      expect(access.ticked(item), {
+      expect(access.ticked, {
         const ConnectionPlace.group('p1'),
         const ConnectionPlace.repo('git.example.com/team/tool'),
       });

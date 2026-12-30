@@ -934,6 +934,7 @@ void main() {
       expect(refused('A' * 65), ScopePick.badName);
       expect(refused('A' * 64), isNull);
       expect(refused('Atem.Names'), ScopePick.nameReserved);
+      expect(refused('atem.tools'), ScopePick.nameReserved);
       expect(refused('NPM_TOKEN', value: ''), ScopePick.badValue);
       expect(refused('NPM_TOKEN', value: 'a\u0000b'), ScopePick.badValue);
       // Several lines are a value like any other.

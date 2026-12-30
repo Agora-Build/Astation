@@ -481,6 +481,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** For the Connections page ([MobileHostLocks.defaults]). */
     suspend fun hostDefaults(): List<Map<String, Any?>> = current()?.locks?.defaults().orEmpty()
 
+    /** For the Agent Tools page ([MobileHostLocks.tools]). */
+    suspend fun hostTools(): Map<String, Any> = current()?.locks?.tools().orEmpty()
+
     // What agents ask access for
 
     /** The requests the hosts have open, oldest first. */

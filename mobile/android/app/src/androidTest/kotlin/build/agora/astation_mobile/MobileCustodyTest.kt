@@ -681,7 +681,7 @@ class MobileCustodyTest {
     /** The app's agent channel to host-a comes up, or says a new lock state. */
     private suspend fun MobileCustody.agentUp(cred: CredState? = null) = agentEvent("host-a", agent, ready(listOf("host.creds"), cred))
     private suspend fun MobileCustody.says(state: LockState, cause: CredCause, lock: Int, by: String? = null) =
-        agentEvent("host-a", agent, MobileCustody.ChannelEvent.Cred(CredState(state, 1uL, cause, by, lock.toULong(), emptyList())))
+        agentEvent("host-a", agent, MobileCustody.ChannelEvent.Cred(CredState(state, 1uL, cause, by, lock.toULong(), emptyList(), null)))
 
     @Test fun aLockIsClearedUnderTheSameConfirmationBeforeTheGrant() = runBlocking<Unit> {
         lock(locked = true, auto = false)
@@ -893,7 +893,7 @@ class MobileCustodyTest {
         val unlock = channels.getValue("host-a")
         val said = observers.getValue("host-a")
         val everything = listOf("host.unlock", "host.creds", "host.keys")
-        said(ready(everything, CredState(LockState.Locked, 1uL, CredCause.MANAGER, "dev-phone", 1uL, emptyList())))
+        said(ready(everything, CredState(LockState.Locked, 1uL, CredCause.MANAGER, "dev-phone", 1uL, emptyList(), null)))
         assertNull("what the host says of its lock isn't read there", custody.hostLock("host-a")["state"])
         assertEquals(1 to 0, unasked to asked.size)
 
@@ -1006,7 +1006,7 @@ class MobileCustodyTest {
         assertTrue(channel.answers.single().second is UnlockAnswerBody.Grant)
         assertEquals("one confirmation", listOf("Unlock Studio"), authentications)
         assertEquals(listOf(first), custody.requests.map { it.unlockId })
-        hosts(MobileCustody.ChannelEvent.Cred(CredState(LockState.Unlocked, 1uL, CredCause.GRANT, "dev-phone", 0uL, emptyList())))
+        hosts(MobileCustody.ChannelEvent.Cred(CredState(LockState.Unlocked, 1uL, CredCause.GRANT, "dev-phone", 0uL, emptyList(), null)))
         assertTrue(custody.requests.isEmpty())
         settle { station.reports == listOf("host-a") }
     }

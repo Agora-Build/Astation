@@ -12,6 +12,7 @@ import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.CredState
 import uniffi.atem_client_ffi.DefaultScope
 import uniffi.atem_client_ffi.HostDefault
+import uniffi.atem_client_ffi.HostTools
 import uniffi.atem_client_ffi.LockState
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.NoHandle
@@ -162,7 +163,7 @@ class MobileHostLocksTest {
     // The host's state
 
     private fun cred(state: LockState, vararg defaults: HostDefault) =
-        CredState(state, 1_793_264_007_000uL, CredCause.MANAGER, "dev-phone", 3uL, defaults.toList())
+        CredState(state, 1_793_264_007_000uL, CredCause.MANAGER, "dev-phone", 3uL, defaults.toList(), null)
 
     @Test fun aStateIsWhatTheHostReports() {
         val first = cred(LockState.Locked, HostDefault("Agora", "Agora:Playground", DefaultScope.Group("p")))
@@ -184,6 +185,13 @@ class MobileHostLocksTest {
         locks.heard(host, null)
         assertNull(locks.cred(host))
         assertEquals(emptyList<Any>(), locks.defaults())
+    }
+
+    @Test fun aHostSaysWhichAgentToolsItReadAndLacks() {
+        locks.heard(host, cred(LockState.Unlocked))
+        assertEquals("nothing said, nothing shown", emptyMap<String, Any>(), locks.tools())
+        locks.heard(host, cred(LockState.Unlocked).copy(tools = HostTools(3uL, listOf("dialf"))))
+        assertEquals(mapOf(host to mapOf("version" to 3L, "missing" to listOf("dialf"))), locks.tools())
     }
 
     // Reading the statement

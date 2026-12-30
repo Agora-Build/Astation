@@ -1,3 +1,4 @@
+import AstationRemote
 import AtemClient
 import Foundation
 
@@ -15,8 +16,13 @@ enum HostRevoke: Equatable {
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
         + "It leaves every group, its own credentials, memory and vaults are deleted, and your account key is replaced. "
         + "If it’s online, it locks at once. To use it again, pair it again."
-    static let changeCertificate = "If someone you don’t trust may have used this host while it was unlocked, "
-        + "also change the certificate in Agora Console."
+    static let certificate = "the certificate in Agora Console"
+    static let serverKeys = "the keys of its MCP servers"
+
+    /// "…, also change the certificate in Agora Console and the keys of its MCP servers."
+    static func change(_ keys: [String]) -> String {
+        "If someone you don’t trust may have used this host while it was unlocked, also change \(GroupPage.names(keys))."
+    }
 
     /// What `read` gives within `limit`, else nil. One that takes longer is cancelled, since it can hold the account lock
     /// that the removal needs, and its late answer is dropped.
@@ -36,10 +42,16 @@ enum HostRevoke: Equatable {
 
     /// `connections` are the references whose keys the host holds, `Agora:Astation dev`; nil when they can't be read.
     static func text(connections: [String]?) -> String {
-        guard let connections else { return "\(text)\n\nAstation couldn’t check which Agora projects it could use. \(changeCertificate)" }
+        guard let connections else {
+            return "\(text)\n\nAstation couldn’t check which Agora projects and MCP servers it could use. \(change([certificate, serverKeys]))"
+        }
         guard !connections.isEmpty else { return text }
-        let names = connections.map { $0.split(separator: ":", maxSplits: 1).joined(separator: ": ") }
-        return "\(text)\n\nIt could use \(GroupPage.names(names)). \(changeCertificate)"
+        let servers = connections.filter { RemoteMcpServer.name(in: $0) != nil }
+        let names = connections.map {
+            servers.contains($0) ? RemoteMcpServer.label($0) : $0.split(separator: ":", maxSplits: 1).joined(separator: ": ")
+        }
+        let keys = (servers.count < connections.count ? [certificate] : []) + (servers.isEmpty ? [] : [serverKeys])
+        return "\(text)\n\nIt could use \(GroupPage.names(names)). \(change(keys))"
     }
 
     /// The host is off the list, and the credentials change that calls for failed.

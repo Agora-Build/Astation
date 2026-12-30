@@ -593,22 +593,26 @@ private struct StatusLabel: View {
 
 // MARK: - Sheets
 
-/// A sheet's title, text, fields, and its buttons after Cancel. `refusal` takes the note's place, in red.
+/// A sheet's title, text, fields, and its buttons after the one that closes it. `refusal` takes the note's place, in red.
 struct GroupSheet<Fields: View, Actions: View>: View {
     let title: String
     let text: String
     let note: String
     let refusal: String?
+    let close: String
+    let width: CGFloat
     let fields: Fields
     let actions: Actions
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, text: String, note: String = "", refusal: String? = nil, @ViewBuilder fields: () -> Fields,
-        @ViewBuilder actions: () -> Actions) {
+    init(title: String, text: String, note: String = "", refusal: String? = nil, close: String = "Cancel", width: CGFloat = 460,
+        @ViewBuilder fields: () -> Fields, @ViewBuilder actions: () -> Actions) {
         self.title = title
         self.text = text
         self.note = note
         self.refusal = refusal
+        self.close = close
+        self.width = width
         self.fields = fields()
         self.actions = actions()
     }
@@ -624,12 +628,12 @@ struct GroupSheet<Fields: View, Actions: View>: View {
                     .foregroundStyle(refusal == nil ? Color.secondary : .red)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(close) { dismiss() }.keyboardShortcut(.cancelAction)
                 actions
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: width)
     }
 }
 

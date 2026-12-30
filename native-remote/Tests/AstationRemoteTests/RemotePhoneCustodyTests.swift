@@ -268,7 +268,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     private func cred(_ state: LockState = .locked, cause: CredCause = .start, since: UInt64 = 10, lock: UInt64 = 0,
         by: String? = nil) -> CredState {
-        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [])
+        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [], tools: nil)
     }
 
     private func assertThrows(_ expected: RemotePhoneCustody.LockRefused, _ work: () async throws -> Void) async {
@@ -553,6 +553,18 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertNil(page["state"], "a host with no list pinned reports none")
         let other = try await custody.hostLock("host-b")
         XCTAssertTrue(other.isEmpty)
+    }
+
+    func testAHostSaysWhichAgentToolsItReadAndLacks() {
+        let custody = subject()
+        custody.credReported(cred(), host: "host-a")
+        let before = revision(custody)
+        XCTAssertTrue(custody.hostTools.isEmpty, "nothing said, nothing shown")
+        var report = cred()
+        report.tools = HostTools(version: 3, missing: ["dialf"])
+        custody.credReported(report, host: "host-a")
+        XCTAssertEqual(custody.hostTools as NSDictionary, ["host-a": ["version": 3, "missing": ["dialf"]] as [String: Any]])
+        XCTAssertGreaterThan(revision(custody), before, "the page reads again")
     }
 
     func testAHostsChannelReportsItsLockAndTakesTheStatement() async throws {

@@ -77,7 +77,7 @@ void main() {
   });
 
   test('only a whole /history or /links is Astation’s own', () {
-    expect(ChatCommand.of(' /links '), ChatCommand.links);
+    expect(ChatCommand.of('/links '), ChatCommand.links);
     for (final text in ['//links', '/link', '/links x', 'my.cc/history/wii']) {
       expect(ChatCommand.of(text), null, reason: text);
       expect(
@@ -86,6 +86,9 @@ void main() {
         reason: text,
       );
     }
+    expect(ChatCommand.of('/links\n'), ChatCommand.links);
+    expect(ChatCommand.of(' /links'), isNull);
+    expect(ChatCommand.of('\n/history'), isNull);
     expect(ChatCommand.forAgent('//model opus'), '/model opus');
     expect(ChatCommand.forAgent('/model opus'), '/model opus');
     expect(ChatCommand.forAgent('//cdn.a.com/x.js'), '//cdn.a.com/x.js');
@@ -129,6 +132,7 @@ void main() {
         _message(6, _framed('task', 'service:chisel', 'a mark')),
         _message(7, _framed('message', 'member:phone', 'a note')),
         _message(8, 'continue'),
+        _message(9, '<bash-input>ls</bash-input>').withoutNotes!,
       ]);
       expect(texts(earlier, _chat), ['continue', 'check the build', 'fix it']);
       expect(texts(earlier, _target('two')), isEmpty);

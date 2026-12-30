@@ -231,8 +231,7 @@ struct ConnectionSaving {
 }
 
 enum ConnectionPage {
-    static let lead = "Services you sign in to on Agora.Build. Each one brings its own keys and keeps them up to date. "
-        + "Atem sees only what you tick, and never a key."
+    static let lead = "Services your agents can use."
     static let empty = "No connections yet."
     static let signInEnded = "Hosts keep using what you saved. Updates and changes wait until you sign in again."
     static let noDescription = "No description. Agents see only the name."
@@ -258,8 +257,12 @@ enum ConnectionPage {
             }.sorted()
     }
 
-    /// The item's places by scope: Git repos, groups, hosts, then every host. One that is gone is left out.
     static func chips(_ item: AccountConnection.Item, groups: [AccountGroup], hosts: [GroupHost]) -> [Chip] {
+        chips(item.places, groups: groups, hosts: hosts)
+    }
+
+    /// Places by scope: Git repos, groups, hosts, then every host. One that is gone is left out.
+    static func chips(_ places: [ConnectionPlace], groups: [AccountGroup], hosts: [GroupHost]) -> [Chip] {
         func chip(_ place: ConnectionPlace) -> (rank: Int, chip: Chip)? {
             switch place {
             case .repo(let repo): return (0, Chip(scope: "Git repo", name: AccountGroup.shortName(repo: repo)))
@@ -268,7 +271,7 @@ enum ConnectionPage {
             case .global: return (3, Chip(scope: everyScope, name: "Every host"))
             }
         }
-        let chips = item.places.filter { $0.isLive(groups: groups, hosts: hosts) }.compactMap(chip)
+        let chips = places.filter { $0.isLive(groups: groups, hosts: hosts) }.compactMap(chip)
         return (0...3).flatMap { rank in chips.filter { $0.rank == rank }.map(\.chip) }
     }
 
@@ -365,6 +368,7 @@ struct ConnectionAccess: Equatable {
     /// Atem's bound for the scopes of one entry in the list of names.
     static let maxPlaces = 64
     static let tooMany = "Tick 64 places at most, or tick Every host."
+    static let tooFew = "Tick at least one place."
 
     struct Row: Equatable, Identifiable {
         let place: ConnectionPlace
@@ -381,13 +385,24 @@ struct ConnectionAccess: Equatable {
 
     let title: String
     let reason: String
+    let button: String
+    /// It can't be saved with nothing ticked.
+    let needsPlace: Bool
     let parts: [Part]
     /// Where it can be used that the list doesn't offer: a group, a host or a repo this Mac doesn't know of.
     private let unlisted: [ConnectionPlace]
 
     init(_ item: AccountConnection.Item, of connection: AccountConnection, groups: [AccountGroup], hosts: [GroupHost]) {
-        title = "Access for \(connection.fullName(item))"
-        reason = "change where agents can use \(connection.service)"
+        self.init(connection.fullName(item), places: item.places, reason: "change where agents can use \(connection.service)",
+            groups: groups, hosts: hosts)
+    }
+
+    init(_ name: String, places: [ConnectionPlace], reason: String = "", button: String = "Save with Touch ID", needsPlace: Bool = false,
+        groups: [AccountGroup], hosts: [GroupHost]) {
+        title = "Access for \(name)"
+        self.reason = reason
+        self.button = button
+        self.needsPlace = needsPlace
         let parts = [
             Part(title: "Global", rows: [Row(place: .global, title: "Every host", detail: "All agents on your account")]),
             Part(title: "Groups", rows: groups.map {
@@ -400,12 +415,12 @@ struct ConnectionAccess: Equatable {
             }),
         ].filter { !$0.rows.isEmpty }
         self.parts = parts
-        unlisted = item.places.filter { place in !parts.contains { $0.rows.contains { $0.place == place } } }
+        unlisted = places.filter { place in !parts.contains { $0.rows.contains { $0.place == place } } }
     }
 
     /// The places ticked that the list still offers.
-    func ticked(_ item: AccountConnection.Item) -> Set<ConnectionPlace> {
-        Set(item.places).intersection(parts.flatMap(\.rows).map(\.place))
+    func ticked(_ places: [ConnectionPlace]) -> Set<ConnectionPlace> {
+        Set(places).intersection(parts.flatMap(\.rows).map(\.place))
     }
 
     func note(_ ticked: Set<ConnectionPlace>) -> String {
@@ -414,7 +429,8 @@ struct ConnectionAccess: Equatable {
 
     /// Why the ticks can't be saved. nil when they can.
     func refusal(_ ticked: Set<ConnectionPlace>) -> String? {
-        places(ticked).count > Self.maxPlaces ? Self.tooMany : nil
+        let count = places(ticked).count
+        return count > Self.maxPlaces ? Self.tooMany : needsPlace && count == 0 ? Self.tooFew : nil
     }
 
     /// What to save, in the list's order, then what the list doesn't offer. Every host covers the rest, so it is saved

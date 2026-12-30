@@ -322,6 +322,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if live.online {
                 row["attachment"] = live.welcome?.attachmentGen
                 row["activityChanges"] = live.activityChanges
+                row["load"] = live.load?.presentation
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["lastLaunch"] = live.lastLaunch
               }
@@ -2002,6 +2003,35 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
+    case "agentTools", "saveAgentTools", "mcpServers", "saveMcpServer", "changeMcpKey", "deleteMcpServer":
+      guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          var answer = try await device.withCredentials(current: current) { store in
+            try await RemotePhoneAgentToolsPage.answer(call.method, args, in: store)
+          }
+          if call.method == "agentTools" { answer?["hosts"] = self.custody?.hostTools ?? [:] }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneAgentToolsPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: failure.details))
+        }
+      }
+    case "readMcpSettings":
+      reply((try? RemotePhoneAgentToolsPage.pasted(args["text"])) ?? ["servers": [Any]()])
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }

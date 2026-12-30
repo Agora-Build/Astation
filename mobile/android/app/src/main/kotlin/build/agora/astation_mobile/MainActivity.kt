@@ -275,6 +275,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
                         failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
                     "attachment" to workspace?.attachment, "activityChanges" to (workspace?.activityChanges ?: 0),
+                    "load" to workspace?.takeIf { it.online }?.load?.presentation,
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
@@ -869,6 +870,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
+            "agentTools", "saveAgentTools", "mcpServers", "saveMcpServer", "changeMcpKey", "deleteMcpServer" -> agentTools(call, result)
+            "readMcpSettings" -> result.success(MobileCredentialCore().mcpPasted(call.argument<String>("text").orEmpty()))
             "accountGroups", "setAccountGroup", "removeAccountGroup" -> accountGroups(call, result)
             "groupActivity", "sendWorkRequest" -> accountScope.launch {
                 val host = call.argument<String>("host").orEmpty()
@@ -2541,6 +2544,71 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileConnectionsPage.failure(error, saving)
+                result.error(code, message, null)
+            } finally {
+                if (saving) {
+                    managerJob = null
+                    refreshHosts()
+                }
+            }
+        }
+        // Set before the job runs, so one that fails before it first suspends still clears it.
+        if (saving) managerJob = job
+        job.start()
+    }
+
+    /**
+     * The Agent Tools page ([MobileAgentTool]) and the Connections page's MCP servers ([MobileMcpServer]), kept in Atem's
+     * credentials. The core says which change asks the owner: a tick doesn't.
+     */
+    private fun agentTools(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val saving = call.method != "agentTools" && call.method != "mcpServers"
+        val revision = call.argument<String>("revision")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
+            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            (saving && (revision == null || managerJob != null))) {
+            result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (saving) {
+                    homeJob?.cancelAndJoin()
+                    directoryJob?.cancelAndJoin()
+                }
+                // Before the identity is held: custody may still have to open it.
+                val hosts = if (call.method == "agentTools") custody.hostTools() else emptyMap()
+                val answer = withCredentials(active, owner, ::current, reading = !saving,
+                    confirm = { summary -> saving && current() && foreground && confirmOwner("Change Atem credentials", summary) }) { custodian ->
+                    val store = MobileCredentialStore(custodian)
+                    // The page's revision is a string, so the empty one says there is none yet.
+                    val read = revision?.ifEmpty { null }
+                    fun ref() = requireNotNull(call.argument<String>("ref"))
+                    when (call.method) {
+                        "agentTools" -> store.agentTools() + ("hosts" to hosts)
+                        "mcpServers" -> store.mcpServers().let { (servers, at) ->
+                            mapOf("servers" to servers.map { it.json() }, "revision" to at.orEmpty())
+                        }
+                        "saveAgentTools" -> store.saveAgentTools(requireNotNull(call.argument<List<Any?>>("entries"))
+                            .map { requireNotNull(MobileAgentTool.parse(it)) }, read)
+                        "saveMcpServer" -> store.saveMcpServer(requireNotNull(MobileMcpServer.parse(call.argument<Any>("server"))), read)
+                        "changeMcpKey" -> store.changeMcpKey(ref(), requireNotNull(MobileMcpKey.kind(call.argument<String>("kind"))),
+                            requireNotNull(call.argument<String>("name")), requireNotNull(call.argument<String>("value")), read)
+                        else -> store.deleteMcpServer(ref(), read)
+                    }
+                }
+                if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
+                result.success(if (saving) null else answer)
+            } catch (refusal: MobileToolsRefusal) {
+                result.error("tools_refused", refusal.message, refusal.details)
+            } catch (refusal: MobileMcpRefusal) {
+                result.error("mcp_refused", refusal.message, refusal.details)
+            } catch (error: Exception) {
+                val (code, message) = MobileCredentialStore.failure(error, saving)
                 result.error(code, message, null)
             } finally {
                 if (saving) {

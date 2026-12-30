@@ -528,8 +528,10 @@ class MobileCredentialCustodianDeviceTest {
         var lastList = CredNamesList(emptyList(), emptyList())
         for (vector in objects(commits.getJSONArray("cases"))) {
             val name = vector.getString("name")
-            // The client always gives the committed row, and the last three cases are on other states.
-            if (name in setOf("without_the_committed_row", "a_sessions_row_put_for_every_session") + newIndexKeys) continue
+            // These three are on other states.
+            if (name in newIndexKeys + "a_sessions_row_put_for_every_session") continue
+            // The client always gives the committed row, and then nobody is asked.
+            val isRoutine = name in setOf("without_the_committed_row", "an_mcp_server_on_without_a_committed_row")
             val listed = objects(vector.getJSONArray("changes"))
             if (vector.isNull("directory")) feed.push(commits.getJSONObject("index"))
             val added = listed.filter { it.getString("change") == "add_scope" }.associateByTo(HashMap<CredScope, JSONObject>()) { scope(it.get("scope")) }
@@ -537,7 +539,7 @@ class MobileCredentialCustodianDeviceTest {
             for (change in listed) {
                 val kind = change.getString("change")
                 if (kind == "add_scope") continue
-                val scope = if (kind == "names") global else scope(change.get("scope"))
+                val scope = if (kind == "names" || kind == "tools") global else scope(change.get("scope"))
                 added.remove(scope)?.let(feed::push)
                 val reference = change.optString("ref")
                 when (kind) {
@@ -553,6 +555,7 @@ class MobileCredentialCustodianDeviceTest {
                         changes += MobileCredentialChange.Names(list)
                         lastList = list
                     }
+                    "tools" -> changes += MobileCredentialChange.Tools((content(change.get("content")) as CredContent.Tools).tools)
                     "remove_sessions" -> changes += MobileCredentialChange.RemoveSessions(scope, reference,
                         change.getJSONArray("sessions").let { sessions -> (0 until sessions.length()).map(sessions::getString) })
                     else -> fail("$name: $kind")
@@ -564,7 +567,7 @@ class MobileCredentialCustodianDeviceTest {
             written += 1
 
             val expect = vector.getJSONObject("expect")
-            if (expect.getString("confirmation") == "routine") {
+            if (isRoutine || expect.getString("confirmation") == "routine") {
                 assertEquals("$name asked the owner", asked, signer.summaries.size)
                 assertTrue(name, signer.routine > routine)
             } else {
@@ -579,11 +582,11 @@ class MobileCredentialCustodianDeviceTest {
                 assertEquals(name, content(change.get("content")), station.hostRead(scope(change.get("scope")), change.getString("ref")))
             }
         }
-        assertEquals(17, written)
+        assertEquals(34, written)
         val overview = custodian.overview()
         assertEquals(lastList, overview.names)
         assertEquals(listOf(global, MobileCredentialScope.host("dev-1")), overview.scopes.map { it.scope })
-        assertEquals(listOf(listOf(openRouter), emptyList()), references(overview))
+        assertEquals(listOf(listOf("MCP:files-db", "MCP:GitHub Copilot", openRouter), listOf("MCP:GitHub Copilot")), references(overview))
     }
 
     /** The Station's newest commit is the vector's: its rows, its directory, and its keys, each granted to dev-1. */

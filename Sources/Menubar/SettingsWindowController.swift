@@ -158,9 +158,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.label = "Account"
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
-        let (connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
+        let (connections, tools, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
             groups: MainActor.assumeIsolated { hubManager.accountGroups })
         tabs.addTabViewItem(connections)
+        tabs.addTabViewItem(tools)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
         integrations.viewController = integrationController
@@ -1626,22 +1627,28 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     // MARK: - NSWindowDelegate
 
-    /// Settings › Connections and Credentials, on the same groups. Each has a way to the other.
+    /// Settings › Connections, Agent Tools and Credentials, on the same groups. Connections and Credentials each have
+    /// a way to the other.
     static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages,
-        groups: AccountGroups) -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
+        groups: AccountGroups) -> (connections: NSTabViewItem, tools: NSTabViewItem, credentials: NSTabViewItem) {
         let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
+        let tools = NSTabViewItem(identifier: "agent-tools")
         connections.label = "Connections"
+        tools.label = "Agent Tools"
         credentials.label = "Credentials"
         func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
         connections.viewController = MainActor.assumeIsolated {
             NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showCredentials: show(credentials)))
         }
+        tools.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: AgentToolsPane(hubManager: hubManager, pages: pages, groups: groups))
+        }
         credentials.viewController = MainActor.assumeIsolated {
             NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showConnections: show(connections)))
         }
-        return (connections, credentials)
+        return (connections, tools, credentials)
     }
 
     static func audioTabItems(recording: AudioRecordingViewController, transcription: TranscriptionViewController) -> [NSTabViewItem] {
@@ -1735,6 +1742,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         case "account": (symbol, color) = ("person.fill", 0x3478F6)
         case "groups": (symbol, color) = ("rectangle.grid.1x2.fill", 0x6E56CF)
         case "connections": (symbol, color) = ("powerplug.fill", 0x0B7285)
+        case "agent-tools": (symbol, color) = ("hammer.fill", 0x6E56CF)
         case "integrations": (symbol, color) = ("square.grid.2x2.fill", 0x2F9E57)
         case "credentials": (symbol, color) = ("key.fill", 0xE8890C)
         case "recording": (symbol, color) = ("waveform", 0x0F9AA8)

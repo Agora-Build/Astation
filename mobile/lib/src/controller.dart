@@ -197,6 +197,16 @@ class WorkspaceController extends ChangeNotifier {
     return null;
   }
 
+  /// What the pages call a host, or its ID when this phone doesn't know it.
+  String hostName(String id) => switch (host(id)) {
+    final HostSummary known => hostTitle(known, snapshot!.hosts),
+    null => id,
+  };
+
+  /// How busy the host of [target] is, null while nobody says.
+  List<HostLoadPart>? load(AgentTarget target) =>
+      host(target.host)?.load?.parts(target.session);
+
   List<RecentChat> get recentChats {
     final state = snapshot;
     if (state == null) return [];
@@ -2624,14 +2634,15 @@ String latestLine(List<ChatMessage> messages) {
     final user = message.role == MessageRole.user;
     final framed = user ? FramedPrompt.parse(message.markdown) : null;
     var text = plainLine(framed?.text ?? message.markdown);
-    if (text.isEmpty && message.tools.isNotEmpty) {
+    final written = text.isNotEmpty;
+    if (!written && message.tools.isNotEmpty) {
       final tool = message.tools.last;
       text = plainLine(
         tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
       );
     }
     if (text.isEmpty) continue;
-    if (user) {
+    if (user && written) {
       final from = switch (framed?.isTask) {
         true => 'Task',
         false => 'Message',

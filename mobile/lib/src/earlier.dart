@@ -31,9 +31,10 @@ enum ChatCommand {
   const ChatCommand(this.name, this.about);
   final String name, about;
 
-  /// The command [text] is, and nothing besides.
+  /// The command [text] is, and nothing besides. A space before it makes it a
+  /// message.
   static ChatCommand? of(String text) =>
-      values.where((command) => command.name == text.trim()).firstOrNull;
+      values.where((command) => command.name == text.trimRight()).firstOrNull;
 
   /// Those that fit what is typed so far.
   static List<ChatCommand> starting(String text) =>

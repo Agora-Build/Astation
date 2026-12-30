@@ -85,7 +85,12 @@ final class HostPageTests: XCTestCase {
             HostRevoke.text + "\n\nIt could use Agora: Astation dev and Agora: Playground. " + change)
         XCTAssertEqual(HostRevoke.text(connections: []), HostRevoke.text, "it held no certificate")
         XCTAssertEqual(HostRevoke.text(connections: nil),
-            HostRevoke.text + "\n\nAstation couldn’t check which Agora projects it could use. " + change)
+            HostRevoke.text + "\n\nAstation couldn’t check which Agora projects and MCP servers it could use. "
+                + change.dropLast() + " and the keys of its MCP servers.")
+        XCTAssertEqual(HostRevoke.text(connections: ["Agora:Astation dev", "MCP:GitHub"]),
+            HostRevoke.text + "\n\nIt could use Agora: Astation dev and MCP server GitHub. " + change.dropLast() + " and the keys of its MCP servers.")
+        XCTAssertEqual(HostRevoke.text(connections: ["MCP:GitHub"]), HostRevoke.text + "\n\nIt could use MCP server GitHub. "
+            + "If someone you don’t trust may have used this host while it was unlocked, also change the keys of its MCP servers.")
     }
 
     @MainActor

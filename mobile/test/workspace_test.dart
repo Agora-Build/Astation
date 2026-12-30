@@ -736,7 +736,7 @@ void main() {
           find.descendant(of: card, matching: finder);
       final preview = inCard(find.byKey(const ValueKey('chat-preview')));
       final host = inCard(find.byKey(const ValueKey('chat-host')));
-      expect(tester.widget<Text>(host).data, 'genie-preview');
+      expect(tester.widget<Text>(host).data, 'Genie');
       expect(inCard(find.textContaining(provider)), findsNothing);
 
       final line = tester.renderObject<RenderParagraph>(preview);
@@ -1030,13 +1030,10 @@ void main() {
     await tester.pumpAndSettle();
     final title = find.byKey(const ValueKey('machine-name-Brents-Worki'));
     expect(tester.widget<Text>(title).data, '\u2068Brents-Working-Truck\u2069');
+    // Once: its ID is on its own page.
     expect(
-      tester
-          .widget<Text>(
-            find.byKey(const ValueKey('host-name-Brents-Worki-14021bef')),
-          )
-          .data,
-      '\u2068Brents-Working-Truck\u2069 · Brents-Worki-14021bef',
+      find.byKey(const ValueKey('host-name-Brents-Worki-14021bef')),
+      findsNothing,
     );
     // Its own page is headed by the name too, over the ID.
     await tester.tap(
@@ -1275,6 +1272,40 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('the chat shows how busy its host is', (tester) async {
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = PreviewGateway(signedIn: true)
+      ..load = const HostLoad(
+        cpu: 12,
+        memory: 43,
+        disks: {'codex-preview': 94, 'claude-preview': 94},
+      );
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    final numbers = find.text('C12M43D94', findRichText: true);
+    expect(numbers, findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('CPU 12 %, Memory 43 %, Disk 94 %')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Conversation details'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('CPU 12 % · Memory 43 % · Disk 94 %', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.tapAt(const Offset(160, 20));
+    await tester.pumpAndSettle();
+
+    gateway.drop();
+    await tester.pumpAndSettle();
+    expect(numbers, findsNothing, reason: 'they would be old');
+  });
+
   testWidgets('an open chat stays while its host is away', (tester) async {
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
@@ -1304,7 +1335,10 @@ void main() {
     gateway.drop();
     await tester.pumpAndSettle();
     expect(find.text('Astation mobile'), findsOneWidget);
-    expect(find.textContaining('Codex on '), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('chat-header-host'))).data,
+      'Genie',
+    );
     expect(words, findsOneWidget);
     expect(older, findsNothing);
     expect(box, findsNothing);

@@ -71,6 +71,8 @@ ThemeData astationTheme() => ThemeData(
   inputDecorationTheme: InputDecorationTheme(
     filled: true,
     fillColor: AppColors.surface,
+    // A hint isn't taken for what is typed.
+    hintStyle: const TextStyle(color: AppColors.muted),
     border: OutlineInputBorder(
       borderRadius: BorderRadius.circular(12),
       borderSide: const BorderSide(color: AppColors.line),

@@ -230,7 +230,10 @@ struct AtemAgentInfo: Identifiable {
         processState = session.state
         model = session.model.map(AgentAuthText.modelLabel)
         groupID = session.group_id
-        lastMessage = session.last_message?.preview
+        lastMessage = session.last_message.flatMap { message in
+            let (ran, rest) = TerminalText.split(message.preview)
+            return rest.isEmpty ? ran.last.map { "\($0.kind.rawValue): \($0.text)" } : rest
+        }
     }
 
     var isRunning: Bool { processState == "running" }

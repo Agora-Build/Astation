@@ -75,7 +75,7 @@ flowchart LR
 - If an approval is pending, show its card above the conversation list. Multiple
   requests use a compact stack, with a count, horizontal swipe, previous/next
   controls and **Show all**. The complete pending list opens in a sheet.
-- Show the conversation, provider, host name/short ID, summary and exact command.
+- Show the conversation, provider, host name, summary and exact command.
   **Review request** opens that specific agent's conversation and approval card.
   Each answer applies only to its original request, even across different hosts.
 - Resolved, expired or answered-elsewhere requests leave the home stack while
@@ -113,9 +113,10 @@ flowchart LR
 
 - Mobile is chat-first. There is no terminal, raw shell command input, terminal
   Take Control toolbar or ANSI screen as the primary interaction.
-- The header keeps the agent/provider, Atem name/short ID and agent activity
-  visible. Ready is green. Process state, activity and connection freshness
-  remain separate values in the real implementation.
+- The header keeps the agent's symbol, the conversation's name and the host's
+  name visible. The host's ID is under Connection details. Ready is green.
+  Process state, activity and connection freshness remain separate values in
+  the real implementation.
 - Preserve paragraphs, headings, emphasis, lists, code, copy actions, tables
   and links. Links show their destination before leaving the app. Do not load
   remote images or execute embedded markup automatically.
@@ -131,7 +132,7 @@ flowchart LR
   keyboard activation also opens it for accessibility; right-click works in
   the browser preview.
 - The pop-up lists conversations across Atem instances, showing the agent name,
-  provider, host name/short ID and activity. Mark the current conversation.
+  provider, host name and activity. Mark the current conversation.
   Select a row to switch directly into that chat while keeping each draft.
   Viewing another chat does not acquire control or submit a message.
 - Keep **Show all agents** pinned at the bottom of the pop-up. It closes the

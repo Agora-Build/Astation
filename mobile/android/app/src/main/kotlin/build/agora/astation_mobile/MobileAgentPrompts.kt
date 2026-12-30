@@ -319,9 +319,9 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         pollOffset = (pollOffset + count) % batches.size
     }
 
-    /** The host says in words why it can't take a prompt now. Every other refusal keeps its code. */
+    /** The host's words for why it doesn't take a prompt, else the code. Files that aren't there yet are sent again by the code. */
     private fun refusal(record: MobilePromptJournal.Record, code: String, data: JSONObject) =
-        (data.opt("detail") as? String)?.takeIf { record.kind == "prompt" && code == "busy" && it.toByteArray().size <= 512 } ?: code.take(128)
+        (data.opt("detail") as? String)?.takeIf { record.kind == "prompt" && code != "files_not_ready" && it.toByteArray().size <= 512 } ?: code.take(128)
 
     fun receive(op: String, re: String?, json: String): Boolean {
         if (closed || op !in setOf("error", "receipt", "receipts", "lease", "lease_released", "lease_changed")) return false

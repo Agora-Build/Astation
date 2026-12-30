@@ -270,7 +270,8 @@ and choose a running agent to read its chat. The chat opens at the latest reply
 and follows new output. Scroll up to read older messages; they load by themselves
 and what you are reading stays in place. **Retry** shows only when loading fails.
 Scroll to the bottom to follow replies again. A thin line shows when one of
-Claude Code's background commands or agents finished. Tap a web address to open it
+Claude Code's background commands or agents finished. A command run with `!` in
+its terminal shows as in a terminal, with its output. Tap a web address to open it
 in the browser. Reading leaves the current controller in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. To hand control
 to another device while keeping the chat open, tap **Conversation details → Release control**.
@@ -412,7 +413,7 @@ the list nears its end.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`4e109922a34e9e839a3c9bafd8c79f89ac18d723`** on both platforms.
+- Atem SDK **`6c852044c59b05400274250168218ac8246c8efc`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

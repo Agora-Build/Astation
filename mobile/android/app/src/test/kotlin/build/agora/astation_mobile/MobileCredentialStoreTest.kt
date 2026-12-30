@@ -31,7 +31,7 @@ private val repo = MobileCredentialScope.repo(dialf)
 private val host = MobileCredentialScope.host("dev-1")
 
 /** acct-1: mgr-1 manages it, and dev-1 is its host, in the group, which holds the repo. */
-private class Account {
+internal class Account {
     val core = CredentialStandIn("acct-1")
     val station = CredentialMemoryStation(core)
     val signer = CredentialTestSigner()

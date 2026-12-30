@@ -8,9 +8,11 @@ import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'mcp_servers.dart';
 import 'models.dart';
 import 'note.dart';
 import 'scoped_item.dart';
+import 'secret_field.dart';
 import 'session_access.dart';
 import 'session_accesses.dart';
 import 'start_over.dart';
@@ -131,6 +133,11 @@ class _CredentialsPageState extends State<CredentialsPage> {
               title: _title,
               onConnection: widget.onConnection,
             ),
+            McpKeys(
+              controller: controller,
+              reviewed: widget.reviewed,
+              title: _title,
+            ),
           ],
         ],
       );
@@ -195,7 +202,7 @@ class _SessionRowsState extends State<_SessionRows> {
               for (final access in list)
                 AccountRow(
                   key: ValueKey('session-${access.id}'),
-                  title: access.name,
+                  title: access.shown,
                   sub: access.who(widget.hosts),
                   wrap: true,
                   trailing: TextButton(
@@ -799,7 +806,7 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
       if (credential) ...[
         Padding(
           padding: const EdgeInsets.only(top: 10),
-          child: _ValueField(onChanged: (text) => value = text),
+          child: SecretField(onChanged: (text) => value = text),
         ),
         field(
           'scoped-description',
@@ -907,100 +914,11 @@ class _ValueSheetState extends State<_ValueSheet> with SheetSaving {
     onSave: saving ? null : _save,
     children: [
       const SizedBox(height: 14),
-      _ValueField(
+      SecretField(
         hint: ValueChange.hint,
         autofocus: true,
         onChanged: (text) => value = text,
       ),
     ],
   );
-}
-
-/// A credential's value. It is drawn as dots until it has a line break, and
-/// in full from then on, with a sentence that says so. An obscured field
-/// takes one line and drops the line breaks of what is pasted into it, so
-/// this one draws the dots itself.
-class _ValueField extends StatefulWidget {
-  const _ValueField({
-    this.hint = 'Value',
-    this.autofocus = false,
-    required this.onChanged,
-  });
-  final String hint;
-  final bool autofocus;
-  final ValueChanged<String> onChanged;
-
-  @override
-  State<_ValueField> createState() => _ValueFieldState();
-}
-
-class _ValueFieldState extends State<_ValueField> {
-  final _value = _SecretController();
-
-  @override
-  void dispose() {
-    _value.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final lines = _value.hasLines;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          key: const ValueKey('scoped-value'),
-          controller: _value,
-          autofocus: widget.autofocus,
-          minLines: 1,
-          maxLines: 6,
-          keyboardType: lines
-              ? TextInputType.multiline
-              : TextInputType.visiblePassword,
-          textInputAction: lines
-              ? TextInputAction.newline
-              : TextInputAction.done,
-          // As an obscured field has them: a secret is never completed,
-          // corrected or learnt.
-          autocorrect: false,
-          enableSuggestions: false,
-          enableIMEPersonalizedLearning: false,
-          smartDashesType: SmartDashesType.disabled,
-          smartQuotesType: SmartQuotesType.disabled,
-          decoration: InputDecoration(hintText: widget.hint),
-          onChanged: (text) {
-            widget.onChanged(text);
-            if (_value.hasLines != lines) setState(() {});
-          },
-        ),
-        if (lines)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text(
-              ScopePick.valueShown,
-              key: ValueKey('scoped-value-shown'),
-              style: smallText,
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _SecretController extends TextEditingController {
-  bool get hasLines => text.contains(RegExp('[\n\r]'));
-
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
-  }) => hasLines
-      ? super.buildTextSpan(
-          context: context,
-          style: style,
-          withComposing: withComposing,
-        )
-      : TextSpan(style: style, text: '•' * text.length);
 }

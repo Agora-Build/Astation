@@ -13,6 +13,8 @@ struct AccountConnectionsPage: View {
     let saving: ConnectionSaving
     /// Starts the credentials over, once no device can open them any more; nil while one can.
     var startOver: (() async throws -> Void)?
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     var requests: AgentRequests?
     var showCredentials: () -> Void = {}
 
@@ -25,8 +27,9 @@ struct AccountConnectionsPage: View {
 
     var body: some View {
         AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), groups: groups,
-            hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, requests: requests,
-            openPortal: openPortal, showCredentials: showCredentials)
+            hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, servers: servers,
+            serverSaving: serverSaving, requests: requests, openPortal: openPortal,
+            showCredentials: showCredentials)
             // The owner may be back from signing in to Agora Console on Agora.Build.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if hubManager.agoraSignInEnded { hubManager.refreshProjects() }
@@ -75,6 +78,9 @@ struct AccountConnectionsView: View {
     var unread: String?
     /// Takes the list's place, under `unread`, once no device can open what was saved any more.
     var startOver: (() async throws -> Void)?
+    /// The MCP servers, nil while they can't be read.
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     /// Agents' requests for a connection, above the list.
     var requests: AgentRequests?
     /// Opens Agora.Build, where you sign in to a service and out of it. nil while this Mac can't.
@@ -115,6 +121,9 @@ struct AccountConnectionsView: View {
                 if startOver == nil {
                     if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
                     ForEach(connections, content: service)
+                }
+                if let servers, let serverSaving {
+                    McpServersSection(servers: servers, groups: groups, hosts: hosts, saving: serverSaving)
                 }
                 Text(footer).font(.caption).foregroundStyle(.secondary)
                     .environment(\.openURL, OpenURLAction { _ in
@@ -196,18 +205,7 @@ struct AccountConnectionsView: View {
                 if chips.isEmpty {
                     Text(ConnectionPage.noAccess).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    FlowLayout(spacing: 6) {
-                        ForEach(chips) { chip in
-                            HStack(spacing: 5) {
-                                Text(chip.scope).foregroundStyle(.secondary)
-                                Text(chip.name)
-                            }
-                            .font(.caption)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
+                    PlaceChips(chips: chips)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,7 +243,7 @@ struct AccountConnectionsView: View {
                 }
             }
         case .access(let connection, let item):
-            ConnectionAccessSheet(access: ConnectionAccess(item, of: connection, groups: groups, hosts: hosts), item: item) { places, reason in
+            ConnectionAccessSheet(access: ConnectionAccess(item, of: connection, groups: groups, hosts: hosts), places: item.places) { places, reason in
                 save(reason, in: connection.id) { $0.update(item.id) { $0.places = places } }
             }
         case .makeDefault(let connection, let item):
@@ -287,6 +285,26 @@ struct AccountConnectionsView: View {
                 } catch { failure = error.localizedDescription }
             } catch {
                 failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Where agents can use something: "Group Portal", "Host Genie", "Every host".
+struct PlaceChips: View {
+    let chips: [ConnectionPage.Chip]
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            ForEach(chips) { chip in
+                HStack(spacing: 5) {
+                    if chip.scope != ConnectionPage.everyScope { Text(chip.scope).foregroundStyle(.secondary) }
+                    Text(chip.name)
+                }
+                .font(.caption)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -406,10 +424,10 @@ struct ConnectionAccessSheet: View {
     let save: ([ConnectionPlace], String) -> Void
     @State private var ticked: Set<ConnectionPlace>
 
-    init(access: ConnectionAccess, item: AccountConnection.Item, save: @escaping ([ConnectionPlace], String) -> Void) {
+    init(access: ConnectionAccess, places: [ConnectionPlace], save: @escaping ([ConnectionPlace], String) -> Void) {
         self.access = access
         self.save = save
-        _ticked = State(initialValue: access.ticked(item))
+        _ticked = State(initialValue: access.ticked(places))
     }
 
     var body: some View {
@@ -435,7 +453,7 @@ struct ConnectionAccessSheet: View {
                 }
             }
         } actions: {
-            Button("Save with Touch ID") { save(access.places(ticked), access.reason) }
+            Button(access.button) { save(access.places(ticked), access.reason) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(refusal != nil)

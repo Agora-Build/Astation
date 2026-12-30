@@ -199,8 +199,8 @@ internal class MobileAgoraKey(val appId: String, val certificate: String)
 /** The account's credentials changed since the `revision` that a save is based on. */
 internal class MobileCredentialStaleRevision : Exception("Credentials store: stale revision")
 
-internal class MobileCredentialStore(private val custodian: MobileCredentialCustodian,
-    private val core: MobileCredentialCore = MobileCredentialCore()) {
+internal class MobileCredentialStore(internal val custodian: MobileCredentialCustodian,
+    internal val core: MobileCredentialCore = MobileCredentialCore()) {
 
     /** A reference as Atem compares it: two that differ only in ASCII case are one. */
     private fun key(reference: String): String = try { core.reference(reference).key } catch (_: AtemException) { reference }
@@ -211,11 +211,11 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     private fun sameService(one: String, other: String) = one.lowercase() == other.lowercase()
 
     /** A place as the scope of a row. One that names no scope is refused. */
-    private fun scope(place: MobileConnectionPlace?): CredScope = place?.let { MobileCredentialScope.of(it.scope, it.id) }
+    fun scope(place: MobileConnectionPlace?): CredScope = place?.let { MobileCredentialScope.of(it.scope, it.id) }
         ?: throw MobileCredentialFailure(MobileCredentialFailure.NO_SCOPE)
 
     /** What this phone can read: not credentials whose keys it doesn't hold, or doesn't hold yet. */
-    private suspend fun readable(): MobileCredentialOverview {
+    suspend fun readable(): MobileCredentialOverview {
         val overview = custodian.overview(holders = false)
         (overview.status as? MobileCredentialOverview.Status.TakeoverRequired)?.let {
             throw MobileCredentialFailure(if (overview.waitingForKeys) MobileCredentialFailure.WAITING_FOR_KEYS
@@ -386,7 +386,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         if (agora.certificate.isEmpty()) emptyList() else listOf(CredField("certificate", agora.certificate)), sessions)
 
     /** The directory's counter, which every commit to the account's credentials raises. Null while there is none. */
-    private fun revision(overview: MobileCredentialOverview): String? = overview.directoryCounter?.toString()
+    fun revision(overview: MobileCredentialOverview): String? = overview.directoryCounter?.toString()
 
     /**
      * What the list of names holds of a connection, for a page to carry into its next change, with the revision it was
@@ -459,12 +459,10 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             val agora = try { fetch(id) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
             if (custodian.content(first, entry.reference) == content(agora)) continue
             entry.scopes.mapTo(rows) { MobileCredentialChange.Put(it, entry.reference, content(agora)) }
-            // A host's row that the entry doesn't name is the key for some sessions there, which it keeps.
-            for (held in overview.scopes) {
-                if (held.scope.kind != CredScopeKind.HOST || held.scope in entry.scopes ||
-                    held.rows.none { key(it.reference) == key(entry.reference) }) continue
-                val sessions = (custodian.content(held.scope, entry.reference) as? CredContent.Connection)?.sessions ?: continue
-                rows += MobileCredentialChange.Put(held.scope, entry.reference, content(agora, sessions))
+            // The key for some sessions there, which it keeps.
+            for (scope in sessionScopes(entry, overview)) {
+                val sessions = (custodian.content(scope, entry.reference) as? CredContent.Connection)?.sessions ?: continue
+                rows += MobileCredentialChange.Put(scope, entry.reference, content(agora, sessions))
             }
             updated += 1
         }
@@ -472,16 +470,21 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         return updated
     }
 
+    /** The hosts where only some sessions have an entry's credential: a host's row that the entry doesn't name. */
+    fun sessionScopes(entry: CredListEntry, overview: MobileCredentialOverview): List<CredScope> = overview.scopes.filter { held ->
+        held.scope.kind == CredScopeKind.HOST && held.scope !in entry.scopes && held.rows.any { same(it.reference, entry.reference) }
+    }.map { it.scope }
+
     /**
      * The rows and the list for the choices to keep. The connections' entries and defaults become [names]'; the named
-     * values' stay as they are stored.
+     * values' and the MCP servers' stay as they are stored.
      */
     private suspend fun changes(connections: List<MobileAccountConnection>, names: MobileConnectionNames, stored: CredNamesList,
         fetch: suspend (String) -> MobileAgoraKey): List<MobileCredentialChange> {
         val ids = LinkedHashMap<String, String>()
         for (connection in connections) for (item in shown(connection))
             reference(connection.service, item.name)?.let { ids.putIfAbsent(it, item.id) }
-        val before = stored.entries.filter { isConnection(it.reference) }
+        val before = stored.entries.filter { isServiceConnection(it.reference) }
         val rows = mutableListOf<MobileCredentialChange>()
         val entries = mutableListOf<CredListEntry>()
         for (entry in names.entries) {
@@ -504,9 +507,9 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         // A service has one default in each group and one with none, so a named value keeps its own only where no
         // connection has it now.
         val others = stored.defaults.filter { other ->
-            !isConnection(other.reference) && defaults.none { it.groupId == other.groupId && sameService(it.service, other.service) }
+            !isServiceConnection(other.reference) && defaults.none { it.groupId == other.groupId && sameService(it.service, other.service) }
         }
-        return rows + MobileCredentialChange.Names(CredNamesList(entries + stored.entries.filterNot { isConnection(it.reference) },
+        return rows + MobileCredentialChange.Names(CredNamesList(entries + stored.entries.filterNot { isServiceConnection(it.reference) },
             defaults + others))
     }
 
@@ -543,7 +546,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         val entries = list.entries.filter { key(it.reference) == key(ref) }
         if (entries.any { place in it.scopes }) return
         val content = if (isConnection(ref)) entries.single().scopes.firstOrNull()?.let { custodian.content(it, ref) }
-            ?: content(fetch(ref))
+            ?: if (isServiceConnection(ref)) content(fetch(ref)) else throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
             else value(ref, entries)
         // The host's row for some sessions, which its list of names doesn't show.
         val sessions = if (session == null) emptyList() else overview.scopes.firstOrNull { it.scope == place }?.rows
@@ -579,13 +582,13 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     private fun sessions(content: CredContent) = when (content) {
         is CredContent.Value -> content.sessions
         is CredContent.Connection -> content.sessions
-        is CredContent.Names -> emptyList()
+        is CredContent.Names, is CredContent.Tools -> emptyList()
     }
 
     private fun withSessions(content: CredContent, sessions: List<String>) = when (content) {
         is CredContent.Value -> content.copy(sessions = sessions)
         is CredContent.Connection -> content.copy(sessions = sessions)
-        is CredContent.Names -> content
+        is CredContent.Names, is CredContent.Tools -> content
     }
 
     // For one session
@@ -627,6 +630,9 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
         /** A `:` makes a reference a connection's. */
         private fun isConnection(reference: String) = ':' in reference
+
+        /** A connection of a service you sign in to: every one but an MCP server, which the owner typed. */
+        fun isServiceConnection(reference: String) = isConnection(reference) && MobileMcpServer.name(reference) == null
 
         /** Whether an agent asks for a connection, else for a named value. */
         fun namesConnection(reference: String) = isConnection(reference) || isAppId(reference)

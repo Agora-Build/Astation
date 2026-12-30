@@ -137,6 +137,13 @@ class AccountSummary {
   );
 }
 
+/// What a host is called: its name, with the end of its ID when another host
+/// has the same one.
+String hostTitle(HostSummary host, List<HostSummary> all) =>
+    all.where((other) => other.shortName == host.shortName).length > 1
+    ? '${host.shortName} · ${host.id.split('-').last}'
+    : host.shortName;
+
 @immutable
 class HostSummary {
   const HostSummary({
@@ -155,6 +162,7 @@ class HostSummary {
     this.pairedOn,
     this.machineProof,
     this.activityChanges = 0,
+    this.load,
   });
   final String id;
   final String name;
@@ -186,6 +194,9 @@ class HostSummary {
   /// connection, so an open Activity page knows when to read on.
   final int activityChanges;
 
+  /// Null while the host isn't connected, or hasn't said yet.
+  final HostLoad? load;
+
   /// The host as a sentence names it: its own name, else the one it paired
   /// under.
   String get shortName {
@@ -209,12 +220,6 @@ class HostSummary {
             RegExp(r'^[0-9a-f]+$').hasMatch(part.substring(dash + 1))
         ? part.substring(0, dash)
         : part;
-  }
-
-  String get displayName {
-    final named = hostName;
-    if (named != null) return '\u2068$named\u2069 · $id';
-    return id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $id';
   }
 
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
@@ -241,7 +246,56 @@ class HostSummary {
     activityChanges: json['activityChanges'] == null
         ? 0
         : _integer(json, 'activityChanges'),
+    load: json['load'] == null
+        ? null
+        : HostLoad.fromJson(_object(json['load'])),
   );
+}
+
+/// One of the numbers that say how busy a host is, null when its Atem couldn't
+/// read it.
+typedef HostLoadPart = ({String name, int? percent, bool high});
+
+extension HostLoadWords on HostLoadPart {
+  /// "C12", or "C--". 100 is written as 99, so it keeps its two digits.
+  String get short =>
+      name[0] +
+      (percent == null ? '--' : '${math.min(percent!, 99)}'.padLeft(2, '0'));
+  String get words => '$name ${percent == null ? '--' : '$percent %'}';
+}
+
+/// How busy a host is, as its Atem last said it: percentages.
+@immutable
+class HostLoad {
+  const HostLoad({
+    this.cpu,
+    this.cpuLong = false,
+    this.memory,
+    this.disks = const {},
+  });
+  final int? cpu, memory;
+
+  /// The CPU has been above 90 for five minutes.
+  final bool cpuLong;
+
+  /// By session, the disk with the session's folder.
+  final Map<String, int> disks;
+
+  factory HostLoad.fromJson(Map<String, Object?> json) => HostLoad(
+    cpu: json['cpu'] as int?,
+    cpuLong: json['cpuLong'] == true,
+    memory: json['memory'] as int?,
+    disks: _object(json['disks']).cast<String, int>(),
+  );
+
+  List<HostLoadPart> parts(String session) {
+    final disk = disks[session];
+    return [
+      (name: 'CPU', percent: cpu, high: cpuLong),
+      (name: 'Memory', percent: memory, high: (memory ?? 0) > 90),
+      (name: 'Disk', percent: disk, high: (disk ?? 0) > 90),
+    ];
+  }
 }
 
 @immutable
@@ -570,6 +624,12 @@ class ChatMessage {
     multiLine: true,
   );
 
+  // What somebody ran in Claude Code's terminal with `!`, and what it printed.
+  // The Mac's twin is `TerminalText.split`.
+  static final _terminal = RegExp(
+    r'\s*<bash-(input|stdout|stderr)>([\s\S]*?)(?:</bash-\1>|(?![\s\S]))',
+  );
+
   static String? _field(String note, String name) {
     final start = note.indexOf('<$name>');
     final end = start < 0 ? -1 : note.indexOf('</$name>', start);
@@ -591,12 +651,36 @@ class ChatMessage {
     });
   }
 
-  /// The words its sender wrote and a line for each note that has one, or null
-  /// when that leaves nothing.
+  /// The words its sender wrote, a line for each note that has one and a tool
+  /// for a command it begins with, or null when that leaves nothing.
   ChatMessage? get withoutNotes {
-    if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
-    final words = markdown.replaceAll(_notes, '').trim();
-    final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
+    if (role != MessageRole.user) return this;
+    final tools = [...this.tools];
+    var start = 0;
+    while (true) {
+      final part = _terminal.matchAsPrefix(markdown, start);
+      if (part == null) break;
+      start = part.end;
+      var detail = part[2]!.trim();
+      if (detail.isEmpty) continue;
+      // Claude Code escapes what a command printed, not the command.
+      if (part[1] != 'input') {
+        detail = detail
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&');
+      }
+      final title = switch (part[1]) {
+        'input' => 'Command',
+        'stdout' => 'Output',
+        _ => 'Errors',
+      };
+      tools.add(ToolActivity(title: title, detail: detail));
+    }
+    final sent = markdown.substring(start);
+    if (start == 0 && !_notes.hasMatch(sent)) return this;
+    final words = sent.replaceAll(_notes, '').trim();
+    final notes = _notes.allMatches(sent).map(_note).nonNulls.toList();
     if (words.isEmpty && tools.isEmpty && notes.isEmpty && files.isEmpty) {
       return null;
     }
@@ -1725,10 +1809,6 @@ class IntegrationAccessReview {
   final DateTime expires;
 }
 
-/// A host's checked name in a bidi isolate, beside its atem_id.
-String custodyHostLabel(String host, String? name) =>
-    name == null ? host : '\u2068$name\u2069 ($host)';
-
 /// A host removal that didn't finish.
 @immutable
 class HostRemovalOffer {
@@ -1746,7 +1826,7 @@ class HostRemovalOffer {
 
   /// A signed removal is saved; Cancel Removal drops it.
   final bool canCancel;
-  String get hostLabel => custodyHostLabel(host, hostName);
+  String get hostLabel => hostName == null ? host : '\u2068$hostName\u2069';
 
   factory HostRemovalOffer.fromJson(Map<String, Object?> json) =>
       HostRemovalOffer(

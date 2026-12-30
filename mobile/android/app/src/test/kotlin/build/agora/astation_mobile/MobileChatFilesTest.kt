@@ -487,6 +487,17 @@ class MobileChatFilesTest {
         assertEquals("Run it", host.sender.cancel(id, host)?.text)
     }
 
+    @Test fun aCommandSaysThatTheChatDoesNotTakeIt() {
+        for ((text, reason) in listOf("/model" to "Commands can’t be sent from the chat yet.", " !ls" to "Commands can’t be sent from the chat yet.",
+            "Run it" to "The host didn’t take this message. Try again.")) {
+            val host = Host()
+            host.sender.send(text, emptyList(), target, host)
+            host.became(host.prompts[0].request, "refused", "invalid_request")
+            host.sender.advance(host)
+            assertEquals(text, failed(reason), host.message.state)
+        }
+    }
+
     @Test fun anotherAccountStartsWithNothing() {
         val host = Host()
         val file = file("a.bin", 300_000)

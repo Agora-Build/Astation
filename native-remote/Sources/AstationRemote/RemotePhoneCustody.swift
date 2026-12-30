@@ -776,6 +776,14 @@ public final class RemotePhoneCustody {
         }
     }
 
+    /// Which saved agent tools each host read last, by the row's version, and the programs of theirs it lacks, for the
+    /// Agent Tools page's Flutter bridge. A host that said neither isn't there.
+    public var hostTools: [String: Any] {
+        (current()?.creds ?? [:]).compactMapValues { cred in
+            cred.tools.map { ["version": Int(clamping: $0.version), "missing": $0.missing] as [String: Any] }
+        }
+    }
+
     // MARK: Agents' requests
 
     /// This phone's agent channel to `host` is ready.

@@ -36,8 +36,26 @@ final class PromptNoteTests: XCTestCase {
         }
     }
 
+    func testACommandFromTheTerminalIsNobodysMessage() {
+        for (text, found, rest) in [
+            ("<bash-input> echo '&lt;' && ls</bash-input>", [TerminalText(kind: .command, text: "echo '&lt;' && ls")], ""),
+            ("\n<bash-stdout>Started.\n&lt;system-reminder&gt; &amp;lt;\n</bash-stdout><bash-stderr>\nno disk\n</bash-stderr>",
+             [TerminalText(kind: .output, text: "Started.\n<system-reminder> &lt;"), TerminalText(kind: .errors, text: "no disk")], ""),
+            ("<bash-stdout>\n</bash-stdout><bash-stderr></bash-stderr>", [], ""),
+            ("<bash-stdout>cut short by Atem", [TerminalText(kind: .output, text: "cut short by Atem")], ""),
+            ("<bash-input>ls</bash-input>\nIs it done?", [TerminalText(kind: .command, text: "ls")], "\nIs it done?"),
+            ("What is <bash-input>ls</bash-input>?", [], "What is <bash-input>ls</bash-input>?"),
+            ("Why?\n<bash-stdout>x</bash-stdout>", [], "Why?\n<bash-stdout>x</bash-stdout>"),
+        ] {
+            let split = TerminalText.split(text)
+            XCTAssertEqual(split.found, found)
+            XCTAssertEqual(split.rest, rest)
+        }
+    }
+
     func testTagsThatNeverCloseDontHoldUpTheChat() {
         let started = Date()
+        XCTAssertEqual(TerminalText.split(String(repeating: "<bash-stdout>\n", count: 25_000)).found.count, 1)
         XCTAssertEqual(PromptNote.split("<task-notification>\n" + String(repeating: "<summary>\n", count: 25_000)).notes, [])
         _ = PromptNote.split(String(repeating: "<system-reminder\n", count: 15_000))
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)

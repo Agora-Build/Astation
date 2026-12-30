@@ -1,3 +1,4 @@
+import AstationRemote
 import Foundation
 
 /// What an agent on a host asks the owner for: access to a credential or a connection it sees by name, or something
@@ -42,6 +43,12 @@ struct AgentRequest: Equatable, Identifiable {
     /// A day after it was made. A message has none.
     var expiresAt: Date?
 
+    /// What it asks for, as the pages name it: "NPM_TOKEN", "MCP server GitHub".
+    var name: String { RemoteMcpServer.label(ref) }
+
+    /// An agent gets its MCP servers at its start, so access for a session that runs already would do nothing.
+    var isMcpServer: Bool { name != ref }
+
     /// "Claude Code on Genie". From a terminal, the host alone.
     func who(hosts: [GroupHost]) -> String { Self.who(agent: agent, host: host, hosts: hosts) }
 
@@ -52,7 +59,7 @@ struct AgentRequest: Equatable, Identifiable {
 
     /// "Claude Code on Genie asks for NPM_TOKEN", "Claude Code on Truck needs something"
     func title(hosts: [GroupHost]) -> String {
-        who(hosts: hosts) + (kind == .need ? " needs something" : " asks for \(ref)")
+        who(hosts: hosts) + (kind == .need ? " needs something" : " asks for \(name)")
     }
 
     var quote: String { "“\(why)”" }
@@ -64,7 +71,7 @@ struct AgentRequest: Equatable, Identifiable {
     /// session. nil for a denial, and for a choice the request carries nothing for.
     func place(_ answer: Answer) -> ConnectionPlace? {
         switch answer {
-        case .session: return session == nil ? nil : .host(host)
+        case .session: return session == nil || isMcpServer ? nil : .host(host)
         case .repo: return repo.map { .repo($0) }
         case .group: return group.map { .group($0) }
         case .host: return .host(host)
@@ -199,20 +206,21 @@ struct AgentRequestReview: Equatable {
     init(_ request: AgentRequest, groups: [AccountGroup], hosts: [GroupHost]) {
         let who = request.who(hosts: hosts), value = request.kind == .credential
         let group = groups.first { $0.id == request.group }
-        title = "Let agents use \(request.ref)?"
+        title = "Let agents use \(request.name)?"
         self.who = who
         text = who + " asks for it" + (group.map { " while working in \($0.name)" } ?? "") + ". In its words: \(request.quote)"
         hint = (value ? "With access, an agent can also read the value. " : "Agents never see its key. ")
-            + "With any other choice than this session, every agent there can use it until you remove it."
+            + (request.isMcpServer ? "Every agent you start there afterwards gets it, until you remove it."
+                : "With any other choice than this session, every agent there can use it until you remove it.")
         choices = AgentRequest.Answer.allCases.compactMap { answer in
             guard let place = request.place(answer) else { return nil }
             let name = ScopedList.name(place, groups: groups, hosts: hosts)
             let detail = ScopedList.who(place, kind: .credential, groups: groups, hosts: hosts)
-            let reason = "let agents use \(request.ref) in \(name)"
+            let reason = "let agents use \(request.name) in \(name)"
             switch answer {
             case .session:
                 return Choice(answer: answer, title: "This session", detail: "Only \(who), until it stops",
-                    reason: "let \(who) use \(request.ref) until it stops")
+                    reason: "let \(who) use \(request.name) until it stops")
             case .repo:
                 // A repo's key reaches a host only through a live group that holds the repo and that host.
                 guard groups.contains(where: { $0.repos.contains(place.id ?? "") && $0.hosts.contains(request.host) })

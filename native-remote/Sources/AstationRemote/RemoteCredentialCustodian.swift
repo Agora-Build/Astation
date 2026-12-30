@@ -73,6 +73,8 @@ public enum RemoteCredentialChange: Equatable, Sendable {
     case newIndexKey
     /// The list of names, written in the same commit as the rows it describes.
     case names(CredNamesList)
+    /// The agent tools.
+    case tools(CredAgentTools)
     /// Session ids taken from a `sessions` row; the row goes when none is left.
     case removeSessions(scope: CredScope, reference: String, sessions: [String])
 }
@@ -114,7 +116,7 @@ public struct RemoteCredentialOverview: Sendable {
         public let scope: CredScope
         public let scopeHmac: String
         public let kid: String
-        /// Every row but the list of names. A host scope's row the list doesn't name is a `sessions` row.
+        /// Every row but the list of names and the agent tools. A host scope's row the list doesn't name is a `sessions` row.
         public let rows: [Row]
 
         public init(scope: CredScope, scopeHmac: String, kid: String, rows: [Row]) {
@@ -184,6 +186,7 @@ public struct RemoteCredentialOverview: Sendable {
 /// core's; this keeps the keystore and talks to the Station.
 public actor RemoteCredentialCustodian {
     public static let namesReference = "atem.names"
+    static let toolsReference = "atem.tools"
     static let maxCommitAttempts = 3
 
     public let account: String
@@ -282,8 +285,8 @@ public actor RemoteCredentialCustodian {
                     let reference = try Self.core {
                         try credOpenName(scopeKey: record.key.key, binding: Self.binding(row.row), text: row.name)
                     }
-                    if scope == .global, (try? credReference(reference: reference))?.kind == .names {
-                        names = try Self.namesList(row, key: record.key)
+                    if scope == .global, let kind = (try? credReference(reference: reference))?.kind, kind == .names || kind == .tools {
+                        if kind == .names { names = try Self.namesList(row, key: record.key) }
                         continue
                     }
                     let last = fetches.filter { $0.scopeHmac == pin.scopeHmac && $0.nameHmac == row.row.nameHmac }
@@ -339,11 +342,61 @@ public actor RemoteCredentialCustodian {
         return (try await names(loaded), loaded.base.directoryCounter ?? 0)
     }
 
-    /// One credential's content, opened with this manager's scope key after the core checks its row.
-    public func content(scope: CredScope, reference: String) async throws -> CredContent {
+    /// Global's `atem.tools` row as it was read.
+    struct ToolsRead: Equatable {
+        /// No entries while there is no row. nil for a row that this app's core can't read.
+        let tools: CredAgentTools?
+        /// The row's version, 0 while there is none.
+        let version: UInt64
+        /// The directory's counter, nil while there is none, for the save made from this read.
+        let counter: UInt64?
+    }
+
+    func toolsRead() async throws -> ToolsRead {
         await enter()
         defer { leave() }
         let loaded = try await load()
+        switch loaded.base {
+        case .empty, .mine: break
+        case .waiting(_, let signer): throw RemoteCredentialError.waitingForKeys(signer: signer)
+        case .foreign(_, let signer): throw RemoteCredentialError.takeoverRequired(signer: signer)
+        }
+        guard let (row, key) = try await globalRow(Self.toolsReference, loaded) else {
+            return ToolsRead(tools: CredAgentTools(tools: [], rules: []), version: 0, counter: loaded.base.directoryCounter)
+        }
+        let tools = try Self.tools {
+            try credOpenValue(scopeKey: key.key, binding: Self.binding(row.row), reference: Self.toolsReference, scope: .global, text: row.value)
+        }
+        return ToolsRead(tools: tools, version: row.row.version, counter: loaded.base.directoryCounter)
+    }
+
+    /// The agent tools of a row that was opened, nil when a newer app wrote what this app's core can't read.
+    static func tools(_ open: () throws -> CredContent) throws -> CredAgentTools? {
+        try core {
+            do {
+                guard case .tools(let tools) = try open() else { return nil }
+                return tools
+            } catch AtemError.Credential("malformed", _) { return nil }
+        }
+    }
+
+    /// One credential's content, opened with this manager's scope key after the core checks its row.
+    public func content(scope: CredScope, reference: String) async throws -> CredContent {
+        try await contents([(scope, reference)])[0]
+    }
+
+    /// The contents of several rows, in one read of the Station's state.
+    func contents(_ rows: [(scope: CredScope, reference: String)]) async throws -> [CredContent] {
+        guard !rows.isEmpty else { return [] }
+        await enter()
+        defer { leave() }
+        let loaded = try await load()
+        var contents: [CredContent] = []
+        for row in rows { contents.append(try await content(scope: row.scope, reference: row.reference, loaded)) }
+        return contents
+    }
+
+    private func content(scope: CredScope, reference: String, _ loaded: Loaded) async throws -> CredContent {
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else {
             throw loaded.base.waiting ?? RemoteCredentialError.notFound
         }
@@ -422,7 +475,7 @@ public actor RemoteCredentialCustodian {
         var grants: [GrantDraft] = []
         switch draft.commit.confirmation() {
         case .routine:
-            // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
+            // Only a secret, ended sessions or a tick: no key is made, so no grant.
             signatures = try await signing.signRoutine(requests)
         case .fresh:
             guard !routineOnly else {
@@ -802,15 +855,14 @@ public actor RemoteCredentialCustodian {
         }
     }
 
-    /// The list without the deleted scopes: a named value left with no scope goes, and so does a default whose
-    /// credential or group went. A connection left with none stays listed.
+    /// The list without the deleted scopes: a named value or an MCP server left with no scope goes, and so does a
+    /// default whose credential or group went. A service's connection left with none stays listed.
     static func removing(_ deleted: [CredScope], from list: CredNamesList) -> CredNamesList {
-        func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
         var entries: [CredListEntry] = []
         for var entry in list.entries {
             let had = entry.scopes.count
             entry.scopes.removeAll(where: deleted.contains)
-            if entry.scopes.count == had || !entry.scopes.isEmpty || isConnection(entry.reference) { entries.append(entry) }
+            if entry.scopes.count == had || !entry.scopes.isEmpty || isServiceConnection(entry.reference) { entries.append(entry) }
         }
         let kept = Set(entries.map { key($0.reference) })
         let groups = Set(deleted.filter { $0.kind == .group }.compactMap(\.id))
@@ -1024,14 +1076,19 @@ public actor RemoteCredentialCustodian {
     }
 
     private func names(_ loaded: Loaded) async throws -> CredNamesList {
-        let none = CredNamesList(entries: [], defaults: [])
-        guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return none }
+        guard let (row, key) = try await globalRow(Self.namesReference, loaded) else { return CredNamesList(entries: [], defaults: []) }
+        return try Self.namesList(row, key: key)
+    }
+
+    /// Global's row of one of Atem's own lists, with global's key. Nil when there is none yet.
+    private func globalRow(_ reference: String, _ loaded: Loaded) async throws -> (StoredRow, RemoteCredentialKey)? {
+        guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return nil }
         let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: .global) }
-        let nameHmac = try Self.core { try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, reference: Self.namesReference) }
+        let nameHmac = try Self.core { try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, reference: reference) }
         guard let record = loaded.keystore.scopes[scopeHmac],
               mine.manifests[scopeHmac]?.manifest.entries.contains(where: { $0.nameHmac == nameHmac }) == true,
-              let row = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: [nameHmac]).first else { return none }
-        return try Self.namesList(row, key: record.key)
+              let row = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: [nameHmac]).first else { return nil }
+        return (row, record.key)
     }
 
     private static func namesList(_ row: StoredRow, key: RemoteCredentialKey) throws -> CredNamesList {
@@ -1191,13 +1248,21 @@ public actor RemoteCredentialCustodian {
                 // The committed row lets the core see that only a connection's secret changed.
                 if let name = try listed(scopeHmac, reference) { states[scopeHmac]?.insert(name) }
                 core.append(.put(scope: scope, reference: reference, content: content))
-                lines.append("Save \(reference) in \(await title(scope, in: lists)).")
+                if RemoteMcpServer.name(in: reference) != nil {
+                    lines.append("Save \(RemoteMcpServer.label(reference)) for \(await place(scope, in: lists)).")
+                } else {
+                    lines.append("Save \(reference) in \(await title(scope, in: lists)).")
+                }
                 needsList = true
             case .delete(let scope, let reference):
                 let scopeHmac = try held(scope)
                 if states[scopeHmac] == nil { states[scopeHmac] = [] }
                 core.append(.delete(scope: scope, reference: reference))
-                lines.append("Delete \(reference) from \(await title(scope, in: lists)).")
+                if RemoteMcpServer.name(in: reference) != nil {
+                    lines.append("Delete \(RemoteMcpServer.label(reference)) from \(await place(scope, in: lists)).")
+                } else {
+                    lines.append("Delete \(reference) from \(await title(scope, in: lists)).")
+                }
                 needsList = true
             case .deleteScope(let scope):
                 let scopeHmac = try held(scope)
@@ -1223,6 +1288,12 @@ public actor RemoteCredentialCustodian {
                 core.append(.names(list: list))
                 lines.append("Update the list of names.")
                 needsList = true
+            case .tools(let tools):
+                let scopeHmac = try target(.global)
+                // The core compares them with the committed ones.
+                if let name = try listed(scopeHmac, Self.toolsReference) { states[scopeHmac]?.insert(name) }
+                core.append(.tools(tools: tools))
+                lines.append("Save the agent tools.")
             case .removeSessions(let scope, let reference, let sessions):
                 let scopeHmac = try held(scope)
                 guard let name = try listed(scopeHmac, reference) else { throw RemoteCredentialError.notFound }
@@ -1313,6 +1384,11 @@ public actor RemoteCredentialCustodian {
             lines.append("Grants \(await nameOf(host)): \(byHost[host]!.joined(separator: ", ")).")
         }
         return lines
+    }
+
+    /// The same where a page says who can use something: "every host" for Global.
+    private func place(_ scope: CredScope, in lists: [MembershipLog]) async -> String {
+        scope == .global ? "every host" : await title(scope, in: lists)
     }
 
     /// A scope as the owner knows it: `Global`, or a host, a group or a repo by name, else by its id.

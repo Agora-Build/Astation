@@ -67,7 +67,7 @@ extension SessionAccessStore {
         self.init(read: { @MainActor in
             try await store().sessions().map { access in
                 let agent = agents(access.host)?[access.session]
-                return SessionAccess(id: access.id, name: access.reference, host: access.host, agent: agent?.name, group: agent?.group)
+                return SessionAccess(id: access.id, name: RemoteMcpServer.label(access.reference), host: access.host, agent: agent?.name, group: agent?.group)
             }
         }, remove: { @MainActor access in
             let store = try store()

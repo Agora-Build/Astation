@@ -451,8 +451,7 @@ class ConnectionNames {
 /// The Connections page's wording. `hosts` is every paired host's name by
 /// its ID, in the order the phone lists them.
 abstract final class ConnectionRules {
-  static const lead =
-      'Services you sign in to on Agora.Build. Each one brings its own keys and keeps them up to date. Atem sees only what you tick, and never a key.';
+  static const lead = 'Services your agents can use.';
   static const footer =
       'Not a service you can sign in to? Add its key in Credentials.';
   static const empty = 'No connections yet.';
@@ -478,9 +477,16 @@ abstract final class ConnectionRules {
     ConnectionItem item,
     List<AccountGroup> groups,
     Map<String, String> hosts,
+  ) => listed(item.places, groups, hosts);
+
+  /// The same of any [places].
+  static List<ConnectionPlace> listed(
+    List<ConnectionPlace> places,
+    List<AccountGroup> groups,
+    Map<String, String> hosts,
   ) => [
     for (final scope in _scopes)
-      for (final place in item.places)
+      for (final place in places)
         if (place.scope == scope &&
             switch (scope) {
               'group' => _group(place.id!, groups) != null,
@@ -741,54 +747,64 @@ class ConnectionAccess {
     AccountConnection connection,
     List<AccountGroup> groups,
     Map<String, String> hosts,
-  ) : _places = item.places,
-      title = 'Access for ${connection.fullName(item)}',
-      reason = 'Change where agents can use ${connection.fullName(item)}',
-      parts = [
-        (
-          title: '',
-          rows: const [
-            (
-              place: ConnectionPlace.global,
-              title: ConnectionRules.everyHost,
-              detail: 'All agents on your account',
-            ),
-          ],
-        ),
-        (
-          title: 'Groups',
-          rows: [
-            for (final group in groups)
-              (
-                place: ConnectionPlace.group(group.id),
-                title: group.name,
-                detail: ConnectionRules.groupHosts(group, hosts),
-              ),
-          ],
-        ),
-        (
-          title: 'Hosts',
-          rows: [
-            for (final MapEntry(key: id, value: name) in hosts.entries)
-              (
-                place: ConnectionPlace.host(id),
-                title: name,
-                detail: 'All agents on this host',
-              ),
-          ],
-        ),
-        (
-          title: 'Git repos',
-          rows: [
-            for (final repo in _repos(item, groups))
-              (
-                place: ConnectionPlace.repo(repo),
-                title: AccountGroup.shortName(repo),
-                detail: 'Agents working in this repo',
-              ),
-          ],
-        ),
-      ].where((part) => part.rows.isNotEmpty).toList();
+  ) : this.of(connection.fullName(item), item.places, groups, hosts);
+
+  /// The same for what has a [name] and its [places] alone. [needsOne]: it
+  /// can't be saved with none.
+  ConnectionAccess.of(
+    String name,
+    List<ConnectionPlace> places,
+    List<AccountGroup> groups,
+    Map<String, String> hosts, {
+    this.needsOne = false,
+  }) : _places = places,
+       title = 'Access for $name',
+       reason = 'Change where agents can use $name',
+       parts = [
+         (
+           title: '',
+           rows: const [
+             (
+               place: ConnectionPlace.global,
+               title: ConnectionRules.everyHost,
+               detail: 'All agents on your account',
+             ),
+           ],
+         ),
+         (
+           title: 'Groups',
+           rows: [
+             for (final group in groups)
+               (
+                 place: ConnectionPlace.group(group.id),
+                 title: group.name,
+                 detail: ConnectionRules.groupHosts(group, hosts),
+               ),
+           ],
+         ),
+         (
+           title: 'Hosts',
+           rows: [
+             for (final MapEntry(key: id, value: name) in hosts.entries)
+               (
+                 place: ConnectionPlace.host(id),
+                 title: name,
+                 detail: 'All agents on this host',
+               ),
+           ],
+         ),
+         (
+           title: 'Git repos',
+           rows: [
+             for (final repo in _repos(places, groups))
+               (
+                 place: ConnectionPlace.repo(repo),
+                 title: AccountGroup.shortName(repo),
+                 detail: 'Agents working in this repo',
+               ),
+           ],
+         ),
+       ].where((part) => part.rows.isNotEmpty).toList();
 
   static const text = 'Tick every place where agents can use it.';
   static const saved = 'Access saved.';
@@ -796,8 +812,10 @@ class ConnectionAccess {
   /// Atem's bound for the scopes of one entry in the list of names.
   static const most = 64;
   static const tooMany = 'Tick up to 64 places, or Every host.';
+  static const none = 'Tick at least one place.';
 
   final List<ConnectionPlace> _places;
+  final bool needsOne;
   final String title;
 
   /// What the device's check shows.
@@ -808,12 +826,14 @@ class ConnectionAccess {
 
   /// The repos an item can be given to: every group's, and any it already
   /// has.
-  static List<String> _repos(ConnectionItem item, List<AccountGroup> groups) =>
-      {
-        for (final group in groups) ...group.repos,
-        for (final place in item.places)
-          if (place.scope == 'repo') place.id!,
-      }.toList()..sort();
+  static List<String> _repos(
+    List<ConnectionPlace> places,
+    List<AccountGroup> groups,
+  ) => {
+    for (final group in groups) ...group.repos,
+    for (final place in places)
+      if (place.scope == 'repo') place.id!,
+  }.toList()..sort();
 
   Iterable<ConnectionPlace> get _offered => [
     for (final part in parts)
@@ -821,12 +841,15 @@ class ConnectionAccess {
   ];
 
   /// The places ticked that the list still offers.
-  Set<ConnectionPlace> ticked(ConnectionItem item) =>
-      item.places.toSet().intersection(_offered.toSet());
+  Set<ConnectionPlace> get ticked =>
+      _places.toSet().intersection(_offered.toSet());
 
   /// Why [ticked] can't be saved, or null when it can.
-  String? refusal(Set<ConnectionPlace> ticked) =>
-      places(ticked).length > most ? tooMany : null;
+  String? refusal(Set<ConnectionPlace> ticked) => places(ticked).length > most
+      ? tooMany
+      : needsOne && places(ticked).isEmpty
+      ? none
+      : null;
 
   /// What to save, in the list's order, with the places the list doesn't
   /// offer as they are. Every host covers the rest, so it is saved alone.
