@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
@@ -561,7 +562,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ValueListenableBuilder(
                               valueListenable: _draft,
                               builder: (context, _, _) => ListenableBuilder(
-                                listenable: controller.rewriter,
+                                listenable: Listenable.merge([
+                                  controller.rewriter,
+                                  controller.earlier,
+                                ]),
                                 builder: (context, _) =>
                                     controller.rewriter.offers(agent.target)
                                     ? RewriteRow(
@@ -3465,6 +3469,45 @@ class HostLoadText extends StatelessWidget {
   );
 }
 
+/// Which of the two stand above the message box once words are in it.
+class _AboveTheBox extends StatelessWidget {
+  const _AboveTheBox(this.earlier);
+  final Earlier earlier;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: earlier,
+    builder: (_, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionLabel('Above the message box'),
+        for (final (rewrite, title, detail) in const [
+          (AiAction.polish, 'Polish', 'Makes a clear message of your words.'),
+          (
+            AiAction.translate,
+            'Translate',
+            'Puts your words into another language.',
+          ),
+        ])
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(title),
+            subtitle: Text(detail),
+            trailing: RowSwitch(
+              label: title,
+              value: earlier.shows(rewrite),
+              onChanged: (on) => earlier.show(rewrite, on),
+            ),
+          ),
+        const Text(
+          'For all chats on this phone.',
+          style: TextStyle(fontSize: 12, color: AppColors.muted),
+        ),
+      ],
+    ),
+  );
+}
+
 Future<void> showAgentDetails(
   BuildContext context,
   WorkspaceController controller,
@@ -3518,6 +3561,7 @@ Future<void> showAgentDetails(
                 (row) => row.target == agent.target,
               ))
                 ApprovalCard(request: request, controller: controller),
+            if (agent.chatAvailable) _AboveTheBox(controller.earlier),
             const SectionLabel('Approval rules'),
             for (final item
                 in controller.snapshot?.rules.where(

@@ -101,10 +101,15 @@ class Rewriter extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// As switched on in the "Conversation" sheet.
+  bool get polishes => _controller.earlier.shows(AiAction.polish);
+  bool get translates => _controller.earlier.shows(AiAction.translate);
+
   /// Not for a command, nor while words are being spoken into the box.
   bool offers(AgentTarget target) {
     final text = _controller.draft(target).trimLeft();
-    return text.isNotEmpty &&
+    return (polishes || translates) &&
+        text.isNotEmpty &&
         !text.startsWith('/') &&
         _controller.voice.listeningIn != target;
   }
