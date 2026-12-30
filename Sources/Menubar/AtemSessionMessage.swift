@@ -16,7 +16,7 @@ enum AtemSessionWire {
     static func diagnosticErrorCode(_ value: String?) -> String {
         let codes: Set<String> = ["unsupported_version", "unauthorized", "forbidden", "stale_target",
             "unknown_session", "lease_held", "stale_lease", "request_id_reused", "receipt_limit",
-            "session_closed", "busy", "paused", "invalid_request"]
+            "session_closed", "busy", "paused", "invalid_request", "no_space", "digest_mismatch", "files_not_ready"]
         return value.flatMap { codes.contains($0) ? $0 : nil } ?? "unknown_error"
     }
     static func validHostID(_ value: String) -> Bool {
@@ -60,6 +60,15 @@ struct AtemSessionBinding: Codable, Equatable {
         target.valid && AtemSessionWire.uuid(attachment_gen)
             && lease_epoch.map { $0 <= AtemSessionWire.maximumCounter } != false
     }
+}
+
+/// A file a prompt comes with, as `file_open` announces it (session-v1 §6 "Files").
+struct AtemSessionFile: Codable, Equatable {
+    let file_id: String
+    let name: String
+    let size: UInt64
+    let digest: String
+    let media_type: String
 }
 
 struct AtemSessionController: Codable, Equatable {
@@ -249,6 +258,13 @@ struct AtemSessionMessage: Codable, Equatable {
     var expected_controller: AtemSessionController?
     var lease: AtemSessionSendLease?
     var result: AtemSessionResult?
+    var file: AtemSessionFile?
+    var file_id: String?
+    var offset: UInt64?
+    var data: String?
+    var received: UInt64?
+    var ready: Bool?
+    var file_ids: [String]?
 
     func validate() throws {
         try AtemSessionWire.check(v == 1 && AtemSessionWire.uuid(id) && re.map(AtemSessionWire.uuid) != false)
@@ -296,7 +312,13 @@ struct AtemSessionMessage: Codable, Equatable {
             }
             if kind == "prompt" {
                 guard case .object(let fields) = payload!, let text = fields["text"]?.string else { throw AtemSessionJSON.Invalid.json }
-                try AtemSessionWire.check(fields.count == 1 && text.utf8.count <= 32_768)
+                try AtemSessionWire.check(text.utf8.count <= 32_768)
+                if let files = fields["files"] {
+                    guard case .array(let values) = files else { throw AtemSessionJSON.Invalid.json }
+                    let ids = values.compactMap(\.string)
+                    try AtemSessionWire.check(fields.count == 2 && ids.count == values.count && (1...10).contains(ids.count)
+                        && Set(ids).count == ids.count && ids.allSatisfy(AtemSessionWire.uuid))
+                } else { try AtemSessionWire.check(fields.count == 1) }
             } else if kind == "model" {
                 guard case .object(let fields) = payload!, let name = fields["model"]?.string else { throw AtemSessionJSON.Invalid.json }
                 try AtemSessionWire.check(fields.count == 1 && AtemSessionWire.modelName(name))
@@ -304,6 +326,15 @@ struct AtemSessionMessage: Codable, Equatable {
                 guard case .object(let fields) = payload! else { throw AtemSessionJSON.Invalid.json }
                 try AtemSessionWire.check(fields.count == 1 && fields["rule_id"]?.string.map(AtemSessionWire.opaque) == true)
             } else if kind != "approval" { try AtemSessionWire.check(payload == .object([:])) }
+        case "file_open":
+            try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && file.map { AtemSessionWire.uuid($0.file_id) } == true)
+        case "file_put":
+            try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && file_id.map(AtemSessionWire.uuid) == true
+                && offset != nil && data?.isEmpty == false)
+        case "file_drop":
+            try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && file_id.map(AtemSessionWire.uuid) == true)
+        case "file_state":
+            try AtemSessionWire.check(re != nil && file_id.map(AtemSessionWire.uuid) == true && received != nil && ready != nil)
         case "approval_request": try AtemSessionWire.check(approval?.valid == true)
         case "approval_seen":
             try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && approval_id.map(AtemSessionWire.uuid) == true)

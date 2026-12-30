@@ -2,6 +2,7 @@ import XCTest
 import NIOHTTP1
 import CryptoKit
 import AstationRemote
+import AtemClient
 import SwiftUI
 @testable import Menubar
 
@@ -35,6 +36,7 @@ private final class SessionFixture {
     var closes: [AtemSessionContext] = []
     var nextID: String?
     var canSend = true
+    var files: ChatFileSender?
     let disk: SessionDisk
     lazy var client = makeClient()
     func makeClient() -> AtemSessionClient { AtemSessionClient(context: { self.source }, send: { message, _ in
@@ -43,7 +45,7 @@ private final class SessionFixture {
     }, journal: disk.journal(), makeID: {
         defer { self.nextID = nil }
         return self.nextID ?? UUID().uuidString.lowercased()
-    }, now: { self.time }, reconnect: { context in
+    }, now: { self.time }, files: files, reconnect: { context in
         self.reconnects.append(context)
         return true
     }, sendChat: { message, _ in
@@ -3179,5 +3181,230 @@ final class AtemSessionModelTests: XCTestCase {
         XCTAssertThrowsError(try message.validate(), "A model switch needs the held lease")
         message.acquire = true
         XCTAssertThrowsError(try message.validate(), "Only a prompt may acquire with its submission")
+    }
+}
+
+/// A host that takes files: it answers the client's file operations and keeps the bytes.
+private final class FileHost {
+    let fixture = SessionFixture()
+    let sender: ChatFileSender
+    var stored: [String: Data] = [:]
+    var announced: [String: AtemSessionFile] = [:]
+    var mostWaiting = 0
+    private(set) var read = 0
+
+    init() throws {
+        sender = ChatFileSender(now: { [unowned fixture] in fixture.time })
+        fixture.files = sender
+        try fixture.ready()
+    }
+
+    var asked: [AtemSessionMessage] { fixture.sent.filter { $0.op.hasPrefix("file_") } }
+    var prompts: [AtemSessionMessage] { fixture.sent.filter { $0.op == "submit" } }
+    func files(_ prompt: AtemSessionMessage) -> [String] {
+        guard case .array(let ids)? = prompt.payload?["files"] else { return [] }
+        return ids.compactMap(\.string)
+    }
+
+    /// Answers what was asked since the last call, one message at a time, up to `limit`.
+    func answer(_ limit: Int = .max, refusing code: String? = nil) throws {
+        var left = limit
+        while left > 0, read < fixture.sent.count {
+            let waiting = fixture.sent[read...].filter { $0.op == "file_put" }.count
+            mostWaiting = max(mostWaiting, waiting)
+            let message = fixture.sent[read]
+            read += 1
+            guard message.op.hasPrefix("file_") else { continue }
+            left -= 1
+            var reply = AtemSessionMessage(op: code == nil ? "file_state" : "error")
+            reply.re = message.id
+            if let code { reply.code = code; try fixture.receive(reply); continue }
+            let id = try XCTUnwrap(message.file_id ?? message.file?.file_id)
+            if let file = message.file { announced[id] = file; stored[id] = stored[id] ?? Data() }
+            if message.op == "file_put" {
+                XCTAssertEqual(message.offset, UInt64(stored[id]?.count ?? -1))
+                let piece = try XCTUnwrap(message.data.flatMap { Data(base64Encoded: $0) })
+                XCTAssertLessThanOrEqual(piece.count, 98_304)
+                stored[id]?.append(piece)
+            }
+            if message.op == "file_drop" { stored[id] = nil }
+            reply.file_id = id
+            reply.received = UInt64(stored[id]?.count ?? 0)
+            reply.ready = stored[id] != nil && stored[id]?.count == announced[id].map { Int($0.size) }
+            try fixture.receive(reply)
+        }
+    }
+
+    /// The host's connection goes and comes back.
+    func reconnect() throws {
+        let source = try XCTUnwrap(fixture.source)
+        fixture.source = nil
+        fixture.client.connectionChanged()
+        read = fixture.sent.count
+        fixture.source = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: "socket-2"),
+            account: source.account, device: source.device, pairingSession: source.pairingSession)
+        fixture.client.connectionChanged()
+        try fixture.handshake(attachment: "33333333-3333-4333-8333-333333333334")
+        try fixture.snapshot(sequence: 2)
+        fixture.client.tick()
+    }
+}
+
+final class ChatFileSenderTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
+
+    private func file(_ name: String, _ size: Int, isCopy: Bool = false) throws -> ChatFileDraft {
+        let url = folder.appendingPathComponent(name)
+        try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) }).write(to: url)
+        return try ChatFileDraft(url, isCopy: isCopy)
+    }
+
+    func testAFileIsReadWithItsNameTypeAndDigest() throws {
+        let text = try file("notes.txt", 0)
+        XCTAssertEqual(text.digest, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        XCTAssertEqual(text.mediaType, "text/plain")
+        XCTAssertTrue(try file("shot.png", 3).isPicture)
+        XCTAssertEqual(try file("core.unknownkind", 3).mediaType, "application/octet-stream")
+        // The Mac writes é as two characters; the host takes one.
+        let accented = try file("re\u{301}sume\u{301}.pdf", 3)
+        XCTAssertEqual(Array(accented.name.utf8), Array("r\u{e9}sum\u{e9}.pdf".utf8))
+        XCTAssertThrowsError(try ChatFileDraft(folder)) { XCTAssertEqual($0 as? ChatFileDraft.Refusal, .folder(chatFileName(name: folder.lastPathComponent))) }
+        let big = folder.appendingPathComponent("big.tar")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: 52_428_801)
+        XCTAssertThrowsError(try ChatFileDraft(big)) { XCTAssertEqual($0 as? ChatFileDraft.Refusal, .tooBig("big.tar")) }
+        try handle.truncate(atOffset: 52_428_800)
+        XCTAssertEqual(try ChatFileDraft(big).size, 52_428_800)
+    }
+
+    func testASentPictureKeepsASmallCopy() throws {
+        let kept = ChatPictures.folder
+        ChatPictures.folder = folder.appendingPathComponent("pictures")
+        defer { ChatPictures.folder = kept }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 800, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let url = folder.appendingPathComponent("shot.png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        let picture = try ChatFileDraft(url), text = try file("notes.txt", 10)
+        for file in [picture, text] { ChatPictures.keep(file) }
+        let small = try XCTUnwrap(ChatPictures.url(picture.id).flatMap { try? NSBitmapImageRep(data: Data(contentsOf: $0)) })
+        XCTAssertEqual([small.pixelsWide, small.pixelsHigh], [760, 380])
+        XCTAssertNil(ChatPictures.url(text.id))
+        ChatPictures.removeOld(now: Date().addingTimeInterval(6 * 86_400))
+        XCTAssertNotNil(ChatPictures.url(picture.id))
+        ChatPictures.removeOld(now: Date().addingTimeInterval(8 * 86_400))
+        XCTAssertNil(ChatPictures.url(picture.id))
+    }
+
+    func testTheMessageGoesOnceTheHostHasEveryFile() throws {
+        let host = try FileHost(), files = [try file("a.bin", 1_000_000), try file("empty.txt", 0), try file("c.png", 98_304, isCopy: true)]
+        host.sender.send("Look at these", files: files, to: host.fixture.target, through: host.fixture.client)
+        XCTAssertTrue(host.prompts.isEmpty)
+        try host.answer()
+        XCTAssertLessThanOrEqual(host.mostWaiting, 4)
+        for file in files { XCTAssertEqual(host.stored[file.id], try Data(contentsOf: file.url)) }
+        let prompt = try XCTUnwrap(host.prompts.first)
+        XCTAssertEqual(host.prompts.count, 1)
+        XCTAssertEqual(prompt.payload?["text"]?.string, "Look at these")
+        XCTAssertEqual(host.files(prompt), files.map(\.id))
+        XCTAssertEqual(host.sender.messages.first?.received, 1_098_304)
+        XCTAssertEqual(host.sender.messages.first?.canCancel, false)
+
+        try host.fixture.receipt(XCTUnwrap(prompt.request_id), state: .accepted)
+        host.fixture.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .sent)
+        host.sender.arrived(request: try XCTUnwrap(prompt.request_id))
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files[2].url.path), "our own copy goes")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files[0].url.path), "the owner's file stays")
+    }
+
+    func testALostConnectionGoesOnWhereTheHostIs() throws {
+        let host = try FileHost(), file = try file("a.bin", 1_000_000)
+        host.sender.send("", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try host.answer(4)
+        XCTAssertEqual(host.sender.messages.first?.received, 294_912)
+        try host.reconnect()
+        try host.answer()
+        XCTAssertEqual(host.stored[file.id], try Data(contentsOf: file.url))
+        XCTAssertEqual(host.prompts.count, 1)
+        XCTAssertEqual(host.asked.filter { $0.op == "file_open" }.count, 2)
+    }
+
+    func testAnUnansweredPieceIsAskedAboutAgain() throws {
+        let host = try FileHost(), file = try file("a.bin", 300_000)
+        host.sender.send("", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try host.answer(1)
+        host.fixture.time = 19
+        host.fixture.client.tick()
+        XCTAssertEqual(host.asked.filter { $0.op == "file_open" }.count, 1)
+        host.fixture.time = 21
+        host.fixture.client.tick()
+        XCTAssertEqual(host.asked.filter { $0.op == "file_open" }.count, 2)
+        try host.answer()
+        XCTAssertEqual(host.stored[file.id], try Data(contentsOf: file.url))
+        XCTAssertEqual(host.prompts.count, 1)
+    }
+
+    func testAChangedFileStopsTheMessage() throws {
+        let host = try FileHost(), file = try file("a.bin", 300_000)
+        let id = host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try Data(count: 10).write(to: file.url)
+        try host.answer()
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("a.bin changed. Add it again."))
+        XCTAssertEqual(host.sender.cancel(id, through: host.fixture.client)?.text, "text")
+        XCTAssertEqual(host.asked.last?.op, "file_drop")
+        XCTAssertTrue(host.prompts.isEmpty)
+    }
+
+    func testRefusalsAreShownAndABusyHostIsAskedAgain() throws {
+        let host = try FileHost()
+        host.sender.send("", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
+        try host.answer(1, refusing: "busy")
+        XCTAssertEqual(host.sender.messages.first?.state, .sending)
+        host.fixture.time = 3
+        host.fixture.client.tick()
+        try host.answer(1, refusing: "no_space")
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("The host has no room for these files."))
+        XCTAssertEqual(host.fixture.client.phase, .ready)
+    }
+
+    func testAnotherDeviceInControlAsksBeforeTakingOver() throws {
+        let host = try FileHost()
+        let id = host.sender.send("text", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        let holder = AtemSessionController(controller_session: "99999999-9999-4999-8999-999999999999", lease_epoch: 4)
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[0].id; refusal.code = "lease_held"; refusal.controller = holder
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .held(holder))
+        host.sender.retry(id, takeover: true, through: host.fixture.client)
+        try host.answer()
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        XCTAssertEqual(host.prompts[1].expected_controller, holder)
+    }
+
+    func testFilesTheHostLetGoAreSentAgainWithTheSameRequest() throws {
+        let host = try FileHost(), file = try file("a.bin", 10)
+        host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[0].id; refusal.code = "files_not_ready"; refusal.file_ids = [file.id]
+        host.stored = [:]
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+        try host.answer()
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        XCTAssertEqual(host.stored[file.id]?.count, 10)
     }
 }
