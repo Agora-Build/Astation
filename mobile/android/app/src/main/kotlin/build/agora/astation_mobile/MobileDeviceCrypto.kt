@@ -93,12 +93,14 @@ internal object MobileP256Signature {
 }
 
 /**
- * One owner confirmation covers this phone's agent and custody channels for five minutes (R9.6), so a key need's
- * quiet custody channel opens under the confirmation the owner gave for a host's agents. Lock and background clear it.
+ * One owner confirmation covers this phone's agent and custody channels, so a key need's quiet custody channel opens
+ * under the confirmation the owner gave for a host's agents. It counts while the app is in front and for 15 minutes
+ * after it left, also when the phone was locked meanwhile.
  */
 internal class MobileChannelApproval(private val scope: CoroutineScope, private val now: () -> Long) {
     private val lock = Any()
-    private var at: Long? = null
+    private var confirmed = false
+    private var leftAt: Long? = null
     private var generation = 0L
     /** The prompt that [confirm]'s callers share, and how many of them wait. */
     private var prompt: Deferred<Boolean>? = null
@@ -109,7 +111,12 @@ internal class MobileChannelApproval(private val scope: CoroutineScope, private 
     /** The owner is being asked for connections that wait. */
     val asking: Boolean get() = synchronized(lock) { open != null }
 
-    val live: Boolean get() = synchronized(lock) { at }?.let { now() - it in 0 until 300_000 } == true
+    val live: Boolean get() = synchronized(lock) { confirmed && leftAt?.let { now() - it in 0 until 900_000 } != false }
+
+    /** The app left the front. */
+    fun left() = synchronized(lock) { leftAt = leftAt ?: now() }
+
+    fun cameBack() = synchronized(lock) { confirmed = live; leftAt = null }
 
     /** A key need's channel: only under a live confirmation, never asking. */
     fun quietly() { if (!live) throw MobileCustody.NeedsOwner() }
@@ -135,12 +142,12 @@ internal class MobileChannelApproval(private val scope: CoroutineScope, private 
         if (!ask()) return false
         return synchronized(lock) {
             if (generation != asked) return@synchronized false
-            at = now()
+            confirmed = true
             true
         }
     }
 
-    fun clear() = synchronized(lock) { generation++; at = null }
+    fun clear() = synchronized(lock) { generation++; confirmed = false }
 }
 
 /** Matches the shared R9 channel-only owner gate. Lock/background invalidates its generation. */

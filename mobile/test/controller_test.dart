@@ -729,7 +729,7 @@ void main() {
       expect(launched.connects, ['genie-preview']);
     });
 
-    test('a return asks nothing for a host Station doesn\'t reach', () async {
+    test('a return waits for a host Station doesn\'t reach', () async {
       final (launched, app) = await launch((_) {});
       await app.setForeground(false);
       launched
@@ -739,10 +739,15 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await app.setForeground(true);
       expect(launched.connects, isEmpty);
-      expect(launched.presenceWatches, isEmpty);
+      expect(launched.presenceWatches.last.$2, isTrue);
+      launched
+        ..genieAway = HostStatus.available
+        ..emit();
+      await pumpEventQueue();
+      expect(launched.connects, ['genie-preview']);
     });
 
-    test('a return waits for Station to say it reaches the host', () async {
+    test('a return doesn\'t wait for Station\'s first answer', () async {
       final (launched, app) = await launch((_) {});
       final context = launched.state().context;
       await app.setForeground(false);
@@ -751,15 +756,50 @@ void main() {
         ..genieAway = null
         ..emit();
       await Future<void>.delayed(Duration.zero);
-      await app.setForeground(true);
-      expect(launched.connects, isEmpty);
+      final returning = app.setForeground(true);
+      expect(launched.connects, ['genie-preview']);
+      await returning;
       expect(launched.presenceWatches.last, (context, true));
-      launched
-        ..genieAway = HostStatus.available
-        ..emit();
-      await Future<void>.delayed(Duration.zero);
+      launched.back();
+      await pumpEventQueue();
       expect(launched.connects, ['genie-preview']);
       expect(launched.presenceWatches.last, (context, false));
+    });
+
+    test('a launch tries hosts at once, and once more if it fails', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..genieOnline = false
+          ..genieAway = null,
+      );
+      final context = launched.state().context;
+      expect(launched.connects, ['genie-preview']);
+      expect(launched.presenceWatches.last, (context, true));
+      time = time.add(const Duration(seconds: 15));
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(2));
+      time = time.add(const Duration(minutes: 1));
+      launched.emit();
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(2));
+      expect(launched.presenceWatches.last, (context, false));
+    });
+
+    test('a launch doesn\'t wait for a host that isn\'t there', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..genieOnline = false
+          ..genieAway = null,
+      );
+      final context = launched.state().context;
+      launched.drop();
+      await pumpEventQueue();
+      expect(launched.presenceWatches.last, (context, false));
+      time = time.add(const Duration(minutes: 1));
+      launched.drop(HostStatus.available);
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(1));
     });
 
     test('closing Pair host brings the host back', () async {
@@ -924,10 +964,13 @@ void main() {
       await app.setForeground(false);
       launched.drop();
       await pumpEventQueue();
+      expect(launched.presenceWatches, isEmpty);
+      // The one connected last is waited for.
       await app.setForeground(true);
       await pumpEventQueue();
-      expect(launched.presenceWatches, isEmpty);
-      // So does signing out.
+      expect(launched.connects, isEmpty);
+      expect(launched.presenceWatches.last.$2, isTrue);
+      // Signing out closes them too.
       launched.back();
       await pumpEventQueue();
       launched.drop();

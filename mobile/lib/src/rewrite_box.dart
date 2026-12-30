@@ -6,8 +6,8 @@ import 'reveal.dart';
 import 'rewrite.dart';
 import 'theme.dart';
 
-/// Above the box while words stand in it: Polish, Translate, and going back
-/// and forward through what they made.
+/// Above the box while words stand in it: Polish and Translate, as switched
+/// on, and going back and forward through what they made.
 class RewriteRow extends StatelessWidget {
   const RewriteRow(
     this.rewriter,
@@ -47,28 +47,33 @@ class RewriteRow extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _RewriteButton(
-                    label: working == AiAction.polish ? 'Polishing…' : 'Polish',
-                    icon: Icons.auto_awesome_outlined,
-                    working: working == AiAction.polish,
-                    onPressed: working == null ? _polish : null,
-                  ),
-                  const SizedBox(width: 8),
-                  _RewriteButton(
-                    label: working == AiAction.translate
-                        ? 'Translating…'
-                        : language == null
-                        ? 'Translate'
-                        : 'To $language',
-                    icon: Icons.translate_rounded,
-                    working: working == AiAction.translate,
-                    onPressed: working == null
-                        ? () => _translate(context)
-                        : null,
-                    onLongPress: working == null
-                        ? () => _translate(context, choose: true)
-                        : null,
-                  ),
+                  if (rewriter.polishes)
+                    _RewriteButton(
+                      label: working == AiAction.polish
+                          ? 'Polishing…'
+                          : 'Polish',
+                      icon: Icons.auto_awesome_outlined,
+                      working: working == AiAction.polish,
+                      onPressed: working == null ? _polish : null,
+                    ),
+                  if (rewriter.polishes && rewriter.translates)
+                    const SizedBox(width: 8),
+                  if (rewriter.translates)
+                    _RewriteButton(
+                      label: working == AiAction.translate
+                          ? 'Translating…'
+                          : language == null
+                          ? 'Translate'
+                          : 'To $language',
+                      icon: Icons.translate_rounded,
+                      working: working == AiAction.translate,
+                      onPressed: working == null
+                          ? () => _translate(context)
+                          : null,
+                      onLongPress: working == null
+                          ? () => _translate(context, choose: true)
+                          : null,
+                    ),
                 ],
               ),
             ),

@@ -15,15 +15,32 @@ public enum RemoteOwnerAuthenticationStage: Equatable {
     case afterConfirmation
 }
 
-/// One owner confirmation shared by routine channel signers: it covers each of them for five minutes, and those that
-/// need it at the same time wait for the same prompt. Ending it (lock, background) also fences a prompt still in flight.
+/// One owner confirmation shared by routine channel signers, and those that need it at the same time wait for the same
+/// prompt. It counts for five minutes on the Mac. On a phone it counts while the app is in front and for 15 minutes after
+/// it left, also when the phone was locked meanwhile. Ending it also fences a prompt still in flight.
 @MainActor
 public final class RemoteRoutineConfirmation {
     fileprivate var confirmedAt: UInt64?
     fileprivate var generation = UUID()
     fileprivate var pending: (id: UUID, task: Task<UInt64?, Never>)?
+    fileprivate let onPhone: Bool
+    private var leftAt: UInt64?
 
-    public nonisolated init() {}
+    public nonisolated init(onPhone: Bool = false) { self.onPhone = onPhone }
+
+    fileprivate func counts(at time: UInt64) -> Bool {
+        guard let confirmedAt, time >= confirmedAt else { return false }
+        guard onPhone else { return time - confirmedAt < 300_000 }
+        return leftAt.map { time >= $0 && time - $0 < 900_000 } ?? true
+    }
+
+    /// The phone's app left the front.
+    public func left(at time: UInt64 = RemoteVerifierSigningGate.evidenceTimeMilliseconds()) { leftAt = leftAt ?? time }
+
+    public func cameBack(at time: UInt64 = RemoteVerifierSigningGate.evidenceTimeMilliseconds()) {
+        if !counts(at: time) { confirmedAt = nil }
+        leftAt = nil
+    }
 
     public func end() {
         generation = UUID()
@@ -77,13 +94,13 @@ public final class RemoteRoutineChannelSigner {
         try await prepare(isCurrent: isCurrent, quietly: quietly)
         let time = now()
         try checkContext(isCurrent)
-        guard let confirmedAt, time >= confirmedAt, time - confirmedAt < 300_000 else { throw RemoteOwnerAuthenticationError.expired }
+        guard shared.counts(at: time) else { throw RemoteOwnerAuthenticationError.expired }
         do { return try primitive(request) }
         catch { invalidate(); throw error }
     }
 
     /// The handshake of a channel that carries an unlock and nothing else, with the owner not asked. Only
-    /// `RemoteRelayClient.connectForUnlock` calls it. The five minutes play no part in it, and it never moves them.
+    /// `RemoteRelayClient.connectForUnlock` calls it. The owner's confirmation plays no part in it.
     func signForUnlock(_ request: SignRequest, isCurrent: () -> Bool) throws -> Data {
         try Self.validate(request, keyID: keyID)
         try checkForUnlock(isCurrent)
@@ -105,7 +122,7 @@ public final class RemoteRoutineChannelSigner {
         let time = now()
         if let confirmedAt, time < confirmedAt { invalidate() }
         context = generation
-        if confirmedAt.map({ time >= $0 && time - $0 < 300_000 }) != true {
+        if !shared.counts(at: time) {
             if quietly { throw RemoteOwnerAuthenticationError.expired }
             let confirmation: (id: UUID, task: Task<UInt64?, Never>)
             if let pending = shared.pending { confirmation = pending }
@@ -123,7 +140,7 @@ public final class RemoteRoutineChannelSigner {
         let signingTime = now()
         guard generation == context else { throw RemoteOwnerAuthenticationError.invalidated }
         try checkContext(isCurrent)
-        guard let confirmedAt, signingTime >= confirmedAt, signingTime - confirmedAt < 300_000 else { throw RemoteOwnerAuthenticationError.expired }
+        guard shared.counts(at: signingTime) else { throw RemoteOwnerAuthenticationError.expired }
     }
 
     private func requireForeground(context: UUID, isCurrent: () -> Bool, stage: RemoteOwnerAuthenticationStage) async throws {
@@ -147,7 +164,7 @@ public final class RemoteRoutineChannelSigner {
     /// System authentication can temporarily take focus. Retain its in-flight
     /// result, but never cache or use it until the app is foreground again.
     public func clearReuse() {
-        confirmedAt = nil
+        if !shared.onPhone { confirmedAt = nil }
     }
 
     /// Ends the shared confirmation, for every signer holding it.

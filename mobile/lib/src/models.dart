@@ -2337,7 +2337,7 @@ class WorkspaceSnapshot {
               hosts[target.host]?.trustGeneration != target.trustGeneration,
         )) {
       throw const FormatException(
-        'The saved conversation belongs to a different device list or host.',
+        'The saved chat belongs to a different device list or host.',
       );
     }
     if ((result.deviceListGenesis != null &&

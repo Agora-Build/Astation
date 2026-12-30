@@ -66,7 +66,8 @@ final class DictationReviewController: NSObject, NSTextViewDelegate {
         if words.text != words.raw || polished == shown as String { polished = textView.string }
         steps = steps ?? TextSteps(own: shown as String)
         steps?.said(textView.string, after: shown as String, own: own) { ownWords in
-            guard cursor.location == shown.length else { return nil }
+            // Said into the middle of a translation, they have no place of their own in these words: they go to the end.
+            guard cursor.length == 0 else { return nil }
             return ownWords + Self.spaced(words.raw, in: ownWords as NSString, at: NSRange(location: (ownWords as NSString).length, length: 0))
         }
         open()

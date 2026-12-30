@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'gateway.dart';
 import 'models.dart';
 
 enum WrittenBy { you, agent, other }
@@ -117,6 +118,9 @@ class Earlier extends ChangeNotifier {
   /// The language the owner last translated into, for every chat.
   String? _translateTo;
 
+  /// What the owner wants above the message box, in every chat.
+  final _rewrites = {AiAction.polish};
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -166,6 +170,12 @@ class Earlier extends ChangeNotifier {
           when owner == _owner) {
         _translateTo ??= tag;
       }
+      if (await _saved(_shown) case final List names when owner == _owner) {
+        _rewrites
+          ..clear()
+          ..addAll(AiAction.values.where((it) => names.contains(it.name)));
+        notifyListeners();
+      }
       if (await _saved(_drafts) case final Map drafts when owner == _owner) {
         for (final MapEntry(:key, :value) in drafts.entries) {
           // What was typed meanwhile is newer.
@@ -186,6 +196,9 @@ class Earlier extends ChangeNotifier {
     _typed.clear();
     _talkRepos.clear();
     _translateTo = null;
+    _rewrites
+      ..clear()
+      ..add(AiAction.polish);
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -208,6 +221,7 @@ class Earlier extends ChangeNotifier {
   }
 
   static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
+  static const _shown = 'rewrites';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -223,6 +237,13 @@ class Earlier extends ChangeNotifier {
   set translateTo(String? tag) {
     _translateTo = tag;
     _keep(_translation, () => _translateTo);
+  }
+
+  bool shows(AiAction rewrite) => _rewrites.contains(rewrite);
+  void show(AiAction rewrite, bool on) {
+    on ? _rewrites.add(rewrite) : _rewrites.remove(rewrite);
+    _keep(_shown, () => [for (final shown in _rewrites) shown.name]);
+    notifyListeners();
   }
 
   void _keep(String name, Object? Function() content) {

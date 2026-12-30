@@ -464,7 +464,7 @@ void main() {
       await sweepDown(tester);
       switch (leave) {
         case 'back':
-          await tester.tap(find.byTooltip('Back to conversations'));
+          await tester.tap(find.byTooltip('Back to chats'));
         case 'chat':
           await tester.tap(find.text('Relay reliability'));
           await pump(tester);

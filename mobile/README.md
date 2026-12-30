@@ -233,7 +233,15 @@ each, then finish confirmation in Atem; on iPhone, tap **Done**. Agents reads
 paired hosts from the verified device list.
 Choose the paired host and tap **New agent** to select a launch profile and
 workspace. Later, run `atem cred unlock` on the host and approve its request on the
-phone. Reopening the app reconnects the home manager to its Station.
+phone.
+
+Opening Astation asks for Face ID, the passcode or the Android device credential
+once, for all of the phone's hosts, and connects them by itself. That counts
+while Astation is in front and for 15 minutes after it left, also when the phone
+was locked meanwhile. The connections stay up for the first half minute away, as
+long as iOS lets an app run. After that they close, and a return connects again
+without asking. A phone that ended the app meanwhile asks again. Signing out ends
+the confirmation. Changes of credentials and unlock approvals ask every time.
 
 While the app is open, the phone is an unlock custodian for its account's
 hosts. It checks the Station for unlock requests every 5 seconds, backing off
@@ -393,8 +401,9 @@ sent.
 
 ## Polish and Translate
 
-Both stand above the box while words are in it, except for a command, and send
-the text in the box to the Station's AI. Translate asks for the language once,
+The chat's details switch each of them on or off for all chats: Polish is on and
+Translate off at first. What is on stands above the box while words are in it,
+except for a command, and sends the text in the box to the Station's AI. Translate asks for the language once,
 and again when held; it is kept for all chats until the owner signs out. ↶ and ↷
 go through the latest five texts, and the owner's own words come first
 (`TextSteps` in `rewrite.dart`). They are in memory only, until the message is

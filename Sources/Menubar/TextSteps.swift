@@ -7,8 +7,10 @@ struct TextSteps: Equatable {
 
     init(own: String) { all = [own] }
 
-    /// Where `text` stands. Nil when it was changed by hand. Command-Z leads to the text before or after.
-    private func place(of text: String) -> Int? { [at, at - 1, at + 1].first { all.indices.contains($0) && all[$0] == text } }
+    /// Where `text` stands, the nearest first. Nil when it was changed by hand. Command-Z leads to other steps too.
+    private func place(of text: String) -> Int? {
+        all.indices.filter { all[$0] == text }.min { abs($0 - at) < abs($1 - at) }
+    }
 
     func canGoBack(from text: String) -> Bool { place(of: text) != 0 }
     func canGoForward(from text: String) -> Bool { place(of: text).map { $0 < all.count - 1 } ?? false }
@@ -23,8 +25,8 @@ struct TextSteps: Equatable {
     mutating func back(from text: String) -> String { keep(text); at -= 1; return all[at] }
     mutating func forward(from text: String) -> String { keep(text); at += 1; return all[at] }
 
-    /// More was said: `shown` became `text`. `own` is that with the words as they were heard, `ending` those words where
-    /// they stand at the end.
+    /// More was said: `shown` became `text`. `own` is that with the words as they were heard, `ending` those words at the
+    /// end of one's own, or nil when they took the place of others.
     mutating func said(_ text: String, after shown: String, own: String, ending: (String) -> String?) {
         let place = place(of: shown)
         guard all.count > 1, place != 0 else {

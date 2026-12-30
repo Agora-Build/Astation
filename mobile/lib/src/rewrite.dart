@@ -33,13 +33,18 @@ class TextSteps {
   final List<String> _all;
   int _at = 0;
 
-  /// Where [text] stands. Null when it was changed by hand. The keyboard's own
-  /// undo leads to the text before or after.
-  int? _place(String text) => [
-    _at,
-    _at - 1,
-    _at + 1,
-  ].where((at) => at >= 0 && at < _all.length && _all[at] == text).firstOrNull;
+  /// Where [text] stands, the nearest first. Null when it was changed by hand.
+  /// The keyboard's own undo leads to other steps too.
+  int? _place(String text) {
+    int? place;
+    for (var at = 0; at < _all.length; at++) {
+      if (_all[at] == text &&
+          (place == null || (at - _at).abs() < (place - _at).abs())) {
+        place = at;
+      }
+    }
+    return place;
+  }
 
   bool canGoBack(String text) => _place(text) != 0;
   bool canGoForward(String text) => switch (_place(text)) {
@@ -70,13 +75,19 @@ class TextSteps {
   }
 }
 
+class _Asked {
+  _Asked(this.action, this.text);
+  final AiAction action;
+  final String text;
+}
+
 /// Polish and Translate: the Station's AI rewrites what stands in a chat's
 /// box, and one can go back. Nothing is sent by itself.
 class Rewriter extends ChangeNotifier {
   Rewriter(this._controller);
   final WorkspaceController _controller;
   final _steps = <AgentTarget, TextSteps>{};
-  final _asked = <AgentTarget, ({AiAction action, String text})>{};
+  final _asked = <AgentTarget, _Asked>{};
   bool _disposed = false;
 
   /// The tag of the language to translate into, once the owner chose one.
@@ -90,18 +101,22 @@ class Rewriter extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// As switched on in the chat's details.
+  bool get polishes => _controller.earlier.shows(AiAction.polish);
+  bool get translates => _controller.earlier.shows(AiAction.translate);
+
   /// Not for a command, nor while words are being spoken into the box.
   bool offers(AgentTarget target) {
     final text = _controller.draft(target).trimLeft();
-    return text.isNotEmpty &&
+    return (polishes || translates) &&
+        text.isNotEmpty &&
         !text.startsWith('/') &&
         _controller.voice.listeningIn != target;
   }
 
   /// What the AI does with the words in the box now.
   AiAction? working(AgentTarget target) => switch (_asked[target]) {
-    (:final action, :final text) when text == _controller.draft(target) =>
-      action,
+    final asked? when asked.text == _controller.draft(target) => asked.action,
     _ => null,
   };
 
@@ -145,7 +160,7 @@ class Rewriter extends ChangeNotifier {
   ) async {
     if (!offers(target) || working(target) != null) return null;
     final text = _controller.draft(target);
-    final asked = (action: action, text: text);
+    final asked = _Asked(action, text);
     _asked[target] = asked;
     notifyListeners();
     final (text: answer, :problem) = await _controller.rewrite(

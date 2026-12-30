@@ -82,6 +82,43 @@ final class RemoteRoutineChannelSignerTests: XCTestCase {
         XCTAssertEqual(prompts, 3)
     }
 
+    /// A phone's counts while the app is in front and for under 15 minutes after it left. Nothing signs meanwhile.
+    @MainActor
+    func testAPhonesConfirmationStaysInFrontAndForUnderFifteenMinutesAway() async throws {
+        var now: UInt64 = 100, inFront = true, prompts = 0
+        let shared = RemoteRoutineConfirmation(onPhone: true)
+        let signer = RemoteRoutineChannelSigner(keyID: "device-key", now: { now }, active: { inFront }, confirmation: shared,
+            confirm: { prompts += 1; return true }, sign: { _ in Data("signature".utf8) })
+        try await signer.prepare(isCurrent: { true })
+        now += 3_600_000
+        let hourLater = await quietly(signer)
+        XCTAssertNil(hourLater)
+
+        func leave(for time: UInt64) async {
+            shared.left(at: now); inFront = false
+            now += time - 1
+            let away = await quietly(signer)
+            XCTAssertEqual(away, .notForeground)
+            // Locking it on the way is part of the same time away.
+            shared.left(at: now)
+            now += 1; inFront = true
+            shared.cameBack(at: now)
+        }
+        await leave(for: 899_999)
+        try await signer.prepare(isCurrent: { true })
+        await leave(for: 899_999)
+        try await signer.prepare(isCurrent: { true })
+        XCTAssertEqual(prompts, 1, "each time away counts by itself")
+        await leave(for: 900_000)
+        let tooLong = await quietly(signer)
+        XCTAssertEqual(tooLong, .expired)
+        try await signer.prepare(isCurrent: { true })
+        XCTAssertEqual(prompts, 2)
+        shared.end()
+        let ended = await quietly(signer)
+        XCTAssertEqual(ended, .expired)
+    }
+
     /// Several hosts opened together ask the owner once, whatever the answer. A prompt from before a lock is nobody's
     /// answer any more.
     @MainActor
@@ -203,7 +240,7 @@ final class RemoteRoutineChannelSignerTests: XCTestCase {
         XCTAssertNil(covered)
         let elsewhere = await quietly(other.custodySigner(active: { true }, confirm: { true }))
         XCTAssertEqual(elsewhere, .expired)
-        phone.endChannelConfirmation()
+        phone.channelConfirmation.end()
         let ended = await quietly(custody)
         XCTAssertEqual(ended, .expired)
         XCTAssertEqual(custodyPrompts, 0)

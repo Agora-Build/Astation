@@ -5,6 +5,7 @@ import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/earlier.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/rewrite.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,7 +39,20 @@ void main() {
           .onPressed !=
       null;
 
-  Future<_Station> open(WidgetTester tester) async {
+  Future<void> flip(WidgetTester tester, String name) async {
+    await tester.tap(find.byTooltip('Chat details'));
+    await tester.pumpAndSettle();
+    final row = find.widgetWithText(ListTile, name).last;
+    await tester.ensureVisible(row);
+    await tester.tap(
+      find.descendant(of: row, matching: find.byType(CupertinoSwitch)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+  }
+
+  Future<_Station> open(WidgetTester tester, {bool translate = true}) async {
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -48,6 +62,7 @@ void main() {
     await tester.ensureVisible(find.text('Astation mobile').last);
     await tester.tap(find.text('Astation mobile').last);
     await tester.pumpAndSettle();
+    if (translate) await flip(tester, 'Translate');
     return gateway;
   }
 
@@ -102,6 +117,33 @@ void main() {
     // The keyboard's own undo went back already.
     expect(steps.canGoForward('3'), isTrue);
     expect(steps.back('3'), 'own');
+    // Several undos in a row, too.
+    steps
+      ..keep('3')
+      ..keep('4');
+    expect(steps.canGoBack('own'), isFalse);
+    expect(steps.forward('own'), '3');
+    expect(steps.forward('3'), '4');
+  });
+
+  testWidgets('only what is switched on stands above the box', (tester) async {
+    final gateway = await open(tester, translate: false);
+    await type(tester, 'Um, look at the log.');
+    expect(polish, findsOneWidget);
+    expect(find.text('Translate'), findsNothing);
+    expect(back, findsOneWidget);
+
+    await flip(tester, 'Polish');
+    expect(polish, findsNothing);
+    expect(back, findsNothing);
+    expect(forward, findsNothing);
+    expect(written(tester), 'Um, look at the log.');
+
+    await flip(tester, 'Translate');
+    expect(polish, findsNothing);
+    expect(find.text('Translate'), findsOneWidget);
+    expect(back, findsOneWidget);
+    await close(tester, gateway);
   });
 
   testWidgets('Translate asks for the language once and goes back', (
@@ -255,7 +297,7 @@ void main() {
     await close(tester, gateway);
   });
 
-  test('the language is kept until the owner signs out', () async {
+  test('the language and the switches are kept until signing out', () async {
     final folder = await Directory.systemTemp.createTemp('languages');
     addTearDown(() => folder.delete(recursive: true));
     Future<Earlier> earlier(String owner) async {
@@ -266,12 +308,25 @@ void main() {
 
     final kept = await earlier('a');
     expect(kept.translateTo, isNull);
-    kept.translateTo = 'ja';
+    List<bool> shown(Earlier kept) => [
+      kept.shows(AiAction.polish),
+      kept.shows(AiAction.translate),
+    ];
+    expect(shown(kept), [true, false]);
+    kept
+      ..translateTo = 'ja'
+      ..show(AiAction.polish, false);
     await kept.mayTalkAbout('');
     expect((await earlier('a')).translateTo, 'ja');
+    expect(shown(await earlier('a')), [false, false]);
+    kept.show(AiAction.translate, true);
+    await kept.mayTalkAbout('');
+    expect(shown(await earlier('a')), [false, true]);
     await kept.clear();
     expect(kept.translateTo, isNull);
+    expect(shown(kept), [true, false]);
     expect((await earlier('a')).translateTo, isNull);
+    expect(shown(await earlier('a')), [true, false]);
   });
 
   for (final (size, scale) in [

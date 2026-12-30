@@ -57,6 +57,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var nextLoginRequest = 3200
     private var notice: String? = null
     private var managerJob: Job? = null
+    /** Reads the saved sign-in as the app starts. */
+    private var restoring: Job? = null
     /** Taking the account keys by itself, and whether this opening of the app already asked the owner. */
     private var managerKeysJob: Job? = null
     private var managerKeysAsked = false
@@ -198,7 +200,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
-        accountScope.launch {
+        restoring = accountScope.launch {
             try { active.restore() }
             catch (error: Exception) { if (account === active) notice = safeError(error) }
             if (account === active) publish(reset = true)
@@ -468,51 +470,59 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val chatChange = recentChatsChange
         directoryJob = accountScope.launch {
             fun current() = foreground && contextId == context && account === active && active.subject == owner
-            try {
-                val directory = identityLock.withLock {
-                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        if (pending) {
-                            val saved = identity.homeCheckpoint(active.config.station)
-                            if (saved?.has("restore_kit") != true || !saved.optBoolean("committed")) return@launch
-                        }
-                        MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
+            suspend fun read(saved: Boolean) = identityLock.withLock {
+                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                    if (pending) {
+                        val checkpoint = identity.homeCheckpoint(active.config.station)
+                        if (checkpoint?.has("restore_kit") != true || !checkpoint.optBoolean("committed")) return@use null
                     }
+                    MobileHomeManager(this@MainActivity, active, owner, identity).directory(saved, ::current)
                 }
+            }
+            fun show(directory: MobileHomeManager.Directory) {
+                managerAccess = "enrolled"
+                hostDirectory = directory.hosts
+                addedHosts = directory.added
+                if (chatChange == recentChatsChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
+                    recentChats = directory.recentChats
+                deviceListGenesis = directory.genesis
+                deviceListHead = directory.head
+                localDeviceID = directory.localDevice
+                custodyKnown = directory.localDevice.takeIf { it.isNotEmpty() }
+                    ?.let { MobileCustody.Scope(owner, directory.genesis, it, active.config.station) }
+                trustedDevices = directory.trustedDevices
+                recoveryRequests = directory.recoveryRequests
+                disconnectAgents(agentWorkspaces.values.filter {
+                    hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)
+                }.map { it.host })
+                if (refreshProfiles) agentWorkspaces.values.forEach { it.refreshHostDetails() }
+                hostPairingAvailable = directory.canPair
+                deviceInvitationAvailable = directory.canInvite
+                recoveryKitAvailable = directory.canExportKit
+                setupUnfinished = directory.setupUnfinished
+                managesList = directory.managesList
+                managerRequestAvailable = directory.managerRequestAvailable
+                managerRequestApproved = directory.managerRequestApproved
+                managerSetup = directory.managerSetup
+                managerOfferAvailable = directory.managerOffers
+                directory.managerOfferReceived?.let { managerOfferReceived = it }
+                managerOfferMade = directory.managerOfferMade
+                keyCurrent = directory.keyCurrent
+                keyListed = directory.keyListed
+                keyDue = directory.keyDue
+                if (notice == directoryUnavailable) notice = null
+                publish()
+                startHome(active, owner, directory.homeHosts)
+                if (foreground) custody.startPolling()
+            }
+            try {
+                // An opening app shows its hosts and connects them while Station is asked for the newest list.
+                if (hostDirectory.isEmpty() && !pending) try { read(saved = true)?.takeIf { current() }?.let(::show) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {}
+                val directory = read(saved = false) ?: return@launch
                 if (current()) {
-                    managerAccess = "enrolled"
-                    hostDirectory = directory.hosts
-                    addedHosts = directory.added
-                    if (chatChange == recentChatsChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
-                        recentChats = directory.recentChats
-                    deviceListGenesis = directory.genesis
-                    deviceListHead = directory.head
-                    localDeviceID = directory.localDevice
-                    custodyKnown = directory.localDevice.takeIf { it.isNotEmpty() }
-                        ?.let { MobileCustody.Scope(owner, directory.genesis, it, active.config.station) }
-                    trustedDevices = directory.trustedDevices
-                    recoveryRequests = directory.recoveryRequests
-                    disconnectAgents(agentWorkspaces.values.filter {
-                        hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)
-                    }.map { it.host })
-                    if (refreshProfiles) agentWorkspaces.values.forEach { it.refreshHostDetails() }
-                    hostPairingAvailable = directory.canPair
-                    deviceInvitationAvailable = directory.canInvite
-                    recoveryKitAvailable = directory.canExportKit
-                    setupUnfinished = directory.setupUnfinished
-                    managesList = directory.managesList
-                    managerRequestAvailable = directory.managerRequestAvailable
-                    managerRequestApproved = directory.managerRequestApproved
-                    managerSetup = directory.managerSetup
-                    managerOfferAvailable = directory.managerOffers
-                    directory.managerOfferReceived?.let { managerOfferReceived = it }
-                    managerOfferMade = directory.managerOfferMade
-                    keyCurrent = directory.keyCurrent
-                    keyListed = directory.keyListed
-                    keyDue = directory.keyDue
-                    if (notice == directoryUnavailable) notice = null
-                    publish()
-                    startHome(active, owner, directory.homeHosts)
-                    if (foreground) custody.startPolling()
+                    show(directory)
                     if (directory.managesList) {
                         startDeviceRound(active, owner, directory.head)
                         handOnKeys(directory.head)
@@ -565,7 +575,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         previous?.cancel()
         homeHosts = hosts
         val context = contextId
-        fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
+        fun current() = (agentsInUse || credential != null) && contextId == context && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
         if (!current() || hosts.isEmpty()) { paired?.room?.close(); return }
         val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, custody) { devices ->
@@ -611,7 +621,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
         when (call.method) {
-            "readState" -> result.success(snapshot())
+            // Before the saved sign-in is read it would show the sign-in page.
+            "readState" -> accountScope.launch { restoring?.join(); result.success(snapshot()) }
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
@@ -1647,7 +1658,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     /** In front, or stopped only by the device credential screen that asks for the connections, or by the window in which the
      * owner picks files for a chat. */
-    private val agentsInUse get() = foreground || channelApproval.asking || filePickerActivity.waiting
+    private val agentsInUse get() = foreground || lingering != null || channelApproval.asking || filePickerActivity.waiting
+
+    /** Keeps the links for half a minute after the app left the front, as iOS lets it: a quick look at another app
+     * interrupts nothing. The owner's confirmation counts for longer. */
+    private var lingering: Job? = null
+    private var leftAt = 0L
+
+    private fun closeLinks() {
+        lingering?.cancel()
+        lingering = null
+        if (!agentsInUse) { disconnectAgents(); publish() }
+        if (credential == null) homeJob?.cancel()
+    }
 
     /** The connection to the host of [target], as the pages name an agent. */
     private fun agentWorkspace(target: Map<*, *>) = agentWorkspaces[target["host"] as? String]
@@ -3198,7 +3221,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStart() {
         super.onStart()
+        // Android stops a background app's timers too, so the links may be older than they were meant to get.
+        if (lingering != null && android.os.SystemClock.elapsedRealtime() - leftAt >= 30_000) closeLinks()
         foreground = true
+        lingering?.cancel()
+        lingering = null
+        channelApproval.cameBack()
         updatePresencePolling()
         refreshHosts()
     }
@@ -3239,16 +3267,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         deviceRoundJob?.cancel()
         deviceRoundHead = null
         foreground = false
-        if (!agentsInUse) {
-            disconnectAgents(); publish()
-        }
+        leftAt = android.os.SystemClock.elapsedRealtime()
+        lingering?.cancel()
+        lingering = accountScope.launch { delay(30_000); lingering = null; closeLinks() }
         directoryJob?.cancel()
         updatePresencePolling()
         if (credential == null) {
-            homeJob?.cancel()
             custody.stopPolling()
-            // The agent and unlock channels ask again after the app was in the background or locked.
-            channelApproval.clear()
+            channelApproval.left()
             if (!managerActivity.waiting) managerJob?.cancel()
         }
         super.onStop()

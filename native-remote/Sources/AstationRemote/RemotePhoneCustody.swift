@@ -1095,7 +1095,7 @@ public final class RemotePhoneCustody {
         try await withCheckedThrowingContinuation { entry.waiting.append($0) }
     }
 
-    /// Outside the routine confirmation's five minutes this asks the owner.
+    /// Without a routine confirmation that still counts this asks the owner.
     private func open(host: String, session: Session) {
         let entry = Channel()
         session.channels[host] = entry

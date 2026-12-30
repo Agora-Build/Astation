@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
@@ -156,7 +157,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 IconButton(
-                  tooltip: 'Back to conversations',
+                  tooltip: 'Back to chats',
                   onPressed: controller.closeConversation,
                   icon: const Icon(Icons.chevron_left),
                 ),
@@ -265,7 +266,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: 'Back to conversations',
+                    tooltip: 'Back to chats',
                     onPressed: controller.closeConversation,
                     icon: const Icon(Icons.chevron_left),
                   ),
@@ -331,7 +332,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       ),
                     ),
                   IconButton(
-                    tooltip: 'Conversation details',
+                    tooltip: 'Chat details',
                     onPressed: live == null
                         ? null
                         : () => showAgentDetails(context, controller, agent),
@@ -456,7 +457,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                               const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 40),
                                 child: Text(
-                                  'Start a conversation with this agent.',
+                                  'Start a chat with this agent.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: AppColors.muted),
                                 ),
@@ -561,7 +562,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ValueListenableBuilder(
                               valueListenable: _draft,
                               builder: (context, _, _) => ListenableBuilder(
-                                listenable: controller.rewriter,
+                                listenable: Listenable.merge([
+                                  controller.rewriter,
+                                  controller.earlier,
+                                ]),
                                 builder: (context, _) =>
                                     controller.rewriter.offers(agent.target)
                                     ? RewriteRow(
@@ -1653,7 +1657,7 @@ class EmptyConversation extends StatelessWidget {
             ),
             SizedBox(height: 24),
             Text(
-              'Your next conversation',
+              'Your next chat',
               textAlign: TextAlign.center,
               style: TextStyle(fontFamily: 'PlexSerif', fontSize: 28),
             ),
@@ -3380,7 +3384,7 @@ Future<void> showConversationSwitcher(
               const Padding(
                 padding: EdgeInsets.fromLTRB(22, 22, 22, 14),
                 child: Text(
-                  'Switch conversation',
+                  'Switch chat',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
                 ),
               ),
@@ -3465,6 +3469,45 @@ class HostLoadText extends StatelessWidget {
   );
 }
 
+/// Which of the two stand above the message box once words are in it.
+class _AboveTheBox extends StatelessWidget {
+  const _AboveTheBox(this.earlier);
+  final Earlier earlier;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: earlier,
+    builder: (_, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionLabel('Above the message box'),
+        for (final (rewrite, title, detail) in const [
+          (AiAction.polish, 'Polish', 'Makes a clear message of your words.'),
+          (
+            AiAction.translate,
+            'Translate',
+            'Puts your words into another language.',
+          ),
+        ])
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(title),
+            subtitle: Text(detail),
+            trailing: RowSwitch(
+              label: title,
+              value: earlier.shows(rewrite),
+              onChanged: (on) => earlier.show(rewrite, on),
+            ),
+          ),
+        const Text(
+          'For all chats on this phone.',
+          style: TextStyle(fontSize: 12, color: AppColors.muted),
+        ),
+      ],
+    ),
+  );
+}
+
 Future<void> showAgentDetails(
   BuildContext context,
   WorkspaceController controller,
@@ -3482,11 +3525,13 @@ Future<void> showAgentDetails(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              agent.chatAvailable ? 'Conversation' : 'Agent access',
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 20),
+            if (!agent.chatAvailable) ...[
+              const Text(
+                'Agent access',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 20),
+            ],
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: ProviderSymbol(provider: agent.provider),
@@ -3510,7 +3555,7 @@ Future<void> showAgentDetails(
               },
             ),
             const Text(
-              'Touch and hold to switch conversations',
+              'Touch and hold to switch chats',
               style: TextStyle(fontSize: 10, color: AppColors.muted),
             ),
             if (!agent.chatAvailable)
@@ -3518,6 +3563,7 @@ Future<void> showAgentDetails(
                 (row) => row.target == agent.target,
               ))
                 ApprovalCard(request: request, controller: controller),
+            if (agent.chatAvailable) _AboveTheBox(controller.earlier),
             const SectionLabel('Approval rules'),
             for (final item
                 in controller.snapshot?.rules.where(

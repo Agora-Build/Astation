@@ -363,7 +363,7 @@ void main() {
     final recording = await listen(tester, gateway);
     recording.say('One.');
     await pump(tester);
-    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.tap(find.byTooltip('Back to chats'));
     await tester.pumpAndSettle();
     expect(recording.stopped, isTrue);
     recording

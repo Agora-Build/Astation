@@ -176,6 +176,9 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         try await provider.signOut()
     }
 
+    /// The owner's Face ID for the hosts. It outlives each enrollment that a connection opens.
+    public let channelConfirmation = RemoteRoutineConfirmation(onPhone: true)
+
     /// Keep the Station token inside the native transport and bind every request
     /// to the sign-in that opened the enrollment screen.
     public func phoneEnrollment(existingOnly: Bool = false) throws -> RemotePhoneEnrollment {
@@ -192,6 +195,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false },
             pairedWithout: { [weak self] host in self?.pairedWithoutCredentials?(host) })
         device.seenRepos = { [weak self] in self?.seenRepos ?? RemoteSeenRepos() }
+        device.channelConfirmation = channelConfirmation
         device.accountSession = { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try await stationSession(owner: owner, epoch: epoch)

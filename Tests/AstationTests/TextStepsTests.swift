@@ -28,6 +28,9 @@ final class TextStepsTests: XCTestCase {
         steps.keep("polished")
         XCTAssertFalse(steps.canGoBack(from: "own")); XCTAssertTrue(steps.canGoForward(from: "own"))
         XCTAssertEqual(steps.forward(from: "own"), "polished")
+        steps.keep("translated")
+        XCTAssertFalse(steps.canGoBack(from: "own"), "Two undos in a row")
+        XCTAssertEqual(steps.forward(from: "own"), "polished"); XCTAssertEqual(steps.all.count, 3)
     }
 
     func testTheLanguagesAreThePhones() throws {

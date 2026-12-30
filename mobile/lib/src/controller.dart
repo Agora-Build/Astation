@@ -2380,26 +2380,26 @@ class WorkspaceController extends ChangeNotifier {
     _watchHostPresence();
     _answerDeviceChecks();
     notifyListeners();
+    unawaited(_reconnect());
     try {
       await gateway.setForeground(value);
     } catch (_) {
       /* Resume refresh exposes connection state without a background alert. */
     }
-    if (value && !_disposed) {
-      await refresh();
-      await _reconnect();
-    }
+    if (value && !_disposed) await refresh();
   }
 
   static bool _up(HostSummary host) =>
       host.status == HostStatus.connected ||
       host.status == HostStatus.connecting;
 
-  /// Leaving the app closes the host connections, and a launch starts
-  /// without any. Bring back up to [openHosts], so nothing needs Reconnect:
-  /// the host chosen in Agents, the last ones connected, the newest chats',
-  /// then the rest. A host Station doesn't reach is passed over: confirming
-  /// it would be in vain. One that [_dropped] is waited for.
+  /// A while after leaving the app the host connections close, and a launch
+  /// starts without any. Bring back up to [openHosts], so nothing needs
+  /// Reconnect: the host chosen in Agents, the last ones connected, the newest
+  /// chats', then the rest. It doesn't wait for Station to say which it
+  /// reaches: that would hold up the owner's Face ID. A host that Station has
+  /// said it doesn't reach is passed over. If it was connected last, it is
+  /// waited for, as one that [_dropped] is.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
@@ -2414,7 +2414,8 @@ class WorkspaceController extends ChangeNotifier {
     }
     final room = openHosts - state.hosts.where(_up).length;
     final wanted = <HostSummary>[];
-    if (_owesReconnect) {
+    final opening = _owesReconnect;
+    if (opening) {
       var listed = false;
       for (final id in {
         ?chosen,
@@ -2425,12 +2426,9 @@ class WorkspaceController extends ChangeNotifier {
         final candidate = host(id);
         if (candidate == null || candidate.trustGeneration == null) continue;
         listed = true;
-        if (candidate.status == null) {
-          _waitForPresence(true);
-          return;
-        }
-        if (candidate.status == HostStatus.offline || _up(candidate)) continue;
-        if (wanted.length < room) wanted.add(candidate);
+        if (_up(candidate) || wanted.length >= room) continue;
+        if (_lastOnline.contains(candidate.id)) _dropped[candidate.id] = 2;
+        if (candidate.status != HostStatus.offline) wanted.add(candidate);
       }
       if (!listed) return;
       _owesReconnect = false;
@@ -2439,7 +2437,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     for (final machine in wanted) {
       _triedAt[machine.id] = now();
-      if (_dropped.remove(machine.id) == 2) _dropped[machine.id] = 1;
+      if (_dropped.remove(machine.id) == 2) {
+        _dropped[machine.id] = 1;
+      } else if (opening && machine.status == null) {
+        _dropped[machine.id] = 0;
+      }
     }
     _waitForPresence(_dropped.isNotEmpty);
     // The first choice last: a sixth host closes the one used longest ago.
@@ -2467,7 +2469,8 @@ class WorkspaceController extends ChangeNotifier {
 
   /// The dropped hosts to try now. Station's answer can be older than the
   /// drop, so a failed try is made once more after the next one, and a host
-  /// that was away starts over. No host is tried twice within 15 seconds.
+  /// that was away starts over, unless it was only tried because the app
+  /// opened. No host is tried twice within 15 seconds.
   void _bringBack(List<HostSummary> wanted, int room) {
     for (final id in _dropped.keys.toList()) {
       final machine = host(id);
@@ -2478,7 +2481,8 @@ class WorkspaceController extends ChangeNotifier {
           status == HostStatus.connected ||
           // Another host took its place, or the owner declined.
           wanted.length >= room ||
-          status == HostStatus.available && _dropped[id] == 1) {
+          status == HostStatus.available && _dropped[id] != 2 ||
+          status == HostStatus.offline && _dropped[id] == 0) {
         _dropped.remove(id);
       } else if (status == HostStatus.offline) {
         _dropped[id] = 2;

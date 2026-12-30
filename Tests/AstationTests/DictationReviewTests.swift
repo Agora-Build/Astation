@@ -271,6 +271,16 @@ final class DictationReviewTests: XCTestCase {
         XCTAssertEqual(review.textView.string, "推送分支。And tag it.")
     }
 
+    func testWordsSaidIntoTheMiddleOfATranslationStayToo() async throws {
+        review.language = .en
+        say("推送分支。"); review.translateButton.performClick(nil); try await translated("Push the branch.")
+        review.textView.setSelectedRange(NSRange(location: 4, length: 0))
+        say("then merge")
+        XCTAssertEqual(review.textView.string, "Push then merge the branch.")
+        review.backButton.performClick(nil)
+        XCTAssertEqual(review.textView.string, "推送分支。then merge")
+    }
+
     func testATranslationThatFailsKeepsTheWords() async throws {
         review.language = .en
         say("Push it."); review.translateButton.performClick(nil)
