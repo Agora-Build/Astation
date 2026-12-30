@@ -353,7 +353,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                           children: [
                             ListTile(
                               title: const Text('Requested access'),
-                              subtitle: Text(record.scopes.join(', ')),
+                              subtitle: Text(accessText(record.scopes)),
                             ),
                             ListTile(
                               title: const Text('Integration expires'),
@@ -508,6 +508,30 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   }
 }
 
+/// The permissions, given as operations or as Portal's scopes. An agent's own
+/// commands (`/model`) can do what each of the five allows, so a host takes one
+/// only with all of them; `agent.interrupt` covers stopping.
+@visibleForTesting
+String accessText(List<String> permissions) {
+  final all = permissions.toSet();
+  final commands =
+      all.containsAll(const {
+        'prompt',
+        'interrupt',
+        'stop',
+        'launch',
+        'approval',
+      }) ||
+      all.containsAll(const {
+        'agent.prompt',
+        'agent.interrupt',
+        'agent.launch',
+        'agent.approve',
+      });
+  final list = permissions.join(', ');
+  return commands ? '$list\nCan also send / commands' : list;
+}
+
 class _ApprovedAccessDetails extends StatelessWidget {
   const _ApprovedAccessDetails(this.grant);
   final ApprovedIntegrationAccess grant;
@@ -519,7 +543,7 @@ class _ApprovedAccessDetails extends StatelessWidget {
     return Column(
       children: [
         for (final (label, value) in [
-          ('Approved operations', grant.operations.join(', ')),
+          ('Approved operations', accessText(grant.operations)),
           ('Atem hosts', grant.hosts.join('\n')),
           (
             'Sessions',
@@ -899,7 +923,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                         : 'The Station operator can read and process agent content allowed by these permissions.',
                   ),
                   for (final (label, value) in [
-                    ('Operations', result.operations.join(', ')),
+                    ('Operations', accessText(result.operations)),
                     ('Atem hosts', result.hosts.join('\n')),
                     (
                       'Sessions',
