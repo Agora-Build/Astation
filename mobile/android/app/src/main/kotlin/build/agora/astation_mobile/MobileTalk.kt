@@ -105,6 +105,8 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     /** The user's turns up to here were before the card's words, so they aren't a yes to them. */
     private var beforeCard = -1
     private var lastWords = 0L
+    /** The voice has asked whether the user is still there. */
+    private var wasAsked = false
     private var known = ""
     private var approvals = emptySet<String>()
     private var clock: Job? = null
@@ -148,6 +150,7 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         if (state != State.On) return
         isMuted = muted
         voice.setMuted(muted)
+        isHere()
     }
 
     private fun heard(reply: MobileTalkReply) {
@@ -180,7 +183,20 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         }
         refresh()
         share()
-        if (now() - lastWords >= QUIET) end(ending("quiet"))
+        val silence = now() - lastWords
+        if (wasAsked) {
+            if (silence >= QUIET_AFTER_ASKING) end(ending("quiet"))
+        } else if (silence >= QUIET) {
+            wasAsked = true
+            lastWords = now()
+            tell("[The user has been quiet]")
+        }
+    }
+
+    /** The user's hand counts like a word. */
+    private fun isHere() {
+        wasAsked = false
+        lastWords = now()
     }
 
     // Words
@@ -192,6 +208,8 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
             is MobileTalkWords.Words ->
                 if (event.byUser) {
                     newestTurn = maxOf(newestTurn, event.turn)
+                    // "Yes, I'm here" isn't a yes to the card.
+                    if (wasAsked) { wasAsked = false; beforeCard = newestTurn }
                     say(User(event.text), event.turn, turns)
                 } else say(Voice(event.text), event.turn, answers)
             null -> Unit
@@ -224,6 +242,7 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     /** The user's own words for the card, who then says yes to those. */
     fun edit(text: String? = null) {
         val entry = openEntry ?: return
+        isHere()
         beforeCard = newestTurn
         if (text != null) put(entry.id, Card(text, CardState.Open))
     }
@@ -231,11 +250,13 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     fun sendCard() {
         val entry = openEntry ?: return
         if (state != State.On) return
+        isHere()
         send(entry, null)?.let { tell("$failure $it") }
     }
 
     fun dropCard() {
         remove((openEntry ?: return).id)
+        isHere()
         tell("[The user pressed Not now. The message isn’t sent.]")
     }
 
@@ -397,7 +418,10 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     }
 
     companion object {
-        const val QUIET = 5 * 60_000L
+        /** So long without a word, and the voice asks whether the user is still there. */
+        private const val QUIET = 60_000L
+        /** So long without an answer to that, and the discussion ends. */
+        private const val QUIET_AFTER_ASKING = 20_000L
         /** The Station waits 15 seconds for a call's result. */
         private const val ANSWER_TIME = 10_000L
         private const val MOST_TOLD = 4_000
@@ -415,8 +439,8 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
 
         fun ending(reason: String) = when (reason) {
             "stopped" -> ""
-            "quiet" -> "The discussion ended after 5 quiet minutes."
-            "time_limit" -> "A discussion ends after 60 minutes. Start another one to go on."
+            "quiet" -> "The discussion ended because it was quiet."
+            "time_limit" -> "A discussion ends after 30 minutes. Start another one to go on."
             "replaced" -> "Another discussion started on your account, so this one ended."
             "lost" -> "The connection to your Station was lost."
             else -> "The voice AI left the discussion."

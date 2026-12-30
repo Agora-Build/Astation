@@ -487,7 +487,7 @@ void main() {
   });
 
   for (final why in [
-    'The discussion ended after 5 quiet minutes.',
+    'The discussion ended because it was quiet.',
     'The discussion ended when you left Astation.',
     'The connection to your Station was lost.',
   ]) {
@@ -649,7 +649,7 @@ void main() {
           tester.view.viewInsets = FakeViewPadding.zero;
           gateway.tell(
             phase: TalkPhase.over,
-            why: 'The discussion ended after 5 quiet minutes.',
+            why: 'The discussion ended because it was quiet.',
           );
           await tester.pumpAndSettle();
           await close(tester, gateway);

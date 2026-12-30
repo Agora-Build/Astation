@@ -142,20 +142,57 @@ class MobileTalkTest {
         assertEquals(listOf("join talk-1", "mute", "unmute"), voice.did)
     }
 
-    @Test fun endsAfterFiveQuietMinutes() {
-        now += 299_000
+    @Test fun asksAfterAQuietMinuteAndEndsWithoutAnAnswer() {
+        now += 59_000
         talk.tick()
-        ai(1, "Are you there?")
-        now += 200_000
-        ai(1, "Are you there?")
-        now += 99_000
+        ai(1, "It is tested.")
+        now += 40_000
+        ai(1, "It is tested.")
+        now += 19_000
+        talk.tick()
+        assertEquals(emptyList<String>(), told)
+        now += 1_000
+        talk.tick()
+        talk.tick()
+        assertEquals("words said again don't count, and it asks once", listOf("[The user has been quiet]"), told)
+        now += 3_000
+        ai(2, "Are you still there?")
+        now += 19_000
         talk.tick()
         assertEquals(MobileTalk.State.On, talk.state)
         now += 1_000
         talk.tick()
-        assertEquals("words said again don't count", MobileTalk.State.Over("The discussion ended after 5 quiet minutes."), talk.state)
+        assertEquals(MobileTalk.State.Over("The discussion ended because it was quiet."), talk.state)
         assertEquals("leave", voice.did.last())
         assertEquals(MobileTalkRequest.Stop, link.sent.last())
+    }
+
+    @Test fun aWordOrATouchIsAnAnswer() {
+        call(Tool.ShowMessage("Test it"))
+        for (here in listOf({ user(3, "Yes.") }, { talk.mute(true) }, { talk.edit("Test it all") }, { talk.dropCard() })) {
+            now += 60_000
+            talk.tick()
+            assertEquals("[The user has been quiet]", told.last())
+            now += 19_000
+            here()
+            now += 59_000
+            talk.tick()
+            assertEquals(MobileTalk.State.On, talk.state)
+        }
+        assertEquals(4, told.count { it == "[The user has been quiet]" })
+    }
+
+    @Test fun aYesToBeingThereIsNotAYesToTheCard() {
+        call(Tool.ShowMessage("Test it"))
+        now += 60_000
+        talk.tick()
+        user(4, "Yes")
+        user(4, "Yes, I am.")
+        assertEquals(Outcome.Error("not confirmed"), call(Tool.SendMessage))
+        assertEquals(emptyList<String>(), chat.sent)
+        user(5, "Send it.")
+        assertNull(call(Tool.SendMessage))
+        assertEquals(listOf("Test it"), chat.sent)
     }
 
     @Test fun endsByTheStationAndTheVoice() {
@@ -415,8 +452,7 @@ class MobileTalkTest {
         val quiet = talk()
         quiet.start("en-US")
         link.heard(MadeUpLink.started)
-        now += 300_000
-        quiet.tick()
+        repeat(2) { now += 60_000; quiet.tick() }
         shows(3, quiet)
     }
 

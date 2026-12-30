@@ -141,7 +141,7 @@ final class ChatTalkTests: XCTestCase {
         made.link.heard(.ended("time_limit"))
         XCTAssertFalse(talk.isRunning)
         XCTAssertTrue(talk.isShown)
-        XCTAssertEqual(page(talk), "over(\"A discussion ends after 60 minutes. Start another one to go on.\")")
+        XCTAssertEqual(page(talk), "over(\"A discussion ends after 30 minutes. Start another one to go on.\")")
         talk.hide()
         XCTAssertEqual(page(talk), "none")
     }

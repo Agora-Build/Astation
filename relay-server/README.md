@@ -450,8 +450,8 @@ talks to a host: what the voice wants shown, sent or asked goes to the app as a
 | `{"op":"started","talk","app_id","channel","uid","token","agent_uid","minutes"}` | The app joins `channel` with these |
 | `{"op":"resumed"}` | |
 | `{"op":"call","call","tool","arguments"}` | `show_message {"text"}`, `send_message {}` or `ask_agent {"question"}` |
-| `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word), `time_limit` (60 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
-| `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (20 talks a day from each replica), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
+| `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word; the apps ask "Are you still there?" after one minute and stop 20 seconds later), `time_limit` (30 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
+| `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (10 talks a day for an account; one that didn't start doesn't count), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
 
 Agora asks `POST /api/talk/v1/chat/completions` for each answer, in the OpenAI
 format, with a token that is good for that one talk. The Station neither stores

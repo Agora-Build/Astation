@@ -26,10 +26,12 @@ pub trait TalkStore: Send + Sync {
     async fn replace(&self, who: &str, talk: &Talk) -> Result<Option<Talk>, StoreError>;
     /// Only while `was` is still there; `None` removes it.
     async fn swap(&self, who: &str, was: &Talk, now: Option<&Talk>) -> Result<bool, StoreError>;
+    /// Adds `more` to the talks started on `day` and returns how many that makes.
+    async fn count(&self, who: &str, day: i64, more: i64) -> Result<i64, StoreError>;
 }
 
 #[derive(Default)]
-pub struct InMemoryTalkStore(Mutex<HashMap<String, Talk>>);
+pub struct InMemoryTalkStore(Mutex<HashMap<String, Talk>>, Mutex<HashMap<(String, i64), i64>>);
 
 impl InMemoryTalkStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Talk>> {
@@ -57,5 +59,13 @@ impl TalkStore for InMemoryTalkStore {
             None => talks.remove(who),
         };
         Ok(true)
+    }
+
+    async fn count(&self, who: &str, day: i64, more: i64) -> Result<i64, StoreError> {
+        let mut counts = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        counts.retain(|(_, of), _| *of >= day - 1);
+        let count = counts.entry((who.to_owned(), day)).or_default();
+        *count += more;
+        Ok(*count)
     }
 }

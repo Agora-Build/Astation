@@ -1,4 +1,5 @@
-//! Talks in Redis: `relay:talk:<who>`, a JSON string that expires soon after the talk.
+//! Talks in Redis: `relay:talk:<who>`, a JSON string that expires soon after the talk, and
+//! `relay:talks:<who>:<day>`, how many were started that day.
 
 use async_trait::async_trait;
 use redis::Script;
@@ -55,6 +56,16 @@ impl TalkStore for RedisTalkStore {
         let script = &self.swap;
         self.conn.run(|mut c| async move { script.key(&key).arg(&was).arg(&now).invoke_async(&mut c).await }).await
     }
+
+    async fn count(&self, who: &str, day: i64, more: i64) -> Result<i64, StoreError> {
+        let key = keys::talks(who, day);
+        self.conn
+            .run(|mut c| async move {
+                redis::pipe().atomic().cmd("INCRBY").arg(&key).arg(more).cmd("EXPIRE").arg(&key).arg(2 * 86_400).ignore().query_async(&mut c).await
+            })
+            .await
+            .map(|(count,): (i64,)| count)
+    }
 }
 
 #[cfg(test)]
@@ -85,5 +96,20 @@ mod tests {
         assert!(store.swap("who", &joined, None).await.unwrap());
         assert!(!store.swap("who", &joined, None).await.unwrap());
         assert_eq!(store.get("who").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn redis_counts_a_days_talks_for_every_replica() {
+        let _guard = REDIS_LOCK.lock().await;
+        flush().await;
+        let conn = RedisConn::connect(&test_url()).await.unwrap();
+        let (one, two) = (RedisTalkStore::new(conn.clone()), RedisTalkStore::new(conn.clone()));
+        assert_eq!(one.count("who", 5, 1).await.unwrap(), 1);
+        assert_eq!(two.count("who", 5, 1).await.unwrap(), 2);
+        assert_eq!(one.count("who", 5, -1).await.unwrap(), 1);
+        assert_eq!((two.count("who", 6, 1).await.unwrap(), two.count("other", 5, 1).await.unwrap()), (1, 1));
+        let left: i64 = conn.run(|mut c| async move { redis::cmd("TTL").arg(keys::talks("who", 5)).query_async(&mut c).await }).await.unwrap();
+        assert!((172_700..=172_800).contains(&left), "{left}");
     }
 }

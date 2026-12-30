@@ -403,7 +403,10 @@ panel's state and `talk.dart` shows it.
 The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
 in `app/build.gradle.kts`. The engine exists only during a talk, so that voice
 input and Read aloud find the sound as they left it. Leaving the app ends the
-talk, because the hosts' connections go then too.
+talk, because the hosts' connections go then too. After a minute without a word
+or a touch the voice asks whether the user is still there, and 20 seconds later
+the talk ends. Android asks for "Nearby devices" when Bluetooth headphones are
+connected as a talk starts; without it the voice stays on the phone's speaker.
 
 ## Earlier messages and links
 

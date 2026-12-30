@@ -105,7 +105,7 @@
   {
     "agent": "Claude",
     "state": "over",
-    "why": "The discussion ended after 5 quiet minutes.",
+    "why": "The discussion ended because it was quiet.",
     "activity": "listening",
     "muted": false,
     "startedAt": 1000000000,

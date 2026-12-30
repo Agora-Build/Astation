@@ -80,7 +80,7 @@ void main() {
     expect(muted.entries.last.card, TalkCardState.failed);
     expect(muted.entries.last.problem, 'Another device controls this agent.');
     expect(over.phase, TalkPhase.over);
-    expect(over.why, 'The discussion ended after 5 quiet minutes.');
+    expect(over.why, 'The discussion ended because it was quiet.');
   });
 
   test('a message still waiting keeps the chat of a host that is away', () {

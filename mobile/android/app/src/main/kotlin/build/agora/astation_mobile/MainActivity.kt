@@ -2,6 +2,8 @@ package build.agora.astation_mobile
 
 import android.app.KeyguardManager
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -80,7 +82,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
     private var credentialAnswer: Boolean? = null
-    private var cameraPermission: CancellableContinuation<Boolean>? = null
+    private var permissionAnswer: CancellableContinuation<Boolean>? = null
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
@@ -866,7 +868,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 call.argument<String>("folder")?.let { hostRepos.repo(it, host) }
             })
             "offersTalk" -> offersTalk(result)
-            "startTalk" -> startTalk(call, result)
+            "startTalk" -> accountScope.launch { askForHeadphones(); startTalk(call, result) }
             "endTalk" -> { discussion.end(); result.success(null) }
             "muteTalk" -> { discussion.setMuted(call.argument<Boolean>("muted") == true); result.success(null) }
             "sendTalkCard" -> { discussion.sendCard(); result.success(null) }
@@ -1078,6 +1080,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { result.error("talk_refused", MobileTalk.problem(MobileTalkSocket.code(error)), null) }
         }
+    }
+
+    /** Without the permission a discussion's voice stays on the phone's speaker, so its answer doesn't matter here. */
+    private suspend fun askForHeadphones() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val headphones = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        if (getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in headphones })
+            requestPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
     }
 
     private fun startTalk(call: MethodCall, result: MethodChannel.Result) {
@@ -3090,12 +3100,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
     }
 
-    private suspend fun requestScanPermission(): Boolean {
-        val permission = android.Manifest.permission.CAMERA
+    private suspend fun requestScanPermission() = requestPermission(android.Manifest.permission.CAMERA)
+
+    private suspend fun requestPermission(permission: String): Boolean {
         if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
         return suspendCancellableCoroutine { waiter ->
-            cameraPermission = waiter
-            waiter.invokeOnCancellation { runOnUiThread { if (cameraPermission === waiter) cameraPermission = null } }
+            permissionAnswer = waiter
+            waiter.invokeOnCancellation { runOnUiThread { if (permissionAnswer === waiter) permissionAnswer = null } }
             requestPermissions(arrayOf(permission), 3181)
         }
     }
@@ -3103,10 +3114,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 3181) {
-            val waiter = cameraPermission
-            cameraPermission = null
-            if (waiter?.isActive == true) waiter.resume(checkSelfPermission(android.Manifest.permission.CAMERA) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED)
+            val waiter = permissionAnswer
+            permissionAnswer = null
+            // Empty when Android cancelled the request.
+            if (waiter?.isActive == true) waiter.resume(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
         }
     }
 

@@ -78,7 +78,10 @@ public final class RemoteTalk: ObservableObject {
         var delivery = RemoteTalkDelivery.sending
     }
 
-    public static let quiet: TimeInterval = 5 * 60
+    /// So long without a word, and the voice asks whether the user is still there.
+    static let quiet: TimeInterval = 60
+    /// So long without an answer to that, and the discussion ends.
+    static let quietAfterAsking: TimeInterval = 20
     /// The Station waits 15 seconds for a call's result.
     static let answerTime: TimeInterval = 10
     static let mostTold = 4_000
@@ -102,6 +105,8 @@ public final class RemoteTalk: ObservableObject {
     /// The user's turns up to here were before the card's words, so they aren't a yes to them.
     private var beforeCard = -1
     private var lastWords = Date()
+    /// The voice has asked whether the user is still there.
+    private var wasAsked = false
     private var known = ""
     private var approvals: Set<String> = []
     private var clock: Task<Void, Never>?
@@ -146,6 +151,7 @@ public final class RemoteTalk: ObservableObject {
         guard state == .on else { return }
         isMuted = muted
         voice.setMuted(muted)
+        isHere()
     }
 
     private func heard(_ reply: RemoteTalkReply) {
@@ -180,8 +186,17 @@ public final class RemoteTalk: ObservableObject {
         }
         refresh()
         share()
-        if now().timeIntervalSince(lastWords) >= Self.quiet { end(Self.ending("quiet")) }
+        let silence = now().timeIntervalSince(lastWords)
+        if wasAsked {
+            if silence >= Self.quietAfterAsking { end(Self.ending("quiet")) }
+        } else if silence >= Self.quiet {
+            (wasAsked, lastWords) = (true, now())
+            tell("[The user has been quiet]")
+        }
     }
+
+    /// The user's hand counts like a word.
+    private func isHere() { (wasAsked, lastWords) = (false, now()) }
 
     // MARK: Words
 
@@ -191,6 +206,8 @@ public final class RemoteTalk: ObservableObject {
         case .speaking(let speaking): isSpeaking = speaking
         case .words(.user, let turn, let text):
             newestTurn = max(newestTurn, turn)
+            // "Yes, I'm here" isn't a yes to the card.
+            if wasAsked { (wasAsked, beforeCard) = (false, newestTurn) }
             say(.user(text), &turns[turn])
         case .words(.voice, let turn, let text): say(.voice(text), &answers[turn])
         }
@@ -225,6 +242,7 @@ public final class RemoteTalk: ObservableObject {
     /// The user's own words for the card, who then says yes to those.
     public func edit(_ text: String? = nil) {
         guard let index = openIndex, var card = card(at: index) else { return }
+        isHere()
         beforeCard = newestTurn
         guard let text, text != card.text else { return }
         card.text = text
@@ -233,11 +251,13 @@ public final class RemoteTalk: ObservableObject {
 
     public func sendCard() {
         guard state == .on, let index = openIndex else { return }
+        isHere()
         if let reason = send(cardAt: index, for: nil) { tell("\(failure) \(reason)") }
     }
 
     public func dropCard() {
         guard let index = openIndex else { return }
+        isHere()
         entries.remove(at: index)
         tell("[The user pressed Not now. The message isn’t sent.]")
     }
@@ -390,8 +410,8 @@ public final class RemoteTalk: ObservableObject {
     static func ending(_ reason: String) -> String {
         switch reason {
         case "stopped": ""
-        case "quiet": "The discussion ended after 5 quiet minutes."
-        case "time_limit": "A discussion ends after 60 minutes. Start another one to go on."
+        case "quiet": "The discussion ended because it was quiet."
+        case "time_limit": "A discussion ends after 30 minutes. Start another one to go on."
         case "replaced": "Another discussion started on your account, so this one ended."
         case "lost": "The connection to your Station was lost."
         default: "The voice AI left the discussion."

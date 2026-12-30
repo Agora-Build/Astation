@@ -126,20 +126,57 @@ final class RemoteTalkTests: XCTestCase {
         XCTAssertEqual(voice.did, ["join talk-1", "mute", "unmute"])
     }
 
-    func testEndsAfterFiveQuietMinutes() {
-        now += 299
+    func testAsksAfterAQuietMinuteAndEndsWithoutAnAnswer() {
+        now += 59
         talk.tick()
-        ai(1, "Are you there?")
-        now += 200
-        ai(1, "Are you there?")
-        now += 99
+        ai(1, "It is tested.")
+        now += 40
+        ai(1, "It is tested.")
+        now += 19
+        talk.tick()
+        XCTAssertEqual(told, [])
+        now += 1
+        talk.tick()
+        talk.tick()
+        XCTAssertEqual(told, ["[The user has been quiet]"], "words said again don't count, and it asks once")
+        now += 3
+        ai(2, "Are you still there?")
+        now += 19
         talk.tick()
         XCTAssertEqual(talk.state, .on)
         now += 1
         talk.tick()
-        XCTAssertEqual(talk.state, .over("The discussion ended after 5 quiet minutes."), "words said again don't count")
+        XCTAssertEqual(talk.state, .over("The discussion ended because it was quiet."))
         XCTAssertEqual(voice.did.last, "leave")
         XCTAssertEqual(link.sent.last, .stop)
+    }
+
+    func testAWordOrATouchIsAnAnswer() {
+        call(.showMessage("Test it"))
+        for here in [{ self.user(3, "Yes.") }, { self.talk.setMuted(true) }, { self.talk.edit("Test it all") }, { self.talk.dropCard() }] {
+            now += 60
+            talk.tick()
+            XCTAssertEqual(told.last, "[The user has been quiet]")
+            now += 19
+            here()
+            now += 59
+            talk.tick()
+            XCTAssertEqual(talk.state, .on)
+        }
+        XCTAssertEqual(told.filter { $0 == "[The user has been quiet]" }.count, 4)
+    }
+
+    func testAYesToBeingThereIsNotAYesToTheCard() {
+        call(.showMessage("Test it"))
+        now += 60
+        talk.tick()
+        user(4, "Yes")
+        user(4, "Yes, I am.")
+        XCTAssertEqual(call(.sendMessage), .error("not confirmed"))
+        XCTAssertEqual(chat.sent, [])
+        user(5, "Send it.")
+        XCTAssertNil(call(.sendMessage))
+        XCTAssertEqual(chat.sent, ["Test it"])
     }
 
     func testEndsByTheStationAndTheVoice() {
@@ -393,8 +430,7 @@ final class RemoteTalkTests: XCTestCase {
         let quiet = RemoteTalk(chat: chat, voice: voice, link: link, now: { [unowned self] in now })
         quiet.start(language: "en-US")
         link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x")))
-        now += 300
-        quiet.tick()
+        for _ in 0..<2 { now += 60; quiet.tick() }
         XCTAssertEqual(quiet.presentation as NSDictionary, states[3])
     }
 }

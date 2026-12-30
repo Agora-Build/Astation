@@ -88,7 +88,7 @@ private final class TalkStation: @unchecked Sendable {
     }
 }
 
-private let startedReply = #"{"op":"started","talk":"talk-1","app_id":"app","channel":"talk-1","uid":1,"token":"007x","agent_uid":2,"minutes":60}"#
+private let startedReply = #"{"op":"started","talk":"talk-1","app_id":"app","channel":"talk-1","uid":1,"token":"007x","agent_uid":2,"minutes":30}"#
 
 @MainActor
 final class RemoteTalkSocketTests: XCTestCase {

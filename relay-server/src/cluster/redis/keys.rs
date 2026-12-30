@@ -47,6 +47,11 @@ pub fn talk(who: &str) -> String {
     format!("relay:talk:{}", part(who))
 }
 
+/// `day` is unix seconds / 86400.
+pub fn talks(who: &str, day: i64) -> String {
+    format!("relay:talks:{}:{day}", part(who))
+}
+
 /// Fixed one-minute window counter; `minute` is unix seconds / 60.
 pub fn rate(bucket: &str, ip: &str, minute: i64) -> String {
     format!("relay:rl:{}:{}:{}", part(bucket), part(ip), minute)
@@ -72,6 +77,7 @@ mod tests {
         assert_eq!(room_pending("ABCD-EFGH"), "relay:room:ABCD-EFGH:pending");
         assert_eq!(rtc("r-1"), "relay:rtc:r-1");
         assert_eq!(talk("0a1b"), "relay:talk:0a1b");
+        assert_eq!(talks("0a1b", 20_817), "relay:talks:0a1b:20817");
         assert_eq!(rate("general", "203.0.113.9", 28_333_333), "relay:rl:general:203.0.113.9:28333333");
         assert_eq!(inbox_channel("a1b2"), "relay:inbox:a1b2");
         assert_eq!(BROADCAST_CHANNEL, "relay:broadcast");

@@ -214,9 +214,9 @@ async fn a_talk_starts_hears_the_news_and_stops() {
     let id = started["talk"].as_str().unwrap();
     assert!(id.starts_with("talk-") && id.len() == 37);
     assert_eq!((&started["app_id"], &started["channel"], &started["uid"], &started["agent_uid"], &started["minutes"]),
-        (&json!(APP_ID), &json!(id), &json!(1001), &json!(9001), &json!(60)));
+        (&json!(APP_ID), &json!(id), &json!(1001), &json!(9001), &json!(30)));
     let token = atem_core::decode_token(started["token"].as_str().unwrap()).unwrap();
-    assert!((3650..=3660).contains(&token.expire));
+    assert!((1850..=1860).contains(&token.expire));
 
     let (_, join) = cloud.seen().agora[0].clone();
     let asked = &join["properties"];
@@ -324,9 +324,9 @@ async fn a_talk_ends_on_time_or_when_nobody_says_anything() {
 async fn an_account_has_so_many_talks_a_day() {
     let cloud = Cloud::new(vec![says("Hi.")]).await;
     let talks = cloud.talks(Arc::new(InMemoryTalkStore::default()));
-    for _ in 1..DAILY_TALKS {
-        assert!(talks.started.admit("owner", DAILY_TALKS));
-    }
+    let (who, today) = (talks.who("owner"), now() / 86_400);
+    talks.store.count(&who, today, DAILY_TALKS - 1).await.unwrap();
+    talks.store.count(&who, today - 1, DAILY_TALKS).await.unwrap();
     let station = station(Some(talks)).await;
     let (_app, _) = start(&station.ws, "owner").await;
     let mut more = open(&station.ws, "owner").await;
@@ -536,7 +536,10 @@ async fn words_are_passed_on_as_they_come() {
 #[tokio::test]
 async fn a_voice_that_cannot_start_or_has_left_ends_the_talk() {
     let cloud = Cloud::new(vec![says("Hi.")]).await;
-    let station = with(&cloud, |_| {}).await;
+    let talks = cloud.talks(Arc::new(InMemoryTalkStore::default()));
+    // The last one of the day: a talk that didn't start doesn't count.
+    talks.store.count(&talks.who("owner"), now() / 86_400, DAILY_TALKS - 1).await.unwrap();
+    let station = station(Some(talks)).await;
     cloud.refuse("join", StatusCode::FORBIDDEN, json!({"reason": "ServiceNotEnabled"}));
     let mut app = open(&station.ws, "owner").await;
     send_json(&mut app, hello()).await;
