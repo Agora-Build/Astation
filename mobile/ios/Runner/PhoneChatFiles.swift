@@ -42,6 +42,7 @@ final class PhoneChatFilePicker: NSObject {
       let picker = UIImagePickerController()
       picker.sourceType = .camera
       picker.mediaTypes = [UTType.image.identifier]
+      picker.cameraFlashMode = .off
       picker.delegate = self
       found = await show(picker, from: presenter)
     case "files":
