@@ -116,7 +116,7 @@ final class ChatHelp: ObservableObject {
 
     private var boxIsEmpty: Bool { prompt.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    @MainActor private static func answer(_ askAI: (RemoteAIAsk) async throws -> String, _ ask: RemoteAIAsk) async -> (text: String?, problem: String?) {
+    @MainActor static func answer(_ askAI: (RemoteAIAsk) async throws -> String, _ ask: RemoteAIAsk) async -> (text: String?, problem: String?) {
         do { return (try await askAI(ask), nil) } catch {
             let code = switch error {
             case let refusal as RemoteStationRefusal: refusal.code

@@ -252,6 +252,11 @@ in stays in front.
   the selection, so you can select a mistake and say it again.
 - **Polish** corrects the words in the window with the selected model. Turning it off
   brings your own words back, and Command-Z undoes any change.
+- **Translate** turns the words into another language with your Station's AI, which also
+  answers Reply with AI and Explain with AI. The first click asks for the language, and
+  the button then names it. Hold the button to choose another one. This Mac remembers it.
+- The two arrows go back and forward through your own words and the latest five texts
+  that took their place, by Polish, Translate or your own edits.
 - If no text box can take the words, the window comes back with them and says why.
 
 With the window off, words go straight into the text box. With file saving on, every

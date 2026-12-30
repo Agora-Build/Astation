@@ -1,4 +1,5 @@
 import AppKit
+import AstationRemote
 import Carbon.HIToolbox
 import XCTest
 @testable import Menubar
@@ -22,6 +23,9 @@ private actor SlowPolish {
 final class DictationReviewTests: XCTestCase {
     private var field: ReviewTarget? = ReviewTarget()
     private let model = SlowPolish()
+    private let translator = SlowPolish()
+    private var translations: [RemoteAIAsk] = []
+    private var menu: NSMenu?
     private var dictation: VoiceDictationManager!
     private var review: DictationReviewController!
 
@@ -34,7 +38,11 @@ final class DictationReviewTests: XCTestCase {
             polish: { [model] text, _ in try await model.polish(text) },
             captureTextTarget: { [unowned self] in if let field { return field }; throw DictationTextBox.none })
         choose { $0.provider = .localServer }
-        review = DictationReviewController(dictation: dictation, shortcut: { "⌃V" }, showWindow: false)
+        review = DictationReviewController(dictation: dictation, shortcut: { "⌃V" }, showWindow: false, defaults: storage, askAI: { [unowned self] in
+            translations.append($0)
+            return try await translator.polish($0.message)
+        })
+        review.popUp = { [unowned self] menu, _ in self.menu = menu }
     }
     private func choose(_ change: (inout DictationSettings) -> Void) {
         var settings = dictation.settings; change(&settings); dictation.updateSettings(settings)
@@ -108,12 +116,12 @@ final class DictationReviewTests: XCTestCase {
     func testPolishCanBeTakenBack() async throws {
         say("um push it")
         review.polishKnob.performClick(nil)
-        XCTAssertTrue(review.isPolishing); XCTAssertFalse(review.insertButton.isEnabled); XCTAssertFalse(review.textView.isEditable)
+        XCTAssertTrue(review.isWorking); XCTAssertFalse(review.insertButton.isEnabled); XCTAssertFalse(review.textView.isEditable)
         press(#selector(NSResponder.insertNewline(_:)))
         XCTAssertTrue(dictation.isReviewing, "Return waits for the model")
         try await until { await model.asked == ["um push it"] }
         await model.finish(.success("Push it."))
-        try await until { !review.isPolishing }
+        try await until { !review.isWorking }
         XCTAssertEqual(review.textView.string, "Push it."); XCTAssertTrue(review.textView.isEditable)
         XCTAssertTrue(dictation.settings.polishing)
         review.polishKnob.performClick(nil)
@@ -137,7 +145,7 @@ final class DictationReviewTests: XCTestCase {
         say("and tag it")
         try await until { await model.asked == ["um push it", "um push it and tag it"] }
         await model.finish(.success("Push it.")); await model.finish(.success("Push it and tag it."))
-        try await until { !review.isPolishing }
+        try await until { !review.isWorking }
         XCTAssertEqual(review.textView.string, "Push it and tag it.")
     }
 
@@ -146,7 +154,7 @@ final class DictationReviewTests: XCTestCase {
         review.polishKnob.performClick(nil)
         try await until { await !model.asked.isEmpty }
         await model.finish(.failure(DictationError.message("The model isn't running.")))
-        try await until { !review.isPolishing }
+        try await until { !review.isWorking }
         XCTAssertEqual(review.textView.string, "um push it"); XCTAssertEqual(review.status.stringValue, "The model isn't running.")
         XCTAssertTrue(review.insertButton.isEnabled)
     }
@@ -199,6 +207,83 @@ final class DictationReviewTests: XCTestCase {
         XCTAssertNotEqual(review.textView.string, "three")
     }
 
+    private func pick(_ language: String) throws {
+        let menu = try XCTUnwrap(menu)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: language))
+        self.menu = nil
+    }
+    private func translated(_ text: String) async throws {
+        try await until { await !translator.asked.isEmpty && review.isWorking }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await translator.finish(.success(text))
+        try await until { !review.isWorking }
+    }
+
+    func testTranslateAsksForTheLanguageOnceAndRemembersIt() async throws {
+        say("push the branch")
+        review.translateButton.performClick(nil)
+        XCTAssertFalse(review.isWorking, "The language comes first")
+        XCTAssertEqual(menu?.items.first?.title, "Translate to"); XCTAssertEqual(menu?.items.count, 16)
+        try pick("日本語")
+        XCTAssertEqual(review.status.stringValue, "Translating..."); XCTAssertEqual(review.translateButton.title, "To 日本語")
+        XCTAssertFalse(review.insertButton.isEnabled); XCTAssertFalse(review.translateButton.isEnabled); XCTAssertFalse(review.polishKnob.isEnabled)
+        try await translated("ブランチをプッシュして")
+        XCTAssertEqual(review.textView.string, "ブランチをプッシュして"); XCTAssertTrue(review.polishKnob.isEnabled)
+        XCTAssertEqual(translations.map(\.action), [.translate]); XCTAssertEqual(translations[0].message, "push the branch")
+        XCTAssertEqual(translations[0].language, "ja")
+
+        review.cancel(); say("and tag it")
+        review.translateButton.performClick(nil)
+        XCTAssertNil(menu); XCTAssertTrue(review.isWorking, "Remembered")
+        try await translated("タグも付けて")
+        review.translateButton.onHold()
+        XCTAssertEqual(menu?.item(withTitle: "日本語")?.state, .on)
+        try pick("Español")
+        XCTAssertEqual(review.language, .es)
+        try await translated("y etiquétalo")
+        XCTAssertEqual(review.textView.string, "y etiquétalo")
+    }
+
+    func testOneCanGoBackThroughPolishAndTranslateToOnesOwnWords() async throws {
+        review.language = .en
+        say("呃 推送分支")
+        XCTAssertFalse(review.backButton.isEnabled); XCTAssertFalse(review.forwardButton.isEnabled)
+        review.translateButton.performClick(nil); try await translated("Uh, push the branch")
+        review.polishKnob.performClick(nil)
+        try await until { await !model.asked.isEmpty }
+        await model.finish(.success("Push the branch."))
+        try await until { !review.isWorking }
+        review.backButton.performClick(nil); XCTAssertEqual(review.textView.string, "Uh, push the branch")
+        review.backButton.performClick(nil); XCTAssertEqual(review.textView.string, "呃 推送分支")
+        XCTAssertFalse(review.backButton.isEnabled)
+        review.forwardButton.performClick(nil); review.forwardButton.performClick(nil)
+        XCTAssertEqual(review.textView.string, "Push the branch."); XCTAssertFalse(review.forwardButton.isEnabled)
+        review.textView.undoManager?.undo()
+        XCTAssertTrue(review.forwardButton.isEnabled || review.backButton.isEnabled, "Command-Z doesn't lose the steps")
+    }
+
+    func testWordsSaidAfterATranslationStayWhenOneGoesBack() async throws {
+        review.language = .en
+        say("推送分支。"); review.translateButton.performClick(nil); try await translated("Push the branch.")
+        say("And tag it.")
+        XCTAssertEqual(review.textView.string, "Push the branch. And tag it.")
+        review.backButton.performClick(nil)
+        XCTAssertEqual(review.textView.string, "推送分支。And tag it.")
+    }
+
+    func testATranslationThatFailsKeepsTheWords() async throws {
+        review.language = .en
+        say("Push it."); review.translateButton.performClick(nil)
+        try await translated("Push it.")
+        XCTAssertEqual(review.status.stringValue, "This is in English already."); XCTAssertFalse(review.backButton.isEnabled)
+        review.translateButton.performClick(nil)
+        try await until { await translator.asked.count == 2 }
+        await translator.finish(.failure(URLError(.notConnectedToInternet)))
+        try await until { !review.isWorking }
+        XCTAssertEqual(review.textView.string, "Push it."); XCTAssertEqual(review.status.textColor, .systemOrange)
+        XCTAssertFalse(review.status.stringValue.isEmpty)
+    }
+
     func testPictures() async throws {
         guard let folder = ProcessInfo.processInfo.environment["ASTATION_REVIEW_SNAPSHOTS"] else { return }
         func save(_ name: String) throws {
@@ -214,11 +299,15 @@ final class DictationReviewTests: XCTestCase {
         try save("2-polishing")
         try await until { await !model.asked.isEmpty }
         await model.finish(.success("Can you check why the Mac build was cancelled, and run it again?"))
-        try await until { !review.isPolishing }
+        try await until { !review.isWorking }
         try save("3-polished")
         say("Tell me when it's green. " + String(repeating: "Then read the release notes and list what still has to be tried on a real phone. ", count: 4))
         try save("4-long")
-        review.cancel(); field = nil
+        review.cancel(); review.language = .id
+        say("Can you check why the Mac build was cancelled?")
+        review.translateButton.performClick(nil); try save("6-translating")
+        try await translated("Bisakah kamu memeriksa mengapa build Mac dibatalkan?"); try save("7-translated")
+        review.cancel(); review.language = nil; field = nil
         say("Can you check why the Mac build was cancelled?")
         review.insert(); try await settle()
         try save("5-problem")

@@ -1,6 +1,6 @@
 /// What an app asks the Station's AI: `POST /api/remote/v1/message-ai`, described in relay-server/README.md.
 public struct RemoteAIAsk: Codable, Equatable, Sendable {
-    public enum Action: String, Codable, Sendable { case reply, explain, polish }
+    public enum Action: String, Codable, Sendable { case reply, explain, polish, translate }
 
     public struct Said: Codable, Equatable, Sendable {
         public enum From: String, Codable, Sendable { case person, agent }
@@ -26,8 +26,9 @@ public struct RemoteAIAsk: Codable, Equatable, Sendable {
     public static let mostBefore = 5
 
     public var action: Action
-    /// The agent's message, or the words to polish.
+    /// The agent's message, or the words to polish or translate.
     public var message: String
+    /// To answer in, or to translate into.
     public var language: String
     /// The messages just before it, oldest first.
     public var before: [Said]?

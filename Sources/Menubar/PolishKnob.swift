@@ -3,7 +3,7 @@ import AppKit
 /// A binary dial, not a strength slider: polishing is always either on or off.
 final class PolishKnob: NSButton {
     var compact = false { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
-    override var intrinsicContentSize: NSSize { compact ? NSSize(width: 106, height: 32) : NSSize(width: 170, height: 56) }
+    override var intrinsicContentSize: NSSize { compact ? NSSize(width: 76, height: 32) : NSSize(width: 170, height: 56) }
     override var state: NSControl.StateValue { didSet { needsDisplay = true } }
     override var isEnabled: Bool { didSet { needsDisplay = true } }
     override var mouseDownCanMoveWindow: Bool { false }

@@ -402,10 +402,11 @@ Portal's policy stay. An app asking for an earlier list gets
 ### AI for chat messages
 
 `POST /api/remote/v1/message-ai` with the account's access token:
-`{"action":"reply"|"explain"|"polish","message":"…","language":"en-US"}` →
+`{"action":"reply"|"explain"|"polish"|"translate","message":"…","language":"en-US"}` →
 `{"text":"…"}`. `reply` drafts the owner's answer to an agent's message;
 `explain` says in plain words, in `language`, what the message means; `polish`
-tidies words spoken into a phone. Optional:
+tidies words spoken into a phone; `translate` puts the message into `language`.
+Optional:
 
 | Field | With | What |
 |---|---|---|

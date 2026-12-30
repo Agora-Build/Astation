@@ -12,6 +12,7 @@ import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'read_aloud.dart';
+import 'rewrite.dart';
 import 'voice_input.dart';
 
 enum WorkspaceTab { chats, agents, account }
@@ -97,6 +98,7 @@ class WorkspaceController extends ChangeNotifier {
 
   late final readAloud = ReadAloud(gateway);
   late final voice = VoiceInput(this);
+  late final rewriter = Rewriter(this);
   late final talk = Discussion(this);
   late final earlier = Earlier(gateway.earlierFolder);
 
@@ -260,11 +262,13 @@ class WorkspaceController extends ChangeNotifier {
     if (_walks[target]?.text == text) return;
     _walks.remove(target);
     earlier.type(target, text);
+    if (text.trim().isEmpty) rewriter.forget(target);
   }
 
   /// What was in it is on its way.
   void _emptyBox(AgentTarget target) {
     _walks.remove(target);
+    rewriter.forget(target);
     earlier
       ..type(target, '')
       ..saveTyped();
@@ -502,9 +506,13 @@ class WorkspaceController extends ChangeNotifier {
     question: question,
   );
 
-  /// "Polish": spoken words as the message they were meant to be.
-  Future<({String? text, String? problem})> polish(String words) =>
-      _askStation(AiAsk(AiAction.polish, words, language: language));
+  /// "Polish" and "Translate": the owner's own [words] as the message they
+  /// were meant to be, or in another [language].
+  Future<({String? text, String? problem})> rewrite(
+    AiAction action,
+    String words,
+    String language,
+  ) => _askStation(AiAsk(action, words, language: language));
 
   static String get language =>
       WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
@@ -651,6 +659,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       voice.cancel();
+      rewriter.clear();
       _walks.clear();
       _clearFiles();
       _clearTaskChoices();
@@ -858,6 +867,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
+    rewriter.clear();
     _walks.clear();
     _clearFiles();
     _clearTaskChoices();
@@ -2625,6 +2635,7 @@ class WorkspaceController extends ChangeNotifier {
       ..stop()
       ..dispose();
     voice.dispose();
+    rewriter.dispose();
     talk.dispose();
     earlier.dispose();
     super.dispose();
