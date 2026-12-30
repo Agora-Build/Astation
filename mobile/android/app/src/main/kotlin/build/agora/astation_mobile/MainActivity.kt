@@ -3272,9 +3272,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lingering = accountScope.launch { delay(30_000); lingering = null; closeLinks() }
         directoryJob?.cancel()
         updatePresencePolling()
+        channelApproval.left()
         if (credential == null) {
             custody.stopPolling()
-            channelApproval.left()
             if (!managerActivity.waiting) managerJob?.cancel()
         }
         super.onStop()
