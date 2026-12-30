@@ -471,7 +471,7 @@ a pasted picture. It takes any bytes with a name.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`6c852044c59b05400274250168218ac8246c8efc`** on both platforms.
+- Atem SDK **`931f3cc431ebae196dcead90c1f58249e591c083`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

@@ -47,7 +47,8 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case approval(session: String, request: String, approval: String, decision: ApprovalChoice, rule: String?, message: String?)
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
-    case receipts(session: String, requests: [String])
+    /// `process` is the one they were sent to, for a session the host no longer lists.
+    case receipts(session: String, requests: [String], process: String? = nil)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
@@ -381,7 +382,8 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
             return try connection.submitApproval(sessionId: session, requestId: request, approvalId: approval, decision: decision, ruleId: rule, message: message, nowMs: now)
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
-        case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
+        case let .receipts(session, requests, process):
+            return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now, processGen: process)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         case .unlockBegin: return try connection.sendUnlockBegin(nowMs: now)

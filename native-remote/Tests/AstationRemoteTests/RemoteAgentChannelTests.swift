@@ -112,7 +112,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .prompt(session: "session", request: "durable-id", text: "test"),
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
-            .receipts(session: "session", requests: ["durable-id"]),
+            .receipts(session: "session", requests: ["durable-id"], process: "process"),
             .activityList(group: "group", after: 41),
             .workResume(task: "task", request: "decision"),
             .workDone(task: "task", request: "decision"),
