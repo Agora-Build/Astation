@@ -915,6 +915,25 @@ class PreviewGateway implements AstationGateway {
   /// Station hasn't said whether it reaches Genie.
   HostStatus? genieAway = HostStatus.available;
 
+  /// Like the native apps, list nothing of Genie but messages on their way.
+  bool away = false;
+  bool get _listed => signedIn && !away;
+
+  /// The connection to Genie ends.
+  void drop([HostStatus? status = HostStatus.offline]) {
+    away = true;
+    genieOnline = false;
+    genieAway = status;
+    emit();
+  }
+
+  /// Genie is connected again.
+  void back() {
+    away = genieConnecting = false;
+    genieOnline = true;
+    emit();
+  }
+
   /// Offers Pair host, and counts the requests.
   bool hostPairing = false;
 
@@ -988,7 +1007,7 @@ class PreviewGateway implements AstationGateway {
             ),
             ...extraHosts,
           ],
-    agents: !signedIn
+    agents: !_listed
         ? const []
         : [
             if (!codexEnded)
@@ -1023,8 +1042,8 @@ class PreviewGateway implements AstationGateway {
             ),
             ..._launches.values,
           ],
-    profiles: !signedIn ? const [] : profiles,
-    approvals: !signedIn
+    profiles: !_listed ? const [] : profiles,
+    approvals: !_listed
         ? const []
         : [
             ApprovalRequest(
@@ -1062,8 +1081,11 @@ class PreviewGateway implements AstationGateway {
                   : ApprovalState.pending,
             ),
           ],
-    conversations: !signedIn
-        ? const []
+    conversations: !_listed
+        ? [
+            if (signedIn && sending.isNotEmpty)
+              Conversation(target: codex, loading: true, sending: sending),
+          ]
         : [
             if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
@@ -1121,7 +1143,7 @@ class PreviewGateway implements AstationGateway {
                   messages: sent[agent.target] ?? const [],
                 ),
           ],
-    rules: signedIn ? List.unmodifiable(rules) : const [],
+    rules: _listed ? List.unmodifiable(rules) : const [],
     lockRevision: lockRevision,
     hostRemovals: signedIn ? hostRemovals : const [],
     custodyNotices: signedIn ? custodyNotices : const [],

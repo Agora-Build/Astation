@@ -150,6 +150,10 @@ class WorkspaceController extends ChangeNotifier {
   bool _owesReconnect = true;
   // The reconnect waits for Station to say which hosts it reaches.
   bool _reconnectWaits = false;
+  // Hosts whose connection dropped while the app was in front, each with the
+  // tries left to bring it back, and when one was last tried by itself.
+  final Map<String, int> _dropped = {};
+  final Map<String, DateTime> _triedAt = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   StreamSubscription<FileProgress>? _fileProgress;
   Timer? _expiry;
@@ -579,6 +583,7 @@ class WorkspaceController extends ChangeNotifier {
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       _takeManagerKeys();
       _updateCertificates();
+      if (_dropped.isNotEmpty) unawaited(_reconnect());
       if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
@@ -616,6 +621,7 @@ class WorkspaceController extends ChangeNotifier {
       _clearTaskChoices();
       _previews.clear();
       _lastOnline = const [];
+      _dropped.clear();
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -644,6 +650,17 @@ class WorkspaceController extends ChangeNotifier {
         if (machine.status == HostStatus.connected) machine.id,
     ];
     if (online.isNotEmpty) _lastOnline = online;
+    if (foreground && !changedAccount) {
+      for (final old in previous?.hosts ?? const <HostSummary>[]) {
+        final machine = host(old.id);
+        if (old.status == HostStatus.connected &&
+            machine != null &&
+            machine.trustGeneration == old.trustGeneration &&
+            !_up(machine)) {
+          _dropped[old.id] = 2;
+        }
+      }
+    }
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -691,7 +708,7 @@ class WorkspaceController extends ChangeNotifier {
     _followSending(next);
     // The host comes back once the native screen that closed it goes.
     if (next.nativeScreen) _owesReconnect = true;
-    if (_owesReconnect && !loading) unawaited(_reconnect());
+    if (!loading) unawaited(_reconnect());
     _watchHostPresence();
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
@@ -2332,16 +2349,20 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  static bool _up(HostSummary host) =>
+      host.status == HostStatus.connected ||
+      host.status == HostStatus.connecting;
+
   /// Leaving the app closes the host connections, and a launch starts
   /// without any. Bring back up to [openHosts], so nothing needs Reconnect:
   /// the host chosen in Agents, the last ones connected, the newest chats',
   /// then the rest. A host Station doesn't reach is passed over: confirming
-  /// it would be in vain.
+  /// it would be in vain. One that [_dropped] is waited for.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
     if (_disposed ||
-        !_owesReconnect ||
+        !_owesReconnect && _dropped.isEmpty ||
         !foreground ||
         state == null ||
         state.nativeScreen ||
@@ -2349,31 +2370,36 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null) {
       return;
     }
-    bool up(HostSummary item) =>
-        item.status == HostStatus.connected ||
-        item.status == HostStatus.connecting;
-    final room = openHosts - state.hosts.where(up).length;
+    final room = openHosts - state.hosts.where(_up).length;
     final wanted = <HostSummary>[];
-    var listed = false;
-    for (final id in {
-      ?chosen,
-      ..._lastOnline,
-      for (final chat in recentChats) chat.target.host,
-      for (final item in state.hosts) item.id,
-    }) {
-      final candidate = host(id);
-      if (candidate == null || candidate.trustGeneration == null) continue;
-      listed = true;
-      if (candidate.status == null) {
-        _waitForPresence(true);
-        return;
+    if (_owesReconnect) {
+      var listed = false;
+      for (final id in {
+        ?chosen,
+        ..._lastOnline,
+        for (final chat in recentChats) chat.target.host,
+        for (final item in state.hosts) item.id,
+      }) {
+        final candidate = host(id);
+        if (candidate == null || candidate.trustGeneration == null) continue;
+        listed = true;
+        if (candidate.status == null) {
+          _waitForPresence(true);
+          return;
+        }
+        if (candidate.status == HostStatus.offline || _up(candidate)) continue;
+        if (wanted.length < room) wanted.add(candidate);
       }
-      if (candidate.status == HostStatus.offline || up(candidate)) continue;
-      if (wanted.length < room) wanted.add(candidate);
+      if (!listed) return;
+      _owesReconnect = false;
+    } else {
+      _bringBack(wanted, room);
     }
-    if (!listed) return;
-    _owesReconnect = false;
-    _waitForPresence(false);
+    for (final machine in wanted) {
+      _triedAt[machine.id] = now();
+      if (_dropped.remove(machine.id) == 2) _dropped[machine.id] = 1;
+    }
+    _waitForPresence(_dropped.isNotEmpty);
     // The first choice last: a sixth host closes the one used longest ago.
     for (final machine in wanted.reversed) {
       if (_disposed || !foreground || snapshot?.context != state.context) {
@@ -2393,6 +2419,30 @@ class WorkspaceController extends ChangeNotifier {
           error = _message(failure);
           notifyListeners();
         }
+      }
+    }
+  }
+
+  /// The dropped hosts to try now. Station's answer can be older than the
+  /// drop, so a failed try is made once more after the next one, and a host
+  /// that was away starts over. No host is tried twice within 15 seconds.
+  void _bringBack(List<HostSummary> wanted, int room) {
+    for (final id in _dropped.keys.toList()) {
+      final machine = host(id);
+      final status = machine?.status;
+      final tried = _triedAt[id];
+      if (status == HostStatus.connecting) continue;
+      if (machine?.trustGeneration == null ||
+          status == HostStatus.connected ||
+          // Another host took its place, or the owner declined.
+          wanted.length >= room ||
+          status == HostStatus.available && _dropped[id] == 1) {
+        _dropped.remove(id);
+      } else if (status == HostStatus.offline) {
+        _dropped[id] = 2;
+      } else if (status != null &&
+          (tried == null || now().difference(tried).inSeconds >= 15)) {
+        wanted.add(machine!);
       }
     }
   }

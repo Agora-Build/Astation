@@ -277,8 +277,10 @@ to another device while keeping the chat open, tap **Conversation details → Re
 To control a running agent before sending a message, open **Conversation details → Request control**.
 Atem grants the request when the controller is free. If another device holds it,
 you can keep reading or ask that device to release control. If the link
-drops while a chat is open, tap **Reconnect to chat**. After verifying the same
-host and agent process, the app reopens its history and keeps your unsent draft.
+drops while a chat is open, its messages stay, and the phone reconnects as soon
+as Station reaches the host. If that fails twice, tap **Reconnect to chat**. After
+verifying the same host and agent process, the app reopens its history and keeps
+your unsent draft.
 The phone keeps up to five hosts connected at once, and one Face ID, fingerprint
 or passcode covers all of them. Opening a sixth closes the one used longest ago,
 never the one whose chat is open. Leaving the app closes the connections. Opening

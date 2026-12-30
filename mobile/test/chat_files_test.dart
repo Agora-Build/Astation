@@ -338,23 +338,16 @@ void main() {
   });
 
   testWidgets('a message still waits while its host is away', (tester) async {
-    final gateway = _AwayGateway();
-    await open(tester, preview: gateway);
-    gateway
-      ..away = true
-      ..genieOnline = false
-      ..genieAway = HostStatus.offline;
+    final gateway = await open(tester);
+    gateway.drop();
     await show(tester, gateway, [_message(SendingState.waiting)]);
-    expect(find.text('Reconnect to chat'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Waiting for Genie'), findsOneWidget);
     await tester.tap(find.text(' · Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Waiting for Genie'), findsNothing);
 
-    gateway
-      ..away = false
-      ..genieOnline = true;
-    gateway.emit();
+    gateway.back();
     await tester.pumpAndSettle();
     expect(written(tester), 'See the log.');
     expect(find.text('a.log'), findsOneWidget);
@@ -565,40 +558,4 @@ void main() {
       ],
     ]);
   });
-}
-
-/// Lists only the waiting messages of a host that is away, as the phones do.
-class _AwayGateway extends PreviewGateway {
-  _AwayGateway() : super(signedIn: true);
-  bool away = false;
-
-  @override
-  WorkspaceSnapshot state() {
-    final state = super.state();
-    if (!away) return state;
-    return WorkspaceSnapshot(
-      context: state.context,
-      revision: state.revision,
-      environment: state.environment,
-      station: state.station,
-      account: state.account,
-      access: state.access,
-      deviceName: state.deviceName,
-      deviceId: state.deviceId,
-      deviceListGenesis: state.deviceListGenesis,
-      loginAvailable: true,
-      hosts: state.hosts,
-      agents: const [],
-      approvals: const [],
-      profiles: const [],
-      rules: const [],
-      conversations: [
-        Conversation(
-          target: PreviewGateway.codex,
-          loading: true,
-          sending: sending,
-        ),
-      ],
-    );
-  }
 }

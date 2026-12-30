@@ -73,6 +73,10 @@ class _ConversationPaneState extends State<ConversationPane> {
   final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
 
+  // As they last stood, for while the host is away and until the chat is back.
+  AgentSummary? _agent;
+  Conversation? _conversation;
+
   @override
   void initState() {
     super.initState();
@@ -93,21 +97,30 @@ class _ConversationPaneState extends State<ConversationPane> {
     setState(() {});
     // The newest words show, also in a full box.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _voice.written?.$1 != _draft.text) return;
-      _typing.context
-          ?.findAncestorStateOfType<EditableTextState>()
-          ?.bringIntoView(_draft.selection.extent);
+      final box = _typing.context;
+      if (box?.mounted != true || _voice.written?.$1 != _draft.text) return;
+      box!.findAncestorStateOfType<EditableTextState>()?.bringIntoView(
+        _draft.selection.extent,
+      );
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final agent = controller.agent(widget.target);
-    if (agent == null) {
-      if (_voice.listeningIn == widget.target) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _voice.done());
-      }
+    final live = controller.agent(widget.target);
+    if (live == null && _voice.listeningIn == widget.target) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _voice.done());
+    }
+    final current = controller.conversation(widget.target);
+    final loaded =
+        live != null &&
+        current != null &&
+        !(current.loading && current.messages.isEmpty);
+    if (live != null) _agent = live;
+    if (loaded) _conversation = current;
+    final agent = _agent;
+    if (agent == null || live == null && _conversation == null) {
       final host = controller.host(widget.target.host);
       final status = host?.status;
       // Station is asked whether it reaches the host while this shows.
@@ -188,7 +201,8 @@ class _ConversationPaneState extends State<ConversationPane> {
         ),
       );
     }
-    final conversation = controller.conversation(widget.target);
+    final conversation = _conversation ?? current;
+    final connected = live?.connected == true;
     final sending = _sending();
     final messages = conversation?.messages ?? const <ChatMessage>[];
     // Only a host that answered about tasks gets the switch.
@@ -279,8 +293,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   IconButton(
                     tooltip: 'Conversation details',
-                    onPressed: () =>
-                        showAgentDetails(context, controller, agent),
+                    onPressed: live == null
+                        ? null
+                        : () => showAgentDetails(context, controller, agent),
                     icon: const Icon(Icons.more_horiz),
                   ),
                 ],
@@ -299,7 +314,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       controller.setComposingTask(agent.target, tasks),
                 ),
               ),
-            if (!agent.connected)
+            if (live?.connected == false)
               const Padding(
                 padding: EdgeInsets.all(12),
                 child: Text(
@@ -353,10 +368,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                       : _ChatTimeline(
                           key: const ValueKey('chat-thread'),
                           children: [
-                            if (conversation != null &&
-                                conversation.earlier != EarlierMessages.none)
+                            if (loaded &&
+                                current.earlier != EarlierMessages.none)
                               OlderMessages(
-                                state: conversation.earlier,
+                                state: current.earlier,
                                 oldest: messages.firstOrNull?.id,
                                 load: () =>
                                     controller.loadEarlier(agent.target),
@@ -378,14 +393,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                             if (conversation?.canRetryChat == true)
                               TextButton(
                                 onPressed:
-                                    agent.connected &&
+                                    connected &&
                                         controller.foreground &&
                                         !controller.busy
                                     ? () => controller.retryChat(agent.target)
                                     : null,
                                 child: const Text('Retry chat'),
                               ),
-                            if (conversation?.loading ?? true)
+                            if (live != null && (conversation?.loading ?? true))
                               const Center(
                                 child: Padding(
                                   padding: EdgeInsets.all(30),
@@ -420,10 +435,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 target: agent.target,
                                 writing:
                                     index + 1 == messages.length &&
-                                    agent.connected &&
+                                    connected &&
                                     agent.activity == AgentActivity.working,
                                 onReplyWithAi:
-                                    agent.canControl &&
+                                    live?.canControl == true &&
                                         controller.snapshot?.access ==
                                             DeviceAccess.control
                                     ? (asked) => _replyWithAi(message, asked)
@@ -446,7 +461,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   request: request,
                                 ),
                               ),
-                            if (agent.connected &&
+                            if (connected &&
                                 agent.activity == AgentActivity.working)
                               _AgentWorking(
                                 key: const ValueKey('agent-working'),
@@ -460,184 +475,194 @@ class _ConversationPaneState extends State<ConversationPane> {
                 ),
               ),
             ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                12,
-                6,
-                12,
-                10 + MediaQuery.viewInsetsOf(context).bottom,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (agent.signInNeeded)
-                    SignInNeededBanner(provider: agent.provider),
-                  if (taskMode)
-                    _TaskOptions(
-                      controller: controller,
-                      target: agent.target,
-                      conversation: conversation,
-                    ),
-                  // Ready needs no label and Working has its own bubble.
-                  if (!agent.connected ||
-                      agent.lifecycle == AgentLifecycle.stopped ||
-                      agent.activity == AgentActivity.waiting ||
-                      agent.activity == AgentActivity.unknown)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
-                      child: AgentStatus(agent: agent, fontSize: 12),
-                    ),
-                  CompositedTransformTarget(
-                    link: _composer,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (!taskMode)
-                          FilesToSend(
-                            files: files,
-                            notes: controller.fileNotes(agent.target),
-                            reading: controller.pickingFiles == agent.target,
-                            onRemove: (file) =>
-                                controller.removeFile(agent.target, file),
-                          ),
-                        if (!taskMode)
-                          ValueListenableBuilder(
-                            valueListenable: _draft,
-                            builder: (context, _, _) =>
-                                switch (_voice.offer(agent.target)) {
-                                  final offer? => PolishButton(
-                                    offer,
-                                    onPressed: () =>
-                                        _polish(agent.target, offer),
+            if (live == null)
+              _HostAway(controller: controller, target: agent.target)
+            else
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  6,
+                  12,
+                  10 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (agent.signInNeeded)
+                      SignInNeededBanner(provider: agent.provider),
+                    if (taskMode)
+                      _TaskOptions(
+                        controller: controller,
+                        target: agent.target,
+                        conversation: conversation,
+                      ),
+                    // Ready needs no label and Working has its own bubble.
+                    if (!agent.connected ||
+                        agent.lifecycle == AgentLifecycle.stopped ||
+                        agent.activity == AgentActivity.waiting ||
+                        agent.activity == AgentActivity.unknown)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+                        child: AgentStatus(agent: agent, fontSize: 12),
+                      ),
+                    CompositedTransformTarget(
+                      link: _composer,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (!taskMode)
+                            FilesToSend(
+                              files: files,
+                              notes: controller.fileNotes(agent.target),
+                              reading: controller.pickingFiles == agent.target,
+                              onRemove: (file) =>
+                                  controller.removeFile(agent.target, file),
+                            ),
+                          if (!taskMode)
+                            ValueListenableBuilder(
+                              valueListenable: _draft,
+                              builder: (context, _, _) =>
+                                  switch (_voice.offer(agent.target)) {
+                                    final offer? => PolishButton(
+                                      offer,
+                                      onPressed: () =>
+                                          _polish(agent.target, offer),
+                                    ),
+                                    null => const SizedBox.shrink(),
+                                  },
+                            ),
+                          if (!taskMode)
+                            ValueListenableBuilder(
+                              valueListenable: _draft,
+                              builder: (context, draft, _) {
+                                final commands = ChatCommand.starting(
+                                  draft.text,
+                                );
+                                if (commands.isNotEmpty) {
+                                  return CommandMenu(
+                                    commands,
+                                    onPick: (command) =>
+                                        _open(agent.target, command),
+                                  );
+                                }
+                                return switch (controller.walk(agent.target)) {
+                                  final walk? => WalkLine(
+                                    walk,
+                                    onBack: () =>
+                                        controller.endWalk(agent.target, walk),
                                   ),
                                   null => const SizedBox.shrink(),
-                                },
-                          ),
-                        if (!taskMode)
-                          ValueListenableBuilder(
-                            valueListenable: _draft,
-                            builder: (context, draft, _) {
-                              final commands = ChatCommand.starting(draft.text);
-                              if (commands.isNotEmpty) {
-                                return CommandMenu(
-                                  commands,
-                                  onPick: (command) =>
-                                      _open(agent.target, command),
-                                );
-                              }
-                              return switch (controller.walk(agent.target)) {
-                                final walk? => WalkLine(
-                                  walk,
-                                  onBack: () =>
-                                      controller.endWalk(agent.target, walk),
-                                ),
-                                null => const SizedBox.shrink(),
-                              };
-                            },
-                          ),
-                        _MessageBox(
-                          fieldKey: const ValueKey('message-composer'),
-                          controller: _draft,
-                          focusNode: _typing,
-                          scroll: _boxScroll,
-                          onSwipe: taskMode
-                              ? null
-                              : (older) => _walk(agent.target, older),
-                          listening: _voice.listeningIn == agent.target
-                              ? ListeningRow(_voice)
-                              : null,
-                          hint: taskMode
-                              ? 'Describe a task…'
-                              : 'Message your agent…',
-                          enabled: agent.connected && controller.foreground,
-                          maxLength: 32768,
-                          onChanged: (value) =>
-                              controller.saveDraft(agent.target, value),
-                          onPasteFiles: taskMode || !addsFiles
-                              ? null
-                              : () => controller.addFiles(
-                                  agent.target,
-                                  FileSource.paste,
-                                ),
-                          canPasteFiles: controller.gateway.canPasteFiles,
-                          leading: taskMode
-                              ? null
-                              : IconButton(
-                                  tooltip: 'Add photos or files',
-                                  icon: const Icon(
-                                    Icons.attach_file_rounded,
-                                    size: 20,
+                                };
+                              },
+                            ),
+                          _MessageBox(
+                            fieldKey: const ValueKey('message-composer'),
+                            controller: _draft,
+                            focusNode: _typing,
+                            scroll: _boxScroll,
+                            onSwipe: taskMode
+                                ? null
+                                : (older) => _walk(agent.target, older),
+                            listening: _voice.listeningIn == agent.target
+                                ? ListeningRow(_voice)
+                                : null,
+                            hint: taskMode
+                                ? 'Describe a task…'
+                                : 'Message your agent…',
+                            enabled: agent.connected && controller.foreground,
+                            maxLength: 32768,
+                            onChanged: (value) =>
+                                controller.saveDraft(agent.target, value),
+                            onPasteFiles: taskMode || !addsFiles
+                                ? null
+                                : () => controller.addFiles(
+                                    agent.target,
+                                    FileSource.paste,
                                   ),
-                                  color: AppColors.muted,
-                                  onPressed: addsFiles
-                                      ? () => _addFiles(agent.target)
+                            canPasteFiles: controller.gateway.canPasteFiles,
+                            leading: taskMode
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Add photos or files',
+                                    icon: const Icon(
+                                      Icons.attach_file_rounded,
+                                      size: 20,
+                                    ),
+                                    color: AppColors.muted,
+                                    onPressed: addsFiles
+                                        ? () => _addFiles(agent.target)
+                                        : null,
+                                  ),
+                            buttons: (written) => [
+                              if (conversation?.interruptReview
+                                  case final review?)
+                                IconButton(
+                                  tooltip: 'Interrupt response',
+                                  icon: const Icon(Icons.stop_circle_outlined),
+                                  onPressed: controller.canOperate(agent.target)
+                                      ? () => _interrupt(
+                                          controller,
+                                          agent.target,
+                                          review,
+                                        )
                                       : null,
                                 ),
-                          buttons: (written) => [
-                            if (conversation?.interruptReview
-                                case final review?)
-                              IconButton(
-                                tooltip: 'Interrupt response',
-                                icon: const Icon(Icons.stop_circle_outlined),
-                                onPressed: controller.canOperate(agent.target)
-                                    ? () => _interrupt(
-                                        controller,
-                                        agent.target,
-                                        review,
-                                      )
+                              if (!taskMode)
+                                IconButton(
+                                  tooltip: 'Voice input',
+                                  icon: const Icon(
+                                    Icons.mic_none_rounded,
+                                    size: 20,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: AppColors.sage,
+                                    foregroundColor: AppColors.ink,
+                                  ),
+                                  onPressed:
+                                      agent.connected && controller.foreground
+                                      ? () => _speak(agent.target)
+                                      : null,
+                                ),
+                              _sendButton(
+                                key: const ValueKey('send-message'),
+                                tooltip: taskMode ? 'Send task' : 'Send',
+                                onPressed: taskMode
+                                    ? written &&
+                                              controller.canSendTask(
+                                                agent.target,
+                                              )
+                                          ? () => _sendTask(
+                                              controller,
+                                              agent.target,
+                                            )
+                                          : null
+                                    : (written || files.isNotEmpty) &&
+                                          controller.pickingFiles !=
+                                              agent.target &&
+                                          controller.canOperate(agent.target)
+                                    ? () => _send(controller, agent.target)
                                     : null,
                               ),
-                            if (!taskMode)
-                              IconButton(
-                                tooltip: 'Voice input',
-                                icon: const Icon(
-                                  Icons.mic_none_rounded,
-                                  size: 20,
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                style: IconButton.styleFrom(
-                                  backgroundColor: AppColors.sage,
-                                  foregroundColor: AppColors.ink,
-                                ),
-                                onPressed:
-                                    agent.connected && controller.foreground
-                                    ? () => _speak(agent.target)
-                                    : null,
-                              ),
-                            _sendButton(
-                              key: const ValueKey('send-message'),
-                              tooltip: taskMode ? 'Send task' : 'Send',
-                              onPressed: taskMode
-                                  ? written &&
-                                            controller.canSendTask(agent.target)
-                                        ? () => _sendTask(
-                                            controller,
-                                            agent.target,
-                                          )
-                                        : null
-                                  : (written || files.isNotEmpty) &&
-                                        controller.pickingFiles !=
-                                            agent.target &&
-                                        controller.canOperate(agent.target)
-                                  ? () => _send(controller, agent.target)
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (controller.snapshot?.access == DeviceAccess.view)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text(
-                        'View access',
-                        style: TextStyle(fontSize: 10, color: AppColors.muted),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                ],
+                    if (controller.snapshot?.access == DeviceAccess.view)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text(
+                          'View access',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -847,6 +872,87 @@ class _ConversationPaneState extends State<ConversationPane> {
         ),
       );
     }
+  }
+}
+
+/// Stands in place of the box while the chat's host is away. The host comes
+/// back by itself; the button is for when that failed.
+class _HostAway extends StatefulWidget {
+  const _HostAway({required this.controller, required this.target});
+  final WorkspaceController controller;
+  final AgentTarget target;
+  @override
+  State<_HostAway> createState() => _HostAwayState();
+}
+
+class _HostAwayState extends State<_HostAway> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _hideKeyboard());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Once a keyboard stayed after its box had gone. Flutter hides it once, but
+  // iOS can put it back when the app becomes active again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _hideKeyboard();
+  }
+
+  void _hideKeyboard() {
+    // Another field, as in a sheet over the chat, keeps it.
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (!mounted ||
+        focused?.mounted == true &&
+            focused!.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return;
+    }
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final status = controller.host(widget.target.host)?.status;
+    // Station is asked whether it reaches the host while this shows.
+    return HostListWatch(
+      controller: controller,
+      child: Container(
+        key: const ValueKey('chat-host-away'),
+        constraints: const BoxConstraints(minHeight: 72),
+        padding: const EdgeInsets.fromLTRB(20, 6, 12, 10),
+        child: Row(
+          children: [
+            if (status != null) ...[
+              HostStatusDot(status: status),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(
+                status == HostStatus.connecting
+                    ? 'Connecting to host…'
+                    : status?.label ?? '',
+                style: const TextStyle(fontSize: 13, color: AppColors.muted),
+              ),
+            ),
+            if (status == null || status.canConnect)
+              OutlinedButton(
+                onPressed: controller.foreground && !controller.busy
+                    ? () => controller.reconnectConversation(widget.target)
+                    : null,
+                child: const Text('Reconnect to chat'),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

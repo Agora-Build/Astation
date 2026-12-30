@@ -126,6 +126,26 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a host that drops ends the listening and keeps the words', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    final recording = await listen(tester, gateway);
+    recording.say('Check the log.');
+    await pump(tester);
+    recording.say('Then tell me.');
+    gateway.drop();
+    await pump(tester);
+    expect(composer, findsNothing);
+    expect(recording.stopped, isTrue);
+    recording.end();
+    await tester.pumpAndSettle();
+    gateway.back();
+    await tester.pumpAndSettle();
+    expect(written(tester), 'Check the log. Then tell me.');
+    await close(tester, gateway);
+  });
+
   testWidgets('the words go where the cursor is, and it stays after them', (
     tester,
   ) async {
