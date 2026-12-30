@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.view.WindowManager
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
 import java.util.UUID
@@ -46,7 +45,6 @@ internal class MobileReadAloud(private val activity: Activity) {
     fun stop() {
         end(finished = false)
         engine?.stop()
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         audio.abandonAudioFocus(focus)
     }
@@ -67,8 +65,6 @@ internal class MobileReadAloud(private val activity: Activity) {
         // Other sound waits meanwhile. The new request form needs Android 8.
         @Suppress("DEPRECATION")
         audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        // Leaving the app ends the reading, and so would the phone locking itself.
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (engine.speak(sentence.text, TextToSpeech.QUEUE_FLUSH, Bundle(), sentence.id) != TextToSpeech.SUCCESS) fail("unavailable")
     }
 

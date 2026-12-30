@@ -111,6 +111,9 @@ class Earlier extends ChangeNotifier {
   /// By the name of the chat's file. Empty where the box was emptied.
   final _typed = <String, String>{};
 
+  /// The repos the voice AI may hear of, as the owner allowed on this phone.
+  final _talkRepos = <String>{};
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -153,21 +156,28 @@ class Earlier extends ChangeNotifier {
         if (other.path != own.path) await other.delete(recursive: true);
       }
       _account = await own.create();
-      final typed = File('${own.path}/$_drafts');
-      if (!await typed.exists()) return;
-      final saved = jsonDecode(await typed.readAsString());
-      if (saved is! Map || owner != _owner) return;
-      for (final MapEntry(:key, :value) in saved.entries) {
-        // What was typed meanwhile is newer.
-        if (value is String) _typed.putIfAbsent('$key', () => value);
+      if (await _saved(_talks) case final List repos when owner == _owner) {
+        _talkRepos.addAll(repos.whereType());
+      }
+      if (await _saved(_drafts) case final Map drafts when owner == _owner) {
+        for (final MapEntry(:key, :value) in drafts.entries) {
+          // What was typed meanwhile is newer.
+          if (value is String) _typed.putIfAbsent('$key', () => value);
+        }
       }
     } on Exception catch (_) {}
+  }
+
+  Future<Object?> _saved(String name) async {
+    final file = File('${_account?.path}/$name');
+    return await file.exists() ? jsonDecode(await file.readAsString()) : null;
   }
 
   void _forget() {
     _account = null;
     _chats.clear();
     _typed.clear();
+    _talkRepos.clear();
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -189,7 +199,23 @@ class Earlier extends ChangeNotifier {
     });
   }
 
-  static const _drafts = 'drafts';
+  static const _drafts = 'drafts', _talks = 'talks';
+
+  Future<bool> mayTalkAbout(String repo) async {
+    await _ready;
+    return _talkRepos.contains(repo);
+  }
+
+  void allowTalkAbout(String repo) {
+    if (!_talkRepos.add(repo)) return;
+    _ready = _ready.then((_) async {
+      final account = _account;
+      if (account == null) return;
+      try {
+        await _write('${account.path}/$_talks', _talkRepos.toList());
+      } on Exception catch (_) {}
+    });
+  }
 
   /// What the owner typed in the chat's box and didn't send.
   String typed(AgentTarget target) => _typed[_key(target)] ?? '';
