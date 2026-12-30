@@ -249,13 +249,16 @@ public enum RemoteCredentialStoreError: Error, Equatable {
 }
 
 /// A reference as Atem compares it: two that differ only in ASCII case are one.
-private func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
+func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
 
 /// A `:` makes a reference a connection's.
 func isConnection(_ reference: String) -> Bool { reference.contains(":") }
 
+/// A connection of a service you sign in to: every one but an MCP server, which the owner typed.
+func isServiceConnection(_ reference: String) -> Bool { isConnection(reference) && RemoteMcpServer.name(in: reference) == nil }
+
 /// A place as the scope of a row. One that names no scope is refused.
-private func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
+func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
     guard let place, let scope = CredScope(kindName: place.scope, id: place.id) else { throw RemoteCredentialError.noScope }
     return scope
 }
@@ -266,7 +269,7 @@ private func content(_ agora: RemoteAgoraKey, sessions: [String] = []) -> CredCo
         secretFields: agora.certificate.isEmpty ? [] : [CredField(name: "certificate", value: agora.certificate)], sessions: sessions)
 }
 
-private extension CredContent {
+extension CredContent {
     /// The sessions a row is for; none for everyone who reads its scope.
     var sessions: [String] {
         switch self {
@@ -284,7 +287,7 @@ private extension CredContent {
     }
 }
 
-private extension RemoteCredentialCustodian {
+extension RemoteCredentialCustodian {
     /// What this device can read. Credentials whose keys it doesn't hold can't be read here: it waits for another
     /// manager to hand them over, or only starting over replaces them.
     func readable() async throws -> RemoteCredentialOverview {
@@ -321,7 +324,7 @@ private extension CredNamesList {
 }
 
 public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
-    private let custodian: RemoteCredentialCustodian
+    let custodian: RemoteCredentialCustodian
 
     public init(_ custodian: RemoteCredentialCustodian) { self.custodian = custodian }
 
@@ -554,6 +557,11 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         try await custodian.apply(rows, readAt: overview.directoryCounter ?? 0, routineOnly: true)
     }
 
+    /// Whether a name is one of Atem's own lists, which no credential can have.
+    public static func isReserved(_ name: String) -> Bool {
+        (try? credReference(reference: name)).map { $0.kind == .names || $0.kind == .tools } ?? false
+    }
+
     /// Whether an agent's request names an App ID, as a locked host's does when it can't tell which connection has it.
     public static func isAppID(_ reference: String) -> Bool { reference.wholeMatch(of: #/[0-9a-f]{32}/#) != nil }
 
@@ -581,8 +589,8 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         return Self.read(kept, overview)
     }
 
-    /// The connections whose keys a host that reads `places` holds, by reference and sorted: what an approval for one
-    /// session gave it too.
+    /// The connections whose keys a host that reads `places` holds, its MCP servers included, by reference and sorted:
+    /// what an approval for one session gave it too.
     public func connections(in places: [RemoteConnectionPlace]) async throws -> [String] {
         let scopes = Set(try places.map { try scope($0) }), overview = try await custodian.readable()
         let held = overview.scopes.filter { scopes.contains($0.scope) }.flatMap(\.rows).map(\.reference).filter(isConnection)
@@ -648,12 +656,11 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
                   let agora = try? await fetch(id),
                   try await custodian.content(scope: first, reference: entry.reference) != content(agora) else { continue }
             rows += entry.scopes.map { .put(scope: $0, reference: entry.reference, content: content(agora)) }
-            // A host's row that the entry doesn't name is the key for some sessions there, which it keeps.
-            for held in overview.scopes where held.scope.kind == .host && !entry.scopes.contains(held.scope)
-                && held.rows.contains(where: { key($0.reference) == key(entry.reference) }) {
-                guard case .connection(_, _, let sessions) = try await custodian.content(scope: held.scope,
+            // The key for some sessions there, which it keeps.
+            for scope in Self.sessionScopes(of: entry, in: overview) {
+                guard case .connection(_, _, let sessions) = try await custodian.content(scope: scope,
                     reference: entry.reference) else { continue }
-                rows.append(.put(scope: held.scope, reference: entry.reference, content: content(agora, sessions: sessions)))
+                rows.append(.put(scope: scope, reference: entry.reference, content: content(agora, sessions: sessions)))
             }
             updated += 1
         }
@@ -661,16 +668,26 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         return updated
     }
 
-    private static func revision(_ overview: RemoteCredentialOverview) -> String? { overview.directoryCounter.map { String($0) } }
+    /// The hosts where only some sessions have an entry's credential: a host's row that the entry doesn't name.
+    static func sessionScopes(of entry: CredListEntry, in overview: RemoteCredentialOverview) -> [CredScope] {
+        overview.scopes.filter { held in
+            held.scope.kind == .host && !entry.scopes.contains(held.scope)
+                && held.rows.contains { key($0.reference) == key(entry.reference) }
+        }.map(\.scope)
+    }
+
+    static func revision(_ overview: RemoteCredentialOverview) -> String? { revision(overview.directoryCounter) }
+
+    static func revision(_ counter: UInt64?) -> String? { counter.map { String($0) } }
 
     /// The rows and the list for the choices to keep. The connections' entries and defaults become `names`'; the
-    /// named values' stay as they are stored.
+    /// named values' and the MCP servers' stay as they are stored.
     private func changes(_ connections: [RemoteAccountConnection], _ names: RemoteConnectionNames, stored: CredNamesList,
         key fetch: (String) async throws -> RemoteAgoraKey) async throws -> [RemoteCredentialChange] {
         let ids = Dictionary(connections.flatMap { connection in
             connection.shown.compactMap { item in connection.ref(item).map { ($0, item.id) } }
         }, uniquingKeysWith: { first, _ in first })
-        let before = stored.entries.filter { isConnection($0.reference) }
+        let before = stored.entries.filter { isServiceConnection($0.reference) }
         var rows: [RemoteCredentialChange] = []
         var entries: [CredListEntry] = []
         for entry in names.entries {
@@ -693,11 +710,11 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         // A service has one default in each group and one with none, so a named value keeps its own only where
         // no connection has it now.
         let others = stored.defaults.filter { other in
-            !isConnection(other.reference) && !defaults.contains {
+            !isServiceConnection(other.reference) && !defaults.contains {
                 $0.groupId == other.groupId && RemoteAccountConnection.sameService($0.service, other.service)
             }
         }
-        return rows + [.names(CredNamesList(entries: entries + stored.entries.filter { !isConnection($0.reference) },
+        return rows + [.names(CredNamesList(entries: entries + stored.entries.filter { !isServiceConnection($0.reference) },
             defaults: defaults + others))]
     }
 }

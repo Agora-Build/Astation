@@ -268,7 +268,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     private func cred(_ state: LockState = .locked, cause: CredCause = .start, since: UInt64 = 10, lock: UInt64 = 0,
         by: String? = nil) -> CredState {
-        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [])
+        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [], tools: nil)
     }
 
     private func assertThrows(_ expected: RemotePhoneCustody.LockRefused, _ work: () async throws -> Void) async {

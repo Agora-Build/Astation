@@ -378,7 +378,7 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         flow.request(unlockID: first, statement: statement, signature: signature, via: .link("conn-1"))
         try await settle { prompts.count == 1 }
         func cred(_ by: String) -> CredState {
-            CredState(state: .unlocked, since: 1, cause: .grant, by: by, lock: 0, defaults: [])
+            CredState(state: .unlocked, since: 1, cause: .grant, by: by, lock: 0, defaults: [], tools: nil)
         }
         locks?.reported(cred("dev-mac"), host: "host-a")
         // An app that confirms in its own prompt decides as before, and the lock is still looked at.

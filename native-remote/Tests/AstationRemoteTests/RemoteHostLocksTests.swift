@@ -125,7 +125,7 @@ final class RemoteHostLocksTests: XCTestCase {
 
     private func cred(_ state: LockState = .locked, cause: CredCause = .command, since: UInt64 = 10, lock: UInt64 = 0,
         by: String? = nil) -> CredState {
-        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [])
+        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [], tools: nil)
     }
 
     private func settle(until done: () -> Bool = { false }) async throws {
