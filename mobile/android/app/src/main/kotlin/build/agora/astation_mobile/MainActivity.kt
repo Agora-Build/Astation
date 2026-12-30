@@ -57,6 +57,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var nextLoginRequest = 3200
     private var notice: String? = null
     private var managerJob: Job? = null
+    /** Reads the saved sign-in as the app starts. */
+    private var restoring: Job? = null
     /** Taking the account keys by itself, and whether this opening of the app already asked the owner. */
     private var managerKeysJob: Job? = null
     private var managerKeysAsked = false
@@ -198,7 +200,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
-        accountScope.launch {
+        restoring = accountScope.launch {
             try { active.restore() }
             catch (error: Exception) { if (account === active) notice = safeError(error) }
             if (account === active) publish(reset = true)
@@ -619,7 +621,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
         when (call.method) {
-            "readState" -> result.success(snapshot())
+            // Before the saved sign-in is read it would show the sign-in page.
+            "readState" -> accountScope.launch { restoring?.join(); result.success(snapshot()) }
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }

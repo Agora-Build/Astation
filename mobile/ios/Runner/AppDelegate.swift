@@ -69,6 +69,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
+  /// Reads the saved sign-in as the app starts.
+  private var restoring: Task<Void, Never>?
   private var homeGeneration = UUID()
   /// Changed to end only the home link, so its next registration carries a new device name.
   private var homeLink = UUID()
@@ -155,7 +157,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       PhoneChatFileCopies.removeLeftovers()
       ChatPictures.removeOld()
     }
-    Task { [weak self] in
+    restoring = Task { [weak self] in
       guard let self, let login = self.accountLogin else { return }
       do { try await login.restore() }
       catch { if self.accountLogin === login { self.notice = error.localizedDescription } }
@@ -1040,7 +1042,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     }
     switch call.method {
-    case "readState": reply(snapshot())
+    // Before the saved sign-in is read it would show the sign-in page.
+    case "readState": Task { await restoring?.value; reply(snapshot()) }
     case "refresh", "setForeground":
       guard call.method != "setForeground" || args["foreground"] as? Bool == true,
             accountLogin?.subject != nil else { reply(nil); return }
