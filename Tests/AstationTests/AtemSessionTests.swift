@@ -3466,6 +3466,25 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.sender.cancel(id, through: f.client)?.text, "Run it")
     }
 
+    func testARefusalWithoutWordsSaysWhatAstationKnows() throws {
+        let host = try FileHost(), f = host.fixture
+        let general = "The host didn’t take this message. Try again."
+        for (text, code, detail, shown) in [
+            ("Hello", "invalid_request", "the text is too long", "The text is too long."),
+            ("/model opus", "invalid_request", nil, "Commands can’t be sent from the chat yet."),
+            (" !ls", "invalid_request", nil, "Commands can’t be sent from the chat yet."),
+            ("Hello", "invalid_request", nil, general),
+            ("/model opus", "receipt_limit", nil, general),
+        ] as [(String, String, String?, String)] {
+            let id = host.sender.send(text, files: [], to: f.target, through: f.client)
+            var refusal = AtemSessionMessage(op: "error")
+            refusal.re = host.prompts.last?.id; refusal.code = code; refusal.detail = detail
+            try f.receive(refusal); f.client.tick()
+            XCTAssertEqual(host.sender.messages.last?.state, .failed(shown), "\(text), \(code)")
+            _ = host.sender.cancel(id, through: f.client)
+        }
+    }
+
     func testAnotherAccountStartsWithNothing() throws {
         let host = try FileHost(), file = try file("a.bin", 300_000, isCopy: true)
         host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)

@@ -60,6 +60,8 @@ final class EarlierMessagesTests: XCTestCase {
         XCTAssertEqual(ChatCommand.offered(for: "/history"), [.history])
         for text in ["", "/x", "//", "/links now", "see /", "https://my.cc/history", " /"] { XCTAssertEqual(ChatCommand.offered(for: text), [], text) }
 
+        XCTAssertEqual(["/links", "/history \n"].map(ChatCommand.of), [.links, .history])
+        XCTAssertEqual([" /links", "\n/history", "//links", "/links now", ""].map(ChatCommand.of), [nil, nil, nil, nil, nil])
         for (text, sent) in [("//links", "/links"), ("//model", "/model"), ("//model opus", "/model opus"), ("//mcp:run a\nb", "/mcp:run a\nb"), ("//model\n", "/model\n"),
                              ("/model", "/model"), ("//cdn.a.com/x.js", "//cdn.a.com/x.js"), ("// note", "// note"), ("///links", "///links"), ("see //links", "see //links")] {
             XCTAssertEqual(ChatCommand.sent(text), sent, text)

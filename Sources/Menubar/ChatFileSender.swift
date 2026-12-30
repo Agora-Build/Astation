@@ -356,7 +356,7 @@ final class ChatFileSender: ObservableObject {
                     messages[index].tries += 1
                     uploads[context.device] = nil
                 } else {
-                    refuse(index, refusal.code == "busy" ? refusal.detail.map(Self.sentence) ?? Self.notTaken : Self.notTaken)
+                    refuse(index, refusal.detail.map(Self.sentence) ?? (refusal.code == "invalid_request" && Self.isCommand(message.text) ? Self.noCommands : Self.notTaken))
                 }
             } else if message.submitted?.attachment != client.welcome?.attachment_gen {
                 messages[index].submitted = .init(at: now(), attachment: client.welcome?.attachment_gen)
@@ -368,6 +368,10 @@ final class ChatFileSender: ObservableObject {
     }
 
     private static let notTaken = "The host didn’t take this message. Try again."
+    private static let noCommands = "Commands can’t be sent from the chat yet."
+
+    /// Of these the host gives only the code.
+    private static func isCommand(_ text: String) -> Bool { ["/", "!"].contains(text.first { !$0.isWhitespace }) }
 
     private static func sentence(_ detail: String) -> String { detail.prefix(1).uppercased() + detail.dropFirst() + "." }
 

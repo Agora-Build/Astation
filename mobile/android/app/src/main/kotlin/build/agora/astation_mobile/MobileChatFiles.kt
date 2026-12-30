@@ -402,9 +402,10 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                         message.tries++
                         uploads.remove(through.host)
                     } else {
-                        // Of a refusal that isn't "busy" there is only a code.
+                        // Without words from the host there is only a code.
                         refuse(message, record.detail?.takeIf { ' ' in it }?.let(::sentence)
-                            ?: "The host didn’t take this message. Try again.")
+                            ?: if (record.detail == "invalid_request" && message.text.trimStart().firstOrNull() in setOf('/', '!')) "Commands can’t be sent from the chat yet."
+                            else "The host didn’t take this message. Try again.")
                     }
                 }
                 else -> {

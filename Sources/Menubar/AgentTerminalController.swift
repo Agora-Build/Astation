@@ -392,7 +392,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// Sends the Chat tab's message. It waits in the chat until the agent has it.
     func send() {
-        if let command = ChatCommand(rawValue: prompt.trimmingCharacters(in: .whitespacesAndNewlines)) { recall.open(command); return }
+        if let command = ChatCommand.of(prompt) { recall.open(command); return }
         guard files.reading == 0, composer.canSend, let target = promptTarget else { return }
         if let text = files.send(to: target, through: sessions) { recall.sent(text) }
         refresh()

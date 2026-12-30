@@ -347,6 +347,11 @@ enum ChatCommand: String, CaseIterable {
         text.isEmpty ? [] : allCases.filter { $0.rawValue.hasPrefix(text) }
     }
 
+    /// The command `text` is, and nothing besides. A space before it makes it a message.
+    static func of(_ text: String) -> ChatCommand? {
+        text.hasPrefix("/") ? ChatCommand(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+    }
+
     /// What the agent gets. Two slashes start a command of its own, so one of them goes.
     static func sent(_ text: String) -> String {
         text.range(of: #"^//[A-Za-z][A-Za-z0-9_:-]*(?=\s|\z)"#, options: .regularExpression) == nil ? text : String(text.dropFirst())
