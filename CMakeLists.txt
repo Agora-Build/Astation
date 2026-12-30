@@ -249,4 +249,17 @@ if(BUILD_TESTING)
         target_compile_options(astation_core_screen_capture_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME astation_core_screen_capture_tests COMMAND astation_core_screen_capture_tests)
+
+    add_executable(astation_core_rtc_callbacks_tests
+        core/tests/rtc_callbacks_test.cpp
+    )
+    target_link_libraries(astation_core_rtc_callbacks_tests PRIVATE astation_core)
+    target_include_directories(astation_core_rtc_callbacks_tests SYSTEM PRIVATE
+        $<TARGET_PROPERTY:astation_core,INCLUDE_DIRECTORIES>)
+    if(MSVC)
+        target_compile_options(astation_core_rtc_callbacks_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(astation_core_rtc_callbacks_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME astation_core_rtc_callbacks_tests COMMAND astation_core_rtc_callbacks_tests)
 endif()
