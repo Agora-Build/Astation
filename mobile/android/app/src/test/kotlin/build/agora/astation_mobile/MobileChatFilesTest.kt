@@ -1,0 +1,474 @@
+package build.agora.astation_mobile
+
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MobileChatFilesTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private companion object {
+        const val PIECE = 98_304
+        const val LIMIT = 52_428_800L
+        val target = MobileChatTarget("genie", 3, "ses-aaaaaaaaaaaa", "11111111-1111-4111-8111-111111111111")
+    }
+
+    /** A host that takes files: it answers the sender's file operations and keeps the bytes. */
+    private class Host : MobileChatFileHost {
+        class Asked(val id: String, val op: String, val file: String, val size: Long = 0, val offset: Long = 0, val piece: ByteArray? = null)
+        class Prompt(val request: String, val text: String, val files: List<String>, val takeover: Boolean)
+
+        var time = 0L
+        val renamed = mutableListOf<Pair<String, String>>()
+        val progress = mutableListOf<Int>()
+        var changes = 0
+        val sender = MobileChatFileSender(PIECE, { time }, { old, new -> renamed += old to new }, { changes++ }, { progress += it.percent })
+        val message get() = sender.messages.first()
+
+        override val host = target.host
+        override var attachment: String? = "attachment-1"
+        var running = true
+        /** The pieces the connection still takes. */
+        var room = Int.MAX_VALUE
+        val asked = mutableListOf<Asked>()
+        val prompts = mutableListOf<Prompt>()
+        val records = mutableMapOf<String, MobilePromptJournal.Record>()
+        val stored = mutableMapOf<String, ByteArray>()
+        private val sizes = mutableMapOf<String, Long>()
+        private var read = 0
+        var mostWaiting = 0
+
+        private fun ask(op: String, file: String, size: Long = 0, offset: Long = 0, piece: ByteArray? = null) =
+            Asked(UUID.randomUUID().toString(), op, file, size, offset, piece).also(asked::add).id
+
+        override fun runs(target: MobileChatTarget) = running && target == Companion.target
+        override fun openFile(target: MobileChatTarget, file: MobileChatFile): String? = ask("open", file.id, file.size)
+        override fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray): String? =
+            if (room-- > 0) ask("put", id, offset = offset, piece = piece) else null
+        override fun dropFile(target: MobileChatTarget, id: String) { ask("drop", id) }
+        override fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean {
+            prompts += Prompt(request, text, files, takeover)
+            became(request, "pending")
+            return true
+        }
+        override fun request(id: String) = records[id]
+
+        fun became(request: String, status: String, detail: String? = null) {
+            records[request] = MobilePromptJournal.Record(request, target.session, target.process, "digest", status, detail)
+        }
+
+        /** Answers what was asked since the last call, one message at a time, up to [limit]. */
+        fun answer(limit: Int = Int.MAX_VALUE, refusing: String? = null) {
+            var left = limit
+            while (left-- > 0 && read < asked.size) {
+                mostWaiting = maxOf(mostWaiting, asked.drop(read).count { it.op == "put" })
+                val message = asked[read++]
+                if (refusing != null) { sender.answered(message.id, null, refusing, this); continue }
+                when (message.op) {
+                    "open" -> { sizes[message.file] = message.size; stored.putIfAbsent(message.file, ByteArray(0)) }
+                    "put" -> {
+                        val piece = requireNotNull(message.piece)
+                        assertEquals(message.offset, stored.getValue(message.file).size.toLong())
+                        assertTrue(piece.size <= PIECE)
+                        stored[message.file] = stored.getValue(message.file) + piece
+                    }
+                    "drop" -> stored.remove(message.file)
+                }
+                val bytes = stored[message.file]?.size?.toLong()
+                sender.answered(message.id, MobileChatFileSender.Received(message.file, bytes ?: 0, bytes == sizes[message.file]), null, this)
+            }
+        }
+
+        fun reconnect() {
+            read = asked.size
+            attachment = "attachment-2"
+            sender.advance(this)
+        }
+
+        fun count(op: String) = asked.count { it.op == op }
+    }
+
+    private val copies by lazy {
+        MobileChatFileCopies(folder.root, LIMIT, { it.trim() },
+            mapOf("txt" to "text/plain", "png" to "image/png", "jpg" to "image/jpeg")::get) { from, to ->
+            val isApples = MobilePictureFiles.isApples(from.inputStream().use { it.readNBytes(12) })
+            if (isApples) to.writeText("a jpeg")
+            isApples
+        }
+    }
+
+    private fun bytes(size: Int) = ByteArray(size) { (it * 31 + (it shr 8)).toByte() }
+    private fun file(name: String, size: Int) = copies.copy(name, size.toLong(), null) { ByteArrayInputStream(bytes(size)) }
+    private fun failed(reason: String) = MobileChatFileSender.State.Failed(reason)
+    private fun refusal(action: () -> Unit) = assertThrows(MobileChatFileRefusal::class.java) { action() }.message
+
+    @Test fun aFileIsReadWithItsNameTypeAndDigest() {
+        val text = file("notes.txt", 0)
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", text.digest)
+        assertEquals("text/plain", text.mediaType)
+        assertTrue(file("shot.PNG", 3).isPicture)
+        assertEquals("application/octet-stream", file("core.unknownkind", 3).mediaType)
+        assertEquals("what the other app says", "video/x-own", copies.copy("a.own", 3, "video/x-own") { ByteArrayInputStream(bytes(3)) }.mediaType)
+        assertEquals("application/octet-stream", copies.copy("a.own", 3, "*/*") { ByteArrayInputStream(bytes(3)) }.mediaType)
+    }
+
+    @Test fun aFileThatIsTooBigIsNotCopied() {
+        var read = 0L
+        fun zeros(size: Long) = object : InputStream() {
+            var left = size
+            override fun read() = error("in parts only")
+            override fun read(part: ByteArray, from: Int, count: Int): Int {
+                if (left == 0L) return -1
+                return minOf(left, count.toLong()).toInt().also { left -= it; read += it }
+            }
+        }
+        val reason = "big.tar is too big. A file can have up to 50 MB."
+        assertEquals(reason, refusal { copies.copy("big.tar", LIMIT + 1, null) { error("not opened") } })
+        // The other app doesn't always say the size, or says a wrong one.
+        assertEquals(reason, refusal { copies.copy("big.tar", null, null) { zeros(LIMIT * 4) } })
+        assertTrue(read <= LIMIT + 65_536)
+        assertEquals("nothing stays", 0, folder.root.list()?.size)
+        assertEquals(LIMIT, copies.copy("big.tar", 1, null) { zeros(LIMIT) }.size)
+    }
+
+    @Test fun aFileThatCannotBeReadSaysSo() {
+        assertEquals("a.bin can’t be read.", refusal { copies.copy("a.bin", null, null) { null } })
+        assertEquals("a.bin can’t be read.", refusal { copies.copy("a.bin", null, null) { throw SecurityException() } })
+        assertEquals(0, folder.root.list()?.size)
+    }
+
+    @Test fun anApplePictureGoesAsAJpeg() {
+        val heic = byteArrayOf(0, 0, 0, 24) + "ftypheic".toByteArray() + bytes(40)
+        for ((name, shown) in listOf("IMG_1.HEIC" to "IMG_1.jpg", "IMG_1" to "IMG_1.jpg", "wrong.jpg" to "wrong.jpg")) {
+            val picture = copies.copy(name, null, "image/heic") { ByteArrayInputStream(heic) }
+            assertEquals(shown, picture.name)
+            assertEquals("image/jpeg", picture.mediaType)
+            assertEquals("a jpeg", picture.file.readText())
+        }
+        assertEquals("the originals are gone", 3, folder.root.list()?.size)
+        assertFalse(MobilePictureFiles.isApples("....ftypisom".toByteArray()))
+        assertFalse(MobilePictureFiles.isApples("ftyp".toByteArray()))
+    }
+
+    @Test fun leftoversGo() {
+        file("a.bin", 3)
+        file("b.bin", 3)
+        copies.removeLeftovers()
+        assertEquals(0, folder.root.list()?.size)
+    }
+
+    @Test fun aSentPictureKeepsASmallCopy() {
+        val kept = File(folder.root, "pictures")
+        val pictures = MobileChatPictures(kept) { "small".toByteArray() }
+        val picture = file("shot.png", 10)
+        val text = file("notes.txt", 10)
+        listOf(picture, text).forEach(pictures::keep)
+        assertEquals("small", File(requireNotNull(pictures.path(picture.id))).readText())
+        assertNull(pictures.path(text.id))
+        pictures.rename(picture.id, "new")
+        assertNull(pictures.path(picture.id))
+        val now = System.currentTimeMillis()
+        pictures.removeOld(now + 6 * 86_400_000L)
+        assertNotNull(pictures.path("new"))
+        pictures.removeOld(now + 8 * 86_400_000L)
+        assertNull(pictures.path("new"))
+        MobileChatPictures(kept) { null }.keep(picture)
+        assertNull("one this phone can't read", pictures.path(picture.id))
+        assertEquals(760 to 380, MobilePictureFiles.fitted(1600, 800))
+        assertEquals("never bigger", 100 to 50, MobilePictureFiles.fitted(100, 50))
+        assertEquals(1 to 760, MobilePictureFiles.fitted(1, 9000))
+    }
+
+    @Test fun onlyFilesArePastedAsFiles() {
+        assertTrue(MobileChatFilePicker.isFile(listOf("image/png")))
+        assertTrue(MobileChatFilePicker.isFile(listOf("text/uri-list")))
+        assertFalse(MobileChatFilePicker.isFile(listOf("text/plain", "text/html")))
+        assertFalse(MobileChatFilePicker.isFile(emptyList()))
+    }
+
+    @Test fun theMessageGoesOnceTheHostHasEveryFile() {
+        val host = Host()
+        val files = listOf(file("a.bin", 1_000_000), file("empty.txt", 0), file("c.png", PIECE))
+        host.sender.send("Look at these", files, target, host)
+        assertTrue(host.prompts.isEmpty())
+        host.answer()
+        assertTrue(host.mostWaiting in 2..4)
+        for (file in files) assertArrayEquals(file.file.readBytes(), host.stored[file.id])
+        val prompt = host.prompts.single()
+        assertEquals("Look at these", prompt.text)
+        assertEquals(files.map { it.id }, prompt.files)
+        assertEquals(1_098_304, host.message.received)
+        assertEquals("each percent once", host.progress.distinct(), host.progress)
+        assertEquals(100, host.progress.last())
+        assertFalse(host.message.canCancel)
+        assertNull(host.sender.cancel(host.message.id, host))
+
+        host.became(prompt.request, "accepted")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Sent, host.message.state)
+        host.sender.arrived(prompt.request)
+        assertTrue(host.sender.messages.isEmpty())
+        assertFalse("our own copies go", files.any { it.file.exists() })
+    }
+
+    @Test fun aTextThatIsTooLongIsNotTaken() {
+        val host = Host()
+        val file = file("a.bin", 10)
+        // Two bytes each.
+        assertEquals("This message is too long.", refusal { host.sender.send("é".repeat(16_384) + "a", listOf(file), target, host) })
+        assertTrue(host.sender.messages.isEmpty() && host.asked.isEmpty() && file.file.exists())
+        host.sender.send("é".repeat(16_384), listOf(file), target, host)
+        host.answer()
+        assertEquals(1, host.prompts.size)
+    }
+
+    @Test fun messagesGoOneAfterTheOther() {
+        val host = Host()
+        val first = file("a.bin", 300_000)
+        val second = file("b.bin", 10)
+        host.sender.send("one", listOf(first), target, host)
+        host.sender.send("two", listOf(second), target, host)
+        host.answer(2)
+        assertFalse(second.id in host.stored)
+        host.answer()
+        host.became(host.prompts.single().request, "accepted")
+        host.sender.advance(host)
+        host.answer()
+        assertEquals(listOf("one", "two"), host.prompts.map { it.text })
+    }
+
+    @Test fun aLostConnectionGoesOnWhereTheHostIs() {
+        val host = Host()
+        val file = file("a.bin", 1_000_000)
+        host.sender.send("", listOf(file), target, host)
+        host.answer(4)
+        assertEquals(294_912, host.message.received)
+        host.attachment = null
+        host.sender.advance(host)
+        host.reconnect()
+        host.answer()
+        assertArrayEquals(file.file.readBytes(), host.stored[file.id])
+        assertEquals(1, host.prompts.size)
+        assertEquals(2, host.count("open"))
+    }
+
+    @Test fun aMessageWaitsForItsHost() {
+        val host = Host()
+        host.sender.send("text", listOf(file("a.bin", 10)), target, null)
+        assertTrue(host.asked.isEmpty())
+        assertEquals(MobileChatFileSender.State.Sending, host.message.state)
+        host.sender.advance(host)
+        host.answer()
+        assertEquals(1, host.prompts.size)
+    }
+
+    @Test fun anUnansweredPieceIsAskedAboutAgain() {
+        val host = Host()
+        val file = file("a.bin", 300_000)
+        host.sender.send("", listOf(file), target, host)
+        host.answer(1)
+        host.time = 19_000
+        host.sender.advance(host)
+        assertEquals(1, host.count("open"))
+        host.time = 21_000
+        host.sender.advance(host)
+        assertEquals(2, host.count("open"))
+        host.answer()
+        assertArrayEquals(file.file.readBytes(), host.stored[file.id])
+        assertEquals(1, host.prompts.size)
+    }
+
+    @Test fun aFullConnectionIsTriedAgainShortlyAfter() {
+        val host = Host()
+        val file = file("a.bin", 300_000)
+        host.room = 2
+        host.sender.send("", listOf(file), target, host)
+        host.answer()
+        assertEquals(1, host.count("open"))
+        host.room = Int.MAX_VALUE
+        host.time = 1_000
+        host.sender.advance(host)
+        host.answer()
+        assertEquals(2, host.count("open"))
+        assertArrayEquals(file.file.readBytes(), host.stored[file.id])
+        assertEquals(1, host.prompts.size)
+    }
+
+    @Test fun aHostThatNeverAnswersStopsTheMessage() {
+        val host = Host()
+        val id = host.sender.send("", listOf(file("a.bin", 10)), target, host)
+        repeat(6) { host.time += 20_000; host.sender.advance(host) }
+        assertEquals(failed("The files couldn’t be sent. Try again."), host.message.state)
+        host.sender.retry(id, takeover = false, through = host)
+        host.answer()
+        assertEquals(1, host.prompts.size)
+    }
+
+    @Test fun aChangedFileStopsTheMessage() {
+        val host = Host()
+        val file = file("a.bin", 300_000)
+        val id = host.sender.send("text", listOf(file), target, host)
+        file.file.writeBytes(ByteArray(10))
+        host.answer()
+        assertEquals(failed("a.bin changed. Add it again."), host.message.state)
+        assertEquals("text", host.sender.cancel(id, host)?.text)
+        assertEquals("drop", host.asked.last().op)
+        assertTrue("the copy goes back into the box", file.file.exists())
+        assertTrue(host.prompts.isEmpty())
+    }
+
+    @Test fun refusalsAreShownAndABusyHostIsAskedAgain() {
+        val host = Host()
+        host.sender.send("", listOf(file("a.bin", 10)), target, host)
+        host.answer(1, refusing = "busy")
+        assertEquals(MobileChatFileSender.State.Sending, host.message.state)
+        host.sender.advance(host)
+        assertEquals("not at once", 1, host.count("open"))
+        host.time = 3_000
+        host.sender.advance(host)
+        host.answer(1, refusing = "no_space")
+        assertEquals(failed("The host has no room for these files."), host.message.state)
+    }
+
+    @Test fun anotherFilesIdIsChanged() {
+        val host = Host()
+        val file = file("a.png", 10)
+        host.sender.send("", listOf(file), target, host)
+        host.answer(1, refusing = "request_id_reused")
+        val new = host.message.files.single().id
+        assertEquals(listOf(file.id to new), host.renamed)
+        host.answer()
+        assertEquals(listOf(new), host.prompts.single().files)
+    }
+
+    @Test fun anEndedAgentStopsTheMessage() {
+        val host = Host()
+        host.running = false
+        host.sender.send("", listOf(file("a.bin", 10)), target, host)
+        assertEquals(failed("This agent isn’t running any more."), host.message.state)
+        assertTrue(host.asked.isEmpty())
+    }
+
+    @Test fun anotherDeviceInControlAsksBeforeTakingOver() {
+        val host = Host()
+        val id = host.sender.send("text", listOf(file("a.bin", 10)), target, host)
+        host.answer()
+        host.became(host.prompts[0].request, "takeoverRequired")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Held, host.message.state)
+        assertTrue(host.message.canCancel)
+        host.sender.retry(id, takeover = true, through = host)
+        host.answer()
+        assertEquals(2, host.prompts.size)
+        assertEquals(host.prompts[0].request, host.prompts[1].request)
+        assertEquals(listOf(false, true), host.prompts.map { it.takeover })
+    }
+
+    @Test fun filesTheHostLetGoAreSentAgainWithTheSameRequest() {
+        val host = Host()
+        val file = file("a.bin", 10)
+        host.sender.send("text", listOf(file), target, host)
+        host.answer()
+        host.stored.clear()
+        host.became(host.prompts[0].request, "refused", "files_not_ready")
+        host.sender.advance(host)
+        host.answer()
+        assertEquals(2, host.prompts.size)
+        assertEquals(host.prompts[0].request, host.prompts[1].request)
+        assertEquals(10, host.stored[file.id]?.size)
+    }
+
+    @Test fun aRefusedMessageIsANewRequestNextTime() {
+        val host = Host()
+        val id = host.sender.send("text", listOf(file("a.bin", 10)), target, host)
+        host.answer()
+        host.became(host.prompts[0].request, "rejected", "the agent takes no pictures")
+        host.sender.advance(host)
+        assertEquals(failed("The agent takes no pictures."), host.message.state)
+        host.sender.retry(id, takeover = false, through = host)
+        host.answer()
+        assertNotEquals(host.prompts[0].request, host.prompts[1].request)
+        host.became(host.prompts[1].request, "refused", "busy")
+        host.sender.advance(host)
+        assertEquals(failed("The host didn’t take this message. Try again."), host.message.state)
+        assertTrue(host.message.canCancel)
+    }
+
+    @Test fun anUnansweredMessageSaysSoAndAsksWithTheSameRequest() {
+        val host = Host()
+        val id = host.sender.send("text", listOf(file("a.bin", 10)), target, host)
+        host.answer()
+        host.time = 20_000
+        host.sender.advance(host)
+        assertEquals(failed("It isn’t clear whether the host has this message. Try again."), host.message.state)
+        assertNull("sent as a new message, the agent would get it twice", host.sender.cancel(id, host))
+        host.sender.retry(id, takeover = false, through = host)
+        assertFalse(host.message.canCancel)
+        host.answer()
+        assertEquals(host.prompts[0].request, host.prompts[1].request)
+        host.became(host.prompts[0].request, "completed")
+        host.sender.advance(host)
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun anotherAccountStartsWithNothing() {
+        val host = Host()
+        val file = file("a.bin", 300_000)
+        host.sender.send("text", listOf(file), target, host)
+        host.sender.clear()
+        host.answer()
+        assertTrue(host.sender.messages.isEmpty())
+        assertFalse(file.file.exists())
+        assertEquals("nothing goes on", 1, host.asked.size)
+    }
+
+    @Test fun aPromptGoesAgainOnlyWhileTheHostHasNothingOfIt() {
+        fun record(status: String, detail: String? = null, updated: Long? = null) =
+            MobilePromptJournal.Record("id", "session", "process", "digest", status, detail, updated)
+        assertTrue(record("pending").goesAgain(false))
+        assertTrue(record("refused", "files_not_ready").goesAgain(false))
+        assertFalse(record("refused", "busy").goesAgain(false))
+        assertFalse(record("takeoverRequired").goesAgain(false))
+        assertTrue(record("takeoverRequired").goesAgain(true))
+        assertFalse(record("accepted", updated = 1).goesAgain(true))
+        assertFalse(record("pending", updated = 1).goesAgain(true))
+        assertFalse(record("completed", updated = 1).goesAgain(true))
+    }
+
+    @Test fun flutterGetsTheMessagesAndTheirFiles() {
+        val host = Host()
+        val picture = file("shot.png", 10)
+        val rows = MobileChatFileRows { if (it == picture.id) "/small" else null }
+        host.sender.send("text", listOf(picture, file("a.bin", 10)), target, host)
+        val row = rows.row(host.message, reached = true)
+        assertEquals(setOf("requestId", "text", "files", "sent", "total", "state", "detail", "canCancel"), row.keys)
+        assertEquals(listOf("text", 0L, 20L, "sending", null, true),
+            listOf("text", "sent", "total", "state", "detail", "canCancel").map(row::get))
+        assertEquals(mapOf("id" to picture.id, "name" to "shot.png", "size" to 10L, "mediaType" to "image/png", "picture" to "/small",
+            "removed" to false), (row["files"] as List<*>).first())
+        assertEquals("waiting", rows.row(host.message, reached = false)["state"])
+        host.answer(1, refusing = "no_space")
+        val stopped = rows.row(host.message, reached = false)
+        assertEquals("failed" to "The host has no room for these files.", stopped["state"] to stopped["detail"])
+        assertNull("only a picture has one", rows.row(picture.id, "a.bin", 1, "application/zip", removed = true)["picture"])
+    }
+
+    @Test fun messagesWaitInChatsThatAreNotOpen() {
+        val host = Host()
+        val rows = MobileChatFileRows { null }
+        host.sender.send("text", listOf(file("a.bin", 10)), target, null)
+        fun chats(followed: Set<MobileChatTarget> = emptySet(), trusts: Map<String, Long> = mapOf("genie" to 3L)) =
+            rows.waitingChats(host.sender.messages, followed, trusts, "owner") { false }
+        val chat = chats().single()
+        assertEquals(target.presentation("owner"), chat["target"])
+        assertEquals("waiting", ((chat["sending"] as List<*>).single() as Map<*, *>)["state"])
+        assertTrue("its host shows it", chats(followed = setOf(target)).isEmpty())
+        assertTrue("a host that isn't listed", chats(trusts = emptyMap()).isEmpty())
+        assertTrue("a host with another pairing", chats(trusts = mapOf("genie" to 4L)).isEmpty())
+    }
+}

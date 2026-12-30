@@ -49,6 +49,13 @@ class AstationApp: NSObject, NSApplicationDelegate {
             return
         }
 
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        ChatPictures.folder = caches.appendingPathComponent("Astation/chat-pictures")
+        // The copies could be the other copy's, which runs beside a test one.
+        if !Self.relayOnlyTest {
+            DispatchQueue.global(qos: .utility).async { ChatFileSource.removeLeftovers(); ChatPictures.removeOld() }
+        }
+
         // Set up a main menu with Edit submenu so Cmd+C/V/X work in text fields.
         // Accessory apps don't get a default menu bar, so we create one manually.
         let mainMenu = NSMenu()

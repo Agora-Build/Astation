@@ -281,7 +281,8 @@ final class AtemSessionChat {
                   ["user", "assistant"].contains(event.role ?? ""), event.createdAt?.date != nil,
                   event.turnId.map(AtemSessionWire.opaque) == true, let parts = event.parts, parts.count <= 2048,
                   parts.allSatisfy(\.isValid), Set(parts.map(\.id)).count == parts.count,
-                  parts.reduce(0, { $0 + $1.contentBytes }) <= 131_072 else { valid = false; break }
+                  parts.reduce(0, { $0 + $1.contentBytes }) <= 131_072,
+                  event.files.map({ $0.count <= 10 && $0.allSatisfy(\.isValid) }) != false else { valid = false; break }
             let contentBytes = id.utf8.count + (event.turnId?.utf8.count ?? 0) + (event.requestId?.utf8.count ?? 0)
                 + parts.reduce(0) { $0 + $1.historyBytes }
             if let pageID = event.page_id {

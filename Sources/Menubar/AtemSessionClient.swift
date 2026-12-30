@@ -117,6 +117,9 @@ final class AtemSessionClient {
         return self.sendChat(message, context.route)
     }
     let journal: AtemSessionJournal
+    private let files: ChatFileSender?
+    /// Whether a message sent with files may leave this device in control: only while its chat is in front.
+    var keepsControl: (AtemSessionTarget) -> Bool = { _ in true }
     private var pending: [String: Pending] = [:]
     private var leases: [String: Lease] = [:]
     private var highestLeaseEpoch: [String: UInt64] = [:]
@@ -154,6 +157,7 @@ final class AtemSessionClient {
          makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          observeAllChats: Bool = true,
+         files: ChatFileSender? = nil,
          reconnect: @escaping (AtemSessionContext) -> Bool = { _ in false },
          sendChat: @escaping (AgentChatWire, RemoteTerminalConnection) -> Bool = { _, _ in false },
          openChannel: @escaping (AtemSessionContext) -> Void,
@@ -164,6 +168,7 @@ final class AtemSessionClient {
         self.journal = journal
         self.now = now
         self.observeAllChats = observeAllChats
+        self.files = files
         self.makeID = makeID
         self.sendChat = sendChat
         self.openChannel = openChannel
@@ -413,11 +418,24 @@ final class AtemSessionClient {
         return model.map(models.contains) != false
     }
 
-    /// `text` is the prompt, or the model name for `model`.
+    /// One of a message's file operations, sent without control: its ID, or nil when it can't go now.
     @discardableResult
-    func submit(_ target: AtemSessionTarget, kind: String, text: String? = nil,
+    func sendFile(_ op: String, to target: AtemSessionTarget, _ fill: (inout AtemSessionMessage) -> Void) -> String? {
+        guard welcome?.permissions?.contains("control") == true, let binding = binding(for: target, mutation: false) else { return nil }
+        var message = AtemSessionMessage(op: op)
+        message.binding = binding
+        fill(&message)
+        let id = makeID()
+        guard deliver(message, id: id) else { pending.removeValue(forKey: id); return nil }
+        return id
+    }
+
+    /// `text` is the prompt, or the model name for `model`. `files` are already on the host. `again` sends a request
+    /// that got no answer once more; the host answers the same request with its first receipt.
+    @discardableResult
+    func submit(_ target: AtemSessionTarget, kind: String, text: String? = nil, files: [String] = [],
                 requestID: String = UUID().uuidString.lowercased(), takeover: AtemSessionController? = nil,
-                owner: String = "native") -> String? {
+                again: Bool = false, owner: String = "native") -> String? {
         guard pending.count < 64, welcome?.permissions?.contains("control") == true,
               registry[target.session_id]?.state == "running", ["prompt", "interrupt", "stop", "model"].contains(kind),
               kind != "model" || canSubmitModel(target, model: text ?? "", owner: owner),
@@ -428,7 +446,9 @@ final class AtemSessionClient {
             changed()
             return nil
         }
-        let payload: AtemSessionJSON = kind == "prompt" ? .object(["text": .string(text ?? "")])
+        var prompt: AtemSessionJSON.Object = ["text": .string(text ?? "")]
+        if !files.isEmpty { prompt["files"] = .array(files.map { .string($0) }) }
+        let payload: AtemSessionJSON = kind == "prompt" ? .object(prompt)
             : kind == "model" ? .object(["model": .string(text ?? "")]) : .object([:])
         let held = binding(for: target, mutation: true, owner: owner)
         guard let binding = held ?? (kind == "prompt" && features.contains("chat.send_acquire")
@@ -442,7 +462,7 @@ final class AtemSessionClient {
             message.acquire = true
             if let takeover { message.takeover = true; message.expected_controller = takeover }
         } else if takeover != nil { return nil }
-        return submitDurably(message, owner: owner)
+        return submitDurably(message, again: again, adopt: files.isEmpty || keepsControl(target), owner: owner)
     }
 
     func stop(_ target: AtemSessionTarget) -> String? {
@@ -543,7 +563,9 @@ final class AtemSessionClient {
             changed()
             return
         }
-        if chat.receive(event), !chat.fillsPage(event) { changed() }
+        guard chat.receive(event) else { return }
+        if event.op == "message", event.role == "user", let request = event.requestId { files?.arrived(request: request) }
+        if !chat.fillsPage(event) { changed() }
     }
 
     func chatSnapshot(_ target: AtemSessionTarget) -> AtemSessionChat.Snapshot? {
@@ -600,7 +622,8 @@ final class AtemSessionClient {
         return chat.reply(target, pageID: pageID)
     }
 
-    private func submitDurably(_ message: AtemSessionMessage, approvalID: String? = nil, owner: String = "native") -> String? {
+    private func submitDurably(_ message: AtemSessionMessage, approvalID: String? = nil, again: Bool = false,
+                               adopt: Bool = true, owner: String = "native") -> String? {
         guard let target = message.binding?.target, let payload = message.payload, let kind = message.kind else { return nil }
         do {
             try message.validate()
@@ -611,8 +634,9 @@ final class AtemSessionClient {
                       previous.digest == record.digest, previous.approvalID == record.approvalID else { return nil }
                 // Only an explicit retry of a definitive ownership refusal may
                 // send again. Uncertain delivery always recovers the receipt.
-                guard previous.receipt == nil, previous.refusal?.code == "lease_held",
-                      message.takeover == true, message.expected_controller == previous.refusal?.controller else { return previous.requestId }
+                guard previous.receipt == nil, previous.refusal?.code == "lease_held"
+                        ? message.takeover == true && message.expected_controller == previous.refusal?.controller
+                        : again && [nil, "files_not_ready"].contains(previous.refusal?.code) else { return previous.requestId }
                 try journal.update { state in
                     if let index = state.requests.firstIndex(where: { $0.requestId == record.requestId }) {
                         state.requests[index].refusal = nil
@@ -626,7 +650,7 @@ final class AtemSessionClient {
             // Persist the identity before sending. Reconnect uses receipt_query;
             // prompt text is never stored or automatically submitted again.
         } catch { status = "Could not save this request safely. Nothing was sent."; changed(); return nil }
-        let delivered = request(message, deadline: leases[target.session_id]?.deadline, owner: owner)
+        let delivered = request(message, deadline: leases[target.session_id]?.deadline, owner: owner, adopt: adopt)
         latestReceipt = nil
         status = delivered ? "Submitted. Waiting for a durable receipt."
             : "Delivery is uncertain. Reconnect will query the request without resending it."
@@ -667,6 +691,10 @@ final class AtemSessionClient {
             guard phase == .ready, now() < authorizationDeadline else { return }
             switch message.op {
             case "sessions", "session_changed": try acceptRegistry(message)
+            case "file_state":
+                guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
+                files?.answered(operation.message, by: message, through: self)
+                return
             case "approval_rules":
                 guard canReviewApprovals, features.contains("approval.session_rules"), let id = message.session_id, let process = message.process_gen,
                       target(sessionId: id, process: process) != nil, registry[id]?.state == "running", let rules = message.rules else { return }
@@ -727,6 +755,7 @@ final class AtemSessionClient {
                 }
             case "error":
                 guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
+                if operation.message.op.hasPrefix("file_") { files?.answered(operation.message, by: message, through: self); return }
                 // A refusal for a released epoch can arrive after a new owner has acquired control.
                 if operation.message.op == "release", message.code == "stale_lease" { return }
                 // A receipt can outlive its process. Its lookup cannot invalidate a different live target.
@@ -748,7 +777,9 @@ final class AtemSessionClient {
                 if message.code == "busy", operation.message.op == "submit" {
                     status = "Atem refused this request as busy. It will not be resent automatically."
                 } else if message.code == "lease_held" {
-                    status = "Another controller holds this session. Confirm Take over and send to continue."
+                    // A message with files says so itself.
+                    status = operation.message.payload?["files"] != nil ? Self.viewing
+                        : "Another controller holds this session. Confirm Take over and send to continue."
                 }
                 if message.code == "stale_target", operation.message.kind == "approval",
                    let id = operation.message.payload?["approval_id"]?.string {
@@ -789,7 +820,9 @@ final class AtemSessionClient {
                 renew(lease.target)
             }
         }
-        let timedOut = pending.filter { time - $0.value.sent >= 15 }
+        files?.advance(self)
+        // The files' sender has its own patience.
+        let timedOut = pending.filter { time - $0.value.sent >= ($0.value.message.op.hasPrefix("file_") ? 60 : 15) }
         for (id, operation) in timedOut {
             pending.removeValue(forKey: id)
             if operation.message.op == "submit" { status = "Receipt delayed. The request will not be replayed." }
@@ -1061,11 +1094,16 @@ final class AtemSessionClient {
     }
 
     @discardableResult
-    private func request(_ original: AtemSessionMessage, deadline: TimeInterval? = nil, owner: String = "native") -> Bool {
+    private func request(_ message: AtemSessionMessage, deadline: TimeInterval? = nil, owner: String = "native", adopt: Bool = true) -> Bool {
+        deliver(message, id: makeID(), deadline: deadline, owner: owner, adopt: adopt)
+    }
+
+    private func deliver(_ original: AtemSessionMessage, id: String, deadline: TimeInterval? = nil, owner: String = "native",
+                         adopt: Bool = true) -> Bool {
         var message = original
-        message.id = makeID()
+        message.id = id
         guard let context, context == currentContext(), pending.count < 64, (try? message.validate()) != nil else { return false }
-        pending[message.id] = Pending(message: message, sent: now(), previousDeadline: deadline, owner: owner)
+        pending[message.id] = Pending(message: message, sent: now(), previousDeadline: deadline, owner: owner, mayAdoptControl: adopt)
         return sendMessage(message, context.route)
     }
     private func fail(_ text: String) {

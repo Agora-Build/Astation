@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import uniffi.atem_client_ffi.ChatFile
 import uniffi.atem_client_ffi.CredAnswer
 import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.ClientConnection
@@ -66,11 +67,12 @@ internal object MobileAgentLimit {
         if (connected.size < HOSTS) null else connected.first { it != chat }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs] and
- * [repos] outlive it. */
-internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos]
+ * and [files] outlive it. */
+internal class MobileAgentWorkspace(val owner: String, override val host: String, val trust: Long, private val tasks: MobileHostTasks,
     private val needs: MobileAgentNeeds, private val repos: MobileHostRepos,
-    private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel {
+    private val files: MobileChatFileSender, private val fileRows: MobileChatFileRows,
+    private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileChatFileHost {
     /** What the rest of the app hears of this host. */
     interface Listener {
         fun changed()
@@ -119,7 +121,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     val profileNotice get() = if (online) launches?.notice ?: launchProfiles?.notice else null
     val profileReconnectRequired get() = launchProfiles?.needsReconnect == true || launches?.notice != null
     val online get() = current() && ready && !finished && now() < authorizedUntil
-    val attachment get() = welcome?.attachmentGen?.takeIf { online }
+    override val attachment get() = welcome?.attachmentGen?.takeIf { online }
     val hostName get() = welcome?.displayName
     val welcomed get() = welcome != null
     val connecting get() = !finished && !ready
@@ -168,6 +170,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
+                            files.advance(this@MobileAgentWorkspace)
                         }
                     }
                     while (true) {
@@ -238,6 +241,41 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     }
 
     fun runs(session: String) = session in sessions
+
+    override fun runs(target: MobileChatTarget) =
+        online && target.host == host && target.trust == trust && sessions[target.session]?.processGen == target.process
+
+    private fun sendFile(target: MobileChatTarget, operation: (ClientConnection) -> Outgoing): String? {
+        if (access != "control" || !runs(target)) return null
+        val outgoing = try { operation(requireNotNull(core)) } catch (_: Exception) { return null }
+        val relay = requireNotNull(socket)
+        // A sealed frame that doesn't go leaves a gap the host refuses.
+        return try { relay.frame(outgoing.frame); outgoing.id } catch (_: Exception) { relay.close(); null }
+    }
+
+    override fun openFile(target: MobileChatTarget, file: MobileChatFile) = sendFile(target) {
+        it.sendFileOpen(target.session, ChatFile(file.id, file.name, file.size.toULong(), file.digest, file.mediaType), now().toULong())
+    }
+
+    override fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray) = sendFile(target) {
+        it.sendFilePut(target.session, id, offset.toULong(), piece, now().toULong())
+    }
+
+    override fun dropFile(target: MobileChatTarget, id: String) {
+        sendFile(target) { it.sendFileDrop(target.session, id, now().toULong()) }
+    }
+
+    override fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) =
+        runs(target) && prompts?.submitFiles(target.session, target.process, request, text, files, takeover) == true
+
+    override fun request(id: String) = prompts?.record(id)
+
+    /** Sends a message once the host has its files. It goes on by itself, also when the chat is left. */
+    fun sendFiles(input: Map<*, *>, text: String, picked: List<MobileChatFile>): String {
+        val row = checkTarget(input)
+        require("chat-v1" in row.capabilities && prompts?.canSend(row.sessionId, row.processGen) == true)
+        return files.send(text, picked, MobileChatTarget(host, trust, row.sessionId, row.processGen), this)
+    }
 
     /** A message to the session that said what it needs. */
     suspend fun reply(need: String, session: String, text: String) {
@@ -401,10 +439,16 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
                 if (launches?.refused(event.re, event.code, event.detail, now()) == true) update = true
+                event.re?.let { files.answered(it, null, event.code, this) }
             }
             is ClientEvent.Session -> {
                 if (prompts?.receive(event.op, event.re, event.json) == true ||
                     reviews?.receive(event.op, event.json, sessions) == true) update = true
+                if (event.op == "file_state") event.re?.let { asked ->
+                    val state = JSONObject(event.json).getJSONObject("data")
+                    files.answered(asked, MobileChatFileSender.Received(state.getString("file_id"),
+                        MobileDeviceEnrollment.number(state, "received"), state.getBoolean("ready")), null, this)
+                }
             }
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
@@ -442,6 +486,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     val openedConversation get() = chat?.let { recentChat(MobileChatTarget(host, trust, it.session, it.process)) }
 
+    /** The chat [conversations] has. */
+    val followedChat get() = chat?.takeIf { online && sessions[it.session]?.processGen == it.process }
+        ?.let { MobileChatTarget(host, trust, it.session, it.process) }
+
     private fun checkTarget(input: Map<*, *>): SessionInfo {
         check(online)
         val row = requireNotNull(sessions[input["session"]])
@@ -462,7 +510,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             val connection = requireNotNull(core)
             val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
             val active = MobileAgentChat(item.sessionId, item.processGen, binding,
-                { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now)
+                { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
+                fileRows, files::arrived)
             chat = active
             active.open()
             prompts?.select(item.sessionId, item.processGen)
@@ -542,10 +591,11 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         item
     }
     fun conversations(): List<Map<String, Any?>> {
-        val active = chat ?: return emptyList()
-        val row = sessions[active.session] ?: return emptyList()
-        if (!online || row.processGen != active.process) return emptyList()
+        val target = followedChat ?: return emptyList()
+        val active = requireNotNull(chat)
+        val row = sessions.getValue(target.session)
         return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true) +
+            ("sending" to files.messages.filter { it.target == target }.map { fileRows.row(it, reached = true) }) +
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +

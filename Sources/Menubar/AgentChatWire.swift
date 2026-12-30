@@ -95,6 +95,21 @@ struct AgentChatStatus: Codable, Equatable {
     }
 }
 
+/// A file that came with a user's message. Its content stays on the host; `removed` once it is gone there too.
+struct AgentChatFile: Codable, Equatable {
+    let file_id: String
+    let name: String
+    let size: UInt64
+    let media_type: String
+    var removed: Bool?
+
+    var isPicture: Bool { media_type.hasPrefix("image/") }
+    var isValid: Bool {
+        AtemSessionWire.uuid(file_id) && (1...255).contains(name.utf8.count) && size <= AtemSessionWire.maximumCounter
+            && (1...127).contains(media_type.utf8.count)
+    }
+}
+
 struct AgentChatWire: Codable, Equatable {
     var v = 1
     var op: String
@@ -115,6 +130,7 @@ struct AgentChatWire: Codable, Equatable {
     var createdAt: AgentChatTimestamp?
     var parts: [AgentChatPart]?
     var part: AgentChatPart?
+    var files: [AgentChatFile]?
     var history: Bool?
     var before: String?
     var outcome: String?
@@ -138,7 +154,7 @@ struct AgentChatWire: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case v, op, conversationId, agentId, generation, sequence, requestId, messageId, text, state, since, detail
-        case status, role, origin, turnId, createdAt, parts, part, history, before, outcome, code, binding, approvalRules
+        case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, code, binding, approvalRules
         case page_id, next, turn_id, request_id, page, oldest_retained, truncated, holes, holes_more, after_message_id, reason, unavailable
     }
 }

@@ -1,0 +1,604 @@
+import 'package:astation_mobile/src/app.dart';
+import 'package:astation_mobile/src/chat.dart';
+import 'package:astation_mobile/src/chat_files.dart';
+import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/models.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
+
+ChatFile _file(
+  String id, {
+  String? name,
+  int size = 84000,
+  String type = 'text/plain',
+  bool removed = false,
+}) => ChatFile(
+  id: id,
+  name: name ?? '$id.log',
+  size: size,
+  mediaType: type,
+  removed: removed,
+);
+
+({ChatFile? file, String? refusal}) _picked(ChatFile file) =>
+    (file: file, refusal: null);
+
+SendingMessage _message(
+  SendingState state, {
+  int sent = 0,
+  String? detail,
+  bool canCancel = true,
+  List<ChatFile>? files,
+}) => SendingMessage(
+  requestId: 'request',
+  text: 'See the log.',
+  files: files ?? [_file('a'), _file('b')],
+  state: state,
+  sent: sent,
+  total: 168000,
+  detail: detail,
+  canCancel: canCancel,
+);
+
+void main() {
+  const codex = PreviewGateway.codex;
+  final composer = find.byKey(const ValueKey('message-composer'));
+  final send = find.byKey(const ValueKey('send-message'));
+  final clip = find.byTooltip('Add photos or files');
+  const tooMany = 'A message can have up to 10 files.';
+
+  String written(WidgetTester tester) =>
+      tester.widget<TextField>(composer).controller!.text;
+  bool canSend(WidgetTester tester) =>
+      tester.widget<IconButton>(send).onPressed != null;
+
+  Future<PreviewGateway> open(
+    WidgetTester tester, {
+    PreviewGateway? preview,
+  }) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = preview ?? PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Astation mobile').last);
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    return gateway;
+  }
+
+  Future<void> close(WidgetTester tester, PreviewGateway gateway) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  }
+
+  Future<void> add(
+    WidgetTester tester,
+    PreviewGateway gateway,
+    List<({ChatFile? file, String? refusal})> picks, {
+    String from = 'Files',
+  }) async {
+    gateway.picks = picks;
+    await tester.tap(clip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(from));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> show(
+    WidgetTester tester,
+    PreviewGateway gateway,
+    List<SendingMessage> sending,
+  ) async {
+    gateway.sending = sending;
+    gateway.emit();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the paperclip offers photos, the camera and files', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    for (final from in ['Photos', 'Camera', 'Files']) {
+      await add(tester, gateway, const [], from: from);
+    }
+    expect(gateway.pickedFrom, [
+      FileSource.photos,
+      FileSource.camera,
+      FileSource.files,
+    ]);
+    // Nothing was picked, so nothing changes.
+    expect(canSend(tester), isFalse);
+    expect(tester.getSize(find.byType(FilesToSend)).height, 0);
+
+    await tester.tap(clip);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(find.text('Files')).dy,
+      lessThan(tester.getTopLeft(composer).dy),
+    );
+    await tester.tapAt(const Offset(380, 100));
+    await tester.pumpAndSettle();
+    expect(find.text('Photos'), findsNothing);
+    expect(gateway.pickedFrom, hasLength(3));
+    await close(tester, gateway);
+  });
+
+  testWidgets('files stand above the box and go alone', (tester) async {
+    final gateway = await open(tester);
+    await add(tester, gateway, [
+      _picked(
+        _file('a', name: 'sign-in.png', type: 'image/png', size: 1200000),
+      ),
+      _picked(_file('b')),
+    ]);
+    expect(find.text('sign-in.png'), findsOneWidget);
+    expect(find.text('1.2 MB'), findsOneWidget);
+    expect(find.text('84 KB'), findsOneWidget);
+    expect(canSend(tester), isTrue);
+
+    await tester.tap(find.bySemanticsLabel('Remove sign-in.png'));
+    await tester.pumpAndSettle();
+    expect(find.text('sign-in.png'), findsNothing);
+    expect(gateway.droppedFiles, ['a']);
+
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(FilesToSend)).height, 0);
+    expect(canSend(tester), isFalse);
+    expect(find.text('Sending to Genie · 0%'), findsOneWidget);
+    expect(gateway.sending.single.text, '');
+    expect(gateway.droppedFiles, ['a']);
+    await close(tester, gateway);
+  });
+
+  testWidgets('files and words stay with their chat', (tester) async {
+    final gateway = await open(tester);
+    await add(tester, gateway, [_picked(_file('a'))]);
+    await tester.enterText(composer, 'See the log.');
+    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Relay reliability').last);
+    await tester.pumpAndSettle();
+    expect(find.text('a.log'), findsNothing);
+    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    expect(find.text('a.log'), findsOneWidget);
+    expect(written(tester), 'See the log.');
+
+    // Another account's chats have none of it.
+    await gateway.signOut();
+    await tester.pumpAndSettle();
+    expect(gateway.droppedFiles, ['a']);
+    await close(tester, gateway);
+  });
+
+  testWidgets('what can’t be sent says why', (tester) async {
+    final gateway = await open(tester);
+    const tooBig = 'talk.mov is too big. A file can have up to 50 MB.';
+    await add(tester, gateway, [
+      _picked(_file('a')),
+      (file: null, refusal: tooBig),
+    ]);
+    expect(find.text('a.log'), findsOneWidget);
+    expect(find.text(tooBig), findsOneWidget);
+
+    await add(tester, gateway, [
+      for (var i = 1; i <= 11; i++) _picked(_file('n$i')),
+    ]);
+    expect(find.text(tooBig), findsNothing);
+    expect(find.text(tooMany), findsOneWidget);
+    expect(find.text('n9.log'), findsOneWidget);
+    expect(find.text('n10.log'), findsNothing);
+    expect(gateway.droppedFiles, ['n10', 'n11']);
+
+    await tester.tap(find.bySemanticsLabel('Remove a.log'));
+    await tester.pumpAndSettle();
+    expect(find.text(tooMany), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('words that are too long stay in the box with their files', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await add(tester, gateway, [_picked(_file('a'))]);
+    // Fits the box, but takes two bytes for each letter.
+    final long = 'é' * 16385;
+    await tester.enterText(composer, long);
+    await tester.pumpAndSettle();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(find.text('This message is too long.'), findsOneWidget);
+    expect(written(tester), long);
+    expect(find.text('a.log'), findsOneWidget);
+    expect(gateway.sending, isEmpty);
+
+    await tester.enterText(composer, long.substring(1));
+    await tester.pumpAndSettle();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(find.text('This message is too long.'), findsNothing);
+    expect(gateway.sending.single.files.single.id, 'a');
+    await close(tester, gateway);
+  });
+
+  testWidgets('a message with files waits, arrives and never shows twice', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await show(tester, gateway, [_message(SendingState.waiting)]);
+    expect(find.text('See the log.'), findsOneWidget);
+    expect(find.text('Waiting for Genie'), findsOneWidget);
+    expect(find.text(' · Cancel'), findsOneWidget);
+
+    await show(tester, gateway, [_message(SendingState.sending, sent: 100800)]);
+    expect(find.text('Sending to Genie · 60%'), findsOneWidget);
+
+    // On its way there is no new snapshot for each part.
+    final before = tester.widget(find.byType(MessageView).first);
+    gateway.progress.add((requestId: 'request', sent: 126000, total: 168000));
+    await tester.pumpAndSettle();
+    expect(find.text('Sending to Genie · 75%'), findsOneWidget);
+    expect(tester.widget(find.byType(MessageView).first), same(before));
+
+    await show(tester, gateway, [
+      _message(SendingState.sent, sent: 168000, canCancel: false),
+    ]);
+    expect(find.textContaining('Files on Genie · '), findsOneWidget);
+    expect(find.text(' · Cancel'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    gateway.sent[codex] = [
+      ChatMessage(
+        id: 'message',
+        role: MessageRole.user,
+        markdown: 'See the log.',
+        createdAt: gateway.clock,
+        files: [_file('a'), _file('b')],
+      ),
+    ];
+    await show(tester, gateway, const []);
+    expect(find.text('See the log.'), findsOneWidget);
+    expect(find.textContaining('Files on Genie · '), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('Cancel puts the message back, before what is in the box', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await add(tester, gateway, [_picked(_file('new'))]);
+    await tester.enterText(composer, 'Another thing');
+    await show(tester, gateway, [_message(SendingState.sending)]);
+    await tester.tap(find.text(' · Cancel'));
+    await tester.pumpAndSettle();
+    expect(written(tester), 'See the log.\nAnother thing');
+    expect(
+      tester
+          .widget<FilesToSend>(find.byType(FilesToSend))
+          .files
+          .map((file) => file.id),
+      ['a', 'b', 'new'],
+    );
+    expect(find.textContaining('Sending to Genie'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a message that stopped says why and goes on when asked', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    const noRoom = 'The host has no room for these files.';
+    await show(tester, gateway, [
+      _message(SendingState.failed, detail: noRoom),
+    ]);
+    expect(find.text(noRoom), findsOneWidget);
+    expect(find.text(' · Cancel'), findsOneWidget);
+    await tester.tap(find.text('Try Again'));
+
+    await show(tester, gateway, [_message(SendingState.held)]);
+    expect(find.text('Another device controls this agent.'), findsOneWidget);
+    await tester.tap(find.text('Take Over and Send'));
+    expect(gateway.retried, [('request', false), ('request', true)]);
+    await close(tester, gateway);
+  });
+
+  testWidgets('files of another device show their names', (tester) async {
+    final gateway = await open(tester);
+    ChatMessage message(String id, List<ChatFile> files) => ChatMessage(
+      id: id,
+      role: MessageRole.user,
+      markdown: '',
+      createdAt: gateway.clock,
+      files: files,
+    );
+    gateway.sent[codex] = [
+      message('one', [
+        _file('p', name: 'IMG_1.jpg', type: 'image/jpeg', size: 2400000),
+        _file('q', name: 'old.log', removed: true),
+      ]),
+      message('gone', [_file('r', name: 'gone.log', removed: true)]),
+    ];
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(find.text('IMG_1.jpg'), findsOneWidget);
+    expect(find.text('2.4 MB'), findsOneWidget);
+    expect(find.text('No longer on Genie'), findsNWidgets(2));
+    // The second message has nothing left on the host.
+    expect(find.textContaining('File on Genie · '), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a message still waits while its host is away', (tester) async {
+    final gateway = _AwayGateway();
+    await open(tester, preview: gateway);
+    gateway
+      ..away = true
+      ..genieOnline = false
+      ..genieAway = HostStatus.offline;
+    await show(tester, gateway, [_message(SendingState.waiting)]);
+    expect(find.text('Reconnect to chat'), findsOneWidget);
+    expect(find.text('Waiting for Genie'), findsOneWidget);
+    await tester.tap(find.text(' · Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for Genie'), findsNothing);
+
+    gateway
+      ..away = false
+      ..genieOnline = true;
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(written(tester), 'See the log.');
+    expect(find.text('a.log'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets(
+    'Paste takes a copied picture, and copied words as words',
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => switch (call.method) {
+          'Clipboard.hasStrings' => {'value': true},
+          'Clipboard.getData' => {'text': 'copied words'},
+          _ => null,
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final gateway = await open(tester);
+      Future<void> paste() async {
+        await tester.longPress(composer);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Paste'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      await paste();
+      expect(written(tester), 'copied words');
+      expect(gateway.pickedFrom, isEmpty);
+
+      gateway
+        ..filesCopied = true
+        ..picks = [_picked(_file('a', name: 'Pasted.png', type: 'image/png'))];
+      await paste();
+      expect(gateway.pickedFrom, [FileSource.paste]);
+      expect(written(tester), 'copied words');
+      expect(find.text('Pasted.png'), findsOneWidget);
+      await close(tester, gateway);
+    },
+  );
+
+  testWidgets(
+    'the iPhone’s own menu has Paste for a copied picture',
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    (tester) async {
+      final gateway = PreviewGateway(signedIn: true)
+        ..filesCopied = true
+        ..picks = [_picked(_file('a'))];
+      tester.platformDispatcher.supportsShowingSystemContextMenu = true;
+      addTearDown(
+        tester.platformDispatcher.resetSupportsShowingSystemContextMenu,
+      );
+      await open(tester, preview: gateway);
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      tester
+          .state<EditableTextState>(
+            find.descendant(of: composer, matching: find.byType(EditableText)),
+          )
+          .showToolbar();
+      await tester.pumpAndSettle();
+      final paste = tester
+          .widget<SystemContextMenu>(find.byType(SystemContextMenu))
+          .items
+          .whereType<IOSSystemContextMenuItemCustom>()
+          .single;
+      expect(paste.title, 'Paste');
+      paste.onPressed();
+      await tester.pumpAndSettle();
+      expect(gateway.pickedFrom, [FileSource.paste]);
+      expect(find.text('a.log'), findsOneWidget);
+      await close(tester, gateway);
+    },
+  );
+
+  testWidgets('a task takes no files', (tester) async {
+    final gateway = PreviewGateway(signedIn: true)..canSendTask = true;
+    await open(tester, preview: gateway);
+    await add(tester, gateway, [_picked(_file('a'))]);
+    await tester.tap(find.text('Tasks'));
+    await tester.pumpAndSettle();
+    expect(clip, findsNothing);
+    expect(find.text('a.log'), findsNothing);
+    expect(canSend(tester), isFalse);
+    await tester.tap(find.text('Chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('a.log'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  test('sizes read like the phone’s own', () {
+    String size(int bytes) => _file('a', size: bytes).sizeLabel;
+    expect([0, 12, 84000, 999400].map(size), [
+      '0 KB',
+      '1 KB',
+      '84 KB',
+      '999 KB',
+    ]);
+    expect([999600, 1240000, 50000000].map(size), ['1 MB', '1.2 MB', '50 MB']);
+  });
+
+  test('a message of files alone is a message', () {
+    final message = ChatMessage.fromJson({
+      'id': 'm',
+      'role': 'user',
+      'markdown': '[Image: source: /tmp/a.png]',
+      'createdAt': '2026-12-29T10:00:00Z',
+      'tools': <Object?>[],
+      'files': [
+        {
+          'id': 'a',
+          'name': 'a.png',
+          'size': 84000,
+          'mediaType': 'image/png',
+          'picture': '/caches/a',
+          'removed': true,
+        },
+      ],
+    }).withoutNotes!;
+    expect(message.markdown, '');
+    expect(message.files.single.picture, '/caches/a');
+    expect(message.files.single.removed, isTrue);
+  });
+
+  test('the phone’s answers are read as agreed', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('build.agora.astation/mobile.v1');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final calls = <List<Object?>>[];
+    Object? answer;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add([call.method, call.arguments]);
+      return answer;
+    });
+    const gateway = NativeGateway();
+    const row = {
+      'id': 'a',
+      'name': 'a.log',
+      'size': 84000,
+      'mediaType': 'text/plain',
+    };
+    answer = [
+      row,
+      {'name': 'b.mov', 'refusal': 'b.mov is too big.'},
+    ];
+    final picked = await gateway.pickFiles('c', FileSource.camera);
+    expect(picked.first.file!.name, 'a.log');
+    expect(picked.last, (file: null, refusal: 'b.mov is too big.'));
+
+    answer = {'requestId': 'r', 'status': 'sending'};
+    final sent = await gateway.sendPrompt('c', codex, '', files: ['a']);
+    expect(sent.requestId, 'r');
+
+    answer = {
+      'text': 'See the log.',
+      'files': [row],
+    };
+    final back = (await gateway.cancelFiles('r'))!;
+    expect((back.text, back.files.single.id), ('See the log.', 'a'));
+    answer = null;
+    expect(await gateway.cancelFiles('r'), isNull);
+    await gateway.retryFiles('r', takeover: true);
+    await gateway.dropFiles(['a']);
+    expect(calls, [
+      [
+        'pickFiles',
+        {'context': 'c', 'source': 'camera'},
+      ],
+      [
+        'sendPrompt',
+        {
+          'context': 'c',
+          'target': codex.toJson(),
+          'text': '',
+          'files': ['a'],
+        },
+      ],
+      [
+        'cancelFiles',
+        {'requestId': 'r'},
+      ],
+      [
+        'cancelFiles',
+        {'requestId': 'r'},
+      ],
+      [
+        'retryFiles',
+        {'requestId': 'r', 'takeover': true},
+      ],
+      [
+        'dropFiles',
+        {
+          'ids': ['a'],
+        },
+      ],
+    ]);
+  });
+}
+
+/// Lists only the waiting messages of a host that is away, as the phones do.
+class _AwayGateway extends PreviewGateway {
+  _AwayGateway() : super(signedIn: true);
+  bool away = false;
+
+  @override
+  WorkspaceSnapshot state() {
+    final state = super.state();
+    if (!away) return state;
+    return WorkspaceSnapshot(
+      context: state.context,
+      revision: state.revision,
+      environment: state.environment,
+      station: state.station,
+      account: state.account,
+      access: state.access,
+      deviceName: state.deviceName,
+      deviceId: state.deviceId,
+      deviceListGenesis: state.deviceListGenesis,
+      loginAvailable: true,
+      hosts: state.hosts,
+      agents: const [],
+      approvals: const [],
+      profiles: const [],
+      rules: const [],
+      conversations: [
+        Conversation(
+          target: PreviewGateway.codex,
+          loading: true,
+          sending: sending,
+        ),
+      ],
+    );
+  }
+}

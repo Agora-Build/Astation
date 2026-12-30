@@ -1,0 +1,397 @@
+import SwiftUI
+
+/// A file as the message box and the chat show it.
+struct ChatFileItem: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let size: UInt64
+    let isPicture: Bool
+    var isRemoved = false
+
+    init(_ file: ChatFileDraft) { (id, name, size, isPicture) = (file.id, file.name, file.size, file.isPicture) }
+
+    init(_ file: AgentChatFile) {
+        (id, name, size, isPicture, isRemoved) = (file.file_id, file.name, file.size, file.isPicture, file.removed == true)
+    }
+
+    private static let sizes: ByteCountFormatter = {
+        let format = ByteCountFormatter()
+        format.countStyle = .file
+        format.allowsNonnumericFormatting = false
+        return format
+    }()
+
+    static func size(_ bytes: UInt64) -> String { sizes.string(fromByteCount: Int64(clamping: bytes)) }
+
+    /// "Files on Genie", for the files the host still has.
+    static func place(_ files: [ChatFileItem], host: String) -> String? {
+        let there = files.filter { !$0.isRemoved }
+        return there.isEmpty ? nil : (there.count == 1 ? "File on " : "Files on ") + host
+    }
+}
+
+extension ChatPictures {
+    private final class Copy {
+        let image: NSImage?
+        init(_ image: NSImage?) { self.image = image }
+    }
+    private static let copies: NSCache<NSString, Copy> = {
+        let cache = NSCache<NSString, Copy>()
+        cache.countLimit = 60
+        return cache
+    }()
+
+    /// The small copy of a file, read from the disk once.
+    static func image(_ file: ChatFileItem) -> NSImage? {
+        guard file.isPicture else { return nil }
+        if let copy = copies.object(forKey: file.id as NSString) { return copy.image }
+        let copy = Copy(url(file.id).flatMap { try? Data(contentsOf: $0) }.flatMap(NSImage.init(data:)))
+        copies.setObject(copy, forKey: file.id as NSString)
+        return copy.image
+    }
+}
+
+private struct ChatFileCard: View {
+    let file: ChatFileItem
+    /// Set in a sent message.
+    var host: String?
+    var remove: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let image = ChatPictures.image(file) {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: 44, height: 30).clipShape(RoundedRectangle(cornerRadius: 5))
+                    .padding(.vertical, -1).padding(.leading, -4)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: file.isPicture ? "photo" : "doc.text").font(.system(size: 14)).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(file.name).fontWeight(.semibold).truncationMode(.middle)
+                Text(file.isRemoved ? "No longer on \(host ?? "the host")" : ChatFileItem.size(file.size))
+                    .font(.system(size: 11)).foregroundStyle(Color.secondary)
+            }
+            .lineLimit(1)
+            if let remove {
+                Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).padding(5).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).padding(.trailing, -5)
+                    .help("Remove").accessibilityLabel("Remove \(file.name)")
+            }
+        }
+        .font(.system(size: 12)).foregroundStyle(Color.primary)
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .card()
+        .help(file.name)
+    }
+}
+
+/// The files of a message. A picture sent from this Mac shows as one.
+struct ChatFileRow: View {
+    let files: [ChatFileItem]
+    let host: String
+
+    var body: some View {
+        FlowLayout(spacing: 6, fromBottom: true) {
+            ForEach(files) { file in
+                if let image = ChatPictures.image(file) {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: 190, height: 118).clipShape(RoundedRectangle(cornerRadius: 9))
+                        .help(file.name).accessibilityLabel(file.name)
+                } else {
+                    ChatFileCard(file: file, host: host)
+                }
+            }
+        }
+        .textSelection(.disabled)
+    }
+}
+
+// MARK: - The message box
+
+/// The files above the message box, and why others aren't there.
+struct ChatFileTray: View {
+    @ObservedObject var box: ChatFileBox
+
+    var body: some View {
+        if !box.drafts.isEmpty || box.reading > 0 {
+            FlowLayout(spacing: 6) {
+                ForEach(box.drafts) { file in ChatFileCard(file: ChatFileItem(file)) { box.remove(file.id) } }
+                if box.reading > 0 { ProgressView().controlSize(.small).padding(10).accessibilityLabel("Reading the files") }
+            }
+        }
+        ForEach(box.notes, id: \.self) { Text($0).font(.system(size: 12)).foregroundStyle(.secondary) }
+    }
+}
+
+struct ChatFileMenu: View {
+    let box: ChatFileBox
+    let window: () -> NSWindow?
+
+    var body: some View {
+        Menu {
+            Button("Photos…", systemImage: "photo") { box.choosePhotos(in: window()) }
+            Button("Files…", systemImage: "doc.text") { box.chooseFiles(in: window()) }
+        } label: {
+            Image(systemName: "paperclip").font(.system(size: 15)).foregroundStyle(.secondary)
+        }
+        .labelStyle(.titleAndIcon)
+        .menuStyle(.button).buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: 24, height: 24)
+        .help("Add photos or files").accessibilityLabel("Add photos or files")
+    }
+}
+
+/// Takes files dragged onto any part of the page.
+struct ChatDropArea: View {
+    let box: ChatFileBox
+    let isOn: Bool
+    @State private var isTargeted = false
+
+    var body: some View {
+        ZStack {
+            if isTargeted {
+                RoundedRectangle(cornerRadius: 10).fill(Color(WindowLook.page).opacity(0.86))
+                    .strokeBorder(Color(WindowLook.chosenItem), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .overlay { Text("Drop files to add them").font(.system(size: 17, weight: .semibold)) }
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+            DropTarget(box: box, isOn: isOn, isTargeted: $isTargeted)
+        }
+    }
+
+    private struct DropTarget: NSViewRepresentable {
+        let box: ChatFileBox
+        let isOn: Bool
+        @Binding var isTargeted: Bool
+
+        func makeNSView(context: Context) -> ChatDropView { ChatDropView() }
+
+        func updateNSView(_ view: ChatDropView, context: Context) {
+            view.isOn = isOn
+            view.add = { [box] in box.add($0) }
+            view.targeted = { isTargeted = $0 }
+        }
+    }
+}
+
+final class ChatDropView: NSView {
+    var isOn = false
+    var add: ([ChatFileSource]) -> Void = { _ in }
+    var targeted: (Bool) -> Void = { _ in }
+
+    init() {
+        super.init(frame: .zero)
+        registerForDraggedTypes(ChatFileSource.draggedTypes)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Clicks are for the page below it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation {
+        guard isOn, ChatFileSource.isOn(drag.draggingPasteboard, dragged: true) else { return [] }
+        targeted(true)
+        return .copy
+    }
+
+    override func draggingExited(_ drag: NSDraggingInfo?) { targeted(false) }
+    override func draggingEnded(_ drag: NSDraggingInfo) { targeted(false) }
+
+    override func performDragOperation(_ drag: NSDraggingInfo) -> Bool {
+        targeted(false)
+        let files = isOn ? ChatFileSource.read(drag.draggingPasteboard, dragged: true) : []
+        add(files)
+        return !files.isEmpty
+    }
+}
+
+// MARK: - On the way
+
+/// The messages with files that the chat doesn't show yet. It watches the sender by itself, and the progress of a file
+/// reaches only its line: neither draws or lays out the whole chat again.
+struct WaitingMessages: View {
+    @ObservedObject private var sender: ChatFileSender
+    private let box: ChatFileBox
+    private let client: AtemSessionClient?
+    private let target: AtemSessionTarget
+    private let host: String
+    private let narrow: Bool
+    /// The requests whose messages the chat shows, nil when it shows none.
+    private let shown: Set<String>?
+    private let isAway: Bool
+
+    init(_ box: ChatFileBox, client: AtemSessionClient?, target: AtemSessionTarget, host: String, narrow: Bool = false, shown: Set<String>? = []) {
+        (self.box, sender, self.client, self.target, self.host, self.narrow, self.shown) = (box, box.sender, client, target, host, narrow, shown)
+        isAway = client?.hasRegistrySnapshot != true
+    }
+
+    var body: some View {
+        let rows = sender.messages(for: target).filter { shown?.contains($0.requestID) != true }.map { message in
+            let time = message.state != .sent ? nil
+                : client?.journal.snapshot.requests.first { $0.requestId == message.requestID }?.receipt?.updated_at
+            return WaitingRow(id: message.id, text: message.text, files: message.files.map { ChatFileItem($0) }, state: message.state,
+                canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+        }
+        WaitingRows(rows: rows, host: host, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client).equatable()
+    }
+}
+
+/// A waiting message without its progress.
+private struct WaitingRow: Identifiable, Equatable {
+    let id: String
+    let text: String
+    let files: [ChatFileItem]
+    let state: ChatFileSender.Message.State
+    let canCancel: Bool
+    /// When the host took it.
+    let time: Date?
+}
+
+private struct WaitingRows: View, Equatable {
+    let rows: [WaitingRow]
+    let host: String
+    let narrow: Bool
+    let isAway: Bool
+    /// The chat has no messages.
+    let isEmpty: Bool
+    let box: ChatFileBox
+    let client: AtemSessionClient?
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.rows == b.rows && a.host == b.host && a.narrow == b.narrow && a.isAway == b.isAway && a.isEmpty == b.isEmpty
+            && a.box === b.box && a.client === b.client
+    }
+
+    var body: some View {
+        if rows.isEmpty, isEmpty { Text("No messages yet.").foregroundStyle(.secondary) }
+        ForEach(rows) { row in
+            VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if row.text.contains(where: { !$0.isWhitespace }) { Text(ChatText.styled(row.text)) }
+                    ChatFileRow(files: row.files, host: host)
+                }
+                .bubble(own: true)
+                state(of: row).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.leading, narrow ? 40 : 90)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder
+    private func state(of row: WaitingRow) -> some View {
+        switch row.state {
+        case .sending:
+            Capsule().fill(Color(WindowLook.chip)).frame(width: 190, height: 3)
+                .overlay(alignment: .leading) {
+                    ProgressPart(sender: box.sender, id: row.id) { Capsule().fill(Color(WindowLook.chosenItem)).frame(width: 190 * $0) }
+                }
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            let choices: [Choice] = row.canCancel ? [.cancel] : []
+            if isAway {
+                line("Waiting for \(host)", row, choices)
+            } else {
+                // Its longest text keeps the place.
+                line("Sending to \(host) · 100%", row, choices).hidden().overlay(alignment: .trailing) {
+                    ProgressPart(sender: box.sender, id: row.id) { line("Sending to \(host) · \(Int($0 * 100))%", row, choices) }
+                }
+            }
+        case .sent:
+            Text((ChatFileItem.place(row.files, host: host) ?? host) + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
+        case .held:
+            line("Another device controls this agent.", row, [.takeOver, .cancel])
+        case .failed(let reason):
+            line(reason, row, row.canCancel ? [.again, .cancel] : [.again]).foregroundStyle(.red)
+        }
+    }
+
+    private enum Choice: String { case again = "Try Again", takeOver = "Take Over and Send", cancel = "Cancel" }
+
+    private func line(_ text: String, _ row: WaitingRow, _ choices: [Choice]) -> some View {
+        let buttons = HStack(spacing: 0) {
+            ForEach(choices, id: \.self) { choice in
+                if choice != choices.first { Text(" · ") }
+                Button { choose(choice, row.id) } label: { Text(choice.rawValue).underline() }.buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(Color.secondary).fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { Text(text + (choices.isEmpty ? "" : " · ")).monospacedDigit().fixedSize(); buttons }
+            VStack(alignment: .trailing, spacing: 2) { Text(text).multilineTextAlignment(.trailing); buttons }
+        }
+    }
+
+    private func choose(_ choice: Choice, _ id: String) {
+        switch choice {
+        case .again: box.sender.retry(id, through: client)
+        case .takeOver: box.sender.retry(id, takeover: true, through: client)
+        case .cancel: box.cancel(id, through: client)
+        }
+    }
+}
+
+/// Shows how much of a message's files the host has, from 0 to 1.
+private struct ProgressPart<Content: View>: View {
+    @ObservedObject var sender: ChatFileSender
+    let id: String
+    @ViewBuilder let content: (Double) -> Content
+
+    var body: some View {
+        content(sender.messages.first { $0.id == id }.map { Double($0.received) / Double(max($0.total, 1)) } ?? 1)
+    }
+}
+
+/// Lays views out in rows, wrapping at the width it is given.
+struct FlowLayout: Layout {
+    var spacing: CGFloat
+    /// Lower ones stand at the bottom of their row.
+    var fromBottom = false
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, origin) in zip(subviews, place(subviews, width: bounds.width).origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                proposal: ProposedViewSize(size(subview, width: bounds.width)))
+        }
+    }
+
+    /// One wider than a row gets the row, where its text is cut short.
+    private func size(_ subview: LayoutSubview, width: CGFloat) -> CGSize {
+        let size = subview.sizeThatFits(.unspecified)
+        return size.width > width ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) : size
+    }
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = [], heights: [CGFloat] = [], row = 0
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        func endRow() {
+            if fromBottom { for index in row..<origins.count { origins[index].y += rowHeight - heights[index] } }
+            row = origins.count
+        }
+        for subview in subviews {
+            let size = size(subview, width: width)
+            if x > 0, x + size.width > width {
+                endRow()
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            heights.append(size.height)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        endRow()
+        return (origins, CGSize(width: widest, height: y + rowHeight))
+    }
+}

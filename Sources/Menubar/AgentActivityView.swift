@@ -9,9 +9,11 @@ struct AgentChatView: View {
     let help: ChatHelp
     /// The explanation stands beside it.
     let narrow: Bool
+    let files: ChatFileBox
+    let host: String
 
     var body: some View {
-        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow)
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, host: host)
     }
 }
 
@@ -21,13 +23,17 @@ struct AgentChatTimeline: View {
     /// SwiftUI draws this again only when one of its values differs, and the client stays the same object.
     private let changes: UInt64
     private let narrow: Bool
+    /// What waits here for the host, and the host's name.
+    private let files: ChatFileBox?
+    private let host: String
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
     @State private var historyPageID: String?
     @State private var spots = ChatSpots()
 
-    init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false) {
-        (self.client, self.target, changes, self.narrow) = (client, target, client?.changes ?? 0, narrow)
+    init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
+         host: String = "the host") {
+        (self.client, self.target, changes, self.narrow, self.files, self.host) = (client, target, client?.changes ?? 0, narrow, files, host)
         (self.help, reader) = (help, help.reader)
     }
 
@@ -42,6 +48,7 @@ struct AgentChatTimeline: View {
                 } else {
                     Text("This agent's connection is no longer available. Go back and open the agent again.")
                         .foregroundStyle(.secondary)
+                    waiting([])
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,6 +69,11 @@ struct AgentChatTimeline: View {
     /// The first page shows as a whole, not message by message.
     private func shown(_ snapshot: AtemSessionChat.Snapshot) -> [AgentChatWire] {
         snapshot.loaded || snapshot.closed ? snapshot.messages.filter(\.isShown) : []
+    }
+
+    @ViewBuilder
+    private func waiting(_ shown: Set<String>?) -> some View {
+        if let files { WaitingMessages(files, client: client, target: target, host: host, narrow: narrow, shown: shown) }
     }
 
     /// The agent still writes its newest message.
@@ -141,10 +153,11 @@ struct AgentChatTimeline: View {
                 .id("older than " + first)
             }
             ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
-                AgentActivityMessageView(message: message, foot: foot, narrow: narrow, spots: spots).equatable()
+                AgentActivityMessageView(message: message, foot: foot, narrow: narrow, host: host, spots: spots).equatable()
             }
-            if snapshot.loaded && snapshot.messages.isEmpty {
-                Text("No messages yet.").foregroundStyle(.secondary)
+            // The first page shows as a whole, and may have one of these.
+            if snapshot.loaded || snapshot.closed {
+                waiting(snapshot.loaded && snapshot.messages.isEmpty ? nil : Set(messages.compactMap(\.requestId)))
             }
             if let detail = snapshot.status?.detail {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -158,6 +171,7 @@ struct AgentChatTimeline: View {
         } else {
             Text("Chat isn't available for this agent. Use its terminal.")
                 .foregroundStyle(.secondary)
+            waiting([])
         }
     }
 
@@ -307,6 +321,7 @@ extension AgentChatWire {
         }
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
+        if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.map(\.name).joined(separator: "\n"), fromAgent: false) }
         let tools = (parts ?? []).map { [$0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n") }
         return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
     }
@@ -315,7 +330,7 @@ extension AgentChatWire {
 
     fileprivate var isShown: Bool {
         let shown = shown
-        return role != "user" || !shown.parts.isEmpty || !shown.notes.isEmpty
+        return role != "user" || !shown.parts.isEmpty || !shown.notes.isEmpty || files?.isEmpty == false
     }
 }
 
@@ -340,26 +355,39 @@ enum ChatText {
     static func opens(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased()) && url.host?.isEmpty == false }
 }
 
+extension View {
+    /// The coloured field of a message.
+    func bubble(own: Bool) -> some View {
+        padding(.horizontal, 11).padding(.vertical, 7)
+            .foregroundStyle(own ? Color.white : Color.primary)
+            .tint(own ? .white : nil)
+            .environment(\.openURL, OpenURLAction { ChatText.opens($0) ? .systemAction : .discarded })
+            .background(Color(own ? WindowLook.chosenItem : WindowLook.card), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(own ? .clear : Color(WindowLook.line)))
+    }
+}
+
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
     let foot: MessageFoot
     let narrow: Bool
+    let host: String
     let spots: ChatSpots
 
-    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.narrow == b.narrow }
+    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.narrow == b.narrow && a.host == b.host }
 
     var body: some View {
         let framed = message.framed, own = message.role == "user"
-        let (parts, notes) = framed == nil ? message.shown : ([], [])
+        let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).map { ChatFileItem($0) }
         VStack(spacing: 9) {
             ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
                 note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
             }
-            if framed != nil || !parts.isEmpty { bubble(framed, parts, own: own) }
+            if framed != nil || !parts.isEmpty || !files.isEmpty { bubble(framed, parts, files, own: own) }
         }
     }
 
-    private func bubble(_ framed: FramedTask?, _ parts: [AgentChatPart], own: Bool) -> some View {
+    private func bubble(_ framed: FramedTask?, _ parts: [AgentChatPart], _ files: [ChatFileItem], own: Bool) -> some View {
         VStack(alignment: own ? .trailing : .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 8) {
                 if let framed {
@@ -369,15 +397,12 @@ private struct AgentActivityMessageView: View, Equatable {
                 ForEach(parts, id: \.id) { part in
                     if part.kind == "text", let markdown = part.markdown { Text(ChatText.styled(markdown)) } else { tool(part) }
                 }
+                if !files.isEmpty { ChatFileRow(files: files, host: host) }
             }
-            .padding(.horizontal, 11).padding(.vertical, 7)
-            .foregroundStyle(own ? Color.white : Color.primary)
-            .tint(own ? .white : nil)
-            .environment(\.openURL, OpenURLAction { ChatText.opens($0) ? .systemAction : .discarded })
-            .background(Color(own ? WindowLook.chosenItem : WindowLook.card), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(own ? .clear : Color(WindowLook.line)))
+            .bubble(own: own)
             if own, let date = message.createdAt?.date {
-                Text(ActivityListView.when(date)).font(.caption).foregroundStyle(.secondary)
+                Text((ChatFileItem.place(files, host: host).map { $0 + " · " } ?? "") + ActivityListView.when(date))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if foot != .empty {
                 MessageFootView(foot: foot, narrow: narrow, spots: spots, message: message.rowID)

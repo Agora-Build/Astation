@@ -292,45 +292,6 @@ struct AccountConnectionsView: View {
     }
 }
 
-/// Lays chips out in rows, wrapping at the width it is given.
-private struct FlowLayout: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        place(subviews, width: proposal.width ?? .infinity).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, origin) in zip(subviews, place(subviews, width: bounds.width).origins) {
-            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: ProposedViewSize(size(subview, width: bounds.width)))
-        }
-    }
-
-    /// One wider than a row gets the row, where its text is cut short.
-    private func size(_ subview: LayoutSubview, width: CGFloat) -> CGSize {
-        let size = subview.sizeThatFits(.unspecified)
-        return size.width > width ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) : size
-    }
-
-    private func place(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
-        var origins: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
-        for subview in subviews {
-            let size = size(subview, width: width)
-            if x > 0, x + size.width > width {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: x, y: y))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-            widest = max(widest, x - spacing)
-        }
-        return (origins, CGSize(width: widest, height: y + rowHeight))
-    }
-}
-
 // MARK: - Sheets
 
 /// A sheet's title, text, fields, and its buttons after Cancel, with a note beside them.

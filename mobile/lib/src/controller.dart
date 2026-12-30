@@ -123,6 +123,10 @@ class WorkspaceController extends ChangeNotifier {
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
+  final Map<AgentTarget, List<ChatFile>> _files = {};
+  final Map<AgentTarget, List<String>> _fileNotes = {};
+  final Map<String, ValueNotifier<double>> _sendingParts = {};
+  final Map<String, DateTime> _arrived = {};
   // The composer sends a task instead of a chat message, with these choices.
   final Set<AgentTarget> _taskMode = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
@@ -140,6 +144,7 @@ class WorkspaceController extends ChangeNotifier {
   // The reconnect waits for Station to say which hosts it reaches.
   bool _reconnectWaits = false;
   StreamSubscription<WorkspaceSnapshot>? _subscription;
+  StreamSubscription<FileProgress>? _fileProgress;
   Timer? _expiry;
   int _hostLists = 0;
   (String, bool)? _presenceWatch;
@@ -216,7 +221,9 @@ class WorkspaceController extends ChangeNotifier {
   /// line this phone saw before the chat was closed.
   String chatPreview(AgentTarget target) {
     final seen = _previews[target] ?? '';
-    if (seen.isNotEmpty && conversation(target) != null) return seen;
+    if (seen.isNotEmpty && conversation(target)?.messages.isNotEmpty == true) {
+      return seen;
+    }
     final hosted = agent(target)?.preview ?? '';
     return hosted.isNotEmpty ? hosted : seen;
   }
@@ -224,6 +231,141 @@ class WorkspaceController extends ChangeNotifier {
   String draft(AgentTarget target) => _drafts[target] ?? '';
   void saveDraft(AgentTarget target, String text) {
     _drafts[target] = text;
+  }
+
+  static const maximumFiles = 10;
+  static const _tooManyFiles = 'A message can have up to 10 files.';
+
+  /// The files picked for [target]'s next message.
+  List<ChatFile> files(AgentTarget target) => _files[target] ?? const [];
+
+  /// Why other files weren't added to it.
+  List<String> fileNotes(AgentTarget target) => _fileNotes[target] ?? const [];
+
+  /// The chat files are being picked for, until the phone has read them.
+  AgentTarget? pickingFiles;
+
+  Future<void> addFiles(AgentTarget target, FileSource source) async {
+    final state = snapshot;
+    if (state == null || pickingFiles != null) return;
+    pickingFiles = target;
+    _fileNotes.remove(target);
+    notifyListeners();
+    var picked = const <({ChatFile? file, String? refusal})>[];
+    try {
+      picked = await gateway.pickFiles(state.context, source);
+    } catch (failure) {
+      error = _message(failure);
+    }
+    pickingFiles = null;
+    if (_disposed) return;
+    final added = [for (final (:file, refusal: _) in picked) ?file];
+    // Not the generation: picking may put the app in the background.
+    if (snapshot?.context != state.context ||
+        snapshot?.account?.id != target.account) {
+      _dropFiles(added);
+    } else {
+      _putFiles(
+        target,
+        [...files(target), ...added],
+        [for (final (file: _, :refusal) in picked) ?refusal],
+      );
+    }
+    notifyListeners();
+  }
+
+  void removeFile(AgentTarget target, ChatFile file) {
+    _putFiles(target, [
+      for (final other in files(target))
+        if (other.id != file.id) other,
+    ]);
+    _dropFiles([file]);
+    notifyListeners();
+  }
+
+  void _putFiles(
+    AgentTarget target,
+    List<ChatFile> files, [
+    List<String> notes = const [],
+  ]) {
+    _files[target] = files.take(maximumFiles).toList();
+    _fileNotes[target] = {
+      ...notes,
+      if (files.length > maximumFiles) _tooManyFiles,
+    }.toList();
+    _dropFiles(files.skip(maximumFiles));
+  }
+
+  void _dropFiles(Iterable<ChatFile> files) {
+    if (files.isEmpty) return;
+    // What stays goes when the app starts again.
+    gateway.dropFiles([for (final file in files) file.id]).ignore();
+  }
+
+  void _clearFiles() {
+    _files.values.forEach(_dropFiles);
+    _files.clear();
+    _fileNotes.clear();
+  }
+
+  /// How much of a message's files the host has, from 0 to 1.
+  ValueListenable<double> sendingPart(SendingMessage message) =>
+      _sendingParts.putIfAbsent(
+        message.requestId,
+        () => ValueNotifier(_part(message.sent, message.total)),
+      );
+
+  static double _part(int sent, int total) =>
+      total <= 0 ? 0 : (sent / total).clamp(0, 1).toDouble();
+
+  /// When the host had a message whose files are there.
+  DateTime arrivedAt(SendingMessage message) =>
+      _arrived[message.requestId] ?? now();
+
+  void _followSending(WorkspaceSnapshot next) {
+    final sending = {
+      for (final chat in next.conversations)
+        for (final message in chat.sending) message.requestId: message,
+    };
+    for (final MapEntry(key: id, value: message) in sending.entries) {
+      _sendingParts[id]?.value = _part(message.sent, message.total);
+      if (message.state == SendingState.sent) _arrived.putIfAbsent(id, now);
+    }
+    _sendingParts.removeWhere((id, _) => !sending.containsKey(id));
+    _arrived.removeWhere((id, _) => !sending.containsKey(id));
+  }
+
+  /// Puts a message with files back into the box, before what is there by now.
+  Future<void> cancelFiles(AgentTarget target, SendingMessage message) async {
+    try {
+      final back = await gateway.cancelFiles(message.requestId);
+      if (_disposed || back == null) return;
+      if (snapshot?.account?.id != target.account) {
+        return _dropFiles(back.files);
+      }
+      saveDraft(
+        target,
+        [back.text, draft(target)].where((text) => text.isNotEmpty).join('\n'),
+      );
+      _putFiles(target, [...back.files, ...files(target)]);
+    } catch (failure) {
+      if (_disposed) return;
+      error = _message(failure);
+    }
+    notifyListeners();
+  }
+
+  Future<void> retryFiles(
+    SendingMessage message, {
+    bool takeover = false,
+  }) async {
+    try {
+      await gateway.retryFiles(message.requestId, takeover: takeover);
+    } catch (failure) {
+      if (_disposed) return;
+      error = _message(failure);
+      notifyListeners();
+    }
   }
 
   /// The message the Station's AI is drafting an answer to.
@@ -364,6 +506,12 @@ class WorkspaceController extends ChangeNotifier {
         }
       },
     );
+    _fileProgress = gateway.fileProgress.listen((progress) {
+      _sendingParts[progress.requestId]?.value = _part(
+        progress.sent,
+        progress.total,
+      );
+    }, onError: (_) {});
     try {
       openTarget = OpenTarget.parse(await gateway.takeOpenTarget());
     } catch (_) {}
@@ -411,6 +559,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       _drafts.clear();
+      _clearFiles();
       _clearTaskChoices();
       _previews.clear();
       _lastOnline = const [];
@@ -475,11 +624,16 @@ class WorkspaceController extends ChangeNotifier {
         unawaited(_watchSelected(target));
       }
     }
-    _drafts.removeWhere(
-      (target, _) =>
-          !next.enrolled ||
-          (!targets.contains(target) && !awaitingRegistry(target)),
-    );
+    bool ended(AgentTarget target) =>
+        !next.enrolled ||
+        (!targets.contains(target) && !awaitingRegistry(target));
+    _drafts.removeWhere((target, _) => ended(target));
+    _files.removeWhere((target, files) {
+      if (!ended(target)) return false;
+      _dropFiles(files);
+      return true;
+    });
+    _followSending(next);
     // The host comes back once the native screen that closed it goes.
     if (next.nativeScreen) _owesReconnect = true;
     if (_owesReconnect && !loading) unawaited(_reconnect());
@@ -578,6 +732,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _clearFiles();
     _clearTaskChoices();
     _previews.clear();
     reportedLocks.clear();
@@ -1385,7 +1540,14 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (!canOperate(target)) return null;
     final text = draft(target).trim();
-    if (text.isEmpty || utf8.encode(text).length > 32768) {
+    final files = this.files(target);
+    final long = utf8.encode(text).length > 32768;
+    if (long && files.isNotEmpty) {
+      _fileNotes[target] = const ['This message is too long.'];
+      notifyListeners();
+      return null;
+    }
+    if (long || (text.isEmpty && files.isEmpty)) {
       error = text.isEmpty
           ? 'Write a message first.'
           : 'This message is too large. Shorten it and try again.';
@@ -1393,14 +1555,22 @@ class WorkspaceController extends ChangeNotifier {
       return null;
     }
     final generation = _generation;
-    final result = await _result(
-      () => gateway.sendPrompt(
+    final result = await _result(() async {
+      final result = await gateway.sendPrompt(
         snapshot!.context,
         target,
         text,
         takeover: takeover,
-      ),
-    );
+        files: [for (final file in files) file.id],
+      );
+      // The phone brings it to the host now, whatever becomes of the chat.
+      if (files.isNotEmpty) {
+        _files.remove(target);
+        _fileNotes.remove(target);
+        if (draft(target).trim() == text) _drafts.remove(target);
+      }
+      return result;
+    });
     if (_generation != generation) return null;
     if (result != null &&
         [
@@ -2300,6 +2470,7 @@ class WorkspaceController extends ChangeNotifier {
     _settleRetry?.cancel();
     _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
+    unawaited(_fileProgress?.cancel());
     readAloud
       ..stop()
       ..dispose();

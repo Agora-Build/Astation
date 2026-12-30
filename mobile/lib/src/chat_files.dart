@@ -1,0 +1,523 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import 'gateway.dart';
+import 'models.dart';
+import 'theme.dart';
+
+/// "Files on Genie", for the files the host still has.
+String? filesPlace(List<ChatFile> files, String host) =>
+    switch (files.where((file) => !file.removed).length) {
+      0 => null,
+      1 => 'File on $host',
+      _ => 'Files on $host',
+    };
+
+class _FileCard extends StatelessWidget {
+  const _FileCard(this.file, {super.key, this.host, this.onRemove});
+  final ChatFile file;
+
+  /// Set in a sent message.
+  final String? host;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: EdgeInsets.fromLTRB(9, 5, onRemove == null ? 9 : 0, 5),
+    decoration: BoxDecoration(
+      color: AppColors.paper,
+      border: Border.all(color: AppColors.line),
+      borderRadius: BorderRadius.circular(9),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (file.picture case final path?)
+          Transform.translate(
+            offset: const Offset(-4, 0),
+            child: _Picture(file, path, width: 44, height: 30, radius: 5),
+          )
+        else
+          _fileIcon(file),
+        SizedBox(width: file.picture == null ? 8 : 4),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                file.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                file.removed
+                    ? 'No longer on ${host ?? 'the host'}'
+                    : file.sizeLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  height: 1.35,
+                  color: AppColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (onRemove case final remove?)
+          Semantics(
+            button: true,
+            label: 'Remove ${file.name}',
+            excludeSemantics: true,
+            child: InkResponse(
+              onTap: remove,
+              radius: 18,
+              child: const SizedBox(
+                width: 36,
+                height: 32,
+                child: Icon(Icons.close, size: 13, color: AppColors.ink),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+Widget _fileIcon(ChatFile file) => Icon(
+  file.isPicture ? Icons.image_outlined : Icons.description_outlined,
+  size: 16,
+  color: AppColors.ink,
+);
+
+class _Picture extends StatelessWidget {
+  const _Picture(
+    this.file,
+    this.path, {
+    required this.width,
+    required this.height,
+    required this.radius,
+  });
+  final ChatFile file;
+  final String path;
+  final double width, height, radius;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: Image.file(
+      File(path),
+      width: width,
+      height: height,
+      fit: BoxFit.cover,
+      semanticLabel: file.name,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => Container(
+        width: width,
+        height: height,
+        color: AppColors.paper,
+        child: _fileIcon(file),
+      ),
+    ),
+  );
+}
+
+/// The files of the message being written, and why others aren't there.
+class FilesToSend extends StatelessWidget {
+  const FilesToSend({
+    super.key,
+    required this.files,
+    required this.notes,
+    required this.reading,
+    required this.onRemove,
+  });
+  final List<ChatFile> files;
+  final List<String> notes;
+
+  /// More are being picked or read.
+  final bool reading;
+  final ValueChanged<ChatFile> onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    if (files.isEmpty && notes.isEmpty && !reading) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final file in files)
+            _FileCard(
+              key: ValueKey(('file', file.id)),
+              file,
+              onRemove: () => onRemove(file),
+            ),
+          if (reading)
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  semanticsLabel: 'Reading the files',
+                ),
+              ),
+            ),
+          for (final note in notes)
+            SizedBox(
+              width: double.infinity,
+              child: Text(
+                note,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: AppColors.muted,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The files of a message. A picture sent from this phone shows as one.
+class MessageFiles extends StatelessWidget {
+  const MessageFiles(this.files, {super.key, required this.host});
+  final List<ChatFile> files;
+  final String host;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 2),
+    child: Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.end,
+      children: [
+        for (final file in files)
+          if (file.picture case final path?)
+            _Picture(file, path, width: 190, height: 118, radius: 9)
+          else
+            _FileCard(file, host: host),
+      ],
+    ),
+  );
+}
+
+/// Under a message with files the chat doesn't show yet: how far it is, or why
+/// it stopped, and what the owner can do.
+class SendingLine extends StatelessWidget {
+  const SendingLine({
+    super.key,
+    required this.message,
+    required this.part,
+    required this.host,
+    required this.arrived,
+    required this.onCancel,
+    required this.onRetry,
+  });
+  final SendingMessage message;
+  final ValueListenable<double> part;
+  final String host;
+
+  /// The time [message] was on the host.
+  final String arrived;
+  final VoidCallback onCancel;
+  final void Function({required bool takeover}) onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final onItsWay =
+        message.state == SendingState.sending ||
+        message.state == SendingState.waiting;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (onItsWay)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: ExcludeSemantics(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: SizedBox(
+                  width: 190,
+                  height: 3,
+                  child: ValueListenableBuilder(
+                    valueListenable: part,
+                    builder: (_, part, _) => LinearProgressIndicator(
+                      value: part,
+                      color: AppColors.deep,
+                      backgroundColor: AppColors.sage,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Wrap(
+          alignment: WrapAlignment.end,
+          children: [
+            switch (message.state) {
+              SendingState.sending => ValueListenableBuilder(
+                valueListenable: part,
+                builder: (_, part, _) =>
+                    MessageFoot('Sending to $host · ${(part * 100).floor()}%'),
+              ),
+              SendingState.waiting => MessageFoot('Waiting for $host'),
+              SendingState.sent => MessageFoot(
+                '${filesPlace(message.files, host)} · $arrived',
+              ),
+              SendingState.held => const MessageFoot(
+                'Another device controls this agent.',
+              ),
+              SendingState.failed => MessageFoot(
+                message.detail ?? 'The files couldn’t be sent. Try again.',
+                color: Theme.of(context).colorScheme.error,
+              ),
+            },
+            Wrap(
+              alignment: WrapAlignment.end,
+              children: [
+                if (message.state == SendingState.held)
+                  _Choice(
+                    'Take Over and Send',
+                    () => onRetry(takeover: true),
+                    first: true,
+                  ),
+                if (message.state == SendingState.failed)
+                  _Choice(
+                    'Try Again',
+                    () => onRetry(takeover: false),
+                    first: true,
+                  ),
+                if (message.canCancel) _Choice('Cancel', onCancel),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// The small line under one's own message.
+class MessageFoot extends StatelessWidget {
+  const MessageFoot(this.text, {super.key, this.color = AppColors.muted});
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: Text(
+      text,
+      textAlign: TextAlign.end,
+      style: _footStyle.copyWith(color: color),
+    ),
+  );
+}
+
+const _footStyle = TextStyle(
+  fontSize: 11,
+  height: 1.35,
+  color: AppColors.muted,
+  fontFeatures: [FontFeature.tabularFigures()],
+);
+
+class _Choice extends StatelessWidget {
+  const _Choice(this.label, this.onTap, {this.first = false});
+  final String label;
+  final VoidCallback onTap;
+
+  /// Follows a whole sentence, so it needs no dot.
+  final bool first;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        // Reaches below the line, so a finger finds it.
+        padding: EdgeInsets.fromLTRB(first ? 8 : 0, 4, 0, 18),
+        child: Text.rich(
+          TextSpan(
+            text: first ? null : ' · ',
+            children: [
+              TextSpan(
+                text: label,
+                style: const TextStyle(decoration: TextDecoration.underline),
+              ),
+            ],
+          ),
+          semanticsLabel: label,
+          style: _footStyle,
+        ),
+      ),
+    ),
+  );
+}
+
+/// Photos, Camera and Files, above what [link] follows.
+Future<FileSource?> showFileMenu(BuildContext context, LayerLink link) =>
+    showGeneralDialog<FileSource>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 120),
+      // The keyboard stays.
+      requestFocus: false,
+      pageBuilder: (context, _, _) => Stack(
+        children: [
+          CompositedTransformFollower(
+            link: link,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.topLeft,
+            followerAnchor: Alignment.bottomLeft,
+            offset: const Offset(0, -6),
+            child: Material(
+              color: AppColors.surface,
+              elevation: 12,
+              shadowColor: const Color(0x66000000),
+              shape: RoundedRectangleBorder(
+                side: const BorderSide(color: Color(0x33000000), width: .5),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(5),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final (source, label, icon) in const [
+                      (FileSource.photos, 'Photos', Icons.image_outlined),
+                      (
+                        FileSource.camera,
+                        'Camera',
+                        Icons.photo_camera_outlined,
+                      ),
+                      (FileSource.files, 'Files', Icons.description_outlined),
+                    ])
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => Navigator.pop(context, source),
+                        child: Container(
+                          width: 222,
+                          constraints: const BoxConstraints(minHeight: 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          child: Row(
+                            children: [
+                              Icon(icon, size: 18, color: AppColors.ink),
+                              const SizedBox(width: 9),
+                              Text(label, style: const TextStyle(fontSize: 15)),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+/// The system's menu of a text box, with Paste for a copied picture or file.
+class PasteMenu extends StatefulWidget {
+  const PasteMenu(
+    this.field, {
+    super.key,
+    required this.canPaste,
+    required this.onPaste,
+  });
+  final EditableTextState field;
+
+  /// Whether what was copied is a picture or a file.
+  final Future<bool> Function() canPaste;
+  final VoidCallback onPaste;
+
+  @override
+  State<PasteMenu> createState() => _PasteMenuState();
+}
+
+class _PasteMenuState extends State<PasteMenu> {
+  bool? _files;
+
+  @override
+  void initState() {
+    super.initState();
+    _look();
+  }
+
+  Future<void> _look() async {
+    var files = false;
+    try {
+      files = await widget.canPaste();
+    } catch (_) {}
+    if (mounted) setState(() => _files = files);
+  }
+
+  void _paste() {
+    widget.field.hideToolbar();
+    widget.onPaste();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final files = _files;
+    // It shows once, with all it has.
+    if (files == null) return const SizedBox.shrink();
+    final field = widget.field;
+    if (SystemContextMenu.isSupportedByField(field)) {
+      final items = SystemContextMenu.getDefaultItems(field);
+      return SystemContextMenu.editableText(
+        editableTextState: field,
+        items: !files
+            ? items
+            : [
+                for (final item in items)
+                  if (item is! IOSSystemContextMenuItemPaste) item,
+                IOSSystemContextMenuItemCustom(
+                  title: 'Paste',
+                  onPressed: _paste,
+                ),
+              ],
+      );
+    }
+    final items = field.contextMenuButtonItems;
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: field.contextMenuAnchors,
+      buttonItems: !files
+          ? items
+          : [
+              for (final item in items)
+                if (item.type == ContextMenuButtonType.cut ||
+                    item.type == ContextMenuButtonType.copy)
+                  item,
+              ContextMenuButtonItem(
+                type: ContextMenuButtonType.paste,
+                onPressed: _paste,
+              ),
+              for (final item in items)
+                if (item.type != ContextMenuButtonType.cut &&
+                    item.type != ContextMenuButtonType.copy &&
+                    item.type != ContextMenuButtonType.paste)
+                  item,
+            ],
+    );
+  }
+}

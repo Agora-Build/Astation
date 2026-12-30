@@ -25,6 +25,14 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         val controller: String? = null, val epoch: Long? = null,
         val kind: String = "prompt", val subject: String? = null) {
         val final get() = status in setOf("completed", "outcome_unknown", "rejected", "refused", "takeoverRequired")
+        /** A prompt with files goes again while it has no answer. After a refusal, only once the files are back or its owner
+         * takes over: the host has nothing of it then. */
+        fun goesAgain(takeover: Boolean) = updatedAt == null && when (status) {
+            "pending" -> true
+            "takeoverRequired" -> takeover
+            "refused" -> detail == "files_not_ready"
+            else -> false
+        }
         fun result(): Map<String, Any?> {
             val value = mutableMapOf<String, Any?>("requestId" to id, "status" to if (status == "refused") "rejected" else status,
                 "detail" to detail)

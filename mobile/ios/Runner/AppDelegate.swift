@@ -99,6 +99,12 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var agentJournal: (scope: String, journal: AtemSessionJournal)?
   /// Each host's tasks since the app started, for this context.
   private var agentTasks: [RemoteWorkHost: RemoteAgentTasks] = [:]
+  /// The chats' messages with files, on their way over whichever connection a host has. One for each context.
+  private lazy var fileSender = newFileSender()
+  private let filePicker = PhoneChatFilePicker()
+  /// The files in the message boxes, by their ID.
+  private var pickedFiles: [String: ChatFileDraft] = [:]
+  private let fileProgress = PhoneFileProgress()
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
   private var agentApplicant: RemotePhoneEnrollment?
@@ -140,6 +146,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
     FlutterEventChannel(name: "build.agora.astation/workspace.v1", binaryMessenger: messenger).setStreamHandler(self)
+    FlutterEventChannel(name: "build.agora.astation/files.v1", binaryMessenger: messenger).setStreamHandler(fileProgress)
+    Task.detached {
+      PhoneChatFileCopies.removeLeftovers()
+      ChatPictures.removeOld()
+    }
     Task { [weak self] in
       guard let self, let login = self.accountLogin else { return }
       do { try await login.restore() }
@@ -222,6 +233,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var managerOffer: [String: Any]?
     var managerOfferReceived = false
     var live: [PhoneAgentWorkspace] = []
+    var chats: [[String: Any]] = []
     var present: RemoteHostPresence?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
@@ -285,6 +297,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if hostSigners?.head != head { hostSigners = (head, HostPairing.signers(entries: membership.entries())) }
           let hostNames = HostNameCache()
           live = roster.compactMap { host in agents.first { $0.owner == owner && $0.host == host } }
+          let open = live.compactMap(\.conversation)
+          chats = open.map(\.row) + fileSender.messages.filter { message in
+            !open.contains { $0.target == message.target } && roster.contains(message.target.host)
+          }.waitingChats(owner: owner) { target in live.contains { $0.host == target.host && $0.online } }
           let permissions = live.compactMap(\.welcome?.permissions)
           if !permissions.isEmpty { access = permissions.contains { $0.contains("control") } ? "control" : "view" }
           hosts = roster.map { host in
@@ -334,6 +350,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       } catch {
         disconnectAgents()
         live = []
+        chats = []
         present = nil
         access = "unavailable"
         if error as? RemoteDeviceEnrollmentError == .removed {
@@ -387,7 +404,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "recoveryRequests": recoveries,
      "managerRequests": managerRequests,
      "savedChats": savedChats,
-     "conversations": live.flatMap(\.conversations), "rules": live.flatMap(\.rules),
+     "conversations": chats, "rules": live.flatMap(\.rules),
      "notice": status as Any? ?? NSNull()]
     return base.merging(custodyPresentation()) { $1 }
   }
@@ -437,6 +454,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       custody?.reset()
       contextID = UUID().uuidString
       agentTasks = [:]
+      dropFiles(Array(pickedFiles.keys))
+      fileSender.messages.flatMap(\.files).forEach { $0.removeCopy() }
+      fileSender = newFileSender()
       hostListShown = false
     }
     resumeHome()
@@ -1559,7 +1579,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
         let tasks = agentTasks[host] ?? RemoteAgentTasks(host: host)
         agentTasks[host] = tasks
-        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks,
+        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks, files: fileSender,
           membership: applicant.localMembership,
           openJournal: { [weak self] log, device in
             guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
@@ -1712,6 +1732,15 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             guard args["expectedController"] == nil || args["expectedController"] is [String: Any] else {
               throw RemoteChannelError.invalidInput
             }
+            if let ids = args["files"] as? [String], !ids.isEmpty {
+              let files = ids.compactMap { pickedFiles[$0] }
+              guard files.count == ids.count else { throw RemoteChannelError.invalidInput }
+              let request = try agents.send(target, text: text, files: files)
+              for id in ids { pickedFiles[id] = nil }
+              showFiles()
+              reply(["requestId": request, "status": "sending"])
+              return
+            }
             reply(try await agents.send(target, text: text, expected: args["expectedController"] as? [String: Any]))
           } else if call.method == "interruptTurn", let review = args["review"] as? String {
             reply(try await agents.interrupt(target, review: review))
@@ -1753,6 +1782,41 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
         }
       }
+    case "pickFiles":
+      let context = contextID
+      guard args["context"] as? String == context, let source = args["source"] as? String, let presenter = foregroundPresenter() else {
+        reply(FlutterError(code: "context_changed", message: "Open the chat again.", details: nil)); return
+      }
+      Task {
+        do {
+          let picked = try await filePicker.pick(source, from: presenter)
+          let files = picked.compactMap { try? $0.get() }
+          for file in files { pickedFiles[file.id] = file }
+          // Another account's message has no use for them.
+          guard context == contextID else { dropFiles(files.map(\.id)); reply([[String: Any]]()); return }
+          reply(picked.map { one -> [String: Any] in
+            switch one {
+            case .success(let file): return file.presentation
+            case .failure(let error): return ["name": "", "refusal": error.localizedDescription]
+            }
+          })
+        } catch { reply(FlutterError(code: "files_unavailable", message: error.localizedDescription, details: nil)) }
+      }
+    case "canPasteFiles": reply(filePicker.canPaste)
+    case "dropFiles":
+      dropFiles(args["ids"] as? [String] ?? [])
+      reply(nil)
+    case "cancelFiles":
+      guard let id = args["requestId"] as? String, let message = fileSender.cancel(id, through: fileClient(id)) else { reply(nil); return }
+      for file in message.files { pickedFiles[file.id] = file }
+      showFiles()
+      reply(["text": message.text, "files": message.files.map(\.presentation)])
+    case "retryFiles":
+      if let id = args["requestId"] as? String {
+        fileSender.retry(id, takeover: args["takeover"] as? Bool == true, through: fileClient(id))
+        showFiles()
+      }
+      reply(nil)
     case "share":
       guard let text = args["text"] as? String, let presenter = foregroundPresenter() else {
         reply(FlutterError(code: "share_unavailable", message: nil, details: nil)); return
@@ -2011,6 +2075,38 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func connection(_ host: Any?) -> PhoneAgentWorkspace? {
     guard let host = host as? String else { return nil }
     return agents.first { $0.host.atem_device_id == host }
+  }
+
+  private func newFileSender() -> ChatFileSender {
+    let sender = ChatFileSender()
+    var shown: [ChatFileSender.Message.Shown] = []
+    sender.onChange = { [weak self, weak sender] in
+      guard let self, let sender else { return }
+      fileProgress.show(sender.messages)
+      let next = sender.messages.map(\.shown)
+      guard next != shown else { return }
+      shown = next
+      scheduleAgentUpdate(agentGeneration)
+    }
+    return sender
+  }
+
+  /// The connection to the host of a message with files.
+  private func fileClient(_ id: String) -> AtemSessionClient? {
+    connection(fileSender.messages.first { $0.id == id }?.target.atem_device_id)?.sessionClient
+  }
+
+  /// The owner's own step shows before its answer.
+  private func showFiles() {
+    revision += 1
+    sink?(snapshot())
+  }
+
+  private func dropFiles(_ ids: [String]) {
+    for file in ids.compactMap({ pickedFiles.removeValue(forKey: $0) }) {
+      file.removeCopy()
+      if let small = ChatPictures.url(file.id) { try? FileManager.default.removeItem(at: small) }
+    }
   }
 
   private func used(_ workspace: PhoneAgentWorkspace) {

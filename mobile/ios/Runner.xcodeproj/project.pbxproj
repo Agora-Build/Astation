@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		F12A006D91873445AB020012 /* AtemSessionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB020011 /* AtemSessionClient.swift */; };
 		F12A006D91873445AB020002 /* AtemSessionJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB020001 /* AtemSessionJournal.swift */; };
+		F12A006D91873445ABF1E502 /* ChatFileSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E501 /* ChatFileSender.swift */; };
+		F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E601 /* ChatPictures.swift */; };
 		F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010061 /* AtemSessionChat.swift */; };
 		F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010051 /* AtemApprovalActivity.swift */; };
 		F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010041 /* AgentChatWire.swift */; };
@@ -27,6 +29,7 @@
 		F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */; };
 		A41D7C2E58B64F0E9C3D2B10 /* PhonePageStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */; };
 		A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */; };
+		F12A006D91873445ABF1E702 /* PhoneChatFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */; };
 		C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */; };
 		AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */; };
 		D2A6F09B1E3C4A7DB5E8C900 /* PhoneManagerReviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */; };
@@ -62,6 +65,8 @@
 /* Begin PBXFileReference section */
 		F12A006D91873445AB020011 /* AtemSessionClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionClient.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB020001 /* AtemSessionJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionJournal.swift"; sourceTree = "<group>"; };
+		F12A006D91873445ABF1E501 /* ChatFileSender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatFileSender.swift"; sourceTree = "<group>"; };
+		F12A006D91873445ABF1E601 /* ChatPictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatPictures.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010061 /* AtemSessionChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionChat.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010051 /* AtemApprovalActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemApprovalActivity.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010041 /* AgentChatWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AgentChatWire.swift"; sourceTree = "<group>"; };
@@ -82,6 +87,7 @@
 		F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHostPairingViewController.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePageStyle.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneReadAloud.swift; sourceTree = "<group>"; };
+		F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneChatFiles.swift; sourceTree = "<group>"; };
 		C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDeviceInvitationViewController.swift; sourceTree = "<group>"; };
 		AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneManagerAccessViewController.swift; sourceTree = "<group>"; };
 		D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneManagerReviewViewController.swift; sourceTree = "<group>"; };
@@ -160,6 +166,8 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				F12A006D91873445AB020011 /* AtemSessionClient.swift */,
 				F12A006D91873445AB020001 /* AtemSessionJournal.swift */,
+				F12A006D91873445ABF1E501 /* ChatFileSender.swift */,
+				F12A006D91873445ABF1E601 /* ChatPictures.swift */,
 				F12A006D91873445AB010061 /* AtemSessionChat.swift */,
 				F12A006D91873445AB010051 /* AtemApprovalActivity.swift */,
 				F12A006D91873445AB010041 /* AgentChatWire.swift */,
@@ -173,6 +181,7 @@
 				F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */,
 				A41D7C2E58B64F0E9C3D2B11 /* PhonePageStyle.swift */,
 				A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */,
+				F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */,
 				C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */,
 				AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */,
 				D2A6F09B1E3C4A7DB5E8C901 /* PhoneManagerReviewViewController.swift */,
@@ -339,6 +348,8 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				F12A006D91873445AB020012 /* AtemSessionClient.swift in Sources */,
 				F12A006D91873445AB020002 /* AtemSessionJournal.swift in Sources */,
+				F12A006D91873445ABF1E502 /* ChatFileSender.swift in Sources */,
+				F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */,
 				F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */,
 				F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */,
 				F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */,
@@ -353,6 +364,7 @@
 				F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B10 /* PhonePageStyle.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */,
+				F12A006D91873445ABF1E702 /* PhoneChatFiles.swift in Sources */,
 				C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */,
 				AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */,
 				D2A6F09B1E3C4A7DB5E8C900 /* PhoneManagerReviewViewController.swift in Sources */,

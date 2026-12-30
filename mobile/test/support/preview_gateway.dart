@@ -29,6 +29,51 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> stopSpeaking() async {}
 
+  /// What the phone's windows and the clipboard give next.
+  List<({ChatFile? file, String? refusal})> picks = [];
+  final pickedFrom = <FileSource>[];
+  bool filesCopied = false;
+  final droppedFiles = <String>[];
+
+  /// The messages with files on their way in the Codex chat, and how the chat
+  /// is listed when it isn't open.
+  List<SendingMessage> sending = [];
+  final progress = StreamController<FileProgress>.broadcast();
+  final retried = <(String, bool)>[];
+
+  @override
+  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
+    String context,
+    FileSource source,
+  ) async {
+    pickedFrom.add(source);
+    return picks;
+  }
+
+  @override
+  Future<bool> canPasteFiles() async => filesCopied;
+
+  @override
+  Future<void> dropFiles(List<String> ids) async => droppedFiles.addAll(ids);
+
+  @override
+  Future<({String text, List<ChatFile> files})?> cancelFiles(
+    String requestId,
+  ) async {
+    final message = sending.singleWhere((row) => row.requestId == requestId);
+    if (!message.canCancel) return null;
+    sending = [...sending]..remove(message);
+    emit();
+    return (text: message.text, files: message.files);
+  }
+
+  @override
+  Future<void> retryFiles(String requestId, {bool takeover = false}) async =>
+      retried.add((requestId, takeover));
+
+  @override
+  Stream<FileProgress> get fileProgress => progress.stream;
+
   @override
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -985,6 +1030,7 @@ class PreviewGateway implements AstationGateway {
                 taskNotice: taskNotice,
                 tasks: tasks,
                 earlier: earlier,
+                sending: sending,
                 messages: [
                   ...older,
                   ChatMessage(
@@ -1044,7 +1090,11 @@ class PreviewGateway implements AstationGateway {
     _changes.add(state());
   }
 
-  Future<void> dispose() => _changes.close();
+  Future<void> dispose() async {
+    await progress.close();
+    await _changes.close();
+  }
+
   @override
   Stream<WorkspaceSnapshot> get changes => _changes.stream;
   @override
@@ -1388,10 +1438,30 @@ class PreviewGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     ControllerReference? takeover,
+    List<String> files = const [],
   }) async {
     commandCount++;
     lastTakeover = takeover;
     if (commandBarrier != null) return commandBarrier!.future;
+    if (files.isNotEmpty) {
+      final known = {for (final (:file, refusal: _) in picks) ?file?.id: ?file};
+      sending = [
+        ...sending,
+        SendingMessage(
+          requestId: 'request-$commandCount',
+          text: text,
+          files: [for (final id in files) known[id]!],
+          total: files.fold(0, (sum, id) => sum + known[id]!.size),
+          state: SendingState.sending,
+          canCancel: true,
+        ),
+      ];
+      emit();
+      return CommandResult(
+        requestId: 'request-$commandCount',
+        status: 'sending',
+      );
+    }
     if (holder != null &&
         (takeover?.session != holder!.session ||
             takeover?.epoch != holder!.epoch)) {
