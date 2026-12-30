@@ -187,6 +187,22 @@ final class ChatFileBoxTests: XCTestCase {
         XCTAssertEqual(prompt.text, "")
     }
 
+    func testAFileReadWhileAMessageComesBackFindsNoRoom() async throws {
+        box.add(try (1...10).map { try file("\($0).txt") })
+        try await settle { box.reading == 0 }
+        box.send(to: target, through: offline)
+        let copy = folder.appendingPathComponent("late.txt"), (ready, go) = AsyncStream<Void>.makeStream()
+        try Data("late".utf8).write(to: copy)
+        box.add([ChatFileSource { for await _ in ready { break }; return .init(url: copy, isCopy: true) }])
+        try await Task.sleep(for: .milliseconds(50))
+        box.cancel(try XCTUnwrap(box.sender.messages.first?.id), through: nil)
+        go.yield()
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), (1...10).map { "\($0).txt" })
+        XCTAssertEqual(box.notes, [ChatFileBox.tooMany])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+
     // MARK: - Drag
 
     /// Another app keeps its promise only in a real drag.

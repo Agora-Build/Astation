@@ -193,7 +193,8 @@ final class ChatFileSender: ObservableObject {
             reopen(context.device, after: 0)
             upload = uploads[context.device] ?? upload
         }
-        guard message.files.indices.contains(upload.index) else { submit(index, client); return }
+        // One the host may have goes again as it was. The host says so if it needs the files again.
+        guard !message.given, message.files.indices.contains(upload.index) else { submit(index, client); return }
         if upload.opened { put(client, context.device) }
         else if upload.waiting.isEmpty {
             let file = message.files[upload.index]
@@ -289,6 +290,8 @@ final class ChatFileSender: ObservableObject {
         case "request_id_reused":
             let old = messages[index].files[upload.index].id, new = UUID().uuidString.lowercased()
             messages[index].files[upload.index].id = new
+            // It says something else now than the request the host refused.
+            messages[index].requestID = UUID().uuidString.lowercased()
             ChatPictures.rename(old, to: new)
             reopen(host, after: 0)
         default: reopen(host, after: TimeInterval(messages[index].tries + 1))
