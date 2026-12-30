@@ -1,3 +1,4 @@
+import AtemClient
 import SwiftUI
 
 /// How busy a host is, as its Atem last said it: percentages, nil for one that it couldn't read.
@@ -24,6 +25,13 @@ struct HostLoad: Equatable {
         return [Part(name: "CPU", percent: cpu, isHigh: cpuLong),
             Part(name: "Memory", percent: memory, isHigh: (memory ?? 0) > 90),
             Part(name: "Disk", percent: disk, isHigh: (disk ?? 0) > 90)]
+    }
+}
+
+extension HostLoad {
+    init(_ load: MachineLoad) {
+        self.init(cpu: load.cpu.map { Int($0) }, cpuLong: load.cpuLong, memory: load.memory.map { Int($0) },
+            disks: load.disks.mapValues { Int($0) })
     }
 }
 

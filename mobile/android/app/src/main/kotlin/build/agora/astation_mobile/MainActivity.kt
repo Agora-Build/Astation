@@ -275,6 +275,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
                         failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
                     "attachment" to workspace?.attachment, "activityChanges" to (workspace?.activityChanges ?: 0),
+                    "load" to workspace?.takeIf { it.online }?.load?.presentation,
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,

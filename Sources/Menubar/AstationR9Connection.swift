@@ -288,6 +288,7 @@ final class AstationR9Connection {
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
             case .credChanged(let cred): reported(cred)
+            case .family("session", "load", let json): if let load = try? loadRead(messageJson: json) { loaded(HostLoad(load)) }
             case .family("session", "host_lock_result", let json):
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = lockOperations.remove(re) }

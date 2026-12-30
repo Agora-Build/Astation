@@ -102,6 +102,8 @@ final class PhoneAgentWorkspace {
   var activityChanged: ((ActivityEntry) -> Void)?
   /// How many of the host's items it said changed on this connection.
   private(set) var activityChanges = 0
+  /// How busy the host is, as it last said on this connection.
+  private(set) var load: MachineLoad?
   var agentsChanged: (() -> Void)?
   /// A host's `workspace_list` answer, once a connection on a manager's phone: it names the repos the host has.
   var workspacesListed: (([String: Any]) -> Void)?
@@ -307,6 +309,10 @@ final class PhoneAgentWorkspace {
       do { sessionClient.receiveChat(try AgentChatPacket.read(Data(json.utf8)), from: route) }
       catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
     case .update(.credChanged(let cred)): credReported?(cred)
+    case .update(.family("session", "load", let json)):
+      guard let load = try? loadRead(messageJson: json), load != self.load else { return }
+      self.load = load
+      changed()
     case .update(.family(let family, let op, let json)) where family == "session" && op == "host_work_result":
       _ = hostWork?.receive(json)
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break

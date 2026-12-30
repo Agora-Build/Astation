@@ -436,6 +436,23 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertTrue(channel.isClosed)
     }
 
+    @MainActor
+    func testTheHostsLoadIsReadFromItsChannel() {
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "client", connectionId: "link"), account: "account",
+            device: "host", pairingSession: "")
+        let channel = AstationR9Connection(context: context, current: { true }, write: { _, done in done(nil) }, welcomed: { _ in },
+            receive: { _ in }, failed: { _, _ in }, refreshMembership: { _ in })
+        func say(_ numbers: String) {
+            channel.observe(.update(.family(family: "session", op: "load",
+                json: #"{"type":"session","data":{"v":1,"op":"load","id":"77777777-7777-4777-8777-000000000001",\#(numbers)}}"#)))
+        }
+        say(#""cpu":97,"cpu_long":true,"memory":43,"disks":{"ses-aaaaaaaaaaaa":84}"#)
+        XCTAssertEqual(channel.hostLoad, HostLoad(cpu: 97, cpuLong: true, memory: 43, disks: ["ses-aaaaaaaaaaaa": 84]))
+        say(#""cpu":null,"cpu_long":false,"memory":null,"disks":{}"#)
+        XCTAssertEqual(channel.hostLoad, HostLoad(), "a number the host no longer knows isn't kept")
+        XCTAssertFalse(channel.isClosed)
+    }
+
     /// Only what the host itself says is its lock.
     @MainActor
     func testTheHostsOwnReportOfItsLockIsKeptWhileItsChannelIsOpen() {
