@@ -168,6 +168,28 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a chat whose repo is unknown is allowed by itself', (
+    tester,
+  ) async {
+    final gateway = await open(tester)
+      ..repo = null;
+    await start(tester, gateway);
+    expect(gateway.talks.single.about.repo, 'Relay reliability');
+    await tester.tap(find.byTooltip('End'));
+    await tester.pumpAndSettle();
+    await tester.tap(wave);
+    await pump(tester);
+    expect(allow, findsNothing);
+    await tester.tap(find.byTooltip('End'));
+    await tester.pumpAndSettle();
+
+    gateway.repo = 'Relay reliability';
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    expect(allow, findsOneWidget);
+    await close(tester, gateway);
+  });
+
   testWidgets('the owner is asked once per repo', (tester) async {
     final gateway = await open(tester);
     await tester.tap(wave);

@@ -15,9 +15,9 @@ internal class MobileHostRepos(private val key: (String) -> String? = { MobileRe
     /** The repos of every host, each as Git spells it, by its key. */
     val names: Map<String, String> get() = hosts.values.fold(emptyMap()) { all, one -> MobileGroupRepos.merged(all, one) }
 
-    /** The repo of an agent in this folder, among those its host has. The iPhone's twin is `RemoteSeenRepos.repo`. */
+    /** The repo of an agent in this folder, when exactly one of its host's repos has that name. The iPhone's twin is `RemoteSeenRepos.repo`. */
     fun repo(folder: String, host: String): String? =
-        hosts[host]?.values?.filter { it.substringAfterLast('/').equals(folder, ignoreCase = true) }?.minOrNull()
+        hosts[host]?.values?.filter { it.substringAfterLast('/').equals(folder, ignoreCase = true) }?.singleOrNull()
 
     /** Keeps the repos of [host]'s answer [page], in place of those before. A `local:` name is a folder's, not a repo's. */
     fun keep(host: String, page: JSONObject) {

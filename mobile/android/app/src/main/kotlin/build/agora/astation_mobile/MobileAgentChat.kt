@@ -48,7 +48,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     }
 
     /** A message as a discussion reads it. */
-    class Said(val request: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
+    class Said(val request: String?, val turn: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
         val files: List<String>) {
         /** What somebody wrote, without the framing and the notes. */
         val written by lazy { MobileChatText.written(byUser = !fromAgent, text) }
@@ -286,7 +286,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
         val files = presentFiles(data.optJSONArray("files"))
         return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "files" to files,
             "command" to (data.opt("command") == true)) to
-            Said(data.opt("requestId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
+            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
     }
 
     private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {

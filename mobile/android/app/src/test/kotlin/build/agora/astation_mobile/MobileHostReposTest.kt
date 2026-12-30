@@ -45,6 +45,8 @@ class MobileHostReposTest {
         assertEquals("github.com/Agora-Build/Atem", repos.repo("atem", truck))
         assertNull("another folder", repos.repo("scratch", truck))
         assertNull("another host", repos.repo("atem", genie))
+        repos.keep(genie, page(listOf("github.com/Agora-Build/Atem", "gitlab.com/somebody/atem")))
+        assertNull("either of two", repos.repo("atem", genie))
     }
 
     @Test fun aHostIsAskedUntilItAnsweredOnce() {

@@ -55,8 +55,10 @@ internal class MobileAgentTalkChat(private val target: MobileChatTarget, private
         val messages = settled()?.said ?: return MobileTalkDelivery.Delivered
         val asked = messages.indexOfLast { it.request == request }
         if (asked < 0) return MobileTalkDelivery.Delivered
-        val last = messages.drop(asked).lastOrNull { it.fromAgent && it.written.isNotEmpty() }
-        if (last != null) return MobileTalkDelivery.Done(last.written)
+        // A later prompt has a turn of its own. One sent into a running turn can have none, and shares that turn's answer.
+        val answers = messages.drop(asked).filter { it.fromAgent && it.written.isNotEmpty() }
+        val answer = answers.lastOrNull { it.turn == messages[asked].turn } ?: answers.lastOrNull()
+        if (answer != null) return MobileTalkDelivery.Done(answer.written)
         // Stopped before it said anything.
         return if (stillFor(10_000)) MobileTalkDelivery.Done("") else MobileTalkDelivery.Delivered
     }

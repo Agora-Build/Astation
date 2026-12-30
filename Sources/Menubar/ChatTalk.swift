@@ -2,7 +2,7 @@ import AstationRemote
 import Combine
 import Foundation
 
-/// The repos the voice AI may hear of, as the owner allowed on this Mac, per account.
+/// The repos the voice AI may hear of, as the owner allowed on this Mac, per account. A chat whose repo isn't known is allowed by itself.
 struct TalkRepos {
     let defaults: UserDefaults
     let account: String
@@ -121,7 +121,7 @@ extension AgentTalkChat {
             about: { [hub] in
                 let agent = hub.agentsByClientId[opened.clientID]?.first { $0.id == opened.agentID }, device = target()?.atem_device_id
                 return RemoteTalkContext(agent: AgentAuthText.provider(opened.kind), chat: opened.name, group: hub.accountGroups.name(agent?.groupID),
-                    repo: hub.repo(of: opened, host: device), host: hub.hostName(clientID: opened.clientID, device: device),
+                    repo: hub.repo(of: opened, host: device) ?? opened.name, host: hub.hostName(clientID: opened.clientID, device: device),
                     status: agent?.activityLabel ?? "Stopped", messages: [])
             },
             approvals: { [hub] target in Set(hub.approvalInbox.pending(sourceID: opened.clientID, target: target).map(\.id)) }))
@@ -129,9 +129,9 @@ extension AgentTalkChat {
 }
 
 extension AstationHubManager {
-    /// The agent's repo among those its host has, or its folder's name.
-    @MainActor func repo(of agent: AgentTerminalController.Opened, host: String?) -> String {
-        host.flatMap { seenRepos.repo(of: agent.name, on: $0) } ?? agent.name
+    /// The agent's repo among those its host has.
+    @MainActor func repo(of agent: AgentTerminalController.Opened, host: String?) -> String? {
+        host.flatMap { seenRepos.repo(of: agent.name, on: $0) }
     }
 
     /// The host as people named it.

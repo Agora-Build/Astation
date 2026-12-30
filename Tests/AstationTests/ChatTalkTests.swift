@@ -110,6 +110,16 @@ final class ChatTalkTests: XCTestCase {
         XCTAssertFalse(TalkRepos(defaults: defaults, account: "b").contains("Agora-Build/Portal"))
     }
 
+    func testAnAgentsRepoIsKnownWhenExactlyOneHasItsFoldersName() {
+        func listing(_ repos: String...) -> [String: Any] { ["workspaces": repos.map { ["repo": $0] }] }
+        var repos = RemoteSeenRepos()
+        repos.read(listing("github.com/Agora-Build/Atem", "github.com/Agora-Build/Vox"), from: "truck")
+        XCTAssertEqual(repos.repo(of: "atem", on: "truck"), "github.com/Agora-Build/Atem")
+        XCTAssertNil(repos.repo(of: "atem", on: "genie"))
+        repos.read(listing("github.com/Agora-Build/Atem", "gitlab.com/somebody/atem"), from: "truck")
+        XCTAssertNil(repos.repo(of: "atem", on: "truck"), "either of two")
+    }
+
     func testWhyItCantStart() async throws {
         let talk = talk()
         for (result, why) in [(.success(false), "Voice isn’t set up on your Station yet."), (.failure(AccountLoginError.signInRequired), "Sign in to Agora.Build again."),

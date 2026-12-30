@@ -614,8 +614,8 @@ final class StationHostSessionRoutingTests: XCTestCase {
                 "data": data.merging(fields) { $1 }])) else { return XCTFail("chat") }
             client.receiveChat(event, from: context.route)
         }
-        func message(_ id: String, _ role: String, _ text: String, request: String? = nil) throws {
-            var fields: [String: Any] = ["messageId": id, "role": role, "turnId": "turn-1", "createdAt": 1_760_500_000_000, "history": sequence < 3,
+        func message(_ id: String, _ role: String, _ text: String, request: String? = nil, turn: String = "turn-1") throws {
+            var fields: [String: Any] = ["messageId": id, "role": role, "turnId": turn, "createdAt": 1_760_500_000_000, "history": sequence < 3,
                 "parts": [["id": "p1", "kind": "text", "markdown": text]]]
             fields["requestId"] = request
             try event("message", fields)
@@ -661,6 +661,9 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(made.link.told, [], "the turn still runs")
         try activity("ready", 3)
         try message("m4", "assistant", "Not yet.")
+        // Another prompt was asked and answered before the app looked.
+        try message("m5", "user", "And the docs?", turn: "turn-2")
+        try message("m6", "assistant", "Up to date.", turn: "turn-2")
         try await until("the answer") { !made.link.told.isEmpty }
         XCTAssertEqual(made.link.told, ["[Codex answered] Not yet."])
         guard case .context(let about)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }

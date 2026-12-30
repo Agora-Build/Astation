@@ -68,7 +68,9 @@ final class AgentTalkChat: RemoteTalkChat {
         }
         guard let request = sender.discussed[message], let target = targets[message] else { return .withdrawn }
         guard let chat = settled(target), let index = chat.messages.lastIndex(where: { $0.requestId == request }) else { return .delivered }
-        if let last = chat.messages[index...].last(where: { $0.role == "assistant" && !$0.written.isEmpty }) { return .done(last.written) }
+        // A later prompt has a turn of its own. One sent into a running turn can have none, and shares that turn's answer.
+        let answers = chat.messages[index...].filter { $0.role == "assistant" && !$0.written.isEmpty }, turn = chat.messages[index].turnId
+        if let answer = answers.last(where: { $0.turnId == turn }) ?? answers.last { return .done(answer.written) }
         // Stopped before it said anything.
         return seen.map { Date().timeIntervalSince($0.since) >= 10 } == true ? .done("") : .delivered
     }
@@ -95,8 +97,9 @@ private extension AgentChatWire {
 }
 
 extension RemoteSeenRepos {
-    /// The repo of an agent in this folder, among those its host has.
+    /// The repo of an agent in this folder, when exactly one of its host's repos has that name.
     func repo(of folder: String, on host: String) -> String? {
-        byHost[host]?.values.filter { ($0 as NSString).lastPathComponent.lowercased() == folder.lowercased() }.min()
+        let named = byHost[host]?.values.filter { ($0 as NSString).lastPathComponent.lowercased() == folder.lowercased() } ?? []
+        return named.count == 1 ? named[0] : nil
     }
 }

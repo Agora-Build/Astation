@@ -241,7 +241,8 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         try await fixture.hub.signOutAccount()
         XCTAssertFalse(made.voice.isOn)
         XCTAssertNil(controller.talk.page)
-        XCTAssertTrue(TalkRepos(defaults: fixture.defaults, account: "test-owner").contains("Portal"))
+        XCTAssertTrue(TalkRepos(defaults: fixture.defaults, account: "test-owner").contains("ses-aaaaaaaaaaaa"),
+                      "the chat, as its host hasn't said which repo it is")
     }
 
     func testSigningOutDeletesTheEarlierMessagesAndAnExpiredSignInDoesnt() async throws {
