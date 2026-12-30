@@ -70,13 +70,15 @@ class VoiceInput extends ChangeNotifier {
     AgentTarget target, {
     required ValueChanged<String> onProblem,
   }) async {
-    if (listeningIn != null) return;
+    // The owner may have left the app while the speech model came.
+    if (listeningIn != null || !_controller.foreground) return;
     final run = ++_run;
     _controller.readAloud.stop();
     listeningIn = _target = target;
     _before = _controller.draft(target);
     _words = '';
     _original = _polished = null;
+    _polishing = false;
     since = DateTime.now();
     notifyListeners();
     void problem(String text) {
@@ -184,11 +186,11 @@ class VoiceInput extends ChangeNotifier {
       final (:text, :problem) = await _controller.polish(
         original.substring(_before.length).trim(),
       );
+      // The owner spoke again meanwhile, or signed out.
+      if (run != _run) return null;
       _polishing = false;
-      // The owner went on writing meanwhile, or sent it.
-      if (run != _run ||
-          target != _target ||
-          _controller.draft(target) != original) {
+      // The owner went on writing, or sent it.
+      if (target != _target || _controller.draft(target) != original) {
         notifyListeners();
         return null;
       }

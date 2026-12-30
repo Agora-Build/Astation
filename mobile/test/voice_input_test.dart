@@ -179,6 +179,44 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a download that ends as the sheet closes changes nothing', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    final speech = gateway.speech..model = false;
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download'));
+    await pump(tester);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 20));
+    unawaited(speech.download!.close());
+    await tester.pumpAndSettle();
+    expect(composer, findsOneWidget);
+    expect(speech.recording, isNull);
+    await close(tester, gateway);
+  });
+
+  testWidgets('it doesn\'t listen once the app was left', (tester) async {
+    final gateway = await open(tester);
+    final speech = gateway.speech..model = false;
+    await tester.tap(microphone);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download'));
+    await pump(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    unawaited(speech.download!.close());
+    await tester.idle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Downloading · 0 of 241 MB'), findsNothing);
+    expect(speech.recording, isNull);
+    expect(microphone, findsOneWidget);
+    await close(tester, gateway);
+  });
+
   testWidgets('it says why it can\'t listen', (tester) async {
     final gateway = await open(tester);
     gateway.speech.allowed = false;
@@ -304,5 +342,32 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     await close(tester, gateway);
+  });
+
+  testWidgets('a late Polish answer is for the old words only', (tester) async {
+    final gateway = await open(tester);
+    await say(tester, gateway, ['Um, check the log.']);
+    await tester.tap(find.text('Polish'));
+    await tester.pump();
+    final late = gateway.answer;
+    gateway.answer = Completer();
+    await listen(tester, gateway);
+    gateway.speech.recording!.say('Then, um, tell me.');
+    await pump(tester);
+    await tester.tap(done);
+    gateway.speech.recording!.end();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Polish'));
+    await tester.pump();
+    late.complete('Check the log.');
+    await pump(tester);
+    expect(written(tester), 'Um, check the log. Then, um, tell me.');
+    expect(find.text('Polishing…'), findsOneWidget);
+
+    // One that comes when everything is closed.
+    await close(tester, gateway);
+    gateway.answer.complete('Then tell me.');
+    await tester.idle();
+    expect(tester.takeException(), isNull);
   });
 }

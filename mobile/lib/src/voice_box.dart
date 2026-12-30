@@ -247,7 +247,10 @@ class _SpeechModelState extends State<_SpeechModel> {
         _problem = 'The download stopped. Try again to go on from there.';
       }),
       onDone: () {
-        if (mounted) Navigator.pop(context, true);
+        // Not when the owner just closed the sheet: that would close the chat.
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context, true);
+        }
       },
       cancelOnError: true,
     );
