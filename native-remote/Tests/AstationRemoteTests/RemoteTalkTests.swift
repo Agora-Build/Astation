@@ -360,4 +360,38 @@ final class RemoteTalkTests: XCTestCase {
         talk.tick()
         XCTAssertEqual(link.sent, [.context(about: chat.context.about())])
     }
+
+    // MARK: For the phones' panel
+
+    func testWhatThePanelIsGiven() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "talk-state", withExtension: "json", subdirectory: "Fixtures"))
+        let states = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).map { $0 as NSDictionary }
+        var shown: [String: Any] { talk.presentation }
+        let starting = RemoteTalk(chat: chat, voice: MadeUpVoice(), link: MadeUpLink())
+        starting.start(language: "en-US")
+        XCTAssertEqual(starting.presentation as NSDictionary, states[0])
+        starting.end()
+
+        ai(0, "What do you want to talk about?")
+        user(1, "Is it tested?")
+        call(.askAgent("Is it tested?"))
+        deliver(1, .done("Not yet."))
+        link.heard(.error("ai_unavailable"))
+        call(.showMessage("Run the tests."))
+        talk.sendCard()
+        call(.showMessage("Test a restore."))
+        XCTAssertEqual(shown as NSDictionary, states[1])
+        talk.sendCard()
+        deliver(2, .delivered)
+        deliver(3, .failed("Another device controls this agent."))
+        talk.setMuted(true)
+        XCTAssertEqual(shown as NSDictionary, states[2])
+
+        let quiet = RemoteTalk(chat: chat, voice: voice, link: link, now: { [unowned self] in now })
+        quiet.start(language: "en-US")
+        link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x")))
+        now += 300
+        quiet.tick()
+        XCTAssertEqual(quiet.presentation as NSDictionary, states[3])
+    }
 }

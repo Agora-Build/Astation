@@ -1,0 +1,115 @@
+[
+  {
+    "agent": "Claude",
+    "state": "starting",
+    "activity": "starting",
+    "muted": false,
+    "entries": [],
+    "knownUpTo": 60000
+  },
+  {
+    "agent": "Claude",
+    "state": "on",
+    "activity": "confirming",
+    "muted": false,
+    "startedAt": 1000000000,
+    "knownUpTo": 60000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "voice",
+        "text": "What do you want to talk about?"
+      },
+      {
+        "id": 1,
+        "kind": "user",
+        "text": "Is it tested?"
+      },
+      {
+        "id": 2,
+        "kind": "asked",
+        "text": "Asked Claude: “Is it tested?”"
+      },
+      {
+        "id": 3,
+        "kind": "news",
+        "text": "Claude answered: Not yet."
+      },
+      {
+        "id": 4,
+        "kind": "trouble",
+        "text": "The voice AI couldn’t answer."
+      },
+      {
+        "id": 5,
+        "kind": "card",
+        "text": "Run the tests.",
+        "state": "sending"
+      },
+      {
+        "id": 6,
+        "kind": "card",
+        "text": "Test a restore.",
+        "state": "open"
+      }
+    ]
+  },
+  {
+    "agent": "Claude",
+    "state": "on",
+    "activity": "muted",
+    "muted": true,
+    "startedAt": 1000000000,
+    "knownUpTo": 60000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "voice",
+        "text": "What do you want to talk about?"
+      },
+      {
+        "id": 1,
+        "kind": "user",
+        "text": "Is it tested?"
+      },
+      {
+        "id": 2,
+        "kind": "asked",
+        "text": "Asked Claude: “Is it tested?”"
+      },
+      {
+        "id": 3,
+        "kind": "news",
+        "text": "Claude answered: Not yet."
+      },
+      {
+        "id": 4,
+        "kind": "trouble",
+        "text": "The voice AI couldn’t answer."
+      },
+      {
+        "id": 5,
+        "kind": "card",
+        "text": "Run the tests.",
+        "state": "sent"
+      },
+      {
+        "id": 6,
+        "kind": "card",
+        "text": "Test a restore.",
+        "state": "failed",
+        "problem": "Another device controls this agent."
+      }
+    ]
+  },
+  {
+    "agent": "Claude",
+    "state": "over",
+    "why": "The discussion ended after 5 quiet minutes.",
+    "activity": "listening",
+    "muted": false,
+    "startedAt": 1000000000,
+    "knownUpTo": 60000,
+    "entries": []
+  }
+]

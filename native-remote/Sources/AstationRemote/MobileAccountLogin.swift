@@ -219,20 +219,26 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     /// Throws the code the chat explains.
     public func askAI(_ ask: RemoteAIAsk) async throws -> String {
-        guard let owner = subject else { throw RemoteStationRefusal(code: "sign_in_required") }
-        let epoch = generation
-        do {
-            let http = try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
-                guard let self else { throw AccountLoginError.changed }
-                return try await self.enrollmentToken(owner: owner, epoch: epoch)
-            }
-            return try await http.askAI(ask)
-        } catch let refusal as RemoteStationRefusal {
+        do { return try await station().askAI(ask) } catch let refusal as RemoteStationRefusal {
             throw refusal
         } catch RemoteRecoveryTransportError.authenticationRequired, AccountLoginError.signInRequired {
             throw RemoteStationRefusal(code: "sign_in_required")
         } catch {
             throw RemoteStationRefusal(code: "unavailable")
+        }
+    }
+
+    /// Whether the Station has the voice AI of a real-time discussion.
+    public func offersTalk() async throws -> Bool { try await station().offersTalk() }
+
+    public func talkLink() throws -> RemoteTalkLink { RemoteTalkSocket(station: try station()) }
+
+    private func station() throws -> RemoteRecoveryHTTP {
+        guard let owner = subject else { throw AccountLoginError.signInRequired }
+        let epoch = generation
+        return try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
     }
 

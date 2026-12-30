@@ -747,9 +747,32 @@ final class PhoneAgentWorkspace {
   func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws {
     guard text.utf8.count <= 32_768 else { throw PhoneAgentRequestError.refused("This message is too long.") }
     let target = try checkedTarget(input)
-    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target),
-          !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles, matches(try membership()) else { throw RemoteChannelError.staleLink }
-    files.send(text, files: picked, to: target, through: client)
+    guard try canSend(to: target), !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles else { throw RemoteChannelError.staleLink }
+    files.send(text, files: picked, to: target, through: sessionClient)
+  }
+
+  private func canSend(to target: AtemSessionTarget) throws -> Bool {
+    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target) else { return false }
+    return matches(try membership())
+  }
+
+  /// The open chat for a discussion about it, which outlives this connection: `connection` finds the one that is there now.
+  func discussed(_ input: [String: Any], _ about: RemoteTalkContext, connection: @escaping () -> PhoneAgentWorkspace?) throws -> AgentTalkChat {
+    guard let target = try? checkedTarget(input), (try? canSend(to: target)) == true else { throw AgentTalkChat.Refused() }
+    let client = { connection()?.sessionClient.flatMap { $0.target(sessionId: target.session_id, process: target.process_gen) == target ? $0 : nil } }
+    return AgentTalkChat(sender: files, .init(
+      target: { target },
+      open: { (try? connection()?.canSend(to: target)) == true ? target : nil },
+      client: { _ in client() },
+      about: {
+        var about = about
+        about.status = client()?.registry[target.session_id]?.activity.capitalized ?? "Stopped"
+        return about
+      },
+      approvals: { _ in
+        Set((connection()?.requests ?? [:]).values.map(\.value).filter { $0.session_id == target.session_id && $0.process_gen == target.process_gen }
+          .map(\.approval_id))
+      }))
   }
 
   private func controlLease(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
@@ -968,7 +991,7 @@ final class PhoneAgentWorkspace {
       }
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
         "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools,
-        "files": (message.files ?? []).map(\.presentation)]
+        "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId)]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     let failed = snapshot.closed || snapshot.error != nil
