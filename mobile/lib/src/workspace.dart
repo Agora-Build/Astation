@@ -8,6 +8,8 @@ import 'account_group.dart';
 import 'account_widgets.dart';
 import 'agent_auth.dart';
 import 'agent_requests.dart';
+import 'agent_tool.dart';
+import 'agent_tools.dart';
 import 'chat.dart';
 import 'connections.dart';
 import 'controller.dart';
@@ -2723,6 +2725,9 @@ class _AccountHomeState extends State<AccountHome> {
   WorkspaceSnapshot? _connections;
   ({String connection, String item})? _connection;
 
+  /// The same for Agent Tools.
+  WorkspaceSnapshot? _tools;
+
   @override
   void initState() {
     super.initState();
@@ -2767,6 +2772,13 @@ class _AccountHomeState extends State<AccountHome> {
         reviewed: reviewed,
         open: _connection,
         onBack: () => setState(() => _connections = _connection = null),
+      );
+    }
+    if (_tools case final reviewed?) {
+      return AgentToolsPage(
+        controller: controller,
+        reviewed: reviewed,
+        onBack: () => setState(() => _tools = null),
       );
     }
     final requests = state.managesDeviceList ? state.managerRequests.length : 0;
@@ -2851,6 +2863,13 @@ class _AccountHomeState extends State<AccountHome> {
                 'Connections',
                 Icons.power_outlined,
                 () => setState(() => _connections = state),
+                sub: 'Agora, and your MCP servers',
+              ),
+              _setting(
+                ToolRules.title,
+                Icons.handyman_outlined,
+                () => setState(() => _tools = state),
+                sub: ToolRules.summary,
               ),
             ],
             if (state.enrolled &&
@@ -3144,10 +3163,18 @@ class _AccountHomeState extends State<AccountHome> {
     );
   }
 
-  Widget _setting(String title, IconData icon, VoidCallback onTap) => ListTile(
+  Widget _setting(
+    String title,
+    IconData icon,
+    VoidCallback onTap, {
+    String? sub,
+  }) => ListTile(
     contentPadding: EdgeInsets.zero,
     leading: Icon(icon, size: 20, color: AppColors.muted),
     title: Text(title, style: const TextStyle(fontSize: 13)),
+    subtitle: sub == null
+        ? null
+        : Text(sub, style: const TextStyle(fontSize: 11)),
     trailing: const Icon(Icons.chevron_right, size: 17),
     onTap: onTap,
   );
