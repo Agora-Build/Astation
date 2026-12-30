@@ -383,6 +383,20 @@ class MobileChatFilesTest {
         assertEquals(10, host.stored[file.id]?.size)
     }
 
+    @Test fun aFileThatNeedsANewIdentityMakesANewRequest() {
+        val host = Host()
+        val file = file("a.bin", 10)
+        host.sender.send("text", listOf(file), target, host)
+        host.answer()
+        host.became(host.prompts[0].request, "refused", "files_not_ready")
+        host.sender.advance(host)
+        host.answer(1, refusing = "request_id_reused")
+        host.answer()
+        assertEquals(2, host.prompts.size)
+        assertNotEquals(host.prompts[0].request, host.prompts[1].request)
+        assertNotEquals(listOf(file.id), host.prompts[1].files)
+    }
+
     @Test fun aRefusedMessageIsANewRequestNextTime() {
         val host = Host()
         val id = host.sender.send("text", listOf(file("a.bin", 10)), target, host)
@@ -407,9 +421,10 @@ class MobileChatFilesTest {
         host.sender.advance(host)
         assertEquals(failed("It isn’t clear whether the host has this message. Try again."), host.message.state)
         assertNull("sent as a new message, the agent would get it twice", host.sender.cancel(id, host))
+        val asked = host.asked.size
         host.sender.retry(id, takeover = false, through = host)
         assertFalse(host.message.canCancel)
-        host.answer()
+        assertEquals("it goes as it was, and asks about no file first", asked, host.asked.size)
         assertEquals(host.prompts[0].request, host.prompts[1].request)
         host.became(host.prompts[0].request, "completed")
         host.sender.advance(host)

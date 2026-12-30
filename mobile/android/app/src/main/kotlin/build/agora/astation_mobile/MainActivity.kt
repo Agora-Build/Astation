@@ -13,6 +13,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -856,6 +857,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
+            "speechFolder" -> result.success(File(noBackupFilesDir, "speech").apply { mkdirs() }.path)
+            "keepAwake" -> {
+                val screen = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (call.argument<Boolean>("on") == true) window.addFlags(screen) else window.clearFlags(screen)
+                result.success(null)
+            }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)

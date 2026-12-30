@@ -123,10 +123,12 @@ String launchRefusalMessage(
 }) => switch (refusal) {
   'no_key' when mode == 'credentials' =>
     'Atem Credentials has no usable ${keyName(provider)} key for this workspace. Add one in Credentials, or choose another sign-in.',
+  'no_key' when mode == 'none' => 'This agent needs a credential that isn’t there for this folder. Add it in Credentials, then launch again.',
   'no_key' when keyName(provider) == 'OpenAI' => "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.",
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
   'cred_locked' =>
     'Credentials are locked on this host. Unlock the host, then launch again.',
+  'cred_no_grant' when mode == 'none' => 'This host doesn’t have a credential this agent needs yet. Open Credentials to see if a change still has to finish, then launch again.',
   'cred_no_grant' =>
     "This host doesn't have the account's ${keyName(provider)} key yet. Open Credentials to see if a change still has to finish, then launch again.",
   'cred_integrity' => "The account's credentials failed a security check, so no key was used. Review Credentials before launching again.",

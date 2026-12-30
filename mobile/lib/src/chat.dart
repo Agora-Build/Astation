@@ -19,6 +19,8 @@ import 'note.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
 import 'theme.dart';
+import 'voice_box.dart';
+import 'voice_input.dart';
 import 'workspace.dart';
 
 class ConversationPane extends StatefulWidget {
@@ -65,10 +67,32 @@ class _ConversationPaneState extends State<ConversationPane> {
   late final _draft = TextEditingController(
     text: widget.controller.draft(widget.target),
   );
+  final _typing = FocusNode();
+  VoiceInput get _voice => widget.controller.voice;
+
+  @override
+  void initState() {
+    super.initState();
+    _voice.addListener(_spoke);
+  }
+
   @override
   void dispose() {
+    _voice.removeListener(_spoke);
     _draft.dispose();
+    _typing.dispose();
     super.dispose();
+  }
+
+  void _spoke() {
+    setState(() {});
+    // The newest words show, also in a full box.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _voice.written?.$1 != _draft.text) return;
+      _typing.context
+          ?.findAncestorStateOfType<EditableTextState>()
+          ?.bringIntoView(_draft.selection.extent);
+    });
   }
 
   @override
@@ -76,6 +100,9 @@ class _ConversationPaneState extends State<ConversationPane> {
     final controller = widget.controller;
     final agent = controller.agent(widget.target);
     if (agent == null) {
+      if (_voice.listeningIn == widget.target) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _voice.done());
+      }
       final host = controller.host(widget.target.host);
       final status = host?.status;
       // Station is asked whether it reaches the host while this shows.
@@ -173,7 +200,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (_draft.text != draft) {
       _draft.value = TextEditingValue(
         text: draft,
-        selection: TextSelection.collapsed(offset: draft.length),
+        selection: TextSelection.collapsed(
+          offset: switch (_voice.written) {
+            (final text, final cursor) when text == draft => cursor,
+            _ => draft.length,
+          },
+        ),
       );
     }
     return Material(
@@ -463,9 +495,26 @@ class _ConversationPaneState extends State<ConversationPane> {
                             onRemove: (file) =>
                                 controller.removeFile(agent.target, file),
                           ),
+                        if (!taskMode)
+                          ValueListenableBuilder(
+                            valueListenable: _draft,
+                            builder: (context, _, _) =>
+                                switch (_voice.offer(agent.target)) {
+                                  final offer? => PolishButton(
+                                    offer,
+                                    onPressed: () =>
+                                        _polish(agent.target, offer),
+                                  ),
+                                  null => const SizedBox.shrink(),
+                                },
+                          ),
                         _MessageBox(
                           fieldKey: const ValueKey('message-composer'),
                           controller: _draft,
+                          focusNode: _typing,
+                          listening: _voice.listeningIn == agent.target
+                              ? ListeningRow(_voice)
+                              : null,
                           hint: taskMode
                               ? 'Describe a task…'
                               : 'Message your agent…',
@@ -505,6 +554,23 @@ class _ConversationPaneState extends State<ConversationPane> {
                                         agent.target,
                                         review,
                                       )
+                                    : null,
+                              ),
+                            if (!taskMode)
+                              IconButton(
+                                tooltip: 'Voice input',
+                                icon: const Icon(
+                                  Icons.mic_none_rounded,
+                                  size: 20,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                style: IconButton.styleFrom(
+                                  backgroundColor: AppColors.sage,
+                                  foregroundColor: AppColors.ink,
+                                ),
+                                onPressed:
+                                    agent.connected && controller.foreground
+                                    ? () => _speak(agent.target)
                                     : null,
                               ),
                             _sendButton(
@@ -552,6 +618,23 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (source != null && mounted) {
       await widget.controller.addFiles(target, source);
     }
+  }
+
+  Future<void> _speak(AgentTarget target) async {
+    final cursor = _draft.selection;
+    if (!await _voice.hasModel()) {
+      if (!mounted || await showSpeechModelSheet(context, _voice) != true) {
+        return;
+      }
+    }
+    if (!mounted || widget.controller.selected != target) return;
+    await _voice.start(target, cursor: cursor, onProblem: _problem);
+  }
+
+  Future<void> _polish(AgentTarget target, SpokenOffer offer) async {
+    if (offer == SpokenOffer.showOriginal) return _voice.showOriginal(target);
+    final problem = await _voice.polish(target);
+    if (problem != null) _problem(problem);
   }
 
   /// The messages with files that the chat itself doesn't show yet.
@@ -726,6 +809,8 @@ class _MessageBox extends StatelessWidget {
     this.leading,
     this.canPasteFiles,
     this.onPasteFiles,
+    this.focusNode,
+    this.listening,
   });
   final Key fieldKey;
   final TextEditingController controller;
@@ -741,66 +826,84 @@ class _MessageBox extends StatelessWidget {
 
   /// [written]: the box has words in it.
   final List<Widget> Function(bool written) buttons;
+  final FocusNode? focusNode;
+
+  /// Stands under the words in place of all buttons.
+  final Widget? listening;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.fromLTRB(leading == null ? 16 : 0, 4, 4, 4),
+    padding: listening == null
+        ? EdgeInsets.fromLTRB(leading == null ? 16 : 0, 4, 4, 4)
+        : const EdgeInsets.fromLTRB(7, 4, 7, 7),
     decoration: BoxDecoration(
       color: AppColors.surface,
       border: Border.all(color: const Color(0xFFD5DDC8)),
       borderRadius: BorderRadius.circular(24),
     ),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    child: Column(
       children: [
-        ?leading,
-        Expanded(
-          child: Padding(
-            // One line is as tall as the send button's 48 px target, so it
-            // centers on the button.
-            padding: const EdgeInsets.symmetric(vertical: 12.8),
-            child: TextField(
-              key: fieldKey,
-              controller: controller,
-              onChanged: onChanged,
-              enabled: enabled,
-              minLines: 1,
-              maxLines: 6,
-              maxLength: maxLength,
-              textCapitalization: TextCapitalization.sentences,
-              contextMenuBuilder: (_, field) => PasteMenu(
-                field,
-                canPaste: () async =>
-                    onPasteFiles != null && await canPasteFiles!(),
-                onPaste: () => onPasteFiles?.call(),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (listening == null) ?leading,
+            // Stays the same one, with its cursor, when the buttons go.
+            Expanded(key: const ValueKey('field'), child: _field()),
+            if (listening == null)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: controller,
+                builder: (context, value, _) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: buttons(value.text.trim().isNotEmpty),
+                ),
               ),
-              decoration: InputDecoration(
-                hintText: hint,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                filled: false,
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
-                counterText: '',
-              ),
-              style: const TextStyle(
-                fontSize: 16,
-                height: 1.4,
-                leadingDistribution: TextLeadingDistribution.even,
-              ),
-            ),
-          ),
+          ],
         ),
-        ValueListenableBuilder<TextEditingValue>(
-          valueListenable: controller,
-          builder: (context, value, _) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: buttons(value.text.trim().isNotEmpty),
-          ),
-        ),
+        ?listening,
       ],
+    ),
+  );
+
+  Widget _field() => Padding(
+    // One line is as tall as the send button's 48 px target, so it
+    // centers on the button.
+    padding: listening == null
+        ? const EdgeInsets.symmetric(vertical: 12.8)
+        : const EdgeInsets.fromLTRB(10, 10, 10, 8),
+    child: TextField(
+      key: fieldKey,
+      controller: controller,
+      focusNode: focusNode,
+      onChanged: onChanged,
+      enabled: enabled,
+      // The keyboard goes, the cursor stays, and both are back afterwards.
+      readOnly: listening != null,
+      showCursor: true,
+      minLines: 1,
+      maxLines: 6,
+      maxLength: maxLength,
+      textCapitalization: TextCapitalization.sentences,
+      contextMenuBuilder: (_, field) => PasteMenu(
+        field,
+        canPaste: () async => onPasteFiles != null && await canPasteFiles!(),
+        onPaste: () => onPasteFiles?.call(),
+      ),
+      decoration: InputDecoration(
+        hintText: hint,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        filled: false,
+        isDense: true,
+        contentPadding: EdgeInsets.zero,
+        counterText: '',
+      ),
+      style: const TextStyle(
+        fontSize: 16,
+        height: 1.4,
+        leadingDistribution: TextLeadingDistribution.even,
+      ),
     ),
   );
 }
@@ -1702,7 +1805,10 @@ class MessageView extends StatelessWidget {
           ),
       onListen: writing
           ? null
-          : () => controller.readAloud.start(message, onProblem: onProblem),
+          : () {
+              controller.voice.done();
+              controller.readAloud.start(message, onProblem: onProblem);
+            },
       onReply: reply == null ? null : () => reply(const []),
       onExplain: writing || target == null
           ? null

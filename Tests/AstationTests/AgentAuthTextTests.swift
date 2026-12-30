@@ -63,6 +63,11 @@ final class AgentAuthTextTests: XCTestCase {
     }
 
     func testCodexRefusalsNameItsOwnKeyAndSetup() {
+        for code in ["no_key", "cred_no_grant"] {
+            let text = AgentAuthText.refusal(code, mode: "none", provider: "codex")
+            XCTAssertTrue(text.contains("a credential this agent needs") || text.contains("needs a credential"), text)
+            XCTAssertFalse(text.contains("OpenAI"), "The host's own setup may use any key")
+        }
         XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "env", provider: "codex"),
             "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("settings_key", mode: "credentials", provider: "codex"),

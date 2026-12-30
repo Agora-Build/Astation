@@ -70,10 +70,14 @@ enum AgentAuthText {
         switch code {
         case "no_key" where mode == "credentials":
             return "Atem Credentials has no usable \(keyName(provider)) key for this workspace. Add one in Credentials, or choose another sign-in."
+        case "no_key" where mode == "none":
+            return "This agent needs a credential that isn’t there for this folder. Add it in Credentials, then launch again."
         case "no_key" where keyName(provider) == "OpenAI":
             return "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
         case "cred_locked": return "Credentials are locked on this host. Unlock the host, then launch again."
+        case "cred_no_grant" where mode == "none":
+            return "This host doesn’t have a credential this agent needs yet. Open Credentials to see if a change still has to finish, then launch again."
         case "cred_no_grant": return "This host doesn't have the account's \(keyName(provider)) key yet. Open Credentials to see if a change still has to finish, then launch again."
         case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."

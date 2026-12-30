@@ -38,6 +38,8 @@ final class ChatFileBox: NSObject, ObservableObject {
                 guard let self, self.chat == chat else { if case .success(let draft) = result { draft.removeCopy() }; continue }
                 reading -= 1
                 switch result {
+                // A cancelled message may have come back meanwhile.
+                case .success(let draft) where drafts.count == ChatFileDraft.maximumFiles: draft.removeCopy(); say(Self.tooMany)
                 case .success(let draft): drafts.append(draft)
                 case .failure(let error): say(error.localizedDescription)
                 }

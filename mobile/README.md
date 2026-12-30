@@ -374,6 +374,20 @@ entitlement, which a release build needs. Without it the iPhone shows its model,
 such as "iPhone 16 Pro". A rename registers with Station again at once;
 existing signed entries keep the name they were signed with.
 
+## Voice input
+
+The microphone in a chat's message box writes down speech on the phone, Chinese
+and English also in one sentence, where the cursor is or in place of what is
+selected, and never sends by itself. `voice_input.dart`
+holds the words and Polish, `voice_box.dart` shows them, `phone_speech.dart`
+records and recognizes with `record` and `sherpa_onnx`. The first use downloads
+three files (241 MB, pinned by revision and SHA-256) from Hugging Face:
+[SenseVoice Small](https://github.com/FunAudioLLM/SenseVoice) from FunASR, under
+the [FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE),
+and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), which finds where
+a sentence ends. They stay out of the phone's backups. Sound is never stored or
+sent; Polish sends the text in the box to the Station's AI.
+
 ## Toolchain and dependencies
 
 - Flutter **3.47.9**, framework revision

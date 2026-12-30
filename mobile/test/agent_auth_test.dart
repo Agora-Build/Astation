@@ -335,6 +335,11 @@ void main() {
   });
 
   test('Codex refusals name its own key and setup', () {
+    for (final code in ['no_key', 'cred_no_grant']) {
+      final text = launchRefusalMessage(code, mode: 'none', provider: 'codex');
+      expect(text, contains('Credentials'));
+      expect(text, isNot(contains('OpenAI')), reason: 'It may be any key.');
+    }
     expect(
       launchRefusalMessage('no_key', mode: 'env', provider: 'codex'),
       "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.",

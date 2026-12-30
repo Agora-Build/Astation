@@ -270,7 +270,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             if (message.state != State.Sending) return
         }
         val file = message.files.getOrNull(upload.index)
-        if (file == null) submit(message, through, attachment)
+        // One the host may have goes again as it was. The host says so if it needs the files again.
+        if (file == null || message.given) submit(message, through, attachment)
         else if (upload.opened) put(message, file, upload, through)
         else if (upload.waiting.isEmpty()) {
             upload.waiting[through.openFile(message.target, file) ?: return] = null
@@ -350,6 +351,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                 // The host hasn't let the old one go yet.
                 val new = file.copy(id = UUID.randomUUID().toString())
                 message.files = message.files.map { if (it.id == file.id) new else it }
+                // It says something else now than the request the host refused.
+                message.request = UUID.randomUUID().toString()
                 renamed(file.id, new.id)
                 reopen(message, upload, after = 0)
                 changed()

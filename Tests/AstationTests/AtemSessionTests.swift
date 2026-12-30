@@ -3427,6 +3427,22 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.stored[file.id]?.count, 10)
     }
 
+    func testAFileThatNeedsANewIdentityMakesANewRequest() throws {
+        let host = try FileHost(), file = try file("a.bin", 10)
+        host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[0].id; refusal.code = "files_not_ready"; refusal.file_ids = [file.id]
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+        try host.answer(1, refusing: "request_id_reused")
+        try host.answer()
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertNotEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        XCTAssertNotEqual(host.files(host.prompts[1]), [file.id])
+        XCTAssertEqual(host.files(host.prompts[1]), host.sender.messages.first?.files.map(\.id))
+    }
+
     func testAMessageTheHostMayHaveCanOnlyBeSentAgain() throws {
         let host = try FileHost()
         let id = host.sender.send("text", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
@@ -3439,7 +3455,7 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertNil(host.sender.cancel(id, through: host.fixture.client), "sent as a new message, the agent would get it twice")
         host.sender.retry(id, takeover: false, through: host.fixture.client)
         XCTAssertEqual(host.sender.messages.first?.canCancel, false)
-        try host.answer()
+        XCTAssertEqual(host.asked.count, 2, "it goes as it was, and asks about no file first")
         XCTAssertEqual(host.prompts.count, 2)
         XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
         var refusal = AtemSessionMessage(op: "error")
