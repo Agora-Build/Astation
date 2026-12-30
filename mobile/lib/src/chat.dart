@@ -203,6 +203,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final conversation = _conversation ?? current;
     final connected = live?.connected == true;
+    final load = controller.load(agent.target);
     final sending = _sending();
     final messages = conversation?.messages ?? const <ChatMessage>[];
     // Only a host that answered about tasks gets the switch.
@@ -267,14 +268,26 @@ class _ConversationPaneState extends State<ConversationPane> {
                               ),
                             ),
                             const SizedBox(height: 2),
-                            Text(
-                              controller.hostName(agent.target.host),
-                              key: const ValueKey('chat-header-host'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            DefaultTextStyle.merge(
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: AppColors.muted,
+                              ),
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      controller.hostName(agent.target.host),
+                                      key: const ValueKey('chat-header-host'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (load != null) ...[
+                                    const Text(' · '),
+                                    HostLoadText(load),
+                                  ],
+                                ],
                               ),
                             ),
                           ],
@@ -3264,6 +3277,33 @@ Future<void> showConversationSwitcher(
   );
 }
 
+/// "C12M43D84", or the same in words, with what is high in red.
+class HostLoadText extends StatelessWidget {
+  const HostLoadText(this.parts, {super.key, this.inWords = false});
+  final List<HostLoadPart> parts;
+  final bool inWords;
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+    TextSpan(
+      children: [
+        for (final (index, part) in parts.indexed) ...[
+          if (inWords && index > 0) const TextSpan(text: ' · '),
+          TextSpan(
+            text: inWords ? part.words : part.short,
+            style: part.high
+                ? TextStyle(color: Theme.of(context).colorScheme.error)
+                : null,
+          ),
+        ],
+      ],
+    ),
+    maxLines: inWords ? null : 1,
+    style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+    semanticsLabel: parts.map((part) => part.words).join(', '),
+  );
+}
+
 Future<void> showAgentDetails(
   BuildContext context,
   WorkspaceController controller,
@@ -3290,7 +3330,14 @@ Future<void> showAgentDetails(
               contentPadding: EdgeInsets.zero,
               leading: ProviderSymbol(provider: agent.provider),
               title: Text(agent.name),
-              subtitle: Text(controller.hostName(agent.target.host)),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(controller.hostName(agent.target.host)),
+                  if (controller.load(agent.target) case final load?)
+                    HostLoadText(load, inWords: true),
+                ],
+              ),
               trailing: const Icon(Icons.swap_horiz),
               onTap: () {
                 Navigator.pop(sheetContext);

@@ -1272,6 +1272,40 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('the chat shows how busy its host is', (tester) async {
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = PreviewGateway(signedIn: true)
+      ..load = const HostLoad(
+        cpu: 12,
+        memory: 43,
+        disks: {'codex-preview': 94, 'claude-preview': 94},
+      );
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    final numbers = find.text('C12M43D94', findRichText: true);
+    expect(numbers, findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('CPU 12 %, Memory 43 %, Disk 94 %')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Conversation details'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('CPU 12 % · Memory 43 % · Disk 94 %', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.tapAt(const Offset(160, 20));
+    await tester.pumpAndSettle();
+
+    gateway.drop();
+    await tester.pumpAndSettle();
+    expect(numbers, findsNothing, reason: 'they would be old');
+  });
+
   testWidgets('an open chat stays while its host is away', (tester) async {
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;

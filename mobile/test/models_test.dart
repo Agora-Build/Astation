@@ -162,6 +162,45 @@ void main() {
     expect(hostTitle(other, [genie, other]), '\u2068私のパソコン\u2069 · 33334444');
   });
 
+  test('a host’s load is written as Atem writes it', () {
+    List<HostLoadPart> parts(Map<String, Object?> json) =>
+        HostLoad.fromJson(json).parts('a');
+    final full = parts({
+      'cpu': 7,
+      'cpuLong': false,
+      'memory': 43,
+      'disks': {'a': 100},
+    });
+    expect(full.map((part) => part.short), ['C07', 'M43', 'D99']);
+    expect(full.map((part) => part.words), [
+      'CPU 7 %',
+      'Memory 43 %',
+      'Disk 100 %',
+    ]);
+    expect(full.map((part) => part.high), [false, false, true]);
+    final busy = parts({
+      'cpu': 97,
+      'cpuLong': false,
+      'memory': 90,
+      'disks': {'b': 95},
+    });
+    expect(busy.map((part) => part.high), [
+      false,
+      false,
+      false,
+    ], reason: 'a short build stays quiet');
+    expect(busy.last.short, 'D--');
+    expect(
+      parts({
+        'cpu': null,
+        'cpuLong': true,
+        'memory': null,
+        'disks': <String, Object?>{},
+      }).map((part) => part.short),
+      ['C--', 'M--', 'D--'],
+    );
+  });
+
   test('an account keeps only a real name and an https picture', () {
     final full = AccountSummary.fromJson({
       'id': 'ab1',

@@ -162,6 +162,7 @@ class HostSummary {
     this.pairedOn,
     this.machineProof,
     this.activityChanges = 0,
+    this.load,
   });
   final String id;
   final String name;
@@ -192,6 +193,9 @@ class HostSummary {
   /// How many changed messages and tasks the host has told of on this
   /// connection, so an open Activity page knows when to read on.
   final int activityChanges;
+
+  /// Null while the host isn't connected, or hasn't said yet.
+  final HostLoad? load;
 
   /// The host as a sentence names it: its own name, else the one it paired
   /// under.
@@ -242,7 +246,56 @@ class HostSummary {
     activityChanges: json['activityChanges'] == null
         ? 0
         : _integer(json, 'activityChanges'),
+    load: json['load'] == null
+        ? null
+        : HostLoad.fromJson(_object(json['load'])),
   );
+}
+
+/// One of the numbers that say how busy a host is, null when its Atem couldn't
+/// read it.
+typedef HostLoadPart = ({String name, int? percent, bool high});
+
+extension HostLoadWords on HostLoadPart {
+  /// "C12", or "C--". 100 is written as 99, so it keeps its two digits.
+  String get short =>
+      name[0] +
+      (percent == null ? '--' : '${math.min(percent!, 99)}'.padLeft(2, '0'));
+  String get words => '$name ${percent == null ? '--' : '$percent %'}';
+}
+
+/// How busy a host is, as its Atem last said it: percentages.
+@immutable
+class HostLoad {
+  const HostLoad({
+    this.cpu,
+    this.cpuLong = false,
+    this.memory,
+    this.disks = const {},
+  });
+  final int? cpu, memory;
+
+  /// The CPU has been above 90 for five minutes.
+  final bool cpuLong;
+
+  /// By session, the disk with the session's folder.
+  final Map<String, int> disks;
+
+  factory HostLoad.fromJson(Map<String, Object?> json) => HostLoad(
+    cpu: json['cpu'] as int?,
+    cpuLong: json['cpuLong'] == true,
+    memory: json['memory'] as int?,
+    disks: _object(json['disks']).cast<String, int>(),
+  );
+
+  List<HostLoadPart> parts(String session) {
+    final disk = disks[session];
+    return [
+      (name: 'CPU', percent: cpu, high: cpuLong),
+      (name: 'Memory', percent: memory, high: (memory ?? 0) > 90),
+      (name: 'Disk', percent: disk, high: (disk ?? 0) > 90),
+    ];
+  }
 }
 
 @immutable

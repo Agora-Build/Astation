@@ -900,6 +900,7 @@ class PreviewGateway implements AstationGateway {
 
   /// More paired hosts, after Genie and Studio.
   List<HostSummary> extraHosts = const [];
+  HostLoad? load;
 
   /// Moves when the phone says a host's lock may have changed.
   int lockRevision = 0;
@@ -992,6 +993,7 @@ class PreviewGateway implements AstationGateway {
                   : genieAway,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
+              load: genieOnline ? load : null,
               attachment: 'preview-attachment',
               lastLaunch: access == DeviceAccess.control && journalLaunch
                   ? _receipts.values.lastOrNull

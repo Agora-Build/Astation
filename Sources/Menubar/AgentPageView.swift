@@ -124,6 +124,7 @@ struct AgentPageView: View {
                     HStack(spacing: 8) {
                         AgentStatusView(agent: agent)
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
+                        if let load = hub.hostLoad(clientID: opened.clientID) { HostLoadView(parts: load.parts(session: opened.agentID)) }
                         if let group = groups.name(agent?.groupID) { GroupPill(group) }
                     }
                     .font(.callout)

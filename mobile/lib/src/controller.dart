@@ -203,6 +203,10 @@ class WorkspaceController extends ChangeNotifier {
     null => id,
   };
 
+  /// How busy the host of [target] is, null while nobody says.
+  List<HostLoadPart>? load(AgentTarget target) =>
+      host(target.host)?.load?.parts(target.session);
+
   List<RecentChat> get recentChats {
     final state = snapshot;
     if (state == null) return [];
