@@ -15,6 +15,7 @@ struct AgentPageView: View {
     @ObservedObject var groups: AccountGroups
     @ObservedObject var help: ChatHelp
     @ObservedObject var recall: ChatRecall
+    @ObservedObject var talk: ChatTalk
     let opened: AgentTerminalController.Opened
     /// Wide enough for a panel to stand beside the chat. In a narrower window it covers a part of it.
     @State private var isWide = true
@@ -22,8 +23,9 @@ struct AgentPageView: View {
     private var tab: AgentPageTab { terminal.tab }
     private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
     private var list: ChatCommand? { tab == .chat ? recall.list : nil }
+    private var showsTalk: Bool { tab == .chat && talk.isShown }
     /// Taken from the header and the chat, not from the terminal behind them, which keeps its size.
-    private var beside: CGFloat { (explanation != nil || list != nil) && isWide ? ExplainPanel.width : 0 }
+    private var beside: CGFloat { (explanation != nil || list != nil || showsTalk) && isWide ? ExplainPanel.width : 0 }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -37,10 +39,7 @@ struct AgentPageView: View {
 
     private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
 
-    private var hostName: String {
-        guard let client = hub.client(withId: opened.clientID) else { return terminal.chat.map { hub.name(of: $0.atem_device_id) } ?? "Host" }
-        return HostDisplayName.read(client.displayName) ?? client.label
-    }
+    private var hostName: String { hub.hostName(clientID: opened.clientID, device: terminal.chat?.atem_device_id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -100,6 +99,7 @@ struct AgentPageView: View {
                 EarlierPanel(recall, list: list, agent: opened.kind,
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
             }
+            if showsTalk { TalkPanel(talk: talk, agent: AgentAuthText.provider(opened.kind)) }
         }
         .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
@@ -126,6 +126,10 @@ struct AgentPageView: View {
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
                         if let load = hub.hostLoad(clientID: opened.clientID) { HostLoadView(parts: load.parts(session: opened.agentID)) }
                         if let group = groups.name(agent?.groupID) { GroupPill(group) }
+                        if talk.isRunning, !showsTalk {
+                            Button(action: terminal.openTalk) { Image(systemName: "waveform").foregroundStyle(Color(WindowLook.chosenItem)) }
+                                .buttonStyle(.plain).help("Real-time discussion").accessibilityLabel("Real-time discussion")
+                        }
                     }
                     .font(.callout)
                 }
@@ -190,6 +194,7 @@ private struct ChatComposer: View {
                 }, press: recall.press, focus: recall.focus)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
+                TalkButton(action: terminal.openTalk).disabled(!terminal.composer.canSend)
                 Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)

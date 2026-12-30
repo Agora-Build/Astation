@@ -218,6 +218,32 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         }
     }
 
+    func testADiscussionEndsWithItsAccountAndTheRepoStaysAllowed() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let controller = AgentTerminalController(hubManager: fixture.hub), made = MadeUpTalk()
+        made.put(in: controller)
+        defer { controller.close() }
+        let agent = try AtemAgentInfo(session: JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+            "session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222", "provider": "claude", "cwd_label": "Portal",
+            "state": "running", "activity": "ready", "activity_since": 1, "controller": NSNull(), "capabilities": ["chat-v1"], "created_at": 1] as [String: Any])))
+        controller.open(clientId: "host", agent: agent)
+        controller.openTalk()
+        try await waitUntil { if case .ask = controller.talk.page { true } else { false } }
+        controller.talk.allow()
+        made.start()
+        controller.talk.close()
+        controller.openTalk()
+        XCTAssertTrue(controller.talk.isRunning, "asked once")
+        made.start()
+        XCTAssertTrue(made.voice.isOn)
+
+        try await fixture.hub.signOutAccount()
+        XCTAssertFalse(made.voice.isOn)
+        XCTAssertNil(controller.talk.page)
+        XCTAssertTrue(TalkRepos(defaults: fixture.defaults, account: "test-owner").contains("Portal"))
+    }
+
     func testSigningOutDeletesTheEarlierMessagesAndAnExpiredSignInDoesnt() async throws {
         let chat = EarlierMessages.ChatID(host: "host-a", session: "ses-aaaaaaaaaaaa")
         for next in ["test-owner", "second-owner", nil] {

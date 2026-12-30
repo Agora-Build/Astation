@@ -545,13 +545,22 @@ class AstationHubManager: ObservableObject {
     }
 
     /// What the Station's AI writes about a chat's message.
-    @MainActor func askAI(_ ask: RemoteAIAsk) async throws -> String {
+    @MainActor func askAI(_ ask: RemoteAIAsk) async throws -> String { try await stationAI().askAI(ask) }
+
+    /// Whether the Station has the voice AI for a real-time discussion.
+    @MainActor func offersTalk() async throws -> Bool { try await stationAI().offersTalk() }
+
+    @MainActor func talkLink() throws -> RemoteTalkLink { RemoteTalkSocket(station: try stationAI()) }
+
+    @MainActor private func stationAI() throws -> RemoteRecoveryHTTP {
         guard !needsAccountSignIn, let owner = signedInAccount else { throw AccountLoginError.signInRequired }
         let epoch = accountGeneration, origin = stationRelayUrl
-        return try await verifierTransport { [weak self] in
+        return try verifierTransport { [weak self] in
             self?.accountGeneration == epoch && self?.signedInAccount == owner && self?.stationRelayUrl == origin
-        }.askAI(ask)
+        }
     }
+
+    @MainActor var talkRepos: TalkRepos? { signedInAccount.map { TalkRepos(defaults: accountDefaults, account: $0) } }
 
     /// Runs `body` with `reach`, which opens r9 channels through Station to the given hosts of a signed list
     /// that this Mac holds no channel to and waits for their welcomes. They close when `body` returns.

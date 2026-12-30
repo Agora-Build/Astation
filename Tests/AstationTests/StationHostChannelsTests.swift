@@ -480,9 +480,9 @@ final class StationHostSessionRoutingTests: XCTestCase {
 
     /// A message with files goes out later, maybe when the owner is elsewhere. It mustn't leave this Mac in control then.
     /// The host's client once it is welcome and lists two agents.
-    private func welcomed(_ f: TerminalHubFixture) throws -> (client: AtemSessionClient, process: String) {
-        f.hub.openStationHost(host)
-        let client = try XCTUnwrap(f.hub.sessionClient(for: id)), context = try XCTUnwrap(client.context)
+    private func welcomed(_ f: TerminalHubFixture, _ other: AtemSessionClient? = nil) throws -> (client: AtemSessionClient, process: String) {
+        if other == nil { f.hub.openStationHost(host) }
+        let client = try XCTUnwrap(other ?? f.hub.sessionClient(for: id)), context = try XCTUnwrap(client.context)
         let process = "22222222-2222-4222-8222-222222222222", runtime = "11111111-1111-4111-8111-111111111111"
         var welcome = AtemSessionMessage(op: "welcome")
         (welcome.revision, welcome.features, welcome.client_kind, welcome.permissions) = (9, AtemSessionWire.features.sorted(), "native", ["view", "control"])
@@ -535,6 +535,162 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(store.chat(chat).messages.count, 1)
     }
 
+    /// Opens the first agent's page with a discussion that talks to nobody.
+    private func discussing(_ f: TerminalHubFixture, _ made: MadeUpTalk) async throws -> AgentTerminalController {
+        _ = try welcomed(f)
+        let controller = AgentTerminalController(hubManager: f.hub)
+        made.put(in: controller)
+        controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
+        controller.openTalk()
+        for _ in 0..<200 { if case .ask = controller.talk.page { break }; try await Task.sleep(for: .milliseconds(5)) }
+        controller.talk.allow()
+        made.start()
+        XCTAssertTrue(controller.talk.isRunning)
+        return controller
+    }
+
+    func testADiscussionStaysWithItsAgent() async throws {
+        let (f, _, _) = try hub(), made = MadeUpTalk(), controller = try await discussing(f, made)
+        defer { controller.close() }
+        // One panel at a time stands beside the chat.
+        controller.help.explain(.init(id: "m1", text: "Words"), words: nil, before: [])
+        XCTAssertFalse(controller.talk.isShown)
+        controller.openTalk()
+        XCTAssertTrue(controller.talk.isShown)
+        XCTAssertNil(controller.help.explanation)
+        controller.recall.open(.links)
+        XCTAssertFalse(controller.talk.isShown)
+        controller.openTalk()
+        XCTAssertNil(controller.recall.list)
+        XCTAssertTrue(made.voice.isOn, "it went on all the time")
+
+        controller.tab = .terminal
+        controller.select(client: id)
+        XCTAssertTrue(controller.talk.isRunning)
+        controller.openTalk()
+        XCTAssertEqual(controller.tab, .chat)
+
+        let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        controller.open(clientId: id, agent: agents[0], tab: .tasks)
+        XCTAssertTrue(controller.talk.isRunning, "the same agent")
+        let ends: [(String, () -> Void)] = [("another agent", { controller.open(clientId: self.id, agent: agents[1]) }), ("another host", { controller.select(client: "other") }),
+            ("a group", { controller.selectedGroup = "group" }), ("the window", { controller.close() })]
+        for (what, end) in ends {
+            controller.open(clientId: id, agent: agents[0])
+            controller.openTalk()
+            for _ in 0..<200 { if case .ask = controller.talk.page { controller.talk.allow() }; try await Task.sleep(for: .milliseconds(1)); if controller.talk.isRunning { break } }
+            made.start()
+            XCTAssertTrue(made.voice.isOn, what)
+            end()
+            XCTAssertFalse(made.voice.isOn, what)
+            XCTAssertFalse(controller.talk.isRunning, what)
+            XCTAssertNil(controller.talk.page, what)
+        }
+    }
+
+    func testADiscussionsMessageGoesThroughTheChat() async throws {
+        let (f, _, _) = try hub(), made = MadeUpTalk(), controller = AgentTerminalController(hubManager: f.hub)
+        _ = try welcomed(f)
+        controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
+        defer { controller.close() }
+        // The hub's channel never opens here, so the chat has its own.
+        let client = AtemSessionClient(context: { [id] in f.hub.sessionContext(for: id) }, send: { _, _ in true }, files: f.hub.chatFiles,
+            sendChat: { _, _ in true }, openChannel: { _ in })
+        client.start()
+        _ = try welcomed(f, client)
+        let chatted = AgentTalkChat(terminal: controller, hub: f.hub, opened: try XCTUnwrap(controller.opened), client: { _ in client })
+        let talk = RemoteTalk(chat: chatted, voice: made.voice, link: made.link)
+        talk.start(language: "en")
+        defer { talk.end() }
+        made.start()
+        let context = try XCTUnwrap(client.context), target = try XCTUnwrap(controller.session?.target), sender = f.hub.chatFiles
+        _ = client.readChat(target)
+        let chat = try XCTUnwrap(client.chatSnapshot(target)?.chat_id)
+        var sequence: UInt64 = 0
+        func event(_ op: String, _ fields: [String: Any]) throws {
+            let data: [String: Any] = ["v": 1, "op": op, "conversationId": chat, "agentId": target.session_id, "generation": target.process_gen, "sequence": sequence]
+            sequence += 1
+            guard case .agentChat(let event) = try AstationMessage.decodePacket(JSONSerialization.data(withJSONObject: ["type": "agentChat",
+                "data": data.merging(fields) { $1 }])) else { return XCTFail("chat") }
+            client.receiveChat(event, from: context.route)
+        }
+        func message(_ id: String, _ role: String, _ text: String, request: String? = nil) throws {
+            var fields: [String: Any] = ["messageId": id, "role": role, "turnId": "turn-1", "createdAt": 1_760_500_000_000, "history": sequence < 3,
+                "parts": [["id": "p1", "kind": "text", "markdown": text]]]
+            fields["requestId"] = request
+            try event("message", fields)
+        }
+        func activity(_ activity: String, _ seq: UInt64) throws {
+            var change = AtemSessionMessage(op: "session_changed")
+            (change.runtime_gen, change.runtime_epoch, change.seq) = (client.welcome?.runtime_gen, 1, seq)
+            change.descriptor = try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+                "session_id": target.session_id, "process_gen": target.process_gen, "provider": "codex", "cwd_label": "Astation", "state": "running",
+                "activity": activity, "activity_since": 1, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1] as [String: Any]))
+            client.receive(change, from: context.route)
+        }
+        func until(_ what: String, _ met: () -> Bool) async throws {
+            for _ in 0..<500 where !met() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(met(), what)
+        }
+        try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        try message("m1", "assistant", "The checks passed.")
+        try event("history_end", ["page": ["selector": "newest", "count": 1, "content_bytes": 100, "wire_bytes": 1000, "end": true,
+            "coverage": "complete", "truncated": false, "holes": [], "oldest_retained": NSNull()]])
+        // The chat came after the discussion's start.
+        try await until("the chat is known") { made.link.sent.contains { if case .context(let about) = $0 { about.contains("The checks passed.") } else { false } } }
+
+        made.link.heard(.call(id: "a", .askAgent("Is a restore tested?")))
+        let waiting = try XCTUnwrap(sender.messages.first)
+        XCTAssertEqual(waiting.text, "Is a restore tested?")
+        XCTAssertTrue(sender.isDiscussed(request: waiting.requestID))
+        XCTAssertEqual(made.link.results, [], "the host hasn't answered")
+        var receipt = AtemSessionMessage(op: "receipt")
+        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (waiting.requestID, target, "prompt", .completed, 100)
+        client.receive(receipt, from: context.route)
+        client.tick()
+        talk.refresh()
+        XCTAssertEqual(made.link.results, [.asked])
+        XCTAssertEqual(sender.messages, [])
+        XCTAssertTrue(sender.isDiscussed(request: waiting.requestID), "the chat still marks it")
+        XCTAssertFalse(sender.isDiscussed(request: nil))
+
+        try message("m2", "user", "Is a restore tested?", request: waiting.requestID)
+        try activity("working", 2)
+        try message("m3", "assistant", "Let me look.")
+        try await Task.sleep(for: .milliseconds(1_300))
+        XCTAssertEqual(made.link.told, [], "the turn still runs")
+        try activity("ready", 3)
+        try message("m4", "assistant", "Not yet.")
+        try await until("the answer") { !made.link.told.isEmpty }
+        XCTAssertEqual(made.link.told, ["[Codex answered] Not yet."])
+        guard case .context(let about)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
+        XCTAssertTrue(about.contains("Not yet."))
+
+        var approval = AtemSessionMessage(op: "approval_request")
+        (approval.approval_id, approval.session_id, approval.process_gen) = ("88888888-8888-4888-8888-888888888888", target.session_id, target.process_gen)
+        (approval.tool, approval.summary, approval.created_at, approval.always_rules) = ("Bash", "npm test --token=secret", 1_760_500_000_000, [])
+        client.receive(approval, from: context.route)
+        f.hub.approvalInbox.sync(sourceID: id, client: client, host: "Genie")
+        try await until("the approval") { made.link.told.count == 2 }
+        XCTAssertEqual(made.link.told.last, "[Codex waits for an approval on the card.]")
+        XCTAssertFalse("\(made.link.sent)".contains("secret"))
+
+        // Cancelled where it waits.
+        made.link.heard(.call(id: "b", .askAgent("And the phones?")))
+        controller.files.cancel(try XCTUnwrap(sender.messages.first).id, through: client)
+        talk.refresh()
+        XCTAssertEqual(made.link.results.count, 1, "a message the host may have can't be cancelled")
+        (receipt.request_id, receipt.state) = (sender.messages.first?.requestID, .rejected)
+        client.receive(receipt, from: context.route)
+        client.tick()
+        talk.refresh()
+        XCTAssertEqual(made.link.results.last, .error("The host refused this message."))
+        controller.files.cancel(try XCTUnwrap(sender.messages.first).id, through: client)
+        talk.refresh()
+        XCTAssertEqual(made.link.told.last, "[The user cancelled the message to Codex.]")
+        XCTAssertEqual(controller.prompt, "And the phones?")
+    }
+
     func testTypedTextStaysWithItsAgent() throws {
         let (f, _, _) = try hub(), store = f.hub.earlierMessages
         store.use(account: "owner")
@@ -574,7 +730,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
         defer { controller.close() }
         let hosting = NSHostingView(rootView: AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
-            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, opened: try XCTUnwrap(controller.opened)))
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk, opened: try XCTUnwrap(controller.opened)))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting; window.orderBack(nil)
         defer { window.close() }
