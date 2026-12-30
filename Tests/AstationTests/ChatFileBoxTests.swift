@@ -187,6 +187,18 @@ final class ChatFileBoxTests: XCTestCase {
         XCTAssertEqual(prompt.text, "")
     }
 
+    func testAnAgentsCommandGoesWithItsFilesAndComesBackWithTwoSlashes() async throws {
+        box.add([try file("1.txt")])
+        try await settle { box.reading == 0 }
+        prompt.text = "//links"
+        XCTAssertEqual(box.send(to: target, through: offline), "/links")
+        XCTAssertEqual(box.sender.messages.first?.text, "/links")
+        box.cancel(try XCTUnwrap(box.sender.messages.first?.id), through: nil)
+        XCTAssertEqual(prompt.text, "//links")
+        prompt.text = String(repeating: "a", count: 32_769)
+        XCTAssertNil(box.send(to: target, through: offline), "what stays in the box wasn't said")
+    }
+
     func testAFileReadWhileAMessageComesBackFindsNoRoom() async throws {
         box.add(try (1...10).map { try file("\($0).txt") })
         try await settle { box.reading == 0 }

@@ -2497,6 +2497,86 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
     }
 
+    /// The chat gives its messages to the lists as it shows them. A list loads older ones when its end is in sight,
+    /// also while the chat stays at its newest.
+    @MainActor
+    func testTheListsFillFromTheChatAndLoadOlderMessages() throws {
+        final class Hub: ObservableObject {}
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            @ObservedObject var recall: ChatRecall
+            let client: AtemSessionClient, target: AtemSessionTarget, help = noHelp
+            var body: some View {
+                HStack(spacing: 0) {
+                    AgentChatTimeline(client: client, target: target, help: help, recall: recall)
+                    if let list = recall.list { EarlierPanel(recall, list: list, agent: "Codex", client: client, target: target).id(list) }
+                }
+            }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let hub = Hub(), store = EarlierMessages(), recall = ChatRecall(prompt: .constant(""), store: store)
+        store.use(account: "account-a"); recall.show(f.target); recall.name = "Setup"
+        let chat = EarlierMessages.ChatID(f.target)
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, recall: recall, client: f.client, target: f.target))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ done: () -> Bool = { false }) {
+            for _ in 0..<20 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        }
+        var sequence: UInt64 = 1
+        func add(_ ids: ClosedRange<Int>, page pageID: String? = nil, more: Bool) throws {
+            for index in ids {
+                var fields = message("m\(index)", text: "Message \(index), https://a.com/\(index)", history: true)
+                fields["createdAt"] = 1_760_500_000_000 + index * 1000
+                fields["role"] = index % 2 == 0 ? "user" : "assistant"
+                fields["page_id"] = pageID
+                try event(f, "message", sequence, fields: fields); sequence += 1
+            }
+            var page = page(ids.count, selector: pageID == nil ? "newest" : "before")
+            page["end"] = !more; page["next"] = more ? "cursor-\(sequence)" : nil
+            var fields: [String: Any] = ["page": page]; fields["page_id"] = pageID
+            try event(f, "history_end", sequence, fields: fields); sequence += 1
+        }
+        var asked: [AgentChatWire] { f.chats.filter { $0.op == "history" } }
+
+        settle { !f.chats.isEmpty }
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        try add(101...140, more: true)
+        settle { store.chat(chat).messages.count == 20 }
+        XCTAssertEqual(store.chat(chat).messages.first?.text, "Message 140, https://a.com/140")
+        XCTAssertEqual(store.chat(chat).links.map(\.from).prefix(2), [.you, .agent])
+        settle()
+        XCTAssertEqual(asked.count, 0)
+
+        recall.open(.links); settle()
+        XCTAssertEqual(asked.count, 0, "its end isn't in sight")
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func turnToTheEnd() throws {
+            for _ in 0..<4 {
+                let list = try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.last)
+                list.contentView.scroll(to: NSPoint(x: 0, y: (list.documentView?.frame.height ?? 0) - list.contentView.bounds.height)); settle()
+            }
+        }
+        try turnToTheEnd()
+        XCTAssertEqual(asked.map(\.before), ["m101"])
+        try add(61...100, page: try XCTUnwrap(asked.last?.page_id), more: true); settle()
+        XCTAssertEqual(store.chat(chat).links.count, 80)
+        XCTAssertEqual(asked.count, 1, "the older ones pushed the end out of sight")
+
+        recall.open(.history); settle()
+        XCTAssertEqual(asked.count, 1)
+        try turnToTheEnd()
+        XCTAssertEqual(asked.count, 2)
+        try add(41...60, page: try XCTUnwrap(asked.last?.page_id), more: false); settle()
+        try turnToTheEnd()
+        XCTAssertEqual(asked.count, 2, "there are no more")
+        XCTAssertEqual(store.chat(chat).links.count, 100)
+    }
+
     /// The list becomes shorter as the message box grows. One answer can be a hundred times as long as the next.
     @MainActor
     func testTheChatStaysInSightWhileTheMessageBoxGrows() throws {

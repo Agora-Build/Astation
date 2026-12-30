@@ -43,15 +43,22 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published private(set) var session: OpenSession?
     /// What the Terminal tab shows, kept while an agent is open.
     @Published private(set) var terminalView: NSView?
-    @Published var prompt = "" { didSet { if prompt.isEmpty != oldValue.isEmpty { help.clearNote() } } }
+    @Published var prompt = "" {
+        didSet {
+            if prompt.isEmpty != oldValue.isEmpty { help.clearNote() }
+            recall.boxChanged(prompt)
+        }
+    }
     private(set) lazy var help = ChatHelp(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 }) {
         [hubManager] in try await hubManager.askAI($0)
     }
+    private(set) lazy var recall = ChatRecall(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
+        store: hubManager.earlierMessages)
     /// The files in the Chat tab's message box.
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
     /// The open chat, also while its host is away.
-    private(set) var chat: AtemSessionTarget?
+    private(set) var chat: AtemSessionTarget? { didSet { recall.show(chat) } }
     /// The open chat while the owner is in this app. A message that goes out later mustn't leave this Mac in control.
     private var chatInFront: AtemSessionTarget? {
         isOpen && appIsActive() && terminalView?.window?.isMiniaturized != true ? session?.target : nil
@@ -87,6 +94,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let target: AtemSessionTarget
         let requestID: String
         let text: String
+        /// What the box held.
+        let typed: String
     }
     private var promptDraft: PromptDraft?
     private var confirmingTakeover = false
@@ -117,6 +126,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
     init(hubManager: AstationHubManager) {
         self.hubManager = hubManager
         super.init()
+        // One panel at a time stands beside the chat.
+        help.willExplain = { [weak self] in self?.recall.close() }
+        recall.willOpen = { [weak self] in self?.help.closeExplanation() }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
         terminal.sessionClient = sessions
@@ -144,6 +156,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         help.reset()
         files.reset()
         chat = nil
+        recall.reset()
         promptDraft = nil
         prompt = ""
         (task, taskFailure) = ("", nil)
@@ -153,6 +166,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         terminal.sessionClient = sessions
         hostName = hubManager.client(withId: clientId)?.label ?? "Atem"
         if terminalView == nil { createTerminalView() }
+        recall.name = agent?.name ?? hostName
         isOpen = true
         self.tab = tab
         opened = agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }
@@ -230,6 +244,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         help.reset()
         files.reset()
         chat = nil
+        recall.reset()
         opened = nil
         terminal.close()
         terminal.render = nil
@@ -305,7 +320,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let supportsPrompts = terminal.session.flatMap { sessions.registry[$0.terminalId] }?.capabilities.contains("chat-v1") == true
         if let draft = promptDraft, let record = sessions.journal.snapshot.requests.first(where: { $0.requestId == draft.requestID }),
            record.receipt != nil || (record.refusal != nil && record.refusal?.code != "lease_held") {
-            if let receipt = record.receipt, receipt.state != .rejected, prompt == draft.text { prompt = "" }
+            if let receipt = record.receipt, receipt.state != .rejected, prompt == draft.typed { prompt = "" }
             promptDraft = nil
         }
         let refusedHolder = promptDraft.flatMap { draft in
@@ -416,16 +431,17 @@ final class AgentTerminalController: NSObject, ObservableObject {
             }
             return
         }
+        if let command = ChatCommand(rawValue: prompt.trimmingCharacters(in: .whitespacesAndNewlines)) { recall.open(command); return }
         guard files.reading == 0, let target = promptTarget else { return }
         if !files.drafts.isEmpty {
-            if composer.canSend { files.send(to: target, through: sessions) }
+            if composer.canSend, let text = files.send(to: target, through: sessions) { recall.sent(text) }
             return
         }
-        let text = prompt
+        let text = ChatCommand.sent(prompt)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let draft = PromptDraft(target: target, requestID: UUID().uuidString.lowercased(), text: text)
+        let draft = PromptDraft(target: target, requestID: UUID().uuidString.lowercased(), text: text, typed: prompt)
         promptDraft = draft
-        if sessions.submit(target, kind: "prompt", text: text, requestID: draft.requestID) == nil { promptDraft = nil }
+        if sessions.submit(target, kind: "prompt", text: text, requestID: draft.requestID) == nil { promptDraft = nil } else { recall.sent(text) }
         refresh()
     }
 

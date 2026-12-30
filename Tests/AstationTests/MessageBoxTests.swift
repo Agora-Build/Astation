@@ -9,16 +9,19 @@ final class MessageBoxTests: XCTestCase {
         @Published var sending = false
         var sent: [String] = []
         var pasted: [ChatFileSource] = []
+        var pressed: [MessageBoxKey] = []
+        var takes = false
+        @Published var focus = 0
     }
     private struct Page: View {
         @ObservedObject var model: Model
         var body: some View {
             VStack(spacing: 0) {
                 ScrollView { Text("Chat").frame(maxWidth: .infinity) }
-                MessageBox(placeholder: "Message", text: $model.text, send: { model.sent.append(model.text) }) { board in
+                MessageBox(placeholder: "Message", text: $model.text, send: { model.sent.append(model.text) }, pasteFiles: { board in
                     model.pasted = ChatFileSource.read(board)
                     return !model.pasted.isEmpty
-                }
+                }, press: { model.pressed.append($0); return model.takes }, focus: model.focus)
                 .disabled(model.sending).padding()
             }
         }
@@ -142,5 +145,56 @@ final class MessageBoxTests: XCTestCase {
         box.pasteFiles = nil
         copy { board.setData(picture, forType: .png) }
         XCTAssertTrue(ChatFileSource.isOn(board))
+    }
+
+    func testTheChatIsAskedForTheArrowsReturnTabAndEscape() throws {
+        let model = Model(), (editor, press) = try open(model)
+        let up = ("\u{F700}", UInt16(126)), down = ("\u{F701}", UInt16(125)), arrows: NSEvent.ModifierFlags = [.function, .numericPad]
+        func asked(_ key: (String, UInt16), _ flags: NSEvent.ModifierFlags) throws -> [MessageBoxKey] {
+            model.pressed = []
+            try press(key.0, key.1, flags)
+            return model.pressed
+        }
+        XCTAssertEqual(try asked(up, arrows), [.up(onFirstLine: true)])
+        XCTAssertEqual(try asked(down, arrows), [.down(onLastLine: true)])
+        // The second line wraps, so there are four.
+        model.text = "one\n" + String(repeating: "word ", count: 15) + "\nlast"
+        try press("", 63, [])
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: (model.text as NSString).length, length: 0), "text that is put here has the cursor at its end")
+        XCTAssertEqual(try asked(down, arrows), [.down(onLastLine: true)])
+        XCTAssertEqual(try (0..<4).flatMap { _ in try asked(up, arrows) }, [false, false, false, true].map(MessageBoxKey.up))
+        XCTAssertEqual(try (0..<4).flatMap { _ in try asked(down, arrows) }, [false, false, false, true].map(MessageBoxKey.down))
+        model.text = "one\n"; try press("", 63, [])
+        XCTAssertEqual(try asked(up, arrows), [.up(onFirstLine: false)], "an empty last line is a line too")
+        editor.setSelectedRange(NSRange(location: 0, length: 2))
+        XCTAssertEqual(try asked(up, arrows), [.up(onFirstLine: false)], "the arrow ends the selection")
+        for flags: NSEvent.ModifierFlags in [.shift, .option, .command] { XCTAssertEqual(try asked(up, arrows.union(flags)), []) }
+        XCTAssertEqual(try asked(("\r", 36), .shift), [])
+
+        model.text = "one"; model.takes = true; try press("", 63, [])
+        XCTAssertEqual(try asked(("\r", 36), []), [.enter])
+        XCTAssertEqual(try asked(("\t", 48), []), [.enter])
+        XCTAssertEqual(try asked(("\u{1B}", 53), []), [.escape])
+        XCTAssertEqual(model.sent, [])
+        XCTAssertTrue(editor.window?.firstResponder === editor)
+        model.takes = false
+        _ = try asked(("\r", 36), [])
+        XCTAssertEqual(model.sent, ["one"])
+
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        for selector in [#selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))] {
+            model.pressed = []
+            _ = editor.delegate?.textView?(editor, doCommandBy: selector)
+            XCTAssertEqual(model.pressed, [], "the input method has the keys until the word is there")
+        }
+    }
+
+    func testTheBoxTakesTheKeyboardWhenAListPutSomethingInIt() throws {
+        let model = Model(), (editor, press) = try open(model)
+        editor.window?.makeFirstResponder(nil)
+        model.text = "from the list"; model.focus += 1; try press("", 63, [])
+        XCTAssertTrue(editor.window?.firstResponder === editor)
+        try press("!", 18, .shift)
+        XCTAssertEqual(model.text, "from the list!")
     }
 }

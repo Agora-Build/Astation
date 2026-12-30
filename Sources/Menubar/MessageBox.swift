@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// The keys a chat may take from its message box. The cursor stands on the first or the last line as one sees them.
+enum MessageBoxKey: Equatable {
+    case up(onFirstLine: Bool), down(onLastLine: Bool), enter, escape
+}
+
 /// Return sends, Shift-Return starts a new line, and the box grows with the lines.
 /// An AppKit text view, because in SwiftUI's field a word that macOS suggests takes Shift-Return, and the page
 /// decides how many of the lines show.
@@ -9,13 +14,17 @@ struct MessageBox: View {
     let send: () -> Void
     /// Takes the files or the picture one pastes, where a message can have some.
     var pasteFiles: ((NSPasteboard) -> Bool)?
+    /// Asked first. False leaves the key to the box.
+    var press: ((MessageBoxKey) -> Bool)?
+    /// Another number gives the box the keyboard.
+    var focus = 0
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var window
     @State private var focused = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
-        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles)
+        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
@@ -44,6 +53,8 @@ private struct MessageEditor: NSViewRepresentable {
     @Binding var focused: Bool
     let send: () -> Void
     let pasteFiles: ((NSPasteboard) -> Bool)?
+    let press: ((MessageBoxKey) -> Bool)?
+    let focus: Int
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -80,7 +91,13 @@ private struct MessageEditor: NSViewRepresentable {
         if editor.string != text {
             editor.inputContext?.discardMarkedText()
             editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            editor.scrollRangeToVisible(editor.selectedRange())
             editor.undoManager?.removeAllActions(withTarget: editor)
+        }
+        if context.coordinator.focus != focus {
+            context.coordinator.focus = focus
+            DispatchQueue.main.async { editor.window?.makeFirstResponder(editor) }
         }
         let enabled = context.environment.isEnabled
         editor.textColor = enabled ? .labelColor : .disabledControlTextColor
@@ -108,8 +125,9 @@ private struct MessageEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var box: MessageEditor
+        var focus: Int
 
-        init(_ box: MessageEditor) { self.box = box }
+        init(_ box: MessageEditor) { (self.box, focus) = (box, box.focus) }
 
         func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
@@ -117,6 +135,7 @@ private struct MessageEditor: NSViewRepresentable {
         }
 
         func textView(_ editor: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if let press = box.press, let key = key(selector, in: editor), press(key) { return true }
             switch selector {
             case #selector(NSResponder.insertNewline(_:)) where NSApp.currentEvent?.modifierFlags.contains(.shift) != true: box.send()
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)): editor.insertNewlineIgnoringFieldEditor(nil)
@@ -125,6 +144,32 @@ private struct MessageEditor: NSViewRepresentable {
             default: return false
             }
             return true
+        }
+
+        /// An input method that still composes a word keeps its keys.
+        private func key(_ selector: Selector, in editor: NSTextView) -> MessageBoxKey? {
+            guard !editor.hasMarkedText() else { return nil }
+            switch selector {
+            case #selector(NSResponder.moveUp(_:)): return .up(onFirstLine: isCursor(in: editor, onFirstLine: true))
+            case #selector(NSResponder.moveDown(_:)): return .down(onLastLine: isCursor(in: editor, onFirstLine: false))
+            case #selector(NSResponder.insertNewline(_:)) where NSApp.currentEvent?.modifierFlags.contains(.shift) != true: return .enter
+            case #selector(NSResponder.insertTab(_:)): return .enter
+            case #selector(NSResponder.cancelOperation(_:)): return .escape
+            default: return nil
+            }
+        }
+
+        private func isCursor(in editor: NSTextView, onFirstLine first: Bool) -> Bool {
+            let cursor = editor.selectedRange(), length = (editor.string as NSString).length
+            guard cursor.length == 0, let layout = editor.layoutManager, let container = editor.textContainer else { return false }
+            layout.ensureLayout(for: container)
+            var line = layout.extraLineFragmentRect
+            if cursor.location < length || layout.extraLineFragmentTextContainer == nil, length > 0 {
+                // Where a long line wraps, the cursor can stand at the end of the upper part.
+                let before = cursor.location == length || cursor.location > 0 && editor.selectionAffinity == .upstream
+                line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: cursor.location - (before ? 1 : 0)), effectiveRange: nil)
+            }
+            return first ? line.minY <= 0 : line.maxY >= layout.usedRect(for: container).maxY
         }
     }
 }

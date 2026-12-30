@@ -16,10 +16,13 @@ final class FramedTaskTests: XCTestCase {
             let input = try XCTUnwrap(item["input"] as? [String: Any])
             let header = try XCTUnwrap(input["header"] as? [String: Any])
             let framed = FramedTask.parse(try XCTUnwrap(item["rendered"] as? String))
+            let message = FramedTask.parse(try XCTUnwrap(item["rendered"] as? String), message: true)
+            XCTAssertEqual(message?.sender, header["kind"] as? String == "message" ? header["sender"] as? String : nil, name)
             guard header["kind"] as? String == "task" else { XCTAssertNil(framed, name); continue }
             tasks += 1
             let text = try XCTUnwrap(input["text"] as? String)
             XCTAssertEqual(framed?.taskID, header["task_id"] as? String, name)
+            XCTAssertEqual(framed?.sender, header["sender"] as? String, name)
             // Atem ends the block with a newline of its own unless the text has one.
             XCTAssertEqual(framed?.prompt, text.hasSuffix("\n") ? String(text.dropLast()) : text, name)
         }
@@ -51,6 +54,6 @@ final class FramedTaskTests: XCTestCase {
         XCTAssertNil(FramedTask.parse(header + "[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time"))
         XCTAssertNil(FramedTask.parse("Look: " + header + "[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n[atem ABAB-RYEP-CREZ] end prompt"))
         XCTAssertEqual(FramedTask.parse(header + "[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time\n[atem ABAB-RYEP-CREZ] end prompt"),
-                       FramedTask(taskID: "b7e20b49-bdc7-4436-b996-6fee5ed487a6", prompt: "Tell me time"))
+                       FramedTask(taskID: "b7e20b49-bdc7-4436-b996-6fee5ed487a6", sender: "member:a", prompt: "Tell me time"))
     }
 }

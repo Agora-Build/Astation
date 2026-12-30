@@ -129,6 +129,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
             relayIdentityKeyManager: keyManager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()),
+            earlierMessages: EarlierMessages(folder: directory.appendingPathComponent("Chats")),
             makeIdentityRelayTask: { [weak self] url in
                 let socket = StationTestSocket(); self?.urls.append(url); self?.sockets.append(socket); return socket
             }, makePairingRelayTask: { [unowned self] url in
@@ -214,6 +215,29 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             XCTAssertEqual(fixture.hub.signedInAccount, owner)
             XCTAssertFalse(fixture.hub.needsAccountSignIn)
             XCTAssertEqual(try fixture.hub.controlPortal().configuration, portal.configuration, "integrations need no sign-in of their own")
+        }
+    }
+
+    func testSigningOutDeletesTheEarlierMessagesAndAnExpiredSignInDoesnt() async throws {
+        let chat = EarlierMessages.ChatID(host: "host-a", session: "ses-aaaaaaaaaaaa")
+        for next in ["test-owner", "second-owner", nil] {
+            let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+            _ = try await connected(fixture)
+            let store = fixture.hub.earlierMessages, folder = fixture.directory.appendingPathComponent("Chats")
+            store.send("a", to: chat, name: "Setup")
+            store.finishWriting()
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+            if let next {
+                let grants = try AccountSignInGrants(portal: session(fixture.portalStorage, as: next), station: session(fixture.stationStorage, as: next))
+                fixture.authorizeBoth = { grants }
+                // What a refused refresh leaves.
+                try fixture.portalStorage.write(nil)
+                try await fixture.hub.signInAccount()
+                XCTAssertEqual(fixture.hub.signedInAccount, next)
+            } else { try await fixture.hub.signOutAccount() }
+            let isSame = next == "test-owner"
+            XCTAssertEqual(store.chat(chat).messages.count, isSame ? 1 : 0, next ?? "signed out")
+            XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.count ?? 0, isSame ? 1 : 0, next ?? "signed out")
         }
     }
 

@@ -59,10 +59,14 @@ final class ChatFileBox: NSObject, ObservableObject {
         (drafts, notes, reading, last, chat) = ([], [], 0, nil, UUID())
     }
 
-    func send(to target: AtemSessionTarget, through client: AtemSessionClient) {
-        guard prompt.wrappedValue.utf8.count <= 32_768 else { notes = ["This message is too long."]; return }
-        sender.send(prompt.wrappedValue, files: drafts, to: target, through: client)
+    /// The text it sent, nil when it sent nothing.
+    @discardableResult
+    func send(to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
+        let text = ChatCommand.sent(prompt.wrappedValue)
+        guard text.utf8.count <= 32_768 else { notes = ["This message is too long."]; return nil }
+        sender.send(text, files: drafts, to: target, through: client)
         (drafts, notes, prompt.wrappedValue) = ([], [], "")
+        return text
     }
 
     /// Puts a message that isn't on the host yet back in the box, before what is in it by now.
@@ -72,7 +76,7 @@ final class ChatFileBox: NSObject, ObservableObject {
         files.dropFirst(ChatFileDraft.maximumFiles).forEach { $0.removeCopy() }
         drafts = Array(files.prefix(ChatFileDraft.maximumFiles))
         notes = files.count > drafts.count ? [Self.tooMany] : []
-        prompt.wrappedValue = [message.text, prompt.wrappedValue].filter { !$0.isEmpty }.joined(separator: "\n")
+        prompt.wrappedValue = [ChatCommand.typed(message.text), prompt.wrappedValue].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func say(_ note: String) { if !notes.contains(note) { notes.append(note) } }

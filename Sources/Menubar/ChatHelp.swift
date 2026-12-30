@@ -45,6 +45,8 @@ final class ChatHelp: ObservableObject {
     private let prompt: Binding<String>
     private let askAI: @MainActor (RemoteAIAsk) async throws -> String
     private var draft: UUID?
+    /// Something else may stand where the explanation opens.
+    var willExplain: () -> Void = {}
 
     fileprivate static var language: String { Locale.preferredLanguages.first ?? "en" }
 
@@ -83,6 +85,7 @@ final class ChatHelp: ObservableObject {
     }
 
     func explain(_ message: ChatWords, words: String?, before: [RemoteAIAsk.Said]) {
+        willExplain()
         explanation = Explanation(message: message, words: words, before: before)
         askNext(nil)
     }

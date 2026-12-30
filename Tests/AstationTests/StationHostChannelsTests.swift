@@ -1,6 +1,7 @@
 import AtemClient
 import AstationRemote
 import CryptoKit
+import SwiftUI
 import XCTest
 @testable import Menubar
 
@@ -478,8 +479,8 @@ final class StationHostSessionRoutingTests: XCTestCase {
     }
 
     /// A message with files goes out later, maybe when the owner is elsewhere. It mustn't leave this Mac in control then.
-    func testOnlyTheChatInFrontKeepsControl() throws {
-        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+    /// The host's client once it is welcome and lists two agents.
+    private func welcomed(_ f: TerminalHubFixture) throws -> (client: AtemSessionClient, process: String) {
         f.hub.openStationHost(host)
         let client = try XCTUnwrap(f.hub.sessionClient(for: id)), context = try XCTUnwrap(client.context)
         let process = "22222222-2222-4222-8222-222222222222", runtime = "11111111-1111-4111-8111-111111111111"
@@ -498,7 +499,71 @@ final class StationHostSessionRoutingTests: XCTestCase {
                 "activity_since": 1, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1] as [String: Any]))
         }
         client.receive(list, from: context.route)
-        let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        return (client, process)
+    }
+
+    func testAstationsCommandsStayHereAndTheMessagesThatGoOutAreKept() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), store = f.hub.earlierMessages
+        store.use(account: "owner")
+        let (client, _) = try welcomed(f), agent = try XCTUnwrap(f.hub.agentsByClientId[id]?.first)
+        controller.open(clientId: id, agent: agent)
+        defer { controller.close() }
+        let target = try XCTUnwrap(controller.session?.target), chat = EarlierMessages.ChatID(target)
+        var sent: [String] { client.journal.snapshot.requests.map(\.digest) }
+
+        controller.prompt = " /links\n"
+        controller.send()
+        XCTAssertEqual(controller.recall.list, .links)
+        XCTAssertEqual(controller.prompt, "")
+        XCTAssertEqual(sent, [])
+        controller.help.explain(.init(id: "m1", text: "Words"), words: nil, before: [])
+        XCTAssertNil(controller.recall.list, "one panel at a time")
+        controller.recall.open(.history)
+        XCTAssertNil(controller.help.explanation)
+
+        controller.prompt = "//links"
+        controller.send()
+        XCTAssertEqual(sent, [try AtemSessionJSON.object(["text": .string("/links")]).digest()])
+        XCTAssertEqual(controller.recall.list, .history)
+        XCTAssertEqual(store.chat(chat).messages.map(\.text), ["/links"])
+        XCTAssertEqual(store.sentMessages().map(\.chat), [agent.name])
+        XCTAssertEqual(controller.prompt, "//links", "until the host has it")
+        var receipt = AtemSessionMessage(op: "receipt")
+        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (client.journal.snapshot.requests.last?.requestId,
+            target, "prompt", .accepted, 100)
+        client.receive(receipt, from: try XCTUnwrap(client.context).route)
+        XCTAssertEqual(controller.prompt, "")
+        controller.open(clientId: id, agent: agent)
+        XCTAssertNil(controller.recall.list)
+        XCTAssertEqual(store.chat(chat).messages.count, 1)
+    }
+
+    func testTheMenuOverTheChatTakesClicks() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        _ = try welcomed(f)
+        controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
+        defer { controller.close() }
+        let hosting = NSHostingView(rootView: AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, opened: try XCTUnwrap(controller.opened)))
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting; window.orderBack(nil)
+        defer { window.close() }
+        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+        settle()
+        controller.prompt = "/"; settle()
+        // On /links, the lower one.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 80, y: 66), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        settle()
+        XCTAssertEqual(controller.recall.list, .links)
+        XCTAssertEqual(controller.prompt, "")
+    }
+
+    func testOnlyTheChatInFrontKeepsControl() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        let (client, process) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         let open = try XCTUnwrap(client.target(sessionId: agents[0].id, process: process))
         let other = try XCTUnwrap(client.target(sessionId: agents[1].id, process: process))
         var front = true
