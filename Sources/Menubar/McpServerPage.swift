@@ -126,15 +126,18 @@ enum McpServerPage {
         case .env: return Refusal(field: .keys, text: "Up to 16 variables, each name once. A name has letters, digits and '_', and doesn’t start with a digit.")
         case .length: return length(refusal.member)
         case .placeholder:
-            let place = [refusal.member, refusal.name].compactMap { $0 }.joined(separator: " › ")
+            let place = [refusal.member, refusal.name].compactMap { $0.map(short) }.joined(separator: " › ")
             return Refusal(text: "Put the key itself in place of ${…}: \(place).")
         case .sse: return Refusal(text: "This server uses SSE, which Atem can’t give to agents. Look for its streamable HTTP address.")
-        case .member: return Refusal(text: "Atem can’t use “\(refusal.member ?? "")” of these settings.")
+        case .member: return Refusal(text: "Astation can’t use “\(short(refusal.member ?? ""))” in a server’s settings.")
         case .notObject, .json, .servers: return Refusal(text: badJSON)
         case .size: return Refusal(text: "That is too long. Paste only the server’s own settings.")
         case .off: return Refusal(text: "This can’t be saved.")
         }
     }
+
+    /// A name in pasted settings can be as long as they are.
+    private static func short(_ name: String) -> String { name.count > 40 ? name.prefix(40) + "…" : name }
 
     /// Atem keeps at most 4,096 bytes of one member. All headers are one, and so are all variables.
     private static func length(_ member: String?) -> Refusal {
