@@ -76,6 +76,8 @@ final class ChatFileSender: ObservableObject {
         let id: String
         let target: AtemSessionTarget
         let text: String
+        /// A real-time discussion sent it.
+        let discussed: Bool
         fileprivate(set) var files: [ChatFileDraft]
         fileprivate(set) var state = State.sending
         /// The bytes the host has of all files.
@@ -115,6 +117,8 @@ final class ChatFileSender: ObservableObject {
     private static let maximumTries = 5
 
     @Published private(set) var messages: [Message] = []
+    /// The requests of a discussion's messages that the agent has, by the message's ID. Only while the app runs.
+    private(set) var discussed: [String: String] = [:]
     var onChange: (() -> Void)?
     private var uploads: [String: Upload] = [:]
     private var reading: (file: String, handle: FileHandle)?
@@ -129,9 +133,10 @@ final class ChatFileSender: ObservableObject {
 
     /// Queues a message. `client` is the one its host is reached through now, if any.
     @discardableResult
-    func send(_ text: String, files: [ChatFileDraft], to target: AtemSessionTarget, through client: AtemSessionClient?) -> String {
+    func send(_ text: String, files: [ChatFileDraft], to target: AtemSessionTarget, through client: AtemSessionClient?,
+              discussed: Bool = false) -> String {
         let id = UUID().uuidString.lowercased()
-        messages.append(Message(id: id, target: target, text: text, files: files, requestID: id))
+        messages.append(Message(id: id, target: target, text: text, discussed: discussed, files: files, requestID: id))
         onChange?()
         if let client { advance(client) }
         return id
@@ -152,7 +157,7 @@ final class ChatFileSender: ObservableObject {
     /// Another account is on this Mac, or none.
     func clear() {
         messages.flatMap(\.files).forEach { $0.removeCopy() }
-        (messages, uploads, reading) = ([], [:], nil)
+        (messages, uploads, reading, discussed) = ([], [:], nil, [:])
     }
 
     /// Goes on with a message that stopped; `takeover` moves control of the agent here.
@@ -173,8 +178,15 @@ final class ChatFileSender: ObservableObject {
     /// The chat shows the message, so it no longer waits here.
     func arrived(request: String) {
         guard let index = messages.firstIndex(where: { $0.requestID == request }) else { return }
-        messages.remove(at: index).files.forEach { $0.removeCopy() }
+        let message = messages.remove(at: index)
+        message.files.forEach { $0.removeCopy() }
+        if message.discussed { discussed[message.id] = request }
         onChange?()
+    }
+
+    /// The chat marks a discussion's messages.
+    func isDiscussed(request: String?) -> Bool {
+        discussed.values.contains { $0 == request } || messages.contains { $0.discussed && $0.requestID == request }
     }
 
     /// Takes the messages to `client`'s host one step further.

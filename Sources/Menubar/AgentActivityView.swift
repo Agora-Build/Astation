@@ -135,7 +135,8 @@ struct AgentChatTimeline: View {
             OlderMessages(client: client, target: target, snapshot: snapshot)
             let joins = messages.indices.map { TerminalJoin(messages, at: $0) }
             ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
-                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host, spots: spots).equatable()
+                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host,
+                    discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, spots: spots).equatable()
                     .padding(.top, join.above ? -Self.spacing : 0)
             }
             // The first page shows as a whole, and may have one of these.
@@ -422,9 +423,12 @@ private struct AgentActivityMessageView: View, Equatable {
     let join: TerminalJoin
     let narrow: Bool
     let host: String
+    let discussed: Bool
     let spots: ChatSpots
 
-    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host }
+    static func == (a: Self, b: Self) -> Bool {
+        a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host && a.discussed == b.discussed
+    }
 
     var body: some View {
         let framed = message.framed, own = message.role == "user"
@@ -458,7 +462,7 @@ private struct AgentActivityMessageView: View, Equatable {
             }
             .bubble(own: own)
             if own, let date = message.createdAt?.date {
-                Text((ChatFileItem.place(files, host: host).map { $0 + " · " } ?? "") + ActivityListView.when(date))
+                Text(((discussed ? ChatFileItem.discussed : ChatFileItem.place(files, host: host)).map { $0 + " · " } ?? "") + ActivityListView.when(date))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if foot != .empty {
