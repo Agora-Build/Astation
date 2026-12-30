@@ -55,7 +55,11 @@ class AstationHubManager: ObservableObject {
     private(set) var portalSettings: AccountServiceSettings?
     private(set) var portalAuth: AstationAccountAuth?
     let portalAPI: PortalAPIClient
-    @Published private(set) var signedInAccount: String?
+    @Published private(set) var signedInAccount: String? {
+        didSet {
+            if let account = signedInAccount, earlierMessages.use(account: account) { chatFiles.clear() }
+        }
+    }
     /// The account's display name from its last verified sign-in, when Auth provides one.
     @Published private(set) var signedInName: String?
     @Published private(set) var accountSignInRequired = true
@@ -1446,8 +1450,10 @@ class AstationHubManager: ObservableObject {
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
-    /// The files of chat messages on their way to the hosts.
+    /// The chat messages on their way to the hosts.
     let chatFiles = ChatFileSender()
+    /// The owner's messages and links of the chats, saved on this Mac.
+    let earlierMessages: EarlierMessages
     /// The chat that is open in front of the owner.
     var chatInFront: (() -> AtemSessionTarget?)?
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
@@ -1515,6 +1521,7 @@ class AstationHubManager: ObservableObject {
         relayIdentityRepairDefaults: UserDefaults = .standard,
         atemE2EIdentity: AtemE2EIdentity? = nil,
         sessionJournal: AtemSessionJournal = .persistent(),
+        earlierMessages: EarlierMessages = EarlierMessages(),
         makeIdentityRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
         makePairingRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -1534,6 +1541,12 @@ class AstationHubManager: ObservableObject {
         stationConnector: StationHostChannels.Connector? = nil,
         stationPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)? = nil
     ) {
+        self.earlierMessages = earlierMessages
+        chatFiles.onChange = { [weak chatFiles] in
+            let waiting = (chatFiles?.messages ?? []).filter { ![.sent, .queued].contains($0.state) && !$0.text.isEmpty }
+            earlierMessages.keep(underway: Dictionary(grouping: waiting) { .init($0.target) }
+                .mapValues { $0.map { ChatCommand.typed($0.text) }.joined(separator: "\n") })
+        }
         injectedPresenceRead = stationPresenceRead
         self.prepareR9Channel = prepareR9Channel
         injectedStationHostChannels = stationHostChannels
@@ -1863,6 +1876,11 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor func signOutAccount() async throws {
+        // Last, so no open chat saves anything after it. Signing in again after an expired sign-in doesn't come here.
+        defer {
+            chatFiles.clear()
+            earlierMessages.deleteAll()
+        }
         _ = try await clearAccountSessions()
     }
 

@@ -39,65 +39,64 @@ void main() {
   test('send clears only the admitted target draft', () async {
     controller.saveDraft(PreviewGateway.codex, 'Please review');
     controller.saveDraft(PreviewGateway.claude, 'Keep me');
-    expect((await controller.send(PreviewGateway.codex))?.status, 'completed');
+    expect(await controller.send(PreviewGateway.codex), isTrue);
     expect(controller.draft(PreviewGateway.codex), isEmpty);
     expect(controller.draft(PreviewGateway.claude), 'Keep me');
     expect(gateway.commandCount, 1);
   });
 
-  test('takeover requires the exact observed controller and epoch', () async {
-    gateway.holder = const ControllerReference(
-      'other-attachment',
-      7,
-      'Other phone',
-    );
+  test('a message the host refuses comes back to the box', () async {
+    gateway.holds = SendingState.failed;
     controller.saveDraft(PreviewGateway.codex, 'Please review');
-    final refused = await controller.send(PreviewGateway.codex);
-    expect(refused?.status, 'takeoverRequired');
-    expect(controller.draft(PreviewGateway.codex), 'Please review');
-    gateway.holder = const ControllerReference('new-attachment', 8, 'Tablet');
-    final stale = await controller.send(
-      PreviewGateway.codex,
-      takeover: refused!.controller,
-    );
-    expect(stale?.status, 'takeoverRequired');
-    expect(gateway.lastTakeover?.epoch, 7);
-    expect(gateway.sent, isEmpty);
+    expect(await controller.send(PreviewGateway.codex), isTrue);
+    expect(controller.draft(PreviewGateway.codex), isEmpty);
+    controller.saveDraft(PreviewGateway.codex, 'And the tests');
+    await controller.selectConversation(PreviewGateway.codex);
+    final waiting = controller
+        .conversation(PreviewGateway.codex)!
+        .sending
+        .single;
+    expect(waiting.text, 'Please review');
+    await controller.cancelFiles(PreviewGateway.codex, waiting);
     expect(
-      (await controller.send(
-        PreviewGateway.codex,
-        takeover: stale!.controller,
-      ))?.status,
-      'completed',
+      controller.draft(PreviewGateway.codex),
+      'Please review\nAnd the tests',
     );
-    expect(gateway.sent[PreviewGateway.codex], hasLength(1));
+  });
+
+  test('a message that can’t go stays in the box', () async {
+    gateway.sendBarrier = Completer<void>();
+    controller.saveDraft(PreviewGateway.codex, 'Run once');
+    final sent = controller.send(PreviewGateway.codex);
+    gateway.sendBarrier!.completeError(
+      const GatewayFailure('request_unavailable', 'Check the connection.'),
+    );
+    expect(await sent, isFalse);
+    expect(controller.draft(PreviewGateway.codex), 'Run once');
+    expect(controller.error, 'Check the connection.');
   });
 
   test('double tap cannot submit a prompt twice', () async {
-    gateway.commandBarrier = Completer<CommandResult>();
+    gateway.sendBarrier = Completer<void>();
     controller.saveDraft(PreviewGateway.codex, 'Run once');
     final first = controller.send(PreviewGateway.codex);
-    expect(await controller.send(PreviewGateway.codex), isNull);
+    expect(await controller.send(PreviewGateway.codex), isFalse);
     expect(gateway.commandCount, 1);
-    gateway.commandBarrier!.complete(
-      const CommandResult(requestId: 'one', status: 'accepted'),
-    );
+    gateway.sendBarrier!.complete();
     await first;
     expect(controller.draft(PreviewGateway.codex), isEmpty);
   });
 
   test('sign out fences an in-flight command immediately', () async {
-    gateway.commandBarrier = Completer<CommandResult>();
+    gateway.sendBarrier = Completer<void>();
     controller.saveDraft(PreviewGateway.codex, 'Run once');
     final pending = controller.send(PreviewGateway.codex);
     await controller.signOut();
     expect(controller.snapshot?.account, isNull);
     expect(controller.busy, isFalse);
     expect(controller.draft(PreviewGateway.codex), isEmpty);
-    gateway.commandBarrier!.complete(
-      const CommandResult(requestId: 'late', status: 'accepted'),
-    );
-    expect(await pending, isNull);
+    gateway.sendBarrier!.complete();
+    expect(await pending, isFalse);
     expect(controller.snapshot?.account, isNull);
     expect(controller.error, isNull);
   });
@@ -124,7 +123,7 @@ void main() {
       gateway.emit();
       await Future<void>.delayed(Duration.zero);
       controller.saveDraft(PreviewGateway.codex, 'Must not send');
-      expect(await controller.send(PreviewGateway.codex), isNull);
+      expect(await controller.send(PreviewGateway.codex), isFalse);
       expect(
         await controller.launch(
           controller.snapshot!.profiles.first,
@@ -149,7 +148,7 @@ void main() {
     () async {
       await controller.setForeground(false);
       controller.saveDraft(PreviewGateway.codex, 'Wait');
-      expect(await controller.send(PreviewGateway.codex), isNull);
+      expect(await controller.send(PreviewGateway.codex), isFalse);
       expect(gateway.commandCount, 0);
       await controller.setForeground(true);
       expect(controller.canOperate(PreviewGateway.codex), isTrue);
@@ -203,9 +202,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(await controller.answer(request, 'allowOnce'), isNull);
       expect(gateway.commandCount, 1);
-      final before = gateway.holder;
       await controller.revokeRule(controller.snapshot!.rules.single);
-      expect(gateway.holder, before);
       expect(gateway.rules, isEmpty);
     },
   );
@@ -568,12 +565,15 @@ void main() {
   });
 
   group('reconnecting without a tap', () {
+    late DateTime time;
+    setUp(() => time = clock);
+
     Future<(PreviewGateway, WorkspaceController)> launch(
       void Function(PreviewGateway) setup,
     ) async {
       final launched = PreviewGateway(signedIn: true, clock: clock);
       setup(launched);
-      final app = WorkspaceController(launched, now: () => clock);
+      final app = WorkspaceController(launched, now: () => time);
       await app.start();
       await Future<void>.delayed(Duration.zero);
       addTearDown(() async {
@@ -772,6 +772,164 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(launched.connects, ['genie-preview']);
       expect(app.error, isNull);
+    });
+
+    test('a host that drops in front is brought back, once', () async {
+      final (launched, app) = await launch((_) {});
+      final context = launched.state().context;
+      launched.drop();
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty, reason: 'Station doesn’t reach it');
+      expect(launched.presenceWatches.last, (context, true));
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, ['genie-preview']);
+      expect(launched.presenceWatches.last, (context, true));
+      launched.back();
+      await pumpEventQueue();
+      expect(launched.presenceWatches.last, (context, false));
+      time = time.add(const Duration(minutes: 1));
+      launched.emit();
+      await pumpEventQueue();
+      expect(launched.connects, ['genie-preview']);
+      expect(app.error, isNull);
+    });
+
+    test('a try that fails is made once more, by a newer answer', () async {
+      final (launched, _) = await launch((_) {});
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(1));
+      time = time.add(const Duration(seconds: 14));
+      launched.emit();
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(1));
+      time = time.add(const Duration(seconds: 1));
+      // The app's own clock does it: nothing else may change meanwhile.
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(launched.connects, hasLength(2));
+      for (var i = 0; i < 3; i++) {
+        time = time.add(const Duration(minutes: 1));
+        launched.emit();
+        await pumpEventQueue();
+      }
+      expect(launched.connects, hasLength(2));
+      expect(launched.presenceWatches.last.$2, isFalse);
+    });
+
+    test('a host that was away meanwhile starts over', () async {
+      final (launched, _) = await launch((_) {});
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(1));
+      for (var tries = 2; tries < 4; tries++) {
+        launched.drop();
+        await pumpEventQueue();
+        time = time.add(const Duration(minutes: 1));
+        launched.drop(HostStatus.disconnected);
+        await pumpEventQueue();
+        expect(launched.connects, hasLength(tries));
+      }
+    });
+
+    test('a host the owner declined asks no more', () async {
+      final (launched, _) = await launch((_) {});
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      launched
+        ..genieConnecting = true
+        ..emit();
+      await pumpEventQueue();
+      launched
+        ..genieConnecting = false
+        ..drop(HostStatus.available);
+      await pumpEventQueue();
+      time = time.add(const Duration(minutes: 1));
+      launched.drop();
+      await pumpEventQueue();
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, hasLength(1));
+      expect(launched.presenceWatches.last.$2, isFalse);
+    });
+
+    test('a host the owner connects again themselves isn’t one', () async {
+      final (launched, _) = await launch((_) {});
+      launched
+        ..genieConnecting = true
+        ..emit();
+      await pumpEventQueue();
+      launched
+        ..genieConnecting = false
+        ..drop(HostStatus.available);
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty);
+    });
+
+    test('a host that keeps dropping waits between tries', () async {
+      final (launched, _) = await launch((_) {});
+      for (var i = 0; i < 4; i++) {
+        launched.drop(HostStatus.disconnected);
+        await pumpEventQueue();
+        launched.back();
+        await pumpEventQueue();
+        time = time.add(const Duration(seconds: 5));
+      }
+      expect(launched.connects, hasLength(2));
+    });
+
+    test('only a dropped connection counts as one', () async {
+      final four = [
+        for (var i = 1; i <= 4; i++) machine('Host-$i', HostStatus.connected),
+      ];
+      final (launched, app) = await launch((g) => g.extraHosts = four);
+      // A sixth host took its place.
+      launched
+        ..extraHosts = [
+          machine('Host-1', HostStatus.available),
+          ...four.skip(1),
+          machine('Host-5', HostStatus.connecting),
+        ]
+        ..emit();
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty);
+      expect(launched.presenceWatches, isEmpty);
+      // Host-2 was removed, and Host-3 paired again.
+      launched
+        ..extraHosts = [
+          const HostSummary(
+            id: 'Host-3',
+            name: 'Host-3',
+            platform: 'Atem host',
+            trustGeneration: 2,
+            status: HostStatus.available,
+          ),
+          four.last,
+        ]
+        ..emit();
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty);
+      // Leaving the app closes them.
+      launched.extraHosts = const [];
+      await app.setForeground(false);
+      launched.drop();
+      await pumpEventQueue();
+      await app.setForeground(true);
+      await pumpEventQueue();
+      expect(launched.presenceWatches, isEmpty);
+      // So does signing out.
+      launched.back();
+      await pumpEventQueue();
+      launched.drop();
+      await pumpEventQueue();
+      expect(launched.presenceWatches.last.$2, isTrue);
+      launched.signedIn = false;
+      await app.signOut();
+      launched
+        ..signedIn = true
+        ..drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty);
     });
 
     test('a host that is connecting is left as it is', () async {

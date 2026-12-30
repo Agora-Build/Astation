@@ -1,5 +1,34 @@
 import SwiftUI
 
+/// The top of a panel beside the chat.
+struct PanelHeader: View {
+    let title: String
+    let hint: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(hint).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(action: close) { Image(systemName: "xmark").padding(5).contentShape(Rectangle()) }
+                .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
+        }
+        .padding(EdgeInsets(top: 13, leading: 18, bottom: 10, trailing: 12))
+    }
+}
+
+extension View {
+    func sidePanel() -> some View {
+        frame(width: ExplainPanel.width - 1)
+            .padding(.leading, 1)
+            .background(Color(WindowLook.page))
+            .overlay(alignment: .leading) { Rectangle().fill(Color(WindowLook.line)).frame(width: 1) }
+    }
+}
+
 /// "Explain with AI", beside the chat.
 struct ExplainPanel: View {
     static let width: CGFloat = 352
@@ -11,7 +40,7 @@ struct ExplainPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            PanelHeader(title: "Explain with AI", hint: "Only you see this. The agent doesn’t.", close: help.closeExplanation)
             line
             ScrollViewReader { scroll in
                 ScrollView { talk.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 12) }
@@ -25,10 +54,7 @@ struct ExplainPanel: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
-        .frame(width: Self.width - 1)
-        .padding(.leading, 1)
-        .background(Color(WindowLook.page))
-        .overlay(alignment: .leading) { Rectangle().fill(Color(WindowLook.line)).frame(width: 1) }
+        .sidePanel()
         // A question without an answer can be sent again.
         .onChange(of: explanation.problem) { if explanation.problem != nil, words.isEmpty { question = explanation.question ?? "" } }
     }
@@ -36,19 +62,6 @@ struct ExplainPanel: View {
     private var words: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var line: some View { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
-
-    private var header: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Explain with AI").font(.system(size: 15, weight: .semibold))
-                Text("Only you see this. The agent doesn’t.").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Button(action: help.closeExplanation) { Image(systemName: "xmark").padding(5).contentShape(Rectangle()) }
-                .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
-        }
-        .padding(EdgeInsets(top: 13, leading: 18, bottom: 10, trailing: 12))
-    }
 
     private var talk: some View {
         VStack(alignment: .leading, spacing: 11) {

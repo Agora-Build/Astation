@@ -54,8 +54,18 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
             require(name.isNotEmpty() && name.toByteArray().size <= 256 && provider.toByteArray().size <= 128)
             return MobileRecentChat(MobileChatTarget.read(row), name, provider, MobileDeviceEnrollment.number(row, "activitySince"))
         }
+
+        /** What Chats shows until a host is connected: the chats that [online] hosts have now, and those saved of the others. */
+        fun current(saved: List<MobileRecentChat>, online: Map<String, List<MobileRecentChat>>): List<MobileRecentChat> {
+            val now = online.values.flatten()
+            val kept = saved.mapNotNull { chat -> if (chat.target.host in online) now.firstOrNull { it.target == chat.target } else chat }
+            return kept.andNew(now.sortedByDescending { it.activitySince })
+        }
     }
 }
+
+/** These chats, then those of [more] that aren't among them. */
+internal fun List<MobileRecentChat>.andNew(more: List<MobileRecentChat>) = (this + more).distinctBy { it.target }.take(MobileRecentChat.limit)
 
 /** How many hosts this phone keeps connected at once. */
 internal object MobileAgentLimit {
@@ -245,6 +255,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     override fun runs(target: MobileChatTarget) =
         online && target.host == host && target.trust == trust && sessions[target.session]?.processGen == target.process
 
+    override fun works(target: MobileChatTarget) = sessions[target.session]?.activity in setOf("working", "waiting")
+
     private fun sendFile(target: MobileChatTarget, operation: (ClientConnection) -> Outgoing): String? {
         if (access != "control" || !runs(target)) return null
         val outgoing = try { operation(requireNotNull(core)) } catch (_: Exception) { return null }
@@ -265,16 +277,17 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         sendFile(target) { it.sendFileDrop(target.session, id, now().toULong()) }
     }
 
-    override fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) =
-        runs(target) && prompts?.submitFiles(target.session, target.process, request, text, files, takeover) == true
+    override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) =
+        runs(target) && prompts?.submit(target.session, target.process, request, text, files, takeover) == true
 
     override fun request(id: String) = prompts?.record(id)
 
-    /** Sends a message once the host has its files. It goes on by itself, also when the chat is left. */
-    fun sendFiles(input: Map<*, *>, text: String, picked: List<MobileChatFile>): String {
+    /** Sends a message, once the host has its files. It goes on by itself, also when the chat is left. */
+    fun send(input: Map<*, *>, text: String, picked: List<MobileChatFile>) {
         val row = checkTarget(input)
         require("chat-v1" in row.capabilities && prompts?.canSend(row.sessionId, row.processGen) == true)
-        return files.send(text, picked, MobileChatTarget(host, trust, row.sessionId, row.processGen), this)
+        require(text.isNotBlank() || picked.isNotEmpty())
+        files.send(text, picked, MobileChatTarget(host, trust, row.sessionId, row.processGen), this)
     }
 
     /** A message to the session that said what it needs. */
@@ -484,6 +497,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since"))
     }
 
+    val recentChats get() = sessions.values.mapNotNull { recentChat(MobileChatTarget(host, trust, it.sessionId, it.processGen)) }
+
     val openedConversation get() = chat?.let { recentChat(MobileChatTarget(host, trust, it.session, it.process)) }
 
     /** The chat [conversations] has. */
@@ -531,12 +546,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         prompts?.select(null, null)
         chat = null; active.close(); changed()
     }
-    suspend fun send(input: Map<*, *>, text: String, expected: Map<*, *>?): Map<String, Any?> {
-        val row = checkTarget(input)
-        require(chat?.session == row.sessionId && chat?.process == row.processGen && "chat-v1" in row.capabilities)
-        return requireNotNull(prompts).submit(row.sessionId, row.processGen, text, expected)
-    }
-
     suspend fun requestControl(input: Map<*, *>, attachment: String): Boolean {
         val row = checkTarget(input)
         require(chat?.session == row.sessionId && chat?.process == row.processGen)

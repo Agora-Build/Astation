@@ -857,7 +857,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
-            "speechFolder" -> result.success(File(noBackupFilesDir, "speech").apply { mkdirs() }.path)
+            "folder" -> when (val name = call.argument<String>("name")) {
+                "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
+                else -> result.error("unavailable", null, null)
+            }
             "keepAwake" -> {
                 val screen = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 if (call.argument<Boolean>("on") == true) window.addFlags(screen) else window.clearFlags(screen)
@@ -987,17 +990,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     val workspace = agentWorkspace(target)
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
-                    val files = call.argument<List<String>>("files").orEmpty()
-                    val answer = if (call.method == "sendPrompt" && files.isNotEmpty()) {
+                    val answer = if (call.method == "sendPrompt") {
                         val text = requireNotNull(call.argument<String>("text"))
+                        val files = call.argument<List<String>>("files").orEmpty()
                         require(files.size <= 10 && workspace.owner == account?.subject)
-                        val request = workspace.sendFiles(target, text, files.map { requireNotNull(pickedFiles[it]) })
+                        workspace.send(target, text, files.map { requireNotNull(pickedFiles[it]) })
                         pickedFiles -= files.toSet()
-                        mapOf("requestId" to request, "status" to "sending")
-                    } else if (call.method == "sendPrompt") {
-                        val expected = call.argument<Any>("expectedController")
-                        require(expected == null || expected is Map<*, *>)
-                        workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
+                        null
                     } else if (call.method == "interruptTurn") {
                         workspace.interrupt(target, requireNotNull(call.argument<String>("review")))
                     } else if (call.method == "requestControl") {
@@ -1611,16 +1610,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val genesis = deviceListGenesis ?: return null
         val device = localDeviceID
         val previous = recentChats
-        val next = previous.mapNotNull { chat ->
-            val workspace = agentWorkspaces[chat.target.host]?.takeIf { it.online }
-            when {
-                hostDirectory[chat.target.host] != chat.target.trust -> null
-                workspace != null -> workspace.recentChat(chat.target)
-                else -> chat
-            }
-        }.let { rows ->
-            if (opened == null) rows else (listOf(opened) + rows.filter { it.target != opened.target }).take(MobileRecentChat.limit)
-        }
+        val online = agentWorkspaces.values.filter { it.online && hostDirectory[it.host] == it.trust }.associate { it.host to it.recentChats }
+        val next = listOfNotNull(opened).andNew(MobileRecentChat.current(previous.filter { hostDirectory[it.target.host] == it.target.trust }, online))
         if (next == previous) return null
         val change = ++recentChatsChange
         recentChats = next
@@ -1639,7 +1630,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             if (chat.target == opened?.target) null
                             else if (old[chat.target] == chat) byTarget[chat.target] else chat
                         }
-                        val merged = (listOfNotNull(opened) + kept).take(MobileRecentChat.limit)
+                        val merged = listOfNotNull(opened).andNew(kept).andNew(next.filter { it.target !in old })
                         identity.saveRecentChats(active.config.station, genesis, merged)
                         if (change == recentChatsChange) recentChats = merged
                     }

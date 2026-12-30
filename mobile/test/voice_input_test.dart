@@ -126,6 +126,26 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a host that drops ends the listening and keeps the words', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    final recording = await listen(tester, gateway);
+    recording.say('Check the log.');
+    await pump(tester);
+    recording.say('Then tell me.');
+    gateway.drop();
+    await pump(tester);
+    expect(composer, findsNothing);
+    expect(recording.stopped, isTrue);
+    recording.end();
+    await tester.pumpAndSettle();
+    gateway.back();
+    await tester.pumpAndSettle();
+    expect(written(tester), 'Check the log. Then tell me.');
+    await close(tester, gateway);
+  });
+
   testWidgets('the words go where the cursor is, and it stays after them', (
     tester,
   ) async {
@@ -434,6 +454,13 @@ void main() {
     await tester.enterText(composer, 'Typed.');
     await tester.pump();
     expect(find.text('Polish'), findsNothing);
+
+    // Spoken anew, the same words have no original.
+    await tester.enterText(composer, '');
+    await tester.pump();
+    await say(tester, gateway, ['First. Check the log.']);
+    expect(find.text('Show Original'), findsNothing);
+    expect(find.text('Polish'), findsOneWidget);
     await close(tester, gateway);
   });
 

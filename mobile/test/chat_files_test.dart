@@ -271,6 +271,31 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a message without files says how far it is', (tester) async {
+    final gateway = await open(tester);
+    Future<void> at(SendingState state, {String? detail}) => show(
+      tester,
+      gateway,
+      [_message(state, files: const [], detail: detail, canCancel: false)],
+    );
+    await at(SendingState.sending);
+    expect(find.text('See the log.'), findsOneWidget);
+    expect(find.text('Sending to Genie'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await at(SendingState.sent);
+    expect(find.textContaining(RegExp(r'^Sent · .+')), findsOneWidget);
+    await at(SendingState.queued);
+    expect(
+      find.text('Sent. The agent reads it at its next step.'),
+      findsOneWidget,
+    );
+    const reason = 'An approval is waiting; answer it, then send.';
+    await at(SendingState.failed, detail: reason);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('Try Again'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
   testWidgets('Cancel puts the message back, before what is in the box', (
     tester,
   ) async {
@@ -338,23 +363,16 @@ void main() {
   });
 
   testWidgets('a message still waits while its host is away', (tester) async {
-    final gateway = _AwayGateway();
-    await open(tester, preview: gateway);
-    gateway
-      ..away = true
-      ..genieOnline = false
-      ..genieAway = HostStatus.offline;
+    final gateway = await open(tester);
+    gateway.drop();
     await show(tester, gateway, [_message(SendingState.waiting)]);
-    expect(find.text('Reconnect to chat'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Waiting for Genie'), findsOneWidget);
     await tester.tap(find.text(' · Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Waiting for Genie'), findsNothing);
 
-    gateway
-      ..away = false
-      ..genieOnline = true;
-    gateway.emit();
+    gateway.back();
     await tester.pumpAndSettle();
     expect(written(tester), 'See the log.');
     expect(find.text('a.log'), findsOneWidget);
@@ -517,9 +535,8 @@ void main() {
     expect(picked.first.file!.name, 'a.log');
     expect(picked.last, (file: null, refusal: 'b.mov is too big.'));
 
-    answer = {'requestId': 'r', 'status': 'sending'};
-    final sent = await gateway.sendPrompt('c', codex, '', files: ['a']);
-    expect(sent.requestId, 'r');
+    answer = null;
+    await gateway.sendPrompt('c', codex, '', files: ['a']);
 
     answer = {
       'text': 'See the log.',
@@ -565,40 +582,4 @@ void main() {
       ],
     ]);
   });
-}
-
-/// Lists only the waiting messages of a host that is away, as the phones do.
-class _AwayGateway extends PreviewGateway {
-  _AwayGateway() : super(signedIn: true);
-  bool away = false;
-
-  @override
-  WorkspaceSnapshot state() {
-    final state = super.state();
-    if (!away) return state;
-    return WorkspaceSnapshot(
-      context: state.context,
-      revision: state.revision,
-      environment: state.environment,
-      station: state.station,
-      account: state.account,
-      access: state.access,
-      deviceName: state.deviceName,
-      deviceId: state.deviceId,
-      deviceListGenesis: state.deviceListGenesis,
-      loginAvailable: true,
-      hosts: state.hosts,
-      agents: const [],
-      approvals: const [],
-      profiles: const [],
-      rules: const [],
-      conversations: [
-        Conversation(
-          target: PreviewGateway.codex,
-          loading: true,
-          sending: sending,
-        ),
-      ],
-    );
-  }
 }

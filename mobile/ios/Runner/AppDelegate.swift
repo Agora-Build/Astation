@@ -334,14 +334,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // Not only while active: the chats would leave the list during Face ID.
           if UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable,
              let store = try? chatStore(login: login, owner: owner, log: membership, device: localDeviceID) {
-            let current = store.entries.compactMap { chat -> PhoneRecentChat? in
-              let target = chat.target
-              guard target.account_id == membership.accountId(),
-                    membership.host(hostId: target.atem_device_id)?.hostTrustGen == target.host_trust_gen else { return nil }
-              if let open = live.first(where: { $0.online && $0.host.atem_device_id == target.atem_device_id }) {
-                return open.recentChat(target)
-              }
-              return chat
+            let online = Dictionary(live.filter(\.online).map { ($0.host.atem_device_id, $0.recentChats) }) { first, _ in first }
+            let current = PhoneRecentChats.current(store.entries, online: online).filter { chat in
+              chat.target.account_id == membership.accountId() &&
+                membership.host(hostId: chat.target.atem_device_id)?.hostTrustGen == chat.target.host_trust_gen
             }
             savedChats = current.map { $0.presentation(owner: owner) }
             do { try store.save(current) } catch { recentChatStore = nil }
@@ -1729,19 +1725,13 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       Task {
         do {
           if call.method == "sendPrompt", let text = args["text"] as? String {
-            guard args["expectedController"] == nil || args["expectedController"] is [String: Any] else {
-              throw RemoteChannelError.invalidInput
-            }
-            if let ids = args["files"] as? [String], !ids.isEmpty {
-              let files = ids.compactMap { pickedFiles[$0] }
-              guard files.count == ids.count else { throw RemoteChannelError.invalidInput }
-              let request = try agents.send(target, text: text, files: files)
-              for id in ids { pickedFiles[id] = nil }
-              showFiles()
-              reply(["requestId": request, "status": "sending"])
-              return
-            }
-            reply(try await agents.send(target, text: text, expected: args["expectedController"] as? [String: Any]))
+            let ids = args["files"] as? [String] ?? []
+            let files = ids.compactMap { pickedFiles[$0] }
+            guard files.count == ids.count else { throw RemoteChannelError.invalidInput }
+            try agents.send(target, text: text, files: files)
+            for id in ids { pickedFiles[id] = nil }
+            showFiles()
+            reply(nil)
           } else if call.method == "interruptTurn", let review = args["review"] as? String {
             reply(try await agents.interrupt(target, review: review))
           } else if call.method == "requestControl", let attachment = args["attachment"] as? String {
@@ -1836,12 +1826,15 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "stopSpeaking":
       readAloud.stop()
       reply(nil)
-    case "speechFolder":
+    case "folder":
+      guard let name = args["name"] as? String, ["speech", "earlier"].contains(name) else {
+        reply(FlutterError(code: "unavailable", message: nil, details: nil)); return
+      }
       do {
         var folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-          .appendingPathComponent("speech")
+          .appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // It can be downloaded again.
+        // The model can be downloaded again, and one's messages stay on this phone.
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)

@@ -298,6 +298,7 @@ extension ChatFileSender.Message {
     switch state {
     case .sending: row["state"] = reached ? "sending" : "waiting"
     case .sent: row["state"] = "sent"
+    case .queued: row["state"] = "queued"
     case .held: row["state"] = "held"
     case .failed(let reason): (row["state"], row["detail"]) = ("failed", reason)
     }

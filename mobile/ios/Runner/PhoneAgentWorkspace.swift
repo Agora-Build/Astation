@@ -30,6 +30,7 @@ struct PhoneRecentChat: Codable, Equatable {
 
 @MainActor
 final class PhoneRecentChats {
+  private static let limit = 32
   let scope: String
   private let store: RemoteRecoveryStore
   private(set) var entries: [PhoneRecentChat] = []
@@ -44,7 +45,7 @@ final class PhoneRecentChats {
     guard let data = try store.read(), !data.isEmpty else { return }
     guard data.count <= 131072 else { throw RemoteRecoveryError.invalidCheckpoint }
     let rows = try JSONDecoder().decode([PhoneRecentChat].self, from: data)
-    guard rows.count <= 32, Set(rows.map(\.target)).count == rows.count,
+    guard rows.count <= Self.limit, Set(rows.map(\.target)).count == rows.count,
           rows.allSatisfy({ $0.target.valid && !$0.name.isEmpty && $0.name.utf8.count <= 256 &&
             $0.provider.utf8.count <= 128 && $0.activitySince <= AtemSessionWire.maximumCounter }) else {
       throw RemoteRecoveryError.invalidCheckpoint
@@ -53,7 +54,17 @@ final class PhoneRecentChats {
   }
 
   func remember(_ chat: PhoneRecentChat) throws {
-    try save(Array(([chat] + entries.filter { $0.target != chat.target }).prefix(32)))
+    try save(Array(([chat] + entries.filter { $0.target != chat.target }).prefix(Self.limit)))
+  }
+
+  /// What Chats shows until a host is connected: the chats that `online` hosts have now, and those saved of the others.
+  static func current(_ saved: [PhoneRecentChat], online: [String: [PhoneRecentChat]]) -> [PhoneRecentChat] {
+    let now = Dictionary(online.values.joined().map { ($0.target, $0) }) { first, _ in first }
+    let kept = saved.compactMap { online[$0.target.atem_device_id] == nil ? $0 : now[$0.target] }
+    let known = Set(kept.map(\.target))
+    let new = now.values.filter { !known.contains($0.target) }
+      .sorted { ($1.activitySince, $0.target.session_id) < ($0.activitySince, $1.target.session_id) }
+    return Array((kept + new).prefix(limit))
   }
 
   func save(_ next: [PhoneRecentChat]) throws {
@@ -645,6 +656,11 @@ final class PhoneAgentWorkspace {
       provider: row.provider, activitySince: row.activity_since)
   }
 
+  var recentChats: [PhoneRecentChat] {
+    guard let client = sessionClient else { return [] }
+    return client.registry.values.compactMap { client.target(sessionId: $0.session_id, process: $0.process_gen).flatMap(recentChat) }
+  }
+
   var openedConversation: PhoneRecentChat? { selected.flatMap(recentChat) }
   var hasOpenChat: Bool { selected != nil }
 
@@ -697,12 +713,7 @@ final class PhoneAgentWorkspace {
         return result
       }
       if let refusal = item.refusal {
-        if item.kind == "prompt", refusal.code == "lease_held", let holder = refusal.controller {
-          return ["requestId":requestID, "status":"takeoverRequired",
-            "controller":["controllerSession":holder.controller_session, "leaseEpoch":holder.lease_epoch,
-                          "label":"Another controller"], "detail":"Another controller holds this session."]
-        }
-        return ["requestId":requestID, "status":"rejected", "detail":refusal.code]
+        return ["requestId":requestID, "status":"rejected", "detail":refusal.detail ?? refusal.code]
       }
     }
     return ["requestId":requestID, "status":"pending", "detail":"Waiting for the host's receipt."]
@@ -726,41 +737,13 @@ final class PhoneAgentWorkspace {
     }
   }
 
-  func send(_ input: [String: Any], text: String, expected: [String: Any]?) async throws -> [String: Any] {
-    let target = try checkedTarget(input)
-    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true,
-          client.registry[target.session_id]?.state == "running", !text.isEmpty, text.utf8.count <= 32_768,
-          matches(try membership()) else { throw RemoteChannelError.staleLink }
-    let digest = try AtemSessionJSON.object(["text": .string(text)]).digest()
-    var requestID = UUID().uuidString.lowercased()
-    var takeover: AtemSessionController?
-    if let expected {
-      guard let id = expected["requestId"] as? String, let item = record(id), item.kind == "prompt",
-            item.target == target, item.digest == digest, item.receipt == nil, item.refusal?.code == "lease_held",
-            let holder = item.refusal?.controller, expected["controllerSession"] as? String == holder.controller_session,
-            Self.counter(expected["leaseEpoch"]) == holder.lease_epoch else { throw RemoteChannelError.staleLink }
-      requestID = id
-      takeover = holder
-    } else if let unresolved = client.journal.snapshot.requests.last(where: {
-      $0.target == target && $0.kind == "prompt" && $0.digest == digest && $0.receipt == nil && $0.refusal == nil
-    }) {
-      client.refreshReceipt(unresolved.requestId, target: target)
-      return await firstAnswer(unresolved.requestId)
-    }
-    guard client.submit(target, kind: "prompt", text: text, requestID: requestID, takeover: takeover) != nil else {
-      throw RemoteChannelError.notReady
-    }
-    changed()
-    return await firstAnswer(requestID)
-  }
-
-  /// Sends a message once the host has its files. It goes on by itself, also when the chat is left.
-  func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws -> String {
+  /// Sends a message, once the host has its files. It goes on by itself, also when the chat is left.
+  func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws {
     guard text.utf8.count <= 32_768 else { throw PhoneAgentRequestError.refused("This message is too long.") }
     let target = try checkedTarget(input)
     guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target),
-          (1...ChatFileDraft.maximumFiles).contains(picked.count), matches(try membership()) else { throw RemoteChannelError.staleLink }
-    return files.send(text, files: picked, to: target, through: client)
+          !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles, matches(try membership()) else { throw RemoteChannelError.staleLink }
+    files.send(text, files: picked, to: target, through: client)
   }
 
   private func controlLease(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {

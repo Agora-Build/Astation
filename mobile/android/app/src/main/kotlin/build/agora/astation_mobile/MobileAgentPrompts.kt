@@ -84,41 +84,16 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     fun canSend(session: String, process: String): Boolean = !closed && "control" in host.permissions &&
         ("chat.send_acquire" in host.features || (selection == Target(session, process) && (lease?.expires ?: 0) > now()))
 
-    suspend fun submit(session: String, process: String, text: String, expected: Map<*, *>?): Map<String, Any?> {
-        val target = Target(session, process)
-        check(active() && selection == target && canSend(session, process) && calls.size < 64)
-        require(text.isNotBlank() && text.toByteArray().size <= 32_768)
-        val digest = MobilePromptJournal.digest(text)
-        val held = lease?.takeIf { now() < it.expires }
-        val body = JSONObject().put("binding", binding(target, held?.epoch)).put("kind", "prompt")
-            .put("payload", JSONObject().put("text", text))
-        if (held == null) body.put("acquire", true)
-        val record = if (expected == null) {
-            val old = journal.forTarget(session, process).lastOrNull { it.kind == "prompt" && it.status == "pending" && it.digest == digest }
-            if (old != null) return lookup(session, process, old.id)
-            journal.newRecord(session, process, digest)
-        } else {
-            val item = requireNotNull(journal[expected["requestId"] as? String ?: ""])
-            val epoch = when (val value = expected["leaseEpoch"]) { is Long -> value; is Int -> value.toLong(); else -> null }
-            require(held == null && item.kind == "prompt" && item.session == session && item.process == process && item.digest == digest &&
-                item.status == "takeoverRequired" && item.epoch != null && item.epoch == epoch &&
-                item.controller != null && item.controller == expected["controllerSession"])
-            body.put("takeover", true).put("expected_controller", JSONObject()
-                .put("controller_session", item.controller).put("lease_epoch", item.epoch))
-            item.copy(status = "pending", detail = null, controller = null, epoch = null)
-        }
-        return submitRecorded(target, record, body, held?.epoch)
-    }
-
-    /** Sends a prompt with files the host has, without waiting for its answer: [record] has what came of it. The chat needn't
+    /** Sends a prompt, with files the host has, without waiting for its answer: [record] has what came of it. The chat needn't
      * be open, and then [grant] gives its control back. The same request goes again only while it has no answer, or as the
      * answer asks for it. False when it can't go now. */
-    fun submitFiles(session: String, process: String, id: String, text: String, files: List<String>, takeover: Boolean): Boolean {
+    fun submit(session: String, process: String, id: String, text: String, files: List<String>, takeover: Boolean): Boolean {
         val target = Target(session, process)
         val held = lease?.takeIf { selection == target && now() < it.expires }
         if (closed || !active() || calls.size >= 64 || "control" !in host.permissions ||
             (held == null && "chat.send_acquire" !in host.features)) return false
-        val payload = JSONObject().put("text", text).put("files", JSONArray(files))
+        val payload = JSONObject().put("text", text)
+        if (files.isNotEmpty()) payload.put("files", JSONArray(files))
         val digest = MobilePromptJournal.digest(payload)
         val previous = journal[id]
         if (previous != null) {
@@ -127,6 +102,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         }
         val binding = runCatching { binding(target, held?.epoch) }.getOrNull() ?: return false
         val body = JSONObject().put("binding", binding).put("kind", "prompt").put("payload", payload).put("request_id", id)
+            .put("deliver", "force_send") // A working agent gets it at once too.
         if (held == null) body.put("acquire", true)
         if (held == null && previous?.status == "takeoverRequired") body.put("takeover", true).put("expected_controller",
             JSONObject().put("controller_session", previous.controller).put("lease_epoch", previous.epoch))
@@ -343,6 +319,10 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         pollOffset = (pollOffset + count) % batches.size
     }
 
+    /** The host says in words why it can't take a prompt now. Every other refusal keeps its code. */
+    private fun refusal(record: MobilePromptJournal.Record, code: String, data: JSONObject) =
+        (data.opt("detail") as? String)?.takeIf { record.kind == "prompt" && code == "busy" && it.toByteArray().size <= 512 } ?: code.take(128)
+
     fun receive(op: String, re: String?, json: String): Boolean {
         if (closed || op !in setOf("error", "receipt", "receipts", "lease", "lease_released", "lease_changed")) return false
         val data = JSONObject(json).getJSONObject("data")
@@ -359,7 +339,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                         val controller = holder?.getString("controller_session")
                         require(controller == null || MobileHostPairing.uuid(controller))
                         journal.save(record.copy(status = if (holder == null) "refused" else "takeoverRequired",
-                            detail = code.take(128), controller = controller, epoch = holder?.let { MobileDeviceEnrollment.number(it, "lease_epoch") }))
+                            detail = refusal(record, code, data), controller = controller, epoch = holder?.let { MobileDeviceEnrollment.number(it, "lease_epoch") }))
                     }
                 }
                 val approvalCall = call.ids.isNotEmpty() && call.ids.all { journal[it]?.kind in setOf("approval", "approval_rule_revoke") }

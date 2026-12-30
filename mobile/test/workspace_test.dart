@@ -1275,6 +1275,87 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('an open chat stays while its host is away', (tester) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = PreviewGateway(signedIn: true)
+      ..earlier = EarlierMessages.failed;
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    final box = find.byKey(const ValueKey('message-composer'));
+    final away = find.byKey(const ValueKey('chat-host-away'));
+    final button = find.widgetWithText(OutlinedButton, 'Reconnect to chat');
+    final words = find.textContaining('How does the mobile foundation look?');
+    final older = find.textContaining('load older messages');
+    Finder status(String label) =>
+        find.descendant(of: away, matching: find.text(label));
+    int hides() => tester.testTextInput.log
+        .where((call) => call.method == 'TextInput.hide')
+        .length;
+    await tester.enterText(box, 'Half a mess');
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    final before = hides();
+    expect(older, findsOneWidget);
+
+    gateway.drop();
+    await tester.pumpAndSettle();
+    expect(find.text('Astation mobile'), findsOneWidget);
+    expect(find.textContaining('Codex on '), findsOneWidget);
+    expect(words, findsOneWidget);
+    expect(older, findsNothing);
+    expect(box, findsNothing);
+    expect(status('Offline'), findsOneWidget);
+    expect(button, findsNothing, reason: 'a tap would do nothing');
+    expect(find.textContaining('Reconnecting.'), findsNothing);
+    // It is hidden once more than Flutter does by itself, and again when iOS
+    // may have put it back.
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(hides(), before + 2);
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(hides(), before + 3);
+
+    gateway.connectFailure = const GatewayFailure('host_changed', 'No.');
+    gateway.drop(HostStatus.disconnected);
+    await tester.pumpAndSettle();
+    expect(status('Disconnected'), findsOneWidget);
+    expect(gateway.connects, ['genie-preview']);
+    gateway.connectFailure = null;
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(gateway.connects, ['genie-preview', 'genie-preview']);
+    gateway
+      ..genieConnecting = true
+      ..emit();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(status('Connecting to host…'), findsOneWidget);
+    expect(button, findsNothing);
+    expect(words, findsOneWidget);
+
+    // The host is there again, the chat is still on its way.
+    gateway
+      ..openChats = {}
+      ..back();
+    await tester.pumpAndSettle();
+    expect(away, findsNothing);
+    expect(words, findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.widget<TextField>(box).controller!.text, 'Half a mess');
+    gateway
+      ..openChats = null
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(words, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('an Offline host\'s saved chat asks for no confirmation', (
     tester,
   ) async {

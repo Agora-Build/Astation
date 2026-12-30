@@ -277,8 +277,10 @@ to another device while keeping the chat open, tap **Conversation details → Re
 To control a running agent before sending a message, open **Conversation details → Request control**.
 Atem grants the request when the controller is free. If another device holds it,
 you can keep reading or ask that device to release control. If the link
-drops while a chat is open, tap **Reconnect to chat**. After verifying the same
-host and agent process, the app reopens its history and keeps your unsent draft.
+drops while a chat is open, its messages stay, and the phone reconnects as soon
+as Station reaches the host. If that fails twice, tap **Reconnect to chat**. After
+verifying the same host and agent process, the app reopens its history and keeps
+your unsent draft.
 The phone keeps up to five hosts connected at once, and one Face ID, fingerprint
 or passcode covers all of them. Opening a sixth closes the one used longest ago,
 never the one whose chat is open. Leaving the app closes the connections. Opening
@@ -387,6 +389,21 @@ the [FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_
 and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), which finds where
 a sentence ends. They stay out of the phone's backups. Sound is never stored or
 sent; Polish sends the text in the box to the Station's AI.
+
+## Earlier messages and links
+
+A quick swipe up or down in the message box goes through the owner's last 10
+messages of the chat. `/history` lists them, of this chat or of all, and
+`/links` the chat's links. Every other command goes to the agent, and two
+slashes send it one of its own with these names: `//links` arrives as `/links`.
+`earlier.dart` keeps up to 500 messages and 500 links a chat in one file each,
+only on the phone and out of its backups; of more, the least recently used go.
+What is typed in each chat's box and not sent is in one more file, `drafts`,
+written half a second after the last change and when the app leaves the front, so
+it is back after the app was closed or crashed. Chosen files aren't kept there.
+Signing out, or in with another account, deletes them all. `earlier_box.dart`
+shows the messages and links, and asks the agent's host for older messages as
+the list nears its end.
 
 ## Toolchain and dependencies
 

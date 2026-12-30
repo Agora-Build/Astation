@@ -25,7 +25,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         val controller: String? = null, val epoch: Long? = null,
         val kind: String = "prompt", val subject: String? = null) {
         val final get() = status in setOf("completed", "outcome_unknown", "rejected", "refused", "takeoverRequired")
-        /** A prompt with files goes again while it has no answer. After a refusal, only once the files are back or its owner
+        /** A prompt goes again while it has no answer. After a refusal, only once the files are back or its owner
          * takes over: the host has nothing of it then. */
         fun goesAgain(takeover: Boolean) = updatedAt == null && when (status) {
             "pending" -> true
@@ -33,13 +33,8 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             "refused" -> detail == "files_not_ready"
             else -> false
         }
-        fun result(): Map<String, Any?> {
-            val value = mutableMapOf<String, Any?>("requestId" to id, "status" to if (status == "refused") "rejected" else status,
-                "detail" to detail)
-            if (status == "takeoverRequired") value["controller"] = mapOf("controllerSession" to controller,
-                "leaseEpoch" to epoch, "label" to "Another controller")
-            return value
-        }
+        fun result(): Map<String, Any?> = mapOf("requestId" to id,
+            "status" to if (status == "refused" || status == "takeoverRequired") "rejected" else status, "detail" to detail)
         fun json() = JSONObject().put("id", id).put("session", session).put("process", process).put("digest", digest)
             .put("status", status).put("detail", detail).put("updated", updatedAt).put("controller", controller).put("epoch", epoch)
             .put("kind", kind).put("subject", subject)

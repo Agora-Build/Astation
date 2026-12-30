@@ -72,7 +72,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
         mainMenu.addItem(editMenuItem)
         NSApp.mainMenu = mainMenu
 
-        hubManager = AstationHubManager()
+        hubManager = AstationHubManager(earlierMessages: EarlierMessages(folder: EarlierMessages.standardFolder))
         // The hub is loading its projects already, so this is wired before they arrive.
         let certificates = CertificateSync(hub: hubManager)
         hubManager.projectsDidLoad = { [weak certificates] in certificates?.run() }
@@ -232,6 +232,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
         audioRecordingManager?.shutdown()
         androidDeviceManager?.shutdown()
         localAPIServer?.stop()
+        hubManager?.earlierMessages.finishWriting()
         Log.info("Astation terminated")
     }
     

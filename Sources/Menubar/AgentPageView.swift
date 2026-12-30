@@ -14,14 +14,16 @@ struct AgentPageView: View {
     @ObservedObject var activity: ActivityModel
     @ObservedObject var groups: AccountGroups
     @ObservedObject var help: ChatHelp
+    @ObservedObject var recall: ChatRecall
     let opened: AgentTerminalController.Opened
-    /// Wide enough for the explanation to stand beside the chat. In a narrower window it covers a part of it.
+    /// Wide enough for a panel to stand beside the chat. In a narrower window it covers a part of it.
     @State private var isWide = true
 
     private var tab: AgentPageTab { terminal.tab }
     private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
+    private var list: ChatCommand? { tab == .chat ? recall.list : nil }
     /// Taken from the header and the chat, not from the terminal behind them, which keeps its size.
-    private var beside: CGFloat { explanation != nil && isWide ? ExplainPanel.width : 0 }
+    private var beside: CGFloat { (explanation != nil || list != nil) && isWide ? ExplainPanel.width : 0 }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -60,7 +62,7 @@ struct AgentPageView: View {
                             }
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
-                                files: terminal.files, host: hostName)
+                                files: terminal.files, host: hostName, recall: recall)
                         } else {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 9) {
@@ -84,7 +86,7 @@ struct AgentPageView: View {
                                 .padding(.bottom, 10)
                             }
                             Divider()
-                            ChatComposer(terminal: terminal, help: help, files: terminal.files)
+                            ChatComposer(terminal: terminal, help: help, files: terminal.files, recall: recall)
                         }
                     }
                     .padding(.trailing, beside)
@@ -94,8 +96,12 @@ struct AgentPageView: View {
         }
         .overlay(alignment: .trailing) {
             if let explanation { ExplainPanel(help: help, explanation: explanation).id(explanation.id) }
+            if let list {
+                EarlierPanel(recall, list: list, agent: opened.kind,
+                    client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
+            }
         }
-        .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.editable) } }
+        .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
@@ -167,21 +173,23 @@ private struct ChatComposer: View {
     @ObservedObject var terminal: AgentTerminalController
     @ObservedObject var help: ChatHelp
     @ObservedObject var files: ChatFileBox
+    @ObservedObject var recall: ChatRecall
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ChatFileTray(box: files)
+            if let walk = recall.walk { WalkLine(walk: walk, stop: recall.stopWalking) }
             HStack(alignment: .bottom, spacing: 8) {
                 ChatFileMenu(box: files) { [weak terminal] in terminal?.terminalView?.window }
-                    .disabled(!terminal.composer.editable)
-                MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send) { board in
+                    .disabled(!terminal.composer.canSend)
+                MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send, pasteFiles: { board in
                     let pasted = ChatFileSource.read(board)
                     files.add(pasted)
                     return !pasted.isEmpty
-                }
-                .disabled(!terminal.composer.editable)
+                }, press: recall.press, focus: recall.focus)
+                .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                Button(terminal.composer.title, action: terminal.send)
+                Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)
             }
@@ -197,6 +205,12 @@ private struct ChatComposer: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
+        .overlay(alignment: .topLeading) {
+            if !recall.offered.isEmpty, terminal.composer.canSend {
+                // Above the line, over the chat.
+                ChatCommandMenu(recall: recall).fixedSize().padding(.leading, 22).frame(height: 0, alignment: .bottom)
+            }
+        }
     }
 }
 

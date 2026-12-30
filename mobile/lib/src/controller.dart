@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'account_group.dart';
+import 'earlier.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -93,6 +94,7 @@ class WorkspaceController extends ChangeNotifier {
 
   late final readAloud = ReadAloud(gateway);
   late final voice = VoiceInput(this);
+  late final earlier = Earlier(gateway.earlierFolder);
 
   String? selectedHost;
 
@@ -127,7 +129,6 @@ class WorkspaceController extends ChangeNotifier {
   int _watchGeneration = 0;
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
-  final Map<AgentTarget, String> _drafts = {};
   final Map<AgentTarget, List<ChatFile>> _files = {};
   final Map<AgentTarget, List<String>> _fileNotes = {};
   final Map<String, ValueNotifier<double>> _sendingParts = {};
@@ -148,6 +149,10 @@ class WorkspaceController extends ChangeNotifier {
   bool _owesReconnect = true;
   // The reconnect waits for Station to say which hosts it reaches.
   bool _reconnectWaits = false;
+  // Hosts whose connection dropped while the app was in front, each with the
+  // tries left to bring it back, and when one was last tried by itself.
+  final Map<String, int> _dropped = {};
+  final Map<String, DateTime> _triedAt = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   StreamSubscription<FileProgress>? _fileProgress;
   Timer? _expiry;
@@ -233,9 +238,54 @@ class WorkspaceController extends ChangeNotifier {
     return hosted.isNotEmpty ? hosted : seen;
   }
 
-  String draft(AgentTarget target) => _drafts[target] ?? '';
+  /// What stands in [target]'s box.
+  String draft(AgentTarget target) => snapshot?.account?.id == target.account
+      ? _walks[target]?.text ?? earlier.typed(target)
+      : '';
   void saveDraft(AgentTarget target, String text) {
-    _drafts[target] = text;
+    if (_walks[target]?.text == text) return;
+    _walks.remove(target);
+    earlier.type(target, text);
+  }
+
+  /// What was in it is on its way.
+  void _emptyBox(AgentTarget target) {
+    _walks.remove(target);
+    earlier
+      ..type(target, '')
+      ..saveTyped();
+  }
+
+  /// Puts [text] in the box in place of what is there.
+  void fillBox(AgentTarget target, String text) {
+    saveDraft(target, text);
+    notifyListeners();
+  }
+
+  final _walks = <AgentTarget, EarlierWalk>{};
+
+  /// Set while the box holds one of the chat's last messages, unchanged. What
+  /// the owner was writing is kept meanwhile.
+  EarlierWalk? walk(AgentTarget target) => _walks[target];
+
+  /// Puts the owner's next [older] or newer message of this chat in the box,
+  /// and after the newest what they were writing.
+  void walkBy(AgentTarget target, {required bool older}) {
+    var walk = this.walk(target);
+    if (walk == null) {
+      if (!older) return;
+      walk = EarlierWalk(earlier.messages(target).take(10).toList());
+    }
+    if (older && walk.at + 1 == walk.messages.length) return;
+    walk.at += older ? 1 : -1;
+    if (walk.at < 0) return endWalk(target);
+    _walks[target] = walk;
+    notifyListeners();
+  }
+
+  void endWalk(AgentTarget target) {
+    _walks.remove(target);
+    notifyListeners();
   }
 
   static const maximumFiles = 10;
@@ -323,7 +373,7 @@ class WorkspaceController extends ChangeNotifier {
   static double _part(int sent, int total) =>
       total <= 0 ? 0 : (sent / total).clamp(0, 1).toDouble();
 
-  /// When the host had a message whose files are there.
+  /// When the host had a message.
   DateTime arrivedAt(SendingMessage message) =>
       _arrived[message.requestId] ?? now();
 
@@ -338,9 +388,21 @@ class WorkspaceController extends ChangeNotifier {
     }
     _sendingParts.removeWhere((id, _) => !sending.containsKey(id));
     _arrived.removeWhere((id, _) => !sending.containsKey(id));
+    earlier.underway = {
+      for (final chat in next.conversations)
+        if ([
+              for (final message in chat.sending)
+                if (message.text.isNotEmpty &&
+                    message.state != SendingState.sent &&
+                    message.state != SendingState.queued)
+                  ChatCommand.asTyped(message.text),
+            ]
+            case final waiting when waiting.isNotEmpty)
+          chat.target: waiting.join('\n'),
+    };
   }
 
-  /// Puts a message with files back into the box, before what is there by now.
+  /// Puts a message back into the box, before what is there by now.
   Future<void> cancelFiles(AgentTarget target, SendingMessage message) async {
     try {
       final back = await gateway.cancelFiles(message.requestId);
@@ -350,7 +412,10 @@ class WorkspaceController extends ChangeNotifier {
       }
       saveDraft(
         target,
-        [back.text, draft(target)].where((text) => text.isNotEmpty).join('\n'),
+        [
+          ChatCommand.asTyped(back.text),
+          draft(target),
+        ].where((text) => text.isNotEmpty).join('\n'),
       );
       _putFiles(target, [...back.files, ...files(target)]);
     } catch (failure) {
@@ -540,6 +605,7 @@ class WorkspaceController extends ChangeNotifier {
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       _takeManagerKeys();
       _updateCertificates();
+      if (_dropped.isNotEmpty) unawaited(_reconnect());
       if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
@@ -571,11 +637,12 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       voice.cancel();
-      _drafts.clear();
+      _walks.clear();
       _clearFiles();
       _clearTaskChoices();
       _previews.clear();
       _lastOnline = const [];
+      _dropped.clear();
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -588,6 +655,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    if (next.account?.id case final account?) earlier.open(account);
     _settleEndedOffer(next);
     if (previous?.account != null &&
         previous?.account?.id != next.account?.id) {
@@ -603,6 +671,17 @@ class WorkspaceController extends ChangeNotifier {
         if (machine.status == HostStatus.connected) machine.id,
     ];
     if (online.isNotEmpty) _lastOnline = online;
+    if (foreground && !changedAccount) {
+      for (final old in previous?.hosts ?? const <HostSummary>[]) {
+        final machine = host(old.id);
+        if (old.status == HostStatus.connected &&
+            machine != null &&
+            machine.trustGeneration == old.trustGeneration &&
+            !_up(machine)) {
+          _dropped[old.id] = 2;
+        }
+      }
+    }
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -640,7 +719,23 @@ class WorkspaceController extends ChangeNotifier {
     bool ended(AgentTarget target) =>
         !next.enrolled ||
         (!targets.contains(target) && !awaitingRegistry(target));
-    _drafts.removeWhere((target, _) => ended(target));
+    // The sessions a host no longer lists. Others may only be away.
+    for (final old in {
+      ?target,
+      for (final chat in previous?.savedChats ?? const <RecentChat>[])
+        chat.target,
+      for (final agent in previous?.agents ?? const <AgentSummary>[])
+        agent.target,
+    }) {
+      if (next.enrolled &&
+          online.contains(old.host) &&
+          !targets.any(
+            (now) => now.host == old.host && now.session == old.session,
+          )) {
+        earlier.type(old, '');
+      }
+    }
+    _walks.removeWhere((target, _) => ended(target));
     _files.removeWhere((target, files) {
       if (!ended(target)) return false;
       _dropFiles(files);
@@ -649,11 +744,12 @@ class WorkspaceController extends ChangeNotifier {
     _followSending(next);
     // The host comes back once the native screen that closed it goes.
     if (next.nativeScreen) _owesReconnect = true;
-    if (_owesReconnect && !loading) unawaited(_reconnect());
+    if (!loading) unawaited(_reconnect());
     _watchHostPresence();
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
       if (line.isNotEmpty) _previews[chat.target] = line;
+      earlier.see(chat, agent(chat.target));
     }
     final saved = next.savedChats.map((chat) => chat.target).toSet();
     _previews.removeWhere(
@@ -724,7 +820,10 @@ class WorkspaceController extends ChangeNotifier {
     await gateway.signIn(chooseAccount: chooseAccount);
     _accept(await gateway.readState());
   });
-  Future<void> signOut() => _reset(gateway.signOut);
+  Future<void> signOut() => _reset(() async {
+    await gateway.signOut();
+    await earlier.clear();
+  });
   Future<void> selectEnvironment(ServerEnvironment environment) =>
       _perform(() async {
         if (snapshot?.environment == environment) return;
@@ -745,7 +844,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
-    _drafts.clear();
+    _walks.clear();
     _clearFiles();
     _clearTaskChoices();
     _previews.clear();
@@ -1548,57 +1647,42 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.watchConversation(snapshot!.context, target));
   }
 
-  Future<CommandResult?> send(
-    AgentTarget target, {
-    ControllerReference? takeover,
-  }) async {
-    if (!canOperate(target)) return null;
-    final text = draft(target).trim();
+  /// Sends what is in the box. The message shows in the chat's `sending` until
+  /// the agent has it. False when it stays in the box.
+  Future<bool> send(AgentTarget target) async {
+    if (!canOperate(target)) return false;
+    final typed = draft(target).trim();
+    final text = ChatCommand.forAgent(typed);
     final files = this.files(target);
     final long = utf8.encode(text).length > 32768;
     if (long && files.isNotEmpty) {
       _fileNotes[target] = const ['This message is too long.'];
       notifyListeners();
-      return null;
+      return false;
     }
     if (long || (text.isEmpty && files.isEmpty)) {
       error = text.isEmpty
           ? 'Write a message first.'
           : 'This message is too large. Shorten it and try again.';
       notifyListeners();
-      return null;
+      return false;
     }
-    final generation = _generation;
-    final result = await _result(() async {
-      final result = await gateway.sendPrompt(
+    final sent = await _result(() async {
+      await gateway.sendPrompt(
         snapshot!.context,
         target,
         text,
-        takeover: takeover,
         files: [for (final file in files) file.id],
       );
-      // The phone brings it to the host now, whatever becomes of the chat.
-      if (files.isNotEmpty) {
-        _files.remove(target);
-        _fileNotes.remove(target);
-        if (draft(target).trim() == text) _drafts.remove(target);
-      }
-      return result;
+      return true;
     });
-    if (_generation != generation) return null;
-    if (result != null &&
-        [
-          'pending',
-          'accepted',
-          'executing',
-          'completed',
-          'outcome_unknown',
-        ].contains(result.status) &&
-        draft(target).trim() == text) {
-      _drafts.remove(target);
-      notifyListeners();
-    }
-    return result;
+    if (sent != true) return false;
+    _files.remove(target);
+    _fileNotes.remove(target);
+    earlier.sent(target, agent(target)?.name, text, now());
+    if (draft(target).trim() == typed) _emptyBox(target);
+    notifyListeners();
+    return true;
   }
 
   static const taskDeadlines = [
@@ -1647,7 +1731,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final id = await _sendTask(target, text, taskDeadline(target));
     if (id != null && draft(target).trim() == text) {
-      _drafts.remove(target);
+      _emptyBox(target);
       notifyListeners();
     }
     return id;
@@ -2263,6 +2347,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!value) {
       readAloud.stop();
       voice.done();
+      earlier.saveTyped();
     }
     if (value) _keysWait = 0;
     _owesReconnect = value;
@@ -2282,16 +2367,20 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  static bool _up(HostSummary host) =>
+      host.status == HostStatus.connected ||
+      host.status == HostStatus.connecting;
+
   /// Leaving the app closes the host connections, and a launch starts
   /// without any. Bring back up to [openHosts], so nothing needs Reconnect:
   /// the host chosen in Agents, the last ones connected, the newest chats',
   /// then the rest. A host Station doesn't reach is passed over: confirming
-  /// it would be in vain.
+  /// it would be in vain. One that [_dropped] is waited for.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
     if (_disposed ||
-        !_owesReconnect ||
+        !_owesReconnect && _dropped.isEmpty ||
         !foreground ||
         state == null ||
         state.nativeScreen ||
@@ -2299,31 +2388,36 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null) {
       return;
     }
-    bool up(HostSummary item) =>
-        item.status == HostStatus.connected ||
-        item.status == HostStatus.connecting;
-    final room = openHosts - state.hosts.where(up).length;
+    final room = openHosts - state.hosts.where(_up).length;
     final wanted = <HostSummary>[];
-    var listed = false;
-    for (final id in {
-      ?chosen,
-      ..._lastOnline,
-      for (final chat in recentChats) chat.target.host,
-      for (final item in state.hosts) item.id,
-    }) {
-      final candidate = host(id);
-      if (candidate == null || candidate.trustGeneration == null) continue;
-      listed = true;
-      if (candidate.status == null) {
-        _waitForPresence(true);
-        return;
+    if (_owesReconnect) {
+      var listed = false;
+      for (final id in {
+        ?chosen,
+        ..._lastOnline,
+        for (final chat in recentChats) chat.target.host,
+        for (final item in state.hosts) item.id,
+      }) {
+        final candidate = host(id);
+        if (candidate == null || candidate.trustGeneration == null) continue;
+        listed = true;
+        if (candidate.status == null) {
+          _waitForPresence(true);
+          return;
+        }
+        if (candidate.status == HostStatus.offline || _up(candidate)) continue;
+        if (wanted.length < room) wanted.add(candidate);
       }
-      if (candidate.status == HostStatus.offline || up(candidate)) continue;
-      if (wanted.length < room) wanted.add(candidate);
+      if (!listed) return;
+      _owesReconnect = false;
+    } else {
+      _bringBack(wanted, room);
     }
-    if (!listed) return;
-    _owesReconnect = false;
-    _waitForPresence(false);
+    for (final machine in wanted) {
+      _triedAt[machine.id] = now();
+      if (_dropped.remove(machine.id) == 2) _dropped[machine.id] = 1;
+    }
+    _waitForPresence(_dropped.isNotEmpty);
     // The first choice last: a sixth host closes the one used longest ago.
     for (final machine in wanted.reversed) {
       if (_disposed || !foreground || snapshot?.context != state.context) {
@@ -2343,6 +2437,30 @@ class WorkspaceController extends ChangeNotifier {
           error = _message(failure);
           notifyListeners();
         }
+      }
+    }
+  }
+
+  /// The dropped hosts to try now. Station's answer can be older than the
+  /// drop, so a failed try is made once more after the next one, and a host
+  /// that was away starts over. No host is tried twice within 15 seconds.
+  void _bringBack(List<HostSummary> wanted, int room) {
+    for (final id in _dropped.keys.toList()) {
+      final machine = host(id);
+      final status = machine?.status;
+      final tried = _triedAt[id];
+      if (status == HostStatus.connecting) continue;
+      if (machine?.trustGeneration == null ||
+          status == HostStatus.connected ||
+          // Another host took its place, or the owner declined.
+          wanted.length >= room ||
+          status == HostStatus.available && _dropped[id] == 1) {
+        _dropped.remove(id);
+      } else if (status == HostStatus.offline) {
+        _dropped[id] = 2;
+      } else if (status != null &&
+          (tried == null || now().difference(tried).inSeconds >= 15)) {
+        wanted.add(machine!);
       }
     }
   }
@@ -2493,6 +2611,7 @@ class WorkspaceController extends ChangeNotifier {
       ..stop()
       ..dispose();
     voice.dispose();
+    earlier.dispose();
     super.dispose();
   }
 }

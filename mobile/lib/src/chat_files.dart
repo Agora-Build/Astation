@@ -216,7 +216,7 @@ class MessageFiles extends StatelessWidget {
   );
 }
 
-/// Under a message with files the chat doesn't show yet: how far it is, or why
+/// Under a message the chat doesn't show yet: how far it is, or why
 /// it stopped, and what the owner can do.
 class SendingLine extends StatelessWidget {
   const SendingLine({
@@ -245,7 +245,7 @@ class SendingLine extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        if (onItsWay)
+        if (onItsWay && message.files.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: ExcludeSemantics(
@@ -270,6 +270,9 @@ class SendingLine extends StatelessWidget {
           alignment: WrapAlignment.end,
           children: [
             switch (message.state) {
+              SendingState.sending when message.files.isEmpty => MessageFoot(
+                'Sending to $host',
+              ),
               SendingState.sending => ValueListenableBuilder(
                 valueListenable: part,
                 builder: (_, part, _) =>
@@ -277,13 +280,16 @@ class SendingLine extends StatelessWidget {
               ),
               SendingState.waiting => MessageFoot('Waiting for $host'),
               SendingState.sent => MessageFoot(
-                '${filesPlace(message.files, host)} · $arrived',
+                '${filesPlace(message.files, host) ?? 'Sent'} · $arrived',
+              ),
+              SendingState.queued => const MessageFoot(
+                'Sent. The agent reads it at its next step.',
               ),
               SendingState.held => const MessageFoot(
                 'Another device controls this agent.',
               ),
               SendingState.failed => MessageFoot(
-                message.detail ?? 'The files couldn’t be sent. Try again.',
+                message.detail ?? 'It couldn’t be sent. Try again.',
                 color: Theme.of(context).colorScheme.error,
               ),
             },

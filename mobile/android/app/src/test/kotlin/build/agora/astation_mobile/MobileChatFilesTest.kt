@@ -33,6 +33,7 @@ class MobileChatFilesTest {
         override val host = target.host
         override var attachment: String? = "attachment-1"
         var running = true
+        var working = false
         /** The pieces the connection still takes. */
         var room = Int.MAX_VALUE
         val asked = mutableListOf<Asked>()
@@ -47,11 +48,12 @@ class MobileChatFilesTest {
             Asked(UUID.randomUUID().toString(), op, file, size, offset, piece).also(asked::add).id
 
         override fun runs(target: MobileChatTarget) = running && target == Companion.target
+        override fun works(target: MobileChatTarget) = working
         override fun openFile(target: MobileChatTarget, file: MobileChatFile): String? = ask("open", file.id, file.size)
         override fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray): String? =
             if (room-- > 0) ask("put", id, offset = offset, piece = piece) else null
         override fun dropFile(target: MobileChatTarget, id: String) { ask("drop", id) }
-        override fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean {
+        override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean {
             prompts += Prompt(request, text, files, takeover)
             became(request, "pending")
             return true
@@ -429,6 +431,60 @@ class MobileChatFilesTest {
         host.became(host.prompts[0].request, "completed")
         host.sender.advance(host)
         assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun aMessageWithoutFilesDoesNotWaitForAnothersFiles() {
+        val host = Host()
+        val file = file("a.bin", 1_000_000)
+        host.sender.send("Look at this", listOf(file), target, host)
+        host.answer(4)
+        host.sender.send("And stop the server", emptyList(), target, host)
+        assertEquals(listOf("And stop the server"), host.prompts.map { it.text })
+        assertTrue(host.prompts.single().files.isEmpty())
+        host.answer()
+        assertEquals("the upload went on", 1_000_000, host.stored[file.id]?.size)
+        assertEquals(1, host.count("open"))
+        assertEquals(2, host.prompts.size)
+    }
+
+    @Test fun whatAWorkingAgentGotWaitsUntilTheChatShowsIt() {
+        val host = Host()
+        host.working = true
+        for (text in listOf("Also the linter", "And the tests")) {
+            host.sender.send(text, emptyList(), target, host)
+            val request = host.prompts.last().request
+            host.became(request, "accepted")
+            host.sender.advance(host)
+            assertEquals(MobileChatFileSender.State.Sent, host.sender.messages.last().state)
+            host.became(request, "completed", "delivered while busy")
+            host.sender.advance(host)
+        }
+        assertEquals(List(2) { MobileChatFileSender.State.Queued }, host.sender.messages.map { it.state })
+        assertFalse(host.message.canCancel)
+        assertEquals("queued", MobileChatFileRows { null }.row(host.message, reached = true)["state"])
+        host.sender.arrived(host.prompts[0].request)
+        assertEquals(listOf("And the tests"), host.sender.messages.map { it.text })
+        host.working = false // The turn is over, so the agent has read it.
+        host.sender.advance(host)
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun aMessageTheHostCannotTakeNowSaysWhy() {
+        val host = Host()
+        val id = host.sender.send("Run it", emptyList(), target, host)
+        host.became(host.prompts[0].request, "refused", "an approval is waiting; answer it, then send")
+        host.sender.advance(host)
+        assertEquals(failed("An approval is waiting; answer it, then send."), host.message.state)
+        host.sender.retry(id, takeover = false, through = host)
+        assertNotEquals(host.prompts[0].request, host.prompts[1].request)
+        host.became(host.prompts[1].request, "refused", "forbidden")
+        host.sender.advance(host)
+        assertEquals("a code says nothing", failed("The host didn’t take this message. Try again."), host.message.state)
+        host.sender.retry(id, takeover = false, through = host)
+        host.became(host.prompts[2].request, "outcome_unknown", "write interrupted")
+        host.sender.advance(host)
+        assertEquals(failed("It isn’t clear whether the agent got this message."), host.message.state)
+        assertEquals("Run it", host.sender.cancel(id, host)?.text)
     }
 
     @Test fun anotherAccountStartsWithNothing() {

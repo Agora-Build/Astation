@@ -6,9 +6,7 @@ import SwiftUI
 final class AgentTerminalController: NSObject, ObservableObject {
     /// The Chat tab's message field, as the selected session allows it.
     struct Composer: Equatable {
-        var editable = false
         var canSend = false
-        var title = "Send"
         var placeholder = "Message"
         var receipt = ""
         var receiptID: String?
@@ -43,22 +41,34 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published private(set) var session: OpenSession?
     /// What the Terminal tab shows, kept while an agent is open.
     @Published private(set) var terminalView: NSView?
-    @Published var prompt = "" { didSet { if prompt.isEmpty != oldValue.isEmpty { help.clearNote() } } }
+    @Published var prompt = "" {
+        didSet {
+            if prompt.isEmpty != oldValue.isEmpty { help.clearNote() }
+            recall.boxChanged(prompt)
+        }
+    }
     private(set) lazy var help = ChatHelp(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 }) {
         [hubManager] in try await hubManager.askAI($0)
     }
+    private(set) lazy var recall = ChatRecall(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
+        store: hubManager.earlierMessages)
     /// The files in the Chat tab's message box.
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
     /// The open chat, also while its host is away.
-    private(set) var chat: AtemSessionTarget?
+    private(set) var chat: AtemSessionTarget? {
+        didSet {
+            recall.show(chat)
+            if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
+        }
+    }
     /// The open chat while the owner is in this app. A message that goes out later mustn't leave this Mac in control.
     private var chatInFront: AtemSessionTarget? {
         isOpen && appIsActive() && terminalView?.window?.isMiniaturized != true ? session?.target : nil
     }
     var appIsActive = { NSApp.isActive }
     /// The Tasks tab's field, and why its last task wasn't sent.
-    @Published var task = ""
+    @Published var task = "" { didSet { if let chat { hubManager.earlierMessages.keep(task, in: .init(chat), .task) } } }
     @Published private(set) var taskFailure: String?
     @Published private(set) var sendingTask = false
 
@@ -83,13 +93,6 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private var displayedSessions: [RemoteTerminalSession] = []
     private var lastInputEpoch = ""
     private var lastInputEnabled = false
-    private struct PromptDraft {
-        let target: AtemSessionTarget
-        let requestID: String
-        let text: String
-    }
-    private var promptDraft: PromptDraft?
-    private var confirmingTakeover = false
 
     func select(client: String?) {
         selectedGroup = nil
@@ -117,6 +120,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
     init(hubManager: AstationHubManager) {
         self.hubManager = hubManager
         super.init()
+        // One panel at a time stands beside the chat.
+        help.willExplain = { [weak self] in self?.recall.close() }
+        recall.willOpen = { [weak self] in self?.help.closeExplanation() }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
         terminal.sessionClient = sessions
@@ -144,7 +150,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         help.reset()
         files.reset()
         chat = nil
-        promptDraft = nil
+        recall.reset()
         prompt = ""
         (task, taskFailure) = ("", nil)
         targetClientId = clientId
@@ -153,6 +159,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         terminal.sessionClient = sessions
         hostName = hubManager.client(withId: clientId)?.label ?? "Atem"
         if terminalView == nil { createTerminalView() }
+        recall.name = agent?.name ?? hostName
         isOpen = true
         self.tab = tab
         opened = agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }
@@ -230,6 +237,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         help.reset()
         files.reset()
         chat = nil
+        recall.reset()
         opened = nil
         terminal.close()
         terminal.render = nil
@@ -237,7 +245,6 @@ final class AgentTerminalController: NSObject, ObservableObject {
         renderer = nil
         terminalView = nil
         displayedSessions = []
-        promptDraft = nil
         publish(session: nil, composer: Composer(), canStop: false)
     }
 
@@ -303,21 +310,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
         refreshModel(descriptor)
         pasteAndGoButton.isEnabled = terminal.canInput
         let supportsPrompts = terminal.session.flatMap { sessions.registry[$0.terminalId] }?.capabilities.contains("chat-v1") == true
-        if let draft = promptDraft, let record = sessions.journal.snapshot.requests.first(where: { $0.requestId == draft.requestID }),
-           record.receipt != nil || (record.refusal != nil && record.refusal?.code != "lease_held") {
-            if let receipt = record.receipt, receipt.state != .rejected, prompt == draft.text { prompt = "" }
-            promptDraft = nil
-        }
-        let refusedHolder = promptDraft.flatMap { draft in
-            sessions.journal.snapshot.requests.first { $0.requestId == draft.requestID }?.refusal?.controller
-        }
         let holdsControl = promptTarget.map { sessions.controls($0) } ?? false
         let canSend = supportsPrompts && sessions.canReviewApprovals && promptTarget != nil
             && (holdsControl || sessions.features.contains("chat.send_acquire"))
             && (promptTarget.flatMap { sessions.controlOwner(for: $0) }.map { $0 == "native" } != false)
-        var composer = Composer(editable: canSend && promptDraft == nil,
-            canSend: canSend && !confirmingTakeover && (promptDraft == nil || refusedHolder != nil),
-            title: refusedHolder != nil ? "Take Over & Send" : "Send",
+        var composer = Composer(canSend: canSend,
             placeholder: supportsPrompts || terminal.session == nil ? "Message " + (opened?.kind ?? "this agent")
                 : "This agent takes input in its terminal only",
             receipt: sessions.status == AtemSessionClient.viewing ? "" : sessions.status)
@@ -393,39 +390,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
         refresh()
     }
 
-    /// Sends the Chat tab's message. A session another controller holds asks before taking over.
+    /// Sends the Chat tab's message. It waits in the chat until the agent has it.
     func send() {
-        if let draft = promptDraft {
-            guard draft.target == promptTarget, let window = terminalView?.window,
-                  let refusal = sessions.journal.snapshot.requests.first(where: { $0.requestId == draft.requestID })?.refusal,
-                  refusal.code == "lease_held", let holder = refusal.controller, !confirmingTakeover else { return }
-            let alert = NSAlert()
-            alert.messageText = "Take over and send?"
-            alert.informativeText = "Controller \(holder.controller_session) currently holds this session (lease \(holder.lease_epoch)). Sending moves control to this Mac."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Take Over and Send")
-            confirmingTakeover = true
-            alert.beginSheetModal(for: window) { [weak self] result in
-                guard let self else { return }
-                self.confirmingTakeover = false
-                guard result == .alertSecondButtonReturn, self.promptTarget == draft.target,
-                      self.promptDraft?.requestID == draft.requestID else { self.refresh(); return }
-                _ = self.sessions.submit(draft.target, kind: "prompt", text: draft.text,
-                    requestID: draft.requestID, takeover: holder)
-                self.refresh()
-            }
-            return
-        }
-        guard files.reading == 0, let target = promptTarget else { return }
-        if !files.drafts.isEmpty {
-            if composer.canSend { files.send(to: target, through: sessions) }
-            return
-        }
-        let text = prompt
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let draft = PromptDraft(target: target, requestID: UUID().uuidString.lowercased(), text: text)
-        promptDraft = draft
-        if sessions.submit(target, kind: "prompt", text: text, requestID: draft.requestID) == nil { promptDraft = nil }
+        if let command = ChatCommand(rawValue: prompt.trimmingCharacters(in: .whitespacesAndNewlines)) { recall.open(command); return }
+        guard files.reading == 0, composer.canSend, let target = promptTarget else { return }
+        if let text = files.send(to: target, through: sessions) { recall.sent(text) }
         refresh()
     }
 
@@ -449,7 +418,6 @@ final class AgentTerminalController: NSObject, ObservableObject {
             sessions.releaseAll()
             files.reset()
             chat = nil
-            promptDraft = nil
             prompt = ""
             terminal.select(displayedSessions[index])
         }

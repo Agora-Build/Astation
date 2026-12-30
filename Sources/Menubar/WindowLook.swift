@@ -12,6 +12,7 @@ enum WindowLook {
     static let line = color(0xD9D9DE, 0x3A3A40)
     static let hover = color(0xE4E6EC, 0x313137)
     static let chip = color(0xDCDFE6, 0x3A3A41)
+    static let menu = color(0xF4F4F6, 0x2B2B30)
 
     static func rgb(_ hex: Int) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)

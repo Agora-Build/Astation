@@ -29,7 +29,6 @@ final class AgentPageUITests: XCTestCase {
         let terminal = try XCTUnwrap(controller.terminalView)
         XCTAssertNil(controller.session, "An unauthenticated host lists no session to chat with")
         XCTAssertFalse(controller.composer.canSend)
-        XCTAssertFalse(controller.composer.editable)
         XCTAssertFalse(controller.canStop)
 
         let controls = try XCTUnwrap(terminal.subviews.compactMap { $0 as? NSStackView }.first)
@@ -73,7 +72,7 @@ final class AgentPageUITests: XCTestCase {
                 createdAt: Date(), sessions: [opened.agentID]), from: host)
         }
         let hosting = NSHostingView(rootView: AgentPageView(hub: fixture.hub, terminal: controller, inbox: fixture.hub.approvalInbox,
-            activity: fixture.hub.activity, groups: fixture.hub.accountGroups, help: controller.help, opened: opened))
+            activity: fixture.hub.activity, groups: fixture.hub.accountGroups, help: controller.help, recall: controller.recall, opened: opened))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

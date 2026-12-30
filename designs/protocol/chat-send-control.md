@@ -15,7 +15,7 @@ prompt submission:
 | --- | --- |
 | Nobody holds control | Clicking Send atomically acquires control and submits the prompt. |
 | This client holds control | Send immediately using its current control lease. |
-| Another client holds control | Show who controls the session and offer Take over and send with confirmation. |
+| Another client holds control | The message waits in the chat, which says so and offers Take Over and Send. |
 
 An ordinary Send never silently takes control from another operator. This
 behavior applies consistently to the native chat view and protected local API;
@@ -75,8 +75,8 @@ rule. Pending-approval races must resolve atomically on the host with durable,
 idempotent decisions and catch-up that closes stale cards everywhere.
 
 The original operation contract was implemented at Atem commit
-`4f87bab1289848cb6a0da5707d2e7830eb5c057d`. Native Send offers one confirmation for
-Take over and send, bound to the authenticated controller and epoch. API
+`4f87bab1289848cb6a0da5707d2e7830eb5c057d`. Native Send offers one
+Take Over and Send, bound to the authenticated controller and epoch. API
 callers explicitly pass that same expected_controller. Answers and rule
 revocation use control permission without changing the lease.
 

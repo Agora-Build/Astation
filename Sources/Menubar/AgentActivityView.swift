@@ -11,9 +11,11 @@ struct AgentChatView: View {
     let narrow: Bool
     let files: ChatFileBox
     let host: String
+    let recall: ChatRecall
 
     var body: some View {
-        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, host: host)
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, host: host,
+            recall: recall)
     }
 }
 
@@ -26,14 +28,15 @@ struct AgentChatTimeline: View {
     /// What waits here for the host, and the host's name.
     private let files: ChatFileBox?
     private let host: String
+    private let recall: ChatRecall?
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
-    @State private var historyPageID: String?
     @State private var spots = ChatSpots()
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
-         host: String = "the host") {
+         host: String = "the host", recall: ChatRecall? = nil) {
         (self.client, self.target, changes, self.narrow, self.files, self.host) = (client, target, client?.changes ?? 0, narrow, files, host)
+        self.recall = recall
         (self.help, reader) = (help, help.reader)
     }
 
@@ -63,7 +66,7 @@ struct AgentChatTimeline: View {
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
         }
-        .onChange(of: snapshot?.chat_id) { _, _ in historyPageID = nil }
+        .onChange(of: changes, initial: true) { recall?.read(messages, of: target, working: Self.writing(client, target)) }
     }
 
     /// The first page shows as a whole, not message by message.
@@ -123,35 +126,12 @@ struct AgentChatTimeline: View {
 
     @ViewBuilder
     private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?, _ messages: [AgentChatWire]) -> some View {
-        let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
         if let snapshot {
             historyNotice(snapshot)
             if !snapshot.loaded && !snapshot.closed {
                 ProgressView("Loading messages...")
             }
-            if snapshot.loaded, !snapshot.closed, client.features.contains("chat.history"),
-               let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated,
-               snapshot.messages.count < 500,
-               history?.page?.end != true,
-               !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
-                // Lazy, so it asks only once the reader is near.
-                LazyVStack {
-                    if history?.error == nil {
-                        ProgressView().controlSize(.small)
-                            .task(id: history?.pending) {
-                                // First a moment for the reader's place to come back: then this row may be out of sight again.
-                                while (try? await Task.sleep(for: .milliseconds(100))) != nil, !loadOlder(client, before: first) {}
-                            }
-                    } else {
-                        HStack(spacing: 8) {
-                            Text("Couldn't load older messages.").font(.caption).foregroundStyle(.secondary)
-                            Button("Retry") { _ = loadOlder(client, before: first) }.controlSize(.small)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .id("older than " + first)
-            }
+            OlderMessages(client: client, target: target, snapshot: snapshot)
             ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
                 AgentActivityMessageView(message: message, foot: foot, narrow: narrow, host: host, spots: spots).equatable()
             }
@@ -175,16 +155,6 @@ struct AgentChatTimeline: View {
         }
     }
 
-    /// False when it has to be asked again.
-    private func loadOlder(_ client: AtemSessionClient, before first: String) -> Bool {
-        let last = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
-        guard last?.pending != true else { return true }
-        let next = last?.page?.next
-        guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next, replacing: historyPageID) else { return false }
-        historyPageID = page
-        return true
-    }
-
     @ViewBuilder
     private func historyNotice(_ snapshot: AtemSessionChat.Snapshot) -> some View {
         if snapshot.truncated {
@@ -202,6 +172,58 @@ struct AgentChatTimeline: View {
             Text("Not captured by this agent: " + snapshot.unavailable.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", "))
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Loads older messages from the agent's host, page by page, while it is in sight. The chat has it at its top, a list
+/// of the chat's messages at its end.
+struct OlderMessages: View {
+    private let client: AtemSessionClient
+    private let target: AtemSessionTarget
+    private let snapshot: AtemSessionChat.Snapshot
+    /// A page that fails changes nothing else here.
+    private let changes: UInt64
+    @State private var pageID: String?
+
+    init(client: AtemSessionClient, target: AtemSessionTarget, snapshot: AtemSessionChat.Snapshot) {
+        (self.client, self.target, self.snapshot, changes) = (client, target, snapshot, client.changes)
+    }
+
+    var body: some View {
+        let history = pageID.flatMap { client.chatPage(target, pageID: $0) }
+        if snapshot.loaded, !snapshot.closed, client.features.contains("chat.history"),
+           let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated,
+           snapshot.messages.count < 500,
+           history?.page?.end != true,
+           !(history == nil && ["newest", "before"].contains(snapshot.page?.selector ?? "") && snapshot.page?.end == true) {
+            // Lazy, so it asks only once the reader is near.
+            LazyVStack {
+                if history?.error == nil {
+                    ProgressView().controlSize(.small)
+                        .task(id: history?.pending) {
+                            // First a moment for the reader's place to come back: then this row may be out of sight again.
+                            while (try? await Task.sleep(for: .milliseconds(100))) != nil, !load(before: first) {}
+                        }
+                } else {
+                    HStack(spacing: 8) {
+                        Text("Couldn't load older messages.").font(.caption).foregroundStyle(.secondary)
+                        Button("Retry") { _ = load(before: first) }.controlSize(.small)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .id("older than " + first)
+        }
+    }
+
+    /// False when it has to be asked again.
+    private func load(before first: String) -> Bool {
+        let last = pageID.flatMap { client.chatPage(target, pageID: $0) }
+        guard last?.pending != true else { return true }
+        let next = last?.page?.next
+        guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next, replacing: pageID) else { return false }
+        pageID = page
+        return true
     }
 }
 
@@ -275,7 +297,7 @@ extension AstationHubManager {
 
 extension AgentChatWire {
     /// A task Atem framed for the agent shows the sender's words, not the framing.
-    fileprivate var framed: FramedTask? {
+    var framed: FramedTask? {
         guard role == "user", let parts, !parts.isEmpty, parts.allSatisfy({ $0.kind == "text" }) else { return nil }
         return FramedTask.parse(parts.compactMap(\.markdown).joined())
     }
