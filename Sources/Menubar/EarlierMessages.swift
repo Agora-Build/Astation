@@ -36,6 +36,9 @@ final class EarlierMessages: ObservableObject {
         let chat: String
         fileprivate let file: String
     }
+    /// The text boxes of a chat.
+    enum Box: String { case message, task }
+    private struct Unsent: Codable { let text: String; let at: Date }
     /// One state of a message in the app. The host counts them anew for each conversation.
     private struct Version: Equatable {
         let conversation: String
@@ -44,6 +47,7 @@ final class EarlierMessages: ObservableObject {
     }
 
     static let most = 500
+    private static let mostUnsent = 50, unsentFile = "unsent"
     /// What the phones' message boxes take.
     static let longest = 32_768
     static var standardFolder: URL {
@@ -58,6 +62,9 @@ final class EarlierMessages: ObservableObject {
     private var seen: [ChatID: [String: Version]] = [:]
     private var hasAll = false
     private var all: [Sent]?
+    /// What the text boxes hold, nil until the file is read.
+    private var unsent: [String: Unsent]?
+    private var unsentWaits = false
     private let disk = DispatchQueue(label: "build.agora.EarlierMessages", qos: .utility)
 
     init(folder: URL? = nil) { self.folder = folder }
@@ -88,6 +95,7 @@ final class EarlierMessages: ObservableObject {
     private func forget() {
         objectWillChange.send()
         (chats, seen, hasAll, all) = ([:], [:], false, nil)
+        (unsent, unsentWaits) = (nil, false)
     }
 
     private static func remove(_ url: URL) {
@@ -95,7 +103,10 @@ final class EarlierMessages: ObservableObject {
         do { try FileManager.default.removeItem(at: url) } catch { Log.error("Earlier messages couldn't be deleted (\((error as NSError).code))") }
     }
 
-    func finishWriting() { disk.sync {} }
+    func finishWriting() {
+        writeUnsent()
+        disk.sync {}
+    }
 
     // MARK: - Reading
 
@@ -165,6 +176,38 @@ final class EarlierMessages: ObservableObject {
         save(chat, as: file)
     }
 
+    // MARK: - Text that wasn't sent yet
+
+    func unsentText(in id: ChatID, _ box: Box = .message) -> String { unsentTexts()[Self.key(id, box)]?.text ?? "" }
+
+    /// Saved a moment later, so after a crash the box has it again.
+    func keep(_ text: String, in id: ChatID, _ box: Box = .message) {
+        guard account != nil else { return }
+        var texts = unsentTexts()
+        guard text != texts[Self.key(id, box)]?.text ?? "" else { return }
+        texts[Self.key(id, box)] = text.isEmpty ? nil : Unsent(text: text, at: Date())
+        unsent = texts
+        guard !unsentWaits else { return }
+        unsentWaits = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.writeUnsent() }
+    }
+
+    private func unsentTexts() -> [String: Unsent] {
+        if let unsent { return unsent }
+        let texts = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.unsentFile)) }
+            .flatMap { try? JSONDecoder().decode([String: Unsent].self, from: $0) } ?? [:]
+        unsent = texts
+        return texts
+    }
+
+    private func writeUnsent() {
+        guard unsentWaits, let texts = unsent else { return }
+        unsentWaits = false
+        write(Self.unsentFile) { Dictionary(uniqueKeysWithValues: texts.sorted { $0.value.at > $1.value.at }.prefix(Self.mostUnsent).map { ($0, $1) }) }
+    }
+
+    private static func key(_ id: ChatID, _ box: Box) -> String { name(id.host + "\n" + id.session) + " " + box.rawValue }
+
     // MARK: - Files
 
     private var accountFolder: URL? { account.flatMap { folder?.appendingPathComponent(Self.name($0), isDirectory: true) } }
@@ -177,7 +220,12 @@ final class EarlierMessages: ObservableObject {
         objectWillChange.send()
         chats[file] = chat
         all = nil
-        guard let folder, let account = accountFolder, !(chat.messages.isEmpty && chat.links.isEmpty) else { return }
+        guard !(chat.messages.isEmpty && chat.links.isEmpty) else { return }
+        write(file) { Chat(name: chat.name, messages: Self.lastUsed(chat.messages), links: Self.lastUsed(chat.links)) }
+    }
+
+    private func write<Content: Encodable>(_ file: String, _ content: @escaping () -> Content) {
+        guard let folder, let account = accountFolder else { return }
         disk.async {
             do {
                 for folder in [folder, account] {
@@ -187,10 +235,9 @@ final class EarlierMessages: ObservableObject {
                 var root = folder, noBackup = URLResourceValues()
                 noBackup.isExcludedFromBackup = true
                 try root.setResourceValues(noBackup)
-                let kept = Chat(name: chat.name, messages: Self.lastUsed(chat.messages), links: Self.lastUsed(chat.links))
                 // It writes a file only the owner can read, and then puts it in place.
-                try RecoveryKit.save(String(decoding: JSONEncoder().encode(kept), as: UTF8.self), to: account.appendingPathComponent(file))
-            } catch { Log.warn("A chat's earlier messages couldn't be saved (\((error as NSError).code))") }
+                try RecoveryKit.save(String(decoding: JSONEncoder().encode(content()), as: UTF8.self), to: account.appendingPathComponent(file))
+            } catch { Log.warn("A chat's messages couldn't be saved (\((error as NSError).code))") }
         }
     }
 

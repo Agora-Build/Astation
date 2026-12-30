@@ -58,14 +58,19 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
     /// The open chat, also while its host is away.
-    private(set) var chat: AtemSessionTarget? { didSet { recall.show(chat) } }
+    private(set) var chat: AtemSessionTarget? {
+        didSet {
+            recall.show(chat)
+            if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
+        }
+    }
     /// The open chat while the owner is in this app. A message that goes out later mustn't leave this Mac in control.
     private var chatInFront: AtemSessionTarget? {
         isOpen && appIsActive() && terminalView?.window?.isMiniaturized != true ? session?.target : nil
     }
     var appIsActive = { NSApp.isActive }
     /// The Tasks tab's field, and why its last task wasn't sent.
-    @Published var task = ""
+    @Published var task = "" { didSet { if let chat { hubManager.earlierMessages.keep(task, in: .init(chat), .task) } } }
     @Published private(set) var taskFailure: String?
     @Published private(set) var sendingTask = false
 
@@ -322,6 +327,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
            record.receipt != nil || (record.refusal != nil && record.refusal?.code != "lease_held") {
             if let receipt = record.receipt, receipt.state != .rejected, prompt == draft.typed { prompt = "" }
             promptDraft = nil
+            // A refused one stays in the box.
+            recall.keepText()
         }
         let refusedHolder = promptDraft.flatMap { draft in
             sessions.journal.snapshot.requests.first { $0.requestId == draft.requestID }?.refusal?.controller

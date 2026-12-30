@@ -538,6 +538,34 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(store.chat(chat).messages.count, 1)
     }
 
+    func testTypedTextStaysWithItsAgent() throws {
+        let (f, _, _) = try hub(), store = f.hub.earlierMessages
+        store.use(account: "owner")
+        let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        var controller = AgentTerminalController(hubManager: f.hub)
+        controller.open(clientId: id, agent: agents[0])
+        (controller.prompt, controller.task) = ("half a thought", "Tidy up")
+        controller.open(clientId: id, agent: agents[1])
+        XCTAssertEqual([controller.prompt, controller.task], ["", ""])
+        controller.prompt = "for the other one"
+        // As when the app starts again.
+        controller.close()
+        controller = AgentTerminalController(hubManager: f.hub)
+        defer { controller.close() }
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual([controller.prompt, controller.task], ["half a thought", "Tidy up"])
+        let target = try XCTUnwrap(controller.session?.target)
+
+        controller.send()
+        XCTAssertEqual(store.unsentText(in: .init(target)), "", "it is among the sent ones")
+        var receipt = AtemSessionMessage(op: "receipt")
+        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (client.journal.snapshot.requests.last?.requestId,
+            target, "prompt", .rejected, 100)
+        client.receive(receipt, from: try XCTUnwrap(client.context).route)
+        XCTAssertEqual(controller.prompt, "half a thought")
+        XCTAssertEqual(store.unsentText(in: .init(target)), "half a thought", "a refused one is still in the box")
+    }
+
     func testTheMenuOverTheChatTakesClicks() throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
         _ = try welcomed(f)

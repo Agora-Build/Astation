@@ -32,7 +32,17 @@ final class ChatRecall: ObservableObject {
 
     init(prompt: Binding<String>, store: EarlierMessages) { (self.prompt, self.store) = (prompt, store) }
 
-    func show(_ target: AtemSessionTarget?) { chat = target.map(EarlierMessages.ChatID.init) }
+    /// The box gets back what stood there when this chat was left, or when the app ended.
+    func show(_ target: AtemSessionTarget?) {
+        let before = chat
+        chat = target.map(EarlierMessages.ChatID.init)
+        guard let chat, chat != before else { return }
+        if prompt.wrappedValue.isEmpty { prompt.wrappedValue = store.unsentText(in: chat) } else { keepText() }
+    }
+
+    func keepText() {
+        if let chat { store.keep(walk?.typed ?? prompt.wrappedValue, in: chat) }
+    }
 
     /// Another agent, or none.
     func reset() { (chat, walk, offered, list) = (nil, nil, [], nil) }
@@ -50,11 +60,14 @@ final class ChatRecall: ObservableObject {
         let commands = walk == nil ? ChatCommand.offered(for: text) : []
         if commands != offered { offered = commands }
         if highlighted != 0 { highlighted = 0 }
+        keepText()
     }
 
     func sent(_ text: String) {
         walk = nil
-        if let chat { store.send(text, to: chat, name: name) }
+        guard let chat else { return }
+        store.send(text, to: chat, name: name)
+        store.keep("", in: chat)
     }
 
     /// False when the box does with the key what it always does.

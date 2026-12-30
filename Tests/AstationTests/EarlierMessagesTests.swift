@@ -185,6 +185,61 @@ final class EarlierMessagesTests: XCTestCase {
     }
 }
 
+final class UnsentTextTests: XCTestCase {
+    private let id = EarlierMessages.ChatID(host: "host-a", session: "ses-aaaaaaaaaaaa"), other = EarlierMessages.ChatID(host: "host-b", session: "ses-aaaaaaaaaaaa")
+    private var folder: URL!
+
+    override func setUp() { folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func store(_ account: String = "owner") -> EarlierMessages {
+        let store = EarlierMessages(folder: folder)
+        store.use(account: account)
+        return store
+    }
+
+    func testItIsThereAgainAfterACrash() throws {
+        let store = store()
+        for text in ["h", "ha", "half a thought"] { store.keep(text, in: id) }
+        store.keep("Tidy up", in: id, .task)
+        store.keep("elsewhere", in: other)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "not with every key")
+        // Nothing tells the store that the app ends.
+        func isSaved() -> Bool { (try? FileManager.default.subpathsOfDirectory(atPath: folder.path))?.contains { $0.hasSuffix("/unsent") } == true }
+        let end = Date().addingTimeInterval(5)
+        while !isSaved(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        let found = self.store()
+        XCTAssertEqual([found.unsentText(in: id), found.unsentText(in: id, .task), found.unsentText(in: other)], ["half a thought", "Tidy up", "elsewhere"])
+        XCTAssertEqual(found.sentMessages(), [], "it is no message")
+    }
+
+    func testItGoesWithTheTextAndWithTheAccount() {
+        var store = store()
+        store.keep("one", in: id); store.keep("two", in: other)
+        store.finishWriting()
+        store.keep("", in: id)
+        store.finishWriting()
+        store = self.store()
+        XCTAssertEqual([store.unsentText(in: id), store.unsentText(in: other)], ["", "two"])
+        store.use(account: "another")
+        XCTAssertEqual(store.unsentText(in: other), "")
+        store.keep("late", in: id)
+        store.deleteAll()
+        store.keep("signed out", in: id)
+        store.finishWriting()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(self.store().unsentText(in: other), "")
+    }
+
+    func testTheOldestOfManyGo() {
+        let store = store()
+        for index in 0...50 { store.keep("t\(index)", in: .init(host: "host-a", session: "ses-\(index)")) }
+        store.finishWriting()
+        let found = self.store()
+        XCTAssertEqual([0, 1, 50].map { found.unsentText(in: .init(host: "host-a", session: "ses-\($0)")) }, ["", "t1", "t50"])
+    }
+}
+
 final class ChatRecallTests: XCTestCase {
     private final class Box { var text = "" { didSet { changed(text) } }; var changed: (String) -> Void = { _ in } }
     private let box = Box(), store = EarlierMessages()
@@ -246,6 +301,29 @@ final class ChatRecallTests: XCTestCase {
         _ = up()
         recall.sent("m2")
         XCTAssertNil(recall.walk)
+    }
+
+    func testEachChatKeepsWhatItsBoxHeld() {
+        let elsewhere = AtemSessionTarget(account_id: "account-a", atem_device_id: "host-b", host_trust_gen: 1,
+            session_id: "ses-bbbbbbbbbbbb", process_gen: "22222222-2222-4222-8222-222222222222")
+        func go(to target: AtemSessionTarget) { recall.reset(); box.text = ""; recall.show(target) }
+        send("m1")
+        box.text = "half a thought"
+        _ = up()
+        XCTAssertEqual(box.text, "m1")
+        XCTAssertEqual(store.unsentText(in: id), "half a thought", "the owner's words, not the message that shows")
+        go(to: elsewhere)
+        XCTAssertEqual(box.text, "")
+        go(to: target)
+        XCTAssertEqual(box.text, "half a thought")
+        recall.sent("half a thought")
+        go(to: elsewhere); go(to: target)
+        XCTAssertEqual(box.text, "", "it was sent")
+        // One can write before the chat is there.
+        store.keep("older", in: id)
+        recall.reset(); box.text = "newer"; recall.show(target)
+        XCTAssertEqual(box.text, "newer")
+        XCTAssertEqual(store.unsentText(in: id), "newer")
     }
 
     func testTheMenuTakesTheKeysWhileItShows() {
