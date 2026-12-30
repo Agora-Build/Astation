@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import AstationRemote
 @testable import Runner
@@ -46,6 +47,170 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(PhonePageStyle.font(.sans, 15).fontName, "IBMPlexSans-Regular")
     XCTAssertEqual(PhonePageStyle.font(.serif, 27).fontName, "IBMPlexSerif-Regular")
     XCTAssertEqual(PhonePageStyle.font(.mono, 15).fontName, "IBMPlexMono-Regular")
+  }
+}
+
+@MainActor
+final class PhoneChatFilesTests: XCTestCase {
+  private typealias Copies = PhoneChatFileCopies
+  private var kept: (URL, URL)!
+  private var folder: URL!
+
+  override func setUpWithError() throws {
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    kept = (Copies.folder, ChatPictures.folder)
+    (Copies.folder, ChatPictures.folder) = (folder.appendingPathComponent("copies"), folder.appendingPathComponent("pictures"))
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  }
+  override func tearDownWithError() throws {
+    (Copies.folder, ChatPictures.folder) = kept
+    try FileManager.default.removeItem(at: folder)
+  }
+
+  private var copies: Int { (try? FileManager.default.contentsOfDirectory(atPath: Copies.folder.path).count) ?? 0 }
+
+  private func file(_ name: String, _ size: UInt64 = 10) throws -> URL {
+    let url = folder.appendingPathComponent(name)
+    XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+    try FileHandle(forWritingTo: url).truncate(atOffset: size)
+    return url
+  }
+
+  private func picture(_ name: String, _ type: UTType) throws -> URL {
+    let url = folder.appendingPathComponent(name)
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image { $0.fill(CGRect(x: 0, y: 0, width: 40, height: 20)) }
+    let target = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(target, try XCTUnwrap(image.cgImage), nil)
+    XCTAssertTrue(CGImageDestinationFinalize(target))
+    return url
+  }
+
+  func testAPickedFileIsCopiedOrMoved() throws {
+    let photo = try file("a.bin")
+    _ = try Copies.take(photo, name: "a.bin", moving: false)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+    let copy = try Copies.take(photo, name: "a.bin", moving: true)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path))
+    let draft = try Copies.draft(copy, name: "a.unknownkind")
+    XCTAssertEqual([draft.name, draft.mediaType], ["a.unknownkind", "application/octet-stream"])
+    XCTAssertTrue(draft.isCopy)
+
+    let big = try file("big.mov", 52_428_801)
+    XCTAssertThrowsError(try Copies.take(big, name: "big.mov", moving: true)) {
+      XCTAssertEqual($0.localizedDescription, "big.mov is too big. A file can have up to 50 MB.")
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: big.path), "the system's copy of it goes too")
+    XCTAssertThrowsError(try Copies.take(folder, name: "Notes", moving: false)) {
+      XCTAssertEqual($0 as? ChatFileDraft.Refusal, .folder("Notes"))
+    }
+    XCTAssertEqual(copies, 2)
+    Copies.removeLeftovers()
+    XCTAssertEqual(copies, 0)
+  }
+
+  func testAnApplePictureGoesAsAJPEG() throws {
+    for (name, shown) in [("IMG_1.HEIC", "IMG_1.jpg"), ("wrong.jpg", "wrong.jpg")] {
+      let draft = try Copies.draft(Copies.take(try picture(name, .heic), name: name, moving: true), name: name)
+      XCTAssertEqual([draft.name, draft.mediaType], [shown, "image/jpeg"])
+      let source = try XCTUnwrap(CGImageSourceCreateWithURL(draft.url as CFURL, nil))
+      XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+    }
+    let screenshot = try Copies.draft(Copies.take(try picture("shot.png", .png), name: "shot.png", moving: true), name: "shot.png")
+    XCTAssertEqual([screenshot.name, screenshot.mediaType], ["shot.png", "image/png"])
+    XCTAssertEqual(copies, 3, "the originals are gone")
+  }
+
+  func testWhatIsTakenOfAPhotoAndOfSomethingCopied() {
+    XCTAssertEqual(Copies.photo(["public.heic", "public.jpeg"]), .jpeg)
+    XCTAssertEqual(Copies.photo(["public.heic"]), .heic)
+    XCTAssertEqual(Copies.photo(["com.apple.quicktime-movie"]), .quickTimeMovie)
+    XCTAssertEqual(Copies.pasted(["public.png", "public.url"]), .png)
+    XCTAssertEqual(Copies.pasted(["com.adobe.pdf"]), .pdf)
+    for words in [["public.utf8-plain-text"], ["public.png", "public.html"], ["public.url"], []] { XCTAssertNil(Copies.pasted(words)) }
+    XCTAssertEqual(Copies.name("IMG_1", type: .jpeg, file: URL(fileURLWithPath: "/tmp/IMG_1.jpeg")), "IMG_1.jpeg")
+    XCTAssertEqual(Copies.name("a.pdf", type: .pdf, file: nil), "a.pdf")
+    XCTAssertEqual(Copies.name("Picture", type: .png, file: nil), "Picture.png")
+  }
+
+  /// Stands in for the screen and the owner.
+  private final class Presenter: UIViewController {
+    var picks: ((UIViewController) -> Void)?
+    override func present(_ screen: UIViewController, animated: Bool, completion: (() -> Void)? = nil) { picks?(screen) }
+  }
+
+  func testPickedFilesAreReadInOrder() async throws {
+    let picker = PhoneChatFilePicker(), presenter = Presenter()
+    var urls = [try file("a.log"), folder.appendingPathComponent("gone.log")]
+    for index in 2...10 { urls.append(try file("n\(index).log")) }
+    presenter.picks = { screen in
+      let screen = screen as! UIDocumentPickerViewController
+      XCTAssertTrue(picker.picking)
+      screen.delegate?.documentPicker?(screen, didPickDocumentsAt: urls)
+    }
+    let picked = try await picker.pick("files", from: presenter)
+    XCTAssertEqual(picked.map { one -> String in
+      switch one { case .success(let file): return file.name; case .failure(let error): return error.localizedDescription }
+    }, ["a.log", "gone.log can’t be read."] + (2...9).map { "n\($0).log" } + ["A message can have up to 10 files."])
+    XCTAssertFalse(urls.contains { FileManager.default.fileExists(atPath: $0.path) }, "the system's copies are gone")
+
+    presenter.picks = { $0.presentationController?.delegate?.presentationControllerDidDismiss?($0.presentationController!) }
+    for source in ["files", "photos"] {
+      let none = try await picker.pick(source, from: presenter)
+      XCTAssertTrue(none.isEmpty, "swiped away")
+    }
+    XCTAssertFalse(picker.picking)
+  }
+
+  func testACopiedPictureIsPastedAsAFile() async throws {
+    let board = UIPasteboard.general, picker = PhoneChatFilePicker()
+    defer { board.items = [] }
+    board.string = "words"
+    XCTAssertFalse(picker.canPaste)
+    board.setData(try Data(contentsOf: picture("shot.png", .png)), forPasteboardType: UTType.png.identifier)
+    XCTAssertTrue(picker.canPaste)
+    let picked = try await picker.pick("paste", from: UIViewController())
+    let file = try XCTUnwrap(picked.first).get()
+    XCTAssertEqual(file.mediaType, "image/png")
+    XCTAssertTrue(file.name.hasPrefix("Picture ") && file.name.hasSuffix(".png"), file.name)
+    XCTAssertNotNil(ChatPictures.url(file.id))
+  }
+
+  func testFlutterGetsTheMessagesAndTheirFiles() throws {
+    let shot = try Copies.draft(Copies.take(try picture("shot.png", .png), name: "shot.png", moving: true), name: "shot.png")
+    ChatPictures.keep(shot)
+    let target = AtemSessionTarget(account_id: "account", atem_device_id: "genie", host_trust_gen: 3, session_id: "ses-aaaaaaaaaaaa",
+      process_gen: "11111111-1111-4111-8111-111111111111")
+    let sender = ChatFileSender()
+    let id = sender.send("text", files: [shot], to: target, through: nil)
+    let chat = try XCTUnwrap(sender.messages.waitingChats(owner: "owner") { _ in false }.first)
+    XCTAssertEqual((chat["target"] as? [String: Any])?["account"] as? String, "owner")
+    let row = try XCTUnwrap((chat["sending"] as? [[String: Any]])?.first)
+    XCTAssertEqual(Set(row.keys), ["requestId", "text", "files", "sent", "total", "state", "canCancel"])
+    XCTAssertEqual([row["requestId"], row["text"], row["state"]] as? [String], [id, "text", "waiting"])
+    XCTAssertEqual(sender.messages[0].presentation(reached: true)["state"] as? String, "sending")
+    let shown = try XCTUnwrap((row["files"] as? [[String: Any]])?.first)
+    XCTAssertEqual(shown["picture"] as? String, ChatPictures.url(shot.id)?.path)
+    XCTAssertNotNil(shown["picture"] as? String)
+    let other = AgentChatFile(file_id: "other", name: "other.png", size: 1, media_type: "image/png", removed: true).presentation
+    XCTAssertNil(other["picture"], "from another device")
+    XCTAssertEqual(other["removed"] as? Bool, true)
+  }
+
+  func testAMessageThatIsTooLongIsNotTaken() {
+    let sender = ChatFileSender()
+    let host = RemoteWorkHost(account: "account", device: "genie", trust: 3)
+    let workspace = PhoneAgentWorkspace(owner: "owner", host: host, deviceID: "phone", tasks: RemoteAgentTasks(host: host), files: sender,
+      membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
+      openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
+      current: { true }, changed: {})
+    // Two bytes for each letter.
+    XCTAssertThrowsError(try workspace.send([:], text: String(repeating: "é", count: 16_385), files: [])) {
+      XCTAssertEqual($0.localizedDescription, "This message is too long.")
+    }
+    XCTAssertThrowsError(try workspace.send([:], text: String(repeating: "é", count: 16_384), files: [])) {
+      XCTAssertNotEqual($0.localizedDescription, "This message is too long.")
+    }
+    XCTAssertTrue(sender.messages.isEmpty)
   }
 }
 #endif

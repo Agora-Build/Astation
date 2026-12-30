@@ -5,11 +5,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A single ordered chat subscription, scoped to one session and process on the verified channel. */
 internal class MobileAgentChat(val session: String, val process: String, private val binding: JSONObject,
-    private val send: (String) -> Unit, private val now: () -> Long) {
+    private val send: (String) -> Unit, private val now: () -> Long, private val files: MobileChatFileRows,
+    /** The owner's message of this request shows. */
+    private val arrived: (request: String) -> Unit) {
     private var conversation = UUID.randomUUID().toString()
     private var sequence = -1L
     private var loaded = false
@@ -145,6 +148,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
                         reconcileRecoveredMessages()
                     }
                     trimMessages()
+                    if (data.opt("role") == "user") (data.opt("requestId") as? String)?.let(arrived)
                 }
                 "history_end" -> {
                     val end = data.getJSONObject("page")
@@ -251,7 +255,20 @@ internal class MobileAgentChat(val session: String, val process: String, private
         }
         val markdown = text.joinToString("\n\n")
         require(markdown.toByteArray().size <= 262144)
-        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools)
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools,
+            "files" to presentFiles(data.optJSONArray("files")))
+    }
+
+    private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {
+        if (sent == null) return emptyList()
+        require(sent.length() <= 10)
+        return (0 until sent.length()).map(sent::getJSONObject).map { file ->
+            val id = file.getString("file_id")
+            val name = file.getString("name")
+            val type = file.getString("media_type")
+            require(MobileHostPairing.uuid(id) && name.toByteArray().size in 1..255 && type.length in 1..127)
+            files.row(id, name, MobileDeviceEnrollment.number(file, "size"), type, removed = file.opt("removed") == true)
+        }
     }
 
     fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,

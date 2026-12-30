@@ -96,13 +96,15 @@ final class PhoneAgentWorkspace {
   var workspacesListed: (([String: Any]) -> Void)?
   private var workspacesAsked = false
   private var closed = false
-  private var sessionClient: AtemSessionClient?
+  private(set) var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
   /// The host's messages and tasks, from its welcome until the channel closes.
   private var items: RemoteHostItems?
   /// Outlives this channel: what the phone sent shows for the app's whole run.
   private let tasks: RemoteAgentTasks
+  /// Outlives this channel too: files go on over the next one.
+  private let files: ChatFileSender
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
@@ -135,7 +137,8 @@ final class PhoneAgentWorkspace {
     }, save: { try store.write(JSONEncoder().encode($0)) })
   }
 
-  init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, membership: @escaping () throws -> MembershipLog,
+  init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, files: ChatFileSender,
+       membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
@@ -144,6 +147,7 @@ final class PhoneAgentWorkspace {
     self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
     self.tasks = tasks
+    self.files = files
     self.membership = membership
     self.openLink = openLink
     self.owner = owner
@@ -317,10 +321,13 @@ final class PhoneAgentWorkspace {
       send: { [weak self] message, source in
         guard let packet = try? AtemSessionPacket(message) else { return false }
         return self?.transmit(packet, from: source) == true
-      }, journal: journal, observeAllChats: false, sendChat: { [weak self] message, source in
+      }, journal: journal, observeAllChats: false, files: files, sendChat: { [weak self] message, source in
         self?.transmit(AgentChatPacket(data: message), from: source) == true
       }, openChannel: { _ in })
     sessionClient = client
+    client.keepsControl = { [weak self] target in
+      self?.selected == target && UIApplication.shared.applicationState == .active
+    }
     client.onChange = { [weak self, weak client] in
       guard let self, isCurrent, let client, sessionClient === client else { return }
       if client.phase == .failed { fail(client.status); return }
@@ -747,6 +754,15 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(requestID)
   }
 
+  /// Sends a message once the host has its files. It goes on by itself, also when the chat is left.
+  func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws -> String {
+    guard text.utf8.count <= 32_768 else { throw PhoneAgentRequestError.refused("This message is too long.") }
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target),
+          (1...ChatFileDraft.maximumFiles).contains(picked.count), matches(try membership()) else { throw RemoteChannelError.staleLink }
+    return files.send(text, files: picked, to: target, through: client)
+  }
+
   private func controlLease(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
     guard online, selected == target, let row = client.registry[target.session_id], row.capabilities.contains("chat-v1"),
           let binding = client.binding(for: target, mutation: true),
@@ -951,8 +967,9 @@ final class PhoneAgentWorkspace {
     }
   }
 
-  var conversations: [[String: Any]] {
-    guard online, let selected, let client = sessionClient, let snapshot = client.activitySnapshot(selected) else { return [] }
+  /// The open chat.
+  var conversation: (target: AtemSessionTarget, row: [String: Any])? {
+    guard online, let selected, let client = sessionClient, let snapshot = client.activitySnapshot(selected) else { return nil }
     let messages: [[String: Any]] = snapshot.messages.compactMap { message in
       guard let id = message.messageId, let role = message.role, let date = message.createdAt?.date else { return nil }
       let parts = message.parts ?? []
@@ -961,7 +978,8 @@ final class PhoneAgentWorkspace {
          "detail": String(decoding: ($0.summary ?? "").utf8.prefix(4096), as: UTF8.self)]
       }
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
-        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools]
+        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools,
+        "files": (message.files ?? []).map(\.presentation)]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     let failed = snapshot.closed || snapshot.error != nil
@@ -970,6 +988,7 @@ final class PhoneAgentWorkspace {
     var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages, "canRetryChat": failed,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
       "earlier": !hasEarlier ? "none" : reply?.pending == true ? "loading" : reply?.error != nil ? "failed" : "available"]
+    result["sending"] = files.messages.filter { $0.target == selected }.map { $0.presentation(reached: true) }
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
@@ -978,6 +997,6 @@ final class PhoneAgentWorkspace {
     }
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
-    return [result]
+    return (selected, result)
   }
 }

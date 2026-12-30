@@ -10,6 +10,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
+import 'chat_files.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'message_status.dart';
@@ -35,6 +36,8 @@ class ConversationPane extends StatefulWidget {
 class _ConversationPaneState extends State<ConversationPane> {
   // Notes drop in under this row.
   final _title = GlobalKey();
+  // The paperclip's menu stands on these.
+  final _composer = LayerLink();
   double _swipe = 0;
 
   /// Right goes back: Tasks to Chat, Chat to Chats. Left opens Tasks.
@@ -137,6 +140,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   ),
                 ),
+                if (_sending() case final sending when sending.isNotEmpty)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      reverse: true,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: sending,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -144,6 +157,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       );
     }
     final conversation = controller.conversation(widget.target);
+    final sending = _sending();
     final messages = conversation?.messages ?? const <ChatMessage>[];
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =
@@ -152,6 +166,9 @@ class _ConversationPaneState extends State<ConversationPane> {
             conversation.taskNotice != null ||
             conversation.tasks.isNotEmpty);
     final taskMode = tasksOffered && controller.composingTask(widget.target);
+    final files = controller.files(widget.target);
+    final addsFiles =
+        controller.pickingFiles == null && controller.canOperate(agent.target);
     final draft = controller.draft(widget.target);
     if (_draft.text != draft) {
       _draft.value = TextEditingValue(
@@ -343,7 +360,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             if (conversation != null &&
                                 !conversation.loading &&
                                 conversation.notice == null &&
-                                conversation.messages.isEmpty)
+                                conversation.messages.isEmpty &&
+                                sending.isEmpty)
                               const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 40),
                                 child: Text(
@@ -375,6 +393,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     : null,
                                 onProblem: _problem,
                               ),
+                            ...sending,
                             for (final request
                                 in controller.snapshot?.approvals.where(
                                       (item) => item.target == agent.target,
@@ -431,38 +450,85 @@ class _ConversationPaneState extends State<ConversationPane> {
                       padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
                       child: AgentStatus(agent: agent, fontSize: 12),
                     ),
-                  _MessageBox(
-                    fieldKey: const ValueKey('message-composer'),
-                    controller: _draft,
-                    hint: taskMode ? 'Describe a task…' : 'Message your agent…',
-                    enabled: agent.connected && controller.foreground,
-                    maxLength: 32768,
-                    onChanged: (value) =>
-                        controller.saveDraft(agent.target, value),
-                    buttons: (written) => [
-                      if (conversation?.interruptReview case final review?)
-                        IconButton(
-                          tooltip: 'Interrupt response',
-                          icon: const Icon(Icons.stop_circle_outlined),
-                          onPressed: controller.canOperate(agent.target)
-                              ? () =>
-                                    _interrupt(controller, agent.target, review)
-                              : null,
+                  CompositedTransformTarget(
+                    link: _composer,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!taskMode)
+                          FilesToSend(
+                            files: files,
+                            notes: controller.fileNotes(agent.target),
+                            reading: controller.pickingFiles == agent.target,
+                            onRemove: (file) =>
+                                controller.removeFile(agent.target, file),
+                          ),
+                        _MessageBox(
+                          fieldKey: const ValueKey('message-composer'),
+                          controller: _draft,
+                          hint: taskMode
+                              ? 'Describe a task…'
+                              : 'Message your agent…',
+                          enabled: agent.connected && controller.foreground,
+                          maxLength: 32768,
+                          onChanged: (value) =>
+                              controller.saveDraft(agent.target, value),
+                          onPasteFiles: taskMode || !addsFiles
+                              ? null
+                              : () => controller.addFiles(
+                                  agent.target,
+                                  FileSource.paste,
+                                ),
+                          canPasteFiles: controller.gateway.canPasteFiles,
+                          leading: taskMode
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Add photos or files',
+                                  icon: const Icon(
+                                    Icons.attach_file_rounded,
+                                    size: 20,
+                                  ),
+                                  color: AppColors.muted,
+                                  onPressed: addsFiles
+                                      ? () => _addFiles(agent.target)
+                                      : null,
+                                ),
+                          buttons: (written) => [
+                            if (conversation?.interruptReview
+                                case final review?)
+                              IconButton(
+                                tooltip: 'Interrupt response',
+                                icon: const Icon(Icons.stop_circle_outlined),
+                                onPressed: controller.canOperate(agent.target)
+                                    ? () => _interrupt(
+                                        controller,
+                                        agent.target,
+                                        review,
+                                      )
+                                    : null,
+                              ),
+                            _sendButton(
+                              key: const ValueKey('send-message'),
+                              tooltip: taskMode ? 'Send task' : 'Send',
+                              onPressed: taskMode
+                                  ? written &&
+                                            controller.canSendTask(agent.target)
+                                        ? () => _sendTask(
+                                            controller,
+                                            agent.target,
+                                          )
+                                        : null
+                                  : (written || files.isNotEmpty) &&
+                                        controller.pickingFiles !=
+                                            agent.target &&
+                                        controller.canOperate(agent.target)
+                                  ? () => _send(controller, agent.target)
+                                  : null,
+                            ),
+                          ],
                         ),
-                      _sendButton(
-                        key: const ValueKey('send-message'),
-                        tooltip: taskMode ? 'Send task' : 'Send',
-                        onPressed: !written
-                            ? null
-                            : taskMode
-                            ? controller.canSendTask(agent.target)
-                                  ? () => _sendTask(controller, agent.target)
-                                  : null
-                            : controller.canOperate(agent.target)
-                            ? () => _send(controller, agent.target)
-                            : null,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   if (controller.snapshot?.access == DeviceAccess.view)
                     const Padding(
@@ -480,6 +546,26 @@ class _ConversationPaneState extends State<ConversationPane> {
       ),
     );
   }
+
+  Future<void> _addFiles(AgentTarget target) async {
+    final source = await showFileMenu(context, _composer);
+    if (source != null && mounted) {
+      await widget.controller.addFiles(target, source);
+    }
+  }
+
+  /// The messages with files that the chat itself doesn't show yet.
+  List<Widget> _sending() => [
+    for (final message
+        in widget.controller.conversation(widget.target)?.sending ??
+            const <SendingMessage>[])
+      _SendingMessage(
+        key: ValueKey(('sending', message.requestId)),
+        controller: widget.controller,
+        target: widget.target,
+        message: message,
+      ),
+  ];
 
   Future<void> _chooseModel(
     WorkspaceController controller,
@@ -637,6 +723,9 @@ class _MessageBox extends StatelessWidget {
     required this.buttons,
     this.enabled = true,
     this.onChanged,
+    this.leading,
+    this.canPasteFiles,
+    this.onPasteFiles,
   });
   final Key fieldKey;
   final TextEditingController controller;
@@ -644,13 +733,18 @@ class _MessageBox extends StatelessWidget {
   final int maxLength;
   final bool enabled;
   final ValueChanged<String>? onChanged;
+  final Widget? leading;
+  final Future<bool> Function()? canPasteFiles;
+
+  /// Null where the box takes only words.
+  final VoidCallback? onPasteFiles;
 
   /// [written]: the box has words in it.
   final List<Widget> Function(bool written) buttons;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+    padding: EdgeInsets.fromLTRB(leading == null ? 16 : 0, 4, 4, 4),
     decoration: BoxDecoration(
       color: AppColors.surface,
       border: Border.all(color: const Color(0xFFD5DDC8)),
@@ -659,6 +753,7 @@ class _MessageBox extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
+        ?leading,
         Expanded(
           child: Padding(
             // One line is as tall as the send button's 48 px target, so it
@@ -673,6 +768,12 @@ class _MessageBox extends StatelessWidget {
               maxLines: 6,
               maxLength: maxLength,
               textCapitalization: TextCapitalization.sentences,
+              contextMenuBuilder: (_, field) => PasteMenu(
+                field,
+                canPaste: () async =>
+                    onPasteFiles != null && await canPasteFiles!(),
+                onPaste: () => onPasteFiles?.call(),
+              ),
               decoration: InputDecoration(
                 hintText: hint,
                 border: InputBorder.none,
@@ -1627,38 +1728,20 @@ class MessageView extends StatelessWidget {
 
   Widget _bubble(BuildContext context) {
     final framed = FramedPrompt.parse(message.markdown);
-    final body = _LongText(
+    final host = controller.host(target?.host)?.shortName ?? 'the host';
+    final body = _bubbleBody(
+      context,
+      controller,
       framed?.text ?? message.markdown,
-      builder: (text) => _markdown(
-        context,
-        controller,
-        text,
-        whole: framed?.text ?? message.markdown,
-      ),
+      message.files,
+      host,
     );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 22),
-      child: LayoutBuilder(
-        builder: (context, constraints) => Align(
-          alignment: Alignment.centerRight,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.86),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: const BoxDecoration(
-                color: AppColors.sage,
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(18),
-                  topRight: Radius.circular(18),
-                  bottomLeft: Radius.circular(18),
-                  bottomRight: Radius.circular(6),
-                ),
-              ),
-              child: framed == null ? body : _framed(framed, body),
-            ),
-          ),
-        ),
-      ),
+    final place = filesPlace(message.files, host);
+    return _OwnBubble(
+      foot: place == null
+          ? null
+          : MessageFoot('$place · ${_time(context, message.createdAt)}'),
+      child: framed == null ? body : _framed(framed, body),
     );
   }
 
@@ -1736,6 +1819,111 @@ class MessageView extends StatelessWidget {
         const SizedBox(height: 4),
         body,
       ],
+    );
+  }
+}
+
+/// The words of one's own message, then its files.
+Widget _bubbleBody(
+  BuildContext context,
+  WorkspaceController controller,
+  String text,
+  List<ChatFile> files,
+  String host,
+) {
+  final words = _LongText(
+    text,
+    builder: (part) => _markdown(context, controller, part, whole: text),
+  );
+  if (files.isEmpty) return words;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (text.trim().isNotEmpty) ...[words, const SizedBox(height: 6)],
+      MessageFiles(files, host: host),
+    ],
+  );
+}
+
+class _OwnBubble extends StatelessWidget {
+  const _OwnBubble({required this.child, this.foot, this.space = 22});
+  final Widget child;
+  final Widget? foot;
+
+  /// Left free below.
+  final double space;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: space),
+    child: LayoutBuilder(
+      builder: (context, constraints) => Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.86),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: const BoxDecoration(
+                  color: AppColors.sage,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(18),
+                    topRight: Radius.circular(18),
+                    bottomLeft: Radius.circular(18),
+                    bottomRight: Radius.circular(6),
+                  ),
+                ),
+                child: child,
+              ),
+              ?foot,
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// A message with files the chat doesn't show yet.
+class _SendingMessage extends StatelessWidget {
+  const _SendingMessage({
+    super.key,
+    required this.controller,
+    required this.target,
+    required this.message,
+  });
+  final WorkspaceController controller;
+  final AgentTarget target;
+  final SendingMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final host = controller.host(target.host)?.shortName ?? target.host;
+    return _OwnBubble(
+      // The line's buttons reach below it.
+      space: message.state == SendingState.sent ? 22 : 4,
+      foot: SendingLine(
+        message: message,
+        part: controller.sendingPart(message),
+        host: host,
+        arrived: _time(context, controller.arrivedAt(message)),
+        onCancel: () => controller.cancelFiles(target, message),
+        onRetry: ({required takeover}) =>
+            controller.retryFiles(message, takeover: takeover),
+      ),
+      child: _bubbleBody(
+        context,
+        controller,
+        message.text,
+        message.files,
+        host,
+      ),
     );
   }
 }

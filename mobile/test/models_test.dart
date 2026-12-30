@@ -50,6 +50,65 @@ Map<String, Object?> target() => {
 };
 
 void main() {
+  test('a message still waiting keeps the chat of a host that is away', () {
+    Map<String, Object?> away({
+      List<Object?>? sending,
+      int trust = 1,
+      String account = 'account-a',
+    }) => {
+      ...workspace(),
+      'hosts': [
+        {
+          'id': 'host-a',
+          'name': 'Genie',
+          'platform': 'Linux',
+          'status': 'offline',
+          'trustGeneration': 1,
+        },
+      ],
+      'agents': <Object?>[],
+      'conversations': [
+        {
+          'target': {...target(), 'trustGeneration': trust, 'account': account},
+          'messages': <Object?>[],
+          'loading': true,
+          'earlier': 'none',
+          'sending': ?sending,
+        },
+      ],
+    };
+    final waiting = [
+      {
+        'requestId': 'request',
+        'text': '',
+        'files': [
+          {
+            'id': 'file',
+            'name': 'a.log',
+            'size': 84000,
+            'mediaType': 'text/plain',
+          },
+        ],
+        'sent': 0,
+        'total': 84000,
+        'state': 'waiting',
+        'canCancel': true,
+      },
+    ];
+    final chat = WorkspaceSnapshot.fromJson(away(sending: waiting))
+        .conversations
+        .single;
+    expect(chat.sending.single.state, SendingState.waiting);
+    expect(chat.sending.single.files.single.sizeLabel, '84 KB');
+    for (final refused in [
+      away(),
+      away(sending: waiting, trust: 2),
+      away(sending: waiting, account: 'account-b'),
+    ]) {
+      expect(() => WorkspaceSnapshot.fromJson(refused), throwsFormatException);
+    }
+  });
+
   test('a host ID names its machine the way Atem built it', () {
     // IDs from Atem's own build_atem_id tests, and real hosts.
     for (final (id, machine) in [

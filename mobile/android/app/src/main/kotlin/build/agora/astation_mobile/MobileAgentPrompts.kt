@@ -110,6 +110,37 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return submitRecorded(target, record, body, held?.epoch)
     }
 
+    /** Sends a prompt with files the host has, without waiting for its answer: [record] has what came of it. The chat needn't
+     * be open, and then [grant] gives its control back. The same request goes again only while it has no answer, or as the
+     * answer asks for it. False when it can't go now. */
+    fun submitFiles(session: String, process: String, id: String, text: String, files: List<String>, takeover: Boolean): Boolean {
+        val target = Target(session, process)
+        val held = lease?.takeIf { selection == target && now() < it.expires }
+        if (closed || !active() || calls.size >= 64 || "control" !in host.permissions ||
+            (held == null && "chat.send_acquire" !in host.features)) return false
+        val payload = JSONObject().put("text", text).put("files", JSONArray(files))
+        val digest = MobilePromptJournal.digest(payload)
+        val previous = journal[id]
+        if (previous != null) {
+            if (previous.kind != "prompt" || previous.session != session || previous.process != process || previous.digest != digest) return false
+            if (!previous.goesAgain(takeover)) return true
+        }
+        val binding = runCatching { binding(target, held?.epoch) }.getOrNull() ?: return false
+        val body = JSONObject().put("binding", binding).put("kind", "prompt").put("payload", payload).put("request_id", id)
+        if (held == null) body.put("acquire", true)
+        if (held == null && previous?.status == "takeoverRequired") body.put("takeover", true).put("expected_controller",
+            JSONObject().put("controller_session", previous.controller).put("lease_epoch", previous.epoch))
+        try { journal.save((previous ?: journal.newRecord(session, process, digest).copy(id = id))
+            .copy(status = "pending", detail = null, controller = null, epoch = null)) }
+        catch (failure: Exception) { disconnect(); closeTransport(); return false }
+        // Saved, so its receipt can be asked for on another connection.
+        runCatching { transmit("submit", target, body, listOf(id), held?.epoch) }
+        changed()
+        return true
+    }
+
+    fun record(id: String) = journal[id]
+
     fun controlLease(row: SessionInfo): String? {
         val held = lease ?: return null
         if (closed || !active() || "control" !in host.permissions || now() >= held.expires ||

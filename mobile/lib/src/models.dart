@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -427,6 +428,102 @@ class ToolActivity {
   );
 }
 
+/// A file of a message, or one picked for the next.
+@immutable
+class ChatFile {
+  const ChatFile({
+    required this.id,
+    required this.name,
+    required this.size,
+    required this.mediaType,
+    this.picture,
+    this.removed = false,
+  });
+  final String id;
+  final String name;
+  final int size;
+  final String mediaType;
+
+  /// Where the small copy of a picture sent from this phone is.
+  final String? picture;
+
+  /// The host doesn't have it any more.
+  final bool removed;
+
+  bool get isPicture => mediaType.startsWith('image/');
+
+  /// "84 KB" or "1.2 MB".
+  String get sizeLabel {
+    final kilobytes = (size / 1000).round();
+    if (kilobytes < 1000) return '${size > 0 ? math.max(kilobytes, 1) : 0} KB';
+    final megabytes = (size / 1000000).toStringAsFixed(1);
+    return '${megabytes.replaceFirst(RegExp(r'\.0$'), '')} MB';
+  }
+
+  factory ChatFile.fromJson(Map<String, Object?> json) => ChatFile(
+    id: _string(json, 'id'),
+    name: _string(json, 'name'),
+    size: _integer(json, 'size'),
+    mediaType: _string(json, 'mediaType'),
+    picture: json['picture'] as String?,
+    removed: json['removed'] == true,
+  );
+}
+
+enum SendingState {
+  sending,
+
+  /// Until the host is back.
+  waiting,
+
+  /// The host has it, and the chat will show it.
+  sent,
+
+  /// Another device controls the agent.
+  held,
+  failed,
+}
+
+/// A message with files the chat doesn't show yet.
+@immutable
+class SendingMessage {
+  const SendingMessage({
+    required this.requestId,
+    required this.files,
+    required this.state,
+    this.text = '',
+    this.sent = 0,
+    this.total = 0,
+    this.detail,
+    this.canCancel = false,
+  });
+  final String requestId;
+  final String text;
+  final List<ChatFile> files;
+
+  /// The bytes of the files on the host, of [total].
+  final int sent;
+  final int total;
+  final SendingState state;
+
+  /// Why it failed.
+  final String? detail;
+
+  /// False once the host may have it.
+  final bool canCancel;
+
+  factory SendingMessage.fromJson(Map<String, Object?> json) => SendingMessage(
+    requestId: _string(json, 'requestId'),
+    text: _string(json, 'text', empty: true, maximum: 32768),
+    files: _list(json['files'], ChatFile.fromJson, maximum: 10),
+    sent: _integer(json, 'sent'),
+    total: _integer(json, 'total'),
+    state: _enum(json, 'state', SendingState.values),
+    detail: json['detail'] as String?,
+    canCancel: _bool(json, 'canCancel'),
+  );
+}
+
 enum NoteOutcome { done, failed, news }
 
 /// The line Claude Code gives a finished background command, agent or monitor.
@@ -446,6 +543,7 @@ class ChatMessage {
     required this.createdAt,
     this.tools = const [],
     this.notes = const [],
+    this.files = const [],
   });
   final String id;
   final MessageRole role;
@@ -453,6 +551,7 @@ class ChatMessage {
   final DateTime createdAt;
   final List<ToolActivity> tools;
   final List<ChatNote> notes;
+  final List<ChatFile> files;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is
@@ -495,7 +594,9 @@ class ChatMessage {
     if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
     final words = markdown.replaceAll(_notes, '').trim();
     final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
-    if (words.isEmpty && tools.isEmpty && notes.isEmpty) return null;
+    if (words.isEmpty && tools.isEmpty && notes.isEmpty && files.isEmpty) {
+      return null;
+    }
     return ChatMessage(
       id: id,
       role: role,
@@ -503,6 +604,7 @@ class ChatMessage {
       createdAt: createdAt,
       tools: tools,
       notes: notes,
+      files: files,
     );
   }
 
@@ -512,6 +614,7 @@ class ChatMessage {
     markdown: _string(json, 'markdown', empty: true, maximum: 262144),
     createdAt: _date(json['createdAt']),
     tools: _list(json['tools'], ToolActivity.fromJson, maximum: 64),
+    files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
   );
 }
 
@@ -629,6 +732,7 @@ class Conversation {
   const Conversation({
     required this.target,
     this.messages = const [],
+    this.sending = const [],
     this.requests = const [],
     this.loading = false,
     this.earlier = EarlierMessages.none,
@@ -643,6 +747,10 @@ class Conversation {
   });
   final AgentTarget target;
   final List<ChatMessage> messages;
+
+  /// Messages with files on their way, oldest first. They keep a conversation
+  /// listed while its host is away.
+  final List<SendingMessage> sending;
   final List<ChatRequestStatus> requests;
   final bool loading;
   final EarlierMessages earlier;
@@ -677,6 +785,7 @@ class Conversation {
       ))
         ?message.withoutNotes,
     ],
+    sending: _list(json['sending'] ?? [], SendingMessage.fromJson, maximum: 64),
     requests: _list(
       json['requests'] ?? [],
       ChatRequestStatus.fromJson,
@@ -1996,7 +2105,7 @@ class WorkspaceSnapshot {
       conversations: _list(
         json['conversations'],
         Conversation.fromJson,
-        maximum: 8,
+        maximum: 64,
       ),
       rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
       lockRevision: json['lockRevision'] == null
@@ -2066,7 +2175,14 @@ class WorkspaceSnapshot {
                   hosts[agent.target.host]!.trustGeneration !=
                       agent.target.trustGeneration),
         ) ||
-        result.conversations.any((chat) => !targets.contains(chat.target)) ||
+        result.conversations.any(
+          (chat) =>
+              !targets.contains(chat.target) &&
+              (chat.sending.isEmpty ||
+                  chat.target.account != account ||
+                  hosts[chat.target.host]?.trustGeneration !=
+                      chat.target.trustGeneration),
+        ) ||
         result.approvals.any(
           (approval) => !targets.contains(approval.target),
         ) ||

@@ -1,0 +1,434 @@
+package build.agora.astation_mobile
+
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+
+/** A file picked for a message: this app's own copy, removed once the host has the message. */
+internal data class MobileChatFile(val id: String, val file: File, val name: String, val size: Long, val digest: String,
+    val mediaType: String) {
+    val isPicture get() = mediaType.startsWith("image/")
+}
+
+/** Why a file can't be sent, in words for its owner. */
+internal class MobileChatFileRefusal(override val message: String) : Exception(message) {
+    companion object {
+        fun tooBig(name: String) = MobileChatFileRefusal("$name is too big. A file can have up to 50 MB.")
+        fun folder(name: String) = MobileChatFileRefusal("$name is a folder. Compress it first, then add the file.")
+        fun tooLong() = MobileChatFileRefusal("This message is too long.")
+        fun unreadable(name: String) = MobileChatFileRefusal("$name can’t be read.")
+    }
+}
+
+/** This app's own copies of picked files, in [folder]. Not for the main thread. [jpeg] makes one of Apple's HEIC, which most
+ * agents can't read. */
+internal class MobileChatFileCopies(val folder: File, private val limit: Long, private val named: (String) -> String,
+    private val typeOf: (extension: String) -> String?, private val jpeg: (from: File, to: File) -> Boolean) {
+
+    /** The copies an earlier run left. */
+    fun removeLeftovers() { folder.listFiles()?.forEach { it.delete() } }
+
+    fun newFile(): File {
+        folder.mkdirs()
+        return File(folder, UUID.randomUUID().toString())
+    }
+
+    /** [size] and [type] are what the app that has the file says, if anything. */
+    fun copy(name: String, size: Long?, type: String?, open: () -> InputStream?): MobileChatFile {
+        val shown = named(name)
+        if (size != null && size > limit) throw MobileChatFileRefusal.tooBig(shown)
+        val copy = newFile()
+        try {
+            (open() ?: throw IOException()).use { input ->
+                copy.outputStream().use { output ->
+                    val part = ByteArray(65_536)
+                    var read = 0L
+                    while (true) {
+                        val count = input.read(part)
+                        if (count < 0) break
+                        read += count
+                        if (read > limit) throw MobileChatFileRefusal.tooBig(shown)
+                        output.write(part, 0, count)
+                    }
+                }
+            }
+        } catch (failure: Exception) {
+            copy.delete()
+            throw failure as? MobileChatFileRefusal ?: MobileChatFileRefusal.unreadable(shown)
+        }
+        return read(copy, name, type)
+    }
+
+    /** Takes over [file], which is in [folder] already. */
+    fun read(file: File, name: String, type: String?): MobileChatFile {
+        val picture = newFile()
+        if (!jpeg(file, picture)) { picture.delete(); return describe(file, named(name), type) }
+        file.delete()
+        val isNamed = name.substringAfterLast('.', "").lowercase() in listOf("jpg", "jpeg")
+        return describe(picture, named(if (isNamed) name else name.substringBeforeLast('.') + ".jpg"), "image/jpeg")
+    }
+
+    private fun describe(file: File, name: String, type: String?): MobileChatFile {
+        try {
+            if (file.length() > limit) throw MobileChatFileRefusal.tooBig(name)
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val part = ByteArray(65_536)
+                while (true) { val count = input.read(part); if (count < 0) break; digest.update(part, 0, count) }
+            }
+            val mediaType = typeOf(name.substringAfterLast('.', "").lowercase()) ?: type?.takeIf { '*' !in it && '/' in it }
+            return MobileChatFile(UUID.randomUUID().toString(), file, name, file.length(),
+                digest.digest().joinToString("") { "%02x".format(it) }, mediaType ?: "application/octet-stream")
+        } catch (failure: Exception) {
+            file.delete()
+            throw failure as? MobileChatFileRefusal ?: MobileChatFileRefusal.unreadable(name)
+        }
+    }
+}
+
+/** Small copies of the pictures sent from this phone, by their file's ID. The host doesn't give a picture back, so another
+ * device shows its name only. [small] makes one, or null of a file that isn't a picture this phone can read. */
+internal class MobileChatPictures(private val folder: File, private val small: (File) -> ByteArray?) {
+    /** Not for the main thread. */
+    fun keep(file: MobileChatFile) {
+        if (!file.isPicture) return
+        try {
+            val picture = small(file.file) ?: return
+            folder.mkdirs()
+            File(folder, file.id).writeBytes(picture)
+        } catch (_: IOException) { /* It shows by its name. */ }
+    }
+
+    fun path(id: String) = File(folder, id).takeIf { it.isFile }?.path
+
+    fun rename(old: String, new: String) { File(folder, old).renameTo(File(folder, new)) }
+
+    fun remove(id: String) { File(folder, id).delete() }
+
+    /** Hosts let the files go after 7 days, and so does this phone. */
+    fun removeOld(now: Long = System.currentTimeMillis()) {
+        folder.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.delete() }
+    }
+}
+
+/** What [MobileChatFileSender] needs of a host's connection. */
+internal interface MobileChatFileHost {
+    val host: String
+    /** Another connection has another one. Null while the host's agents aren't listed. */
+    val attachment: String?
+    fun runs(target: MobileChatTarget): Boolean
+    /** These two answer the ID of the message, whose answer [MobileChatFileSender.answered] gets, or null when it can't go now. */
+    fun openFile(target: MobileChatTarget, file: MobileChatFile): String?
+    fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray): String?
+    fun dropFile(target: MobileChatTarget, id: String)
+    /** False when it can't go now. The same request again is safe: the host answers it with the first one's receipt. */
+    fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
+    fun request(id: String): MobilePromptJournal.Record?
+}
+
+/**
+ * Brings the files of chat messages to their hosts and then sends each message with them. The messages wait here, not in
+ * a page or a connection: closing the chat or losing the host doesn't stop them. The twin of the Mac's and the iPhone's
+ * `ChatFileSender`. All operations run on the UI thread.
+ */
+internal class MobileChatFileSender(private val pieceBytes: Int, private val now: () -> Long,
+    /** The file's ID changed. */
+    private val renamed: (old: String, new: String) -> Unit,
+    /** The messages or what they are doing changed. */
+    private val changed: () -> Unit,
+    /** The host has more of a message's files. */
+    private val progressed: (Message) -> Unit) {
+
+    sealed interface State {
+        /** The files are on their way, or wait for the host to come back. */
+        data object Sending : State
+        /** The host has every file, and the message. */
+        data object Sent : State
+        /** Another device controls this agent. Nothing goes on until the owner takes over. */
+        data object Held : State
+        data class Failed(val reason: String) : State
+    }
+
+    /** Only the sender changes one. */
+    class Message(val id: String, val target: MobileChatTarget, val text: String, var files: List<MobileChatFile>) {
+        var state: State = State.Sending
+        /** The bytes the host has of all files. */
+        var received = 0L
+        val total get() = files.sumOf { it.size }
+        /** Not once the host was given the message: it may have it already. */
+        val canCancel get() = state != State.Sent && (state != State.Sending || submitted == null)
+        var request = id
+        var submitted: Submission? = null
+        var tries = 0
+        var takeover = false
+        val percent get() = if (total == 0L) 0 else (received * 100 / total).toInt()
+    }
+    data class Submission(val at: Long, val attachment: String?)
+
+    /** What the host has of a file. */
+    data class Received(val file: String, val bytes: Long, val ready: Boolean)
+
+    /** The file on its way to one host. The Station's queue to a host is shared, so there is one at a time. */
+    private class Upload(val message: String, var heardAt: Long) {
+        var index = 0
+        /** The connection the file was opened on. Another one needs it opened again. */
+        var attachment: String? = null
+        var opened = false
+        var next = 0L
+        var received = 0L
+        /** What the host hasn't answered yet, by the message's ID: the end of a piece, or null for the opening. */
+        val waiting = mutableMapOf<String, Long?>()
+        var notBefore = 0L
+    }
+
+    private companion object {
+        const val WINDOW = 4
+        const val PATIENCE = 20_000L
+        const val MAXIMUM_TRIES = 5
+        /** Of UTF-8. The host refuses a longer prompt. */
+        const val MAXIMUM_TEXT = 32_768
+    }
+
+    var messages = emptyList<Message>()
+        private set
+    private val uploads = mutableMapOf<String, Upload>()
+
+    /** Queues a message. [through] is its host's connection, if there is one now. */
+    fun send(text: String, files: List<MobileChatFile>, target: MobileChatTarget, through: MobileChatFileHost?): String {
+        if (text.toByteArray().size > MAXIMUM_TEXT) throw MobileChatFileRefusal.tooLong()
+        val message = Message(UUID.randomUUID().toString(), target, text, files)
+        messages = messages + message
+        changed()
+        through?.let(::advance)
+        return message.id
+    }
+
+    /** Takes back a message the host doesn't have yet. Its text and files go back into the box; the copies stay. */
+    fun cancel(id: String, through: MobileChatFileHost?): Message? {
+        val message = messages.find { it.id == id }?.takeIf { it.canCancel } ?: return null
+        messages = messages - message
+        uploads.values.removeAll { it.message == id }
+        message.files.forEach { through?.dropFile(message.target, it.id) }
+        changed()
+        through?.let(::advance)
+        return message
+    }
+
+    /** Goes on with a message that stopped; [takeover] moves control of the agent here. */
+    fun retry(id: String, takeover: Boolean, through: MobileChatFileHost?) {
+        val message = messages.find { it.id == id } ?: return
+        if (message.state == State.Held) message.takeover = takeover
+        else if (message.state !is State.Failed) return
+        message.state = State.Sending
+        message.tries = 0
+        message.submitted = null
+        changed()
+        through?.let(::advance)
+    }
+
+    /** The chat shows the message, so it no longer waits here. */
+    fun arrived(request: String) {
+        val message = messages.find { it.request == request } ?: return
+        messages = messages - message
+        message.files.forEach { it.file.delete() }
+        changed()
+    }
+
+    /** Another account is on this phone, or none. */
+    fun clear() {
+        messages.forEach { message -> message.files.forEach { it.file.delete() } }
+        messages = emptyList()
+        uploads.clear()
+    }
+
+    /** Takes the messages to a host one step further. */
+    fun advance(through: MobileChatFileHost) {
+        val attachment = through.attachment ?: return
+        follow(through, attachment)
+        val message = messages.find { it.state == State.Sending && it.target.host == through.host } ?: return
+        if (!through.runs(message.target)) { stop(message, "This agent isn’t running any more."); return }
+        val upload = uploads[through.host]?.takeIf { it.message == message.id }
+            ?: Upload(message.id, now()).also { uploads[through.host] = it }
+        if (now() < upload.notBefore) return
+        if (upload.attachment != attachment) {
+            upload.attachment = attachment
+            upload.opened = false
+            upload.waiting.clear()
+        }
+        if ((upload.opened || upload.waiting.isNotEmpty()) && now() - upload.heardAt >= PATIENCE) {
+            reopen(message, upload, after = 0)
+            if (message.state != State.Sending) return
+        }
+        val file = message.files.getOrNull(upload.index)
+        if (file == null) submit(message, through, attachment)
+        else if (upload.opened) put(message, file, upload, through)
+        else if (upload.waiting.isEmpty()) {
+            upload.waiting[through.openFile(message.target, file) ?: return] = null
+            upload.heardAt = now()
+        }
+    }
+
+    /** The host's answer to one of a file's messages: what it has of the file, or the code of its refusal. */
+    fun answered(asked: String, reply: Received?, code: String?, through: MobileChatFileHost) {
+        val upload = uploads[through.host]?.takeIf { asked in it.waiting } ?: return
+        val end = upload.waiting.remove(asked)
+        val message = messages.find { it.id == upload.message && it.state == State.Sending } ?: return
+        val file = message.files.getOrNull(upload.index) ?: return
+        upload.heardAt = now()
+        if (reply == null || reply.file != file.id) {
+            refused(code, message, file, upload)
+            advance(through)
+            return
+        }
+        if (reply.bytes > upload.received) message.tries = 0
+        upload.received = reply.bytes
+        val shown = message.percent
+        message.received = message.files.take(upload.index).sumOf { it.size } + minOf(reply.bytes, file.size)
+        if (reply.ready) {
+            upload.index++
+            upload.opened = false
+            upload.received = 0
+            upload.waiting.clear()
+        } else if (end == null) {
+            upload.opened = true
+            upload.next = reply.bytes
+        } else if (reply.bytes != end) reopen(message, upload, after = 0)
+        if (message.percent != shown) progressed(message)
+        advance(through)
+    }
+
+    private fun put(message: Message, file: MobileChatFile, upload: Upload, through: MobileChatFileHost) {
+        while (upload.opened && upload.waiting.size < WINDOW && upload.next < file.size) {
+            val piece = piece(file, upload.next)
+            if (piece == null) { stop(message, "${file.name} changed. Add it again."); return }
+            val id = through.putFile(message.target, file.id, upload.next, piece)
+            if (id == null) {
+                // The connection doesn't take it now. What the host has decides where to go on.
+                upload.opened = false
+                upload.waiting.clear()
+                upload.notBefore = now() + 1_000
+                return
+            }
+            upload.next += piece.size
+            upload.waiting[id] = upload.next
+        }
+    }
+
+    private fun piece(file: MobileChatFile, offset: Long): ByteArray? = try {
+        RandomAccessFile(file.file, "r").use {
+            it.seek(offset)
+            ByteArray(minOf(pieceBytes.toLong(), file.size - offset).toInt()).also(it::readFully)
+        }
+    } catch (_: IOException) { null }
+
+    /** Asks the host again what it has of the current file, and goes on from there. */
+    private fun reopen(message: Message, upload: Upload, after: Long) {
+        if (++message.tries > MAXIMUM_TRIES) { stop(message, "The files couldn’t be sent. Try again."); return }
+        upload.opened = false
+        upload.waiting.clear()
+        upload.heardAt = now()
+        upload.notBefore = now() + after
+    }
+
+    private fun refused(code: String?, message: Message, file: MobileChatFile, upload: Upload) {
+        when (code) {
+            "no_space" -> stop(message, "The host has no room for these files.")
+            "digest_mismatch" -> stop(message, "${file.name} changed. Add it again.")
+            "session_closed", "stale_target", "unknown_session" -> stop(message, "This agent isn’t running any more.")
+            "forbidden", "unauthorized" -> stop(message, "This device may not send files to this agent.")
+            "request_id_reused" -> {
+                // The host hasn't let the old one go yet.
+                val new = file.copy(id = UUID.randomUUID().toString())
+                message.files = message.files.map { if (it.id == file.id) new else it }
+                renamed(file.id, new.id)
+                reopen(message, upload, after = 0)
+                changed()
+            }
+            else -> reopen(message, upload, after = (message.tries + 1) * 1_000L)
+        }
+    }
+
+    private fun submit(message: Message, through: MobileChatFileHost, attachment: String) {
+        if (message.submitted != null ||
+            !through.submitFiles(message.target, message.request, message.text, message.files.map { it.id }, message.takeover)) return
+        message.submitted = Submission(now(), attachment)
+        message.takeover = false
+        changed()
+    }
+
+    /** Reads what became of the messages the host was given. */
+    private fun follow(through: MobileChatFileHost, attachment: String) {
+        for (message in messages.filter { it.submitted != null && it.target.host == through.host }) {
+            val record = through.request(message.request)
+            when (record?.status) {
+                "rejected" -> {
+                    message.request = UUID.randomUUID().toString()
+                    stop(message, record.detail?.let { it.replaceFirstChar(Char::uppercase) + "." } ?: "The host refused this message.")
+                }
+                "completed", "outcome_unknown" -> arrived(message.request)
+                "accepted", "executing" -> change(message, State.Sent)
+                "takeoverRequired" -> change(message, State.Held)
+                "refused" -> if (message.state == State.Sending) {
+                    message.submitted = null
+                    if (record.detail == "files_not_ready" && message.tries < MAXIMUM_TRIES) {
+                        message.tries++
+                        uploads.remove(through.host)
+                    } else {
+                        message.request = UUID.randomUUID().toString()
+                        stop(message, "The host didn’t take this message. Try again.")
+                    }
+                }
+                else -> {
+                    val submitted = requireNotNull(message.submitted)
+                    if (submitted.attachment != attachment) message.submitted = Submission(now(), attachment)
+                    else if (message.state == State.Sending && now() - submitted.at >= PATIENCE)
+                        stop(message, "It isn’t clear whether the host has this message. Try again.")
+                }
+            }
+        }
+    }
+
+    private fun stop(message: Message, reason: String) {
+        uploads.values.removeAll { it.message == message.id }
+        change(message, State.Failed(reason))
+    }
+
+    private fun change(message: Message, state: State) {
+        if (message.state == state) return
+        message.state = state
+        changed()
+    }
+}
+
+/** How Flutter gets the files and the messages with them. */
+internal class MobileChatFileRows(private val picture: (id: String) -> String?) {
+    fun row(file: MobileChatFile) = row(file.id, file.name, file.size, file.mediaType, removed = false)
+
+    fun row(id: String, name: String, size: Long, mediaType: String, removed: Boolean): Map<String, Any?> = mapOf(
+        "id" to id, "name" to name, "size" to size, "mediaType" to mediaType,
+        "picture" to if (mediaType.startsWith("image/")) picture(id) else null, "removed" to removed)
+
+    /** [reached]: the message's host is connected. */
+    fun row(message: MobileChatFileSender.Message, reached: Boolean): Map<String, Any?> = mapOf(
+        "requestId" to message.id, "text" to message.text, "files" to message.files.map(::row),
+        "sent" to message.received, "total" to message.total,
+        "state" to when (message.state) {
+            MobileChatFileSender.State.Sending -> if (reached) "sending" else "waiting"
+            MobileChatFileSender.State.Sent -> "sent"
+            MobileChatFileSender.State.Held -> "held"
+            is MobileChatFileSender.State.Failed -> "failed"
+        },
+        "detail" to (message.state as? MobileChatFileSender.State.Failed)?.reason, "canCancel" to message.canCancel)
+
+    /** Chats that aren't followed now, for the messages that wait in them. [trusts] has the listed hosts. */
+    fun waitingChats(messages: List<MobileChatFileSender.Message>, followed: Set<MobileChatTarget>, trusts: Map<String, Long>,
+        owner: String, reached: (host: String) -> Boolean): List<Map<String, Any?>> =
+        messages.filter { it.target !in followed && trusts[it.target.host] == it.target.trust }.groupBy { it.target }
+            .entries.take(32).map { (target, waiting) ->
+                mapOf("target" to target.presentation(owner), "messages" to emptyList<Any>(), "loading" to true, "earlier" to "none",
+                    "canRetryChat" to false, "sending" to waiting.map { row(it, reached(target.host)) })
+            }
+}

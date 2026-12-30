@@ -138,6 +138,13 @@ class AiAsk {
   };
 }
 
+/// Where the files for a message come from: one of the phone's own windows, or
+/// what was copied.
+enum FileSource { photos, camera, files, paste }
+
+/// How far the files of a message are.
+typedef FileProgress = ({String requestId, int sent, int total});
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -196,6 +203,29 @@ abstract class AstationGateway {
 
   /// Also gives the sound back to what played before.
   Future<void> stopSpeaking();
+
+  /// Lets the owner pick files for a message. Each is a file, or why it can't
+  /// be sent.
+  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
+    String context,
+    FileSource source,
+  );
+
+  /// Whether what was copied is a picture or a file rather than text.
+  Future<bool> canPasteFiles();
+
+  /// Picked files that won't be sent.
+  Future<void> dropFiles(List<String> ids);
+
+  /// Takes back a message with files. Null when the host may have it already.
+  Future<({String text, List<ChatFile> files})?> cancelFiles(String requestId);
+
+  /// Goes on with a message that stopped. [takeover] first takes control of the
+  /// agent from the other device.
+  Future<void> retryFiles(String requestId, {bool takeover = false});
+
+  /// Too often for a new snapshot each time.
+  Stream<FileProgress> get fileProgress;
 
   /// This phone stops showing a Completed or Cancelled task.
   Future<void> removeTask(String context, AgentTarget target, String taskId);
@@ -521,11 +551,15 @@ abstract class AstationGateway {
     String lease,
   );
   Future<void> loadEarlier(String context, AgentTarget target);
+
+  /// With [files] it answers at once, and the message shows in the
+  /// conversation's `sending`.
   Future<CommandResult> sendPrompt(
     String context,
     AgentTarget target,
     String text, {
     ControllerReference? takeover,
+    List<String> files = const [],
   });
   Future<CommandResult> interruptTurn(
     String context,
@@ -1042,6 +1076,7 @@ class NativeGateway implements AstationGateway {
   const NativeGateway();
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');
+  static const _progress = EventChannel('build.agora.astation/files.v1');
 
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? args]) async {
     try {
@@ -1124,6 +1159,60 @@ class NativeGateway implements AstationGateway {
   }))!;
   @override
   Future<void> stopSpeaking() => _invoke<void>('stopSpeaking');
+  static Map<String, Object?> _row(Object? row) =>
+      Map<String, Object?>.from(row! as Map);
+  @override
+  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
+    String context,
+    FileSource source,
+  ) async => [
+    for (final row in (await _invoke<List>('pickFiles', {
+      'context': context,
+      'source': source.name,
+    }))!.map(_row))
+      if (row['refusal'] case final String refusal)
+        (file: null, refusal: refusal)
+      else
+        (file: ChatFile.fromJson(row), refusal: null),
+  ];
+  @override
+  Future<bool> canPasteFiles() async =>
+      await _invoke<bool>('canPasteFiles') == true;
+  @override
+  Future<void> dropFiles(List<String> ids) =>
+      _invoke<void>('dropFiles', {'ids': ids});
+  @override
+  Future<({String text, List<ChatFile> files})?> cancelFiles(
+    String requestId,
+  ) async {
+    final back = await _invoke<Map>('cancelFiles', {'requestId': requestId});
+    return back == null
+        ? null
+        : (
+            text: back['text'] as String,
+            files: [
+              for (final row in back['files'] as List)
+                ChatFile.fromJson(_row(row)),
+            ],
+          );
+  }
+
+  @override
+  Future<void> retryFiles(String requestId, {bool takeover = false}) =>
+      _invoke<void>('retryFiles', {
+        'requestId': requestId,
+        'takeover': takeover,
+      });
+  @override
+  Stream<FileProgress> get fileProgress =>
+      _progress.receiveBroadcastStream().map((event) {
+        final row = _row(event);
+        return (
+          requestId: row['requestId'] as String,
+          sent: row['sent'] as int,
+          total: row['total'] as int,
+        );
+      });
   @override
   Future<String> sendTask(
     String context,
@@ -1410,9 +1499,11 @@ class NativeGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     ControllerReference? takeover,
+    List<String> files = const [],
   }) => _command('sendPrompt', {
     ..._target(context, target),
     'text': text,
+    if (files.isNotEmpty) 'files': files,
     if (takeover != null) 'expectedController': takeover.toJson(),
   });
   @override

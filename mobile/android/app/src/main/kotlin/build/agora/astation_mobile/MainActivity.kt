@@ -60,6 +60,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerDialog: MobileSheet? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
+    private val filePickerActivity = MobileActivityResult(this)
+    private val filePicker by lazy { MobileChatFilePicker(this, filePickerActivity, ::requestScanPermission) }
+    private val fileRows by lazy { MobileChatFileRows(filePicker.pictures::path) }
+    /** The files in the message boxes, by their ID. */
+    private val pickedFiles = mutableMapOf<String, MobileChatFile>()
+    private var fileEvents: EventChannel.EventSink? = null
+    private val fileSender by lazy {
+        MobileChatFileSender(filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime, filePicker.pictures::rename,
+            changed = { publish() },
+            progressed = { fileEvents?.success(mapOf("requestId" to it.id, "sent" to it.received, "total" to it.total)) })
+    }
     private val shownRecoveryKey by lazy {
         MobileRecoveryKeyShown({ getPreferences(MODE_PRIVATE).getString(it, null) },
             { name, kid -> getPreferences(MODE_PRIVATE).edit().putString(name, kid).apply() })
@@ -176,6 +187,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "build.agora.astation/mobile.v1").setMethodCallHandler(::handle)
         EventChannel(messenger, "build.agora.astation/workspace.v1").setStreamHandler(this)
+        EventChannel(messenger, "build.agora.astation/files.v1").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { fileEvents = sink }
+            override fun onCancel(arguments: Any?) { fileEvents = null }
+        })
+        accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
         accountScope.launch {
             try { active.restore() }
@@ -271,7 +287,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }.orEmpty(),
             "approvals" to workspaces.flatMap { it.approvals() }, "recoveryRequests" to recoveryRequests.map { it.presentation() },
             "managerRequests" to if (managesList && managerAccess == "enrolled") managerRequests.due.map { it.presentation() } else emptyList(),
-            "conversations" to workspaces.flatMap { it.conversations() }, "rules" to workspaces.flatMap { it.rules() },
+            "conversations" to workspaces.flatMap { it.conversations() } + fileRows.waitingChats(fileSender.messages,
+                workspaces.mapNotNull { it.followedChat }.toSet(), hostDirectory, account?.subject.orEmpty()) { agentWorkspaces[it]?.online == true },
+            "rules" to workspaces.flatMap { it.rules() },
             "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
         ) + custody.presentation()
     }
@@ -331,6 +349,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             disconnectAgents()
             hostTasks.clear()
             hostNeeds.clear()
+            fileSender.clear()
+            dropFiles(pickedFiles.keys.toList())
             // A new one, so nothing a closing connection still hears is kept for the next account.
             hostRepos = MobileHostRepos()
             recentChats = emptyList()
@@ -819,6 +839,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 try { startActivity(Intent.createChooser(send, null)); result.success(null) }
                 catch (_: RuntimeException) { result.error("share_unavailable", null, null) }
             }
+            "pickFiles" -> accountScope.launch { pickFiles(call, result) }
+            "canPasteFiles" -> result.success(filePicker.canPaste())
+            "dropFiles" -> { dropFiles(call.argument<List<String>>("ids").orEmpty()); result.success(null) }
+            "cancelFiles" -> {
+                val id = call.argument<String>("requestId").orEmpty()
+                val message = fileSender.cancel(id, fileHost(id))
+                message?.files?.associateByTo(pickedFiles) { it.id }
+                result.success(message?.let { mapOf("text" to it.text, "files" to it.files.map(fileRows::row)) })
+            }
+            "retryFiles" -> {
+                val id = call.argument<String>("requestId").orEmpty()
+                fileSender.retry(id, call.argument<Boolean>("takeover") == true, fileHost(id))
+                result.success(null)
+            }
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
@@ -946,7 +980,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     val workspace = agentWorkspace(target)
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
-                    val answer = if (call.method == "sendPrompt") {
+                    val files = call.argument<List<String>>("files").orEmpty()
+                    val answer = if (call.method == "sendPrompt" && files.isNotEmpty()) {
+                        val text = requireNotNull(call.argument<String>("text"))
+                        require(files.size <= 10 && workspace.owner == account?.subject)
+                        val request = workspace.sendFiles(target, text, files.map { requireNotNull(pickedFiles[it]) })
+                        pickedFiles -= files.toSet()
+                        mapOf("requestId" to request, "status" to "sending")
+                    } else if (call.method == "sendPrompt") {
                         val expected = call.argument<Any>("expectedController")
                         require(expected == null || expected is Map<*, *>)
                         workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
@@ -974,7 +1015,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.success(answer)
                 } catch (error: Exception) {
                     val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
-                        else (error as? AgentRequestRefused)?.message
+                        else (error as? AgentRequestRefused)?.message ?: (error as? MobileChatFileRefusal)?.message
                             ?: "Could not confirm this request. Check the connection and the agent's activity."
                     result.error("request_unavailable", message, null)
                 }
@@ -1003,6 +1044,32 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
     }
+
+    private suspend fun pickFiles(call: MethodCall, result: MethodChannel.Result) {
+        val context = call.argument<String>("context")
+        try {
+            check(context == contextId && foreground && !filePickerActivity.waiting)
+            val picked = filePicker.pick(call.argument<String>("source").orEmpty())
+            val files = picked.mapNotNull { it.getOrNull() }
+            files.associateByTo(pickedFiles) { it.id }
+            // Another account's message has no use for them.
+            if (context != contextId) dropFiles(files.map { it.id })
+            result.success(if (context != contextId) emptyList() else picked.map { one ->
+                one.fold(fileRows::row) { mapOf("name" to "", "refusal" to ((it as? MobileChatFileRefusal)?.message ?: "This file can’t be read.")) }
+            })
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            result.error("files_unavailable", (error as? MobileChatFileRefusal)?.message ?: "Couldn’t add files. Try again.", null)
+        }
+    }
+
+    private fun dropFiles(ids: List<String>) = ids.mapNotNull(pickedFiles::remove).forEach {
+        it.file.delete()
+        filePicker.pictures.remove(it.id)
+    }
+
+    /** The connection to the host of a message with files. */
+    private fun fileHost(id: String) = fileSender.messages.find { it.id == id }?.let { agentWorkspaces[it.target.host] }
 
     /** A host's lock, on its page. */
     private fun hostLock(call: MethodCall, result: MethodChannel.Result) {
@@ -1514,8 +1581,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         hosts.forEach { agentJobs[it]?.cancel() }
     }
 
-    /** In front, or stopped only by the device credential screen that asks for the connections. */
-    private val agentsInUse get() = foreground || channelApproval.asking
+    /** In front, or stopped only by the device credential screen that asks for the connections, or by the window in which the
+     * owner picks files for a chat. */
+    private val agentsInUse get() = foreground || channelApproval.asking || filePickerActivity.waiting
 
     /** The connection to the host of [target], as the pages name an agent. */
     private fun agentWorkspace(target: Map<*, *>) = agentWorkspaces[target["host"] as? String]
@@ -1611,7 +1679,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = isKept(workspace) && contextId == context && account === active && active.subject == owner &&
             agentsInUse && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos, ::current, object : MobileAgentWorkspace.Listener {
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos, fileSender, fileRows,
+            ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
             override fun creds(event: MobileCustody.ChannelEvent) {
                 accountScope.launch { custody.agentEvent(host, workspace, event) }
@@ -3030,6 +3099,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onPostResume() {
         super.onPostResume()
         managerActivity.onPostResume()
+        filePickerActivity.onPostResume()
         // Not in onActivityResult: before Android 13 it runs while this activity still counts as stopped.
         credentialAnswer?.let { approved ->
             credentialAnswer = null
@@ -3046,7 +3116,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         deviceRoundJob?.cancel()
         deviceRoundHead = null
         foreground = false
-        if (!channelApproval.asking) {
+        if (!agentsInUse) {
             disconnectAgents(); publish()
         }
         directoryJob?.cancel()
@@ -3102,7 +3172,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (managerActivity.onResult(requestCode, resultCode, data)) return
+        if (managerActivity.onResult(requestCode, resultCode, data) || filePickerActivity.onResult(requestCode, resultCode, data)) return
         if (requestCode == credentialRequest) {
             credentialAnswer = resultCode == RESULT_OK
             return
@@ -3121,6 +3191,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onCancel(arguments: Any?) { events = null }
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         events = null
+        fileEvents = null
         readAloud.close()
         account?.dispose(); account = null
         accountScope.cancel()
