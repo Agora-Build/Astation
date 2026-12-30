@@ -101,15 +101,15 @@ void main() {
         pill.bottom - 4,
       ),
     );
-    final send = tester.getRect(find.byKey(const ValueKey('send-message')));
+    final wave = tester.getRect(find.byKey(const ValueKey('discussion')));
     final field = tester.getRect(
       find.byKey(const ValueKey('message-composer')),
     );
     // "M" only: no descender, so its ink runs cap top to baseline.
     expectCentered(
       'composer hint',
-      Rect.fromLTRB(field.left, send.top, field.right, send.bottom),
-      Rect.fromLTRB(field.left, send.top - 6, field.left + 13, send.bottom + 6),
+      Rect.fromLTRB(field.left, wave.top, field.right, wave.bottom),
+      Rect.fromLTRB(field.left, wave.top - 6, field.left + 13, wave.bottom + 6),
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();

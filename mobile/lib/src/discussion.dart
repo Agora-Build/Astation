@@ -44,6 +44,15 @@ class Discussion extends ChangeNotifier {
   /// The panel is on the screen. Swept down, the discussion goes on.
   bool shown = false;
 
+  /// Why it ended while the panel was away.
+  String? get endedUnseen => shown || running.value
+      ? null
+      : switch (page) {
+          TalkPage.refused => refusal,
+          TalkPage.talk => state?.why,
+          _ => null,
+        };
+
   AgentTarget? _target;
   String _chat = '', _repo = '';
   // Bumped whenever the panel closes, so that late answers are dropped. Also

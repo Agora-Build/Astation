@@ -33,7 +33,7 @@ class ListeningRow extends StatelessWidget {
                 WidgetSpan(
                   alignment: PlaceholderAlignment.baseline,
                   baseline: TextBaseline.alphabetic,
-                  child: _Clock(voice.since),
+                  child: RunningClock(voice.since),
                 ),
             ],
           ),
@@ -72,14 +72,15 @@ class ListeningRow extends StatelessWidget {
   );
 }
 
-class _Clock extends StatefulWidget {
-  const _Clock(this.since);
+/// Minutes and seconds since then.
+class RunningClock extends StatefulWidget {
+  const RunningClock(this.since, {super.key});
   final DateTime since;
   @override
-  State<_Clock> createState() => _ClockState();
+  State<RunningClock> createState() => _ClockState();
 }
 
-class _ClockState extends State<_Clock> {
+class _ClockState extends State<RunningClock> {
   late final _tick = Timer.periodic(
     const Duration(milliseconds: 500),
     (_) => setState(() {}),

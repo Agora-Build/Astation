@@ -155,3 +155,32 @@ class _RevealNewContentState extends State<RevealNewContent> {
     );
   }
 }
+
+/// Whoever is at the end stays there when something is added or the keyboard
+/// comes. Not for a [SingleChildScrollView]: it doesn't ask again once its
+/// place was corrected, and then a finger can't move it.
+class StayAtEndPhysics extends ScrollPhysics {
+  const StayAtEndPhysics({super.parent});
+
+  @override
+  StayAtEndPhysics applyTo(ScrollPhysics? ancestor) =>
+      StayAtEndPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    if (!isScrolling && oldPosition.extentAfter == 0) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+  }
+}

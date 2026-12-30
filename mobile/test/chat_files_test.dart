@@ -53,6 +53,7 @@ void main() {
   String written(WidgetTester tester) =>
       tester.widget<TextField>(composer).controller!.text;
   bool canSend(WidgetTester tester) =>
+      send.evaluate().isNotEmpty &&
       tester.widget<IconButton>(send).onPressed != null;
 
   Future<PreviewGateway> open(

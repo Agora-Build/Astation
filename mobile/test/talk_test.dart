@@ -1,0 +1,742 @@
+import 'dart:io';
+
+import 'package:astation_mobile/src/app.dart';
+import 'package:astation_mobile/src/earlier.dart';
+import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
+import 'support/talk.dart';
+
+void main() {
+  // The test font's letters are twice as wide as the app's.
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await (FontLoader(
+      'PlexSans',
+    )..addFont(rootBundle.load('assets/fonts/PlexSans.ttf'))).load();
+  });
+
+  const claude = PreviewGateway.claude;
+  final composer = find.byKey(const ValueKey('message-composer'));
+  final send = find.byKey(const ValueKey('send-message'));
+  final wave = find.byTooltip('Real-time discussion');
+  final title = find.text('Real-time discussion');
+  final allow = find.text('Allow and start');
+  final field = find.byKey(const ValueKey('discussion-card'));
+
+  // Its bars and its clock never settle.
+  Future<void> pump(WidgetTester tester) async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<PreviewGateway> open(
+    WidgetTester tester, {
+    void Function(PreviewGateway)? setUp,
+    String chat = 'Relay reliability',
+  }) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = PreviewGateway(signedIn: true);
+    setUp?.call(gateway);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(chat).last);
+    await tester.tap(find.text(chat).last);
+    await tester.pumpAndSettle();
+    return gateway;
+  }
+
+  Future<void> close(WidgetTester tester, PreviewGateway gateway) async {
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  }
+
+  /// Starts one for the first time and lets it talk.
+  Future<void> start(WidgetTester tester, PreviewGateway gateway) async {
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    await tester.tap(allow);
+    await pump(tester);
+    gateway.tell();
+    await pump(tester);
+  }
+
+  Future<void> sweepDown(WidgetTester tester) async {
+    await tester.fling(title, const Offset(0, 500), 2000);
+    await pump(tester);
+    expect(title, findsNothing);
+  }
+
+  Color? colour(WidgetTester tester, Finder button) => tester
+      .widget<IconButton>(
+        find.ancestor(of: button, matching: find.byType(IconButton)).first,
+      )
+      .style
+      ?.backgroundColor
+      ?.resolve({});
+
+  testWidgets(
+    'the sound wave stands where Send stands while the box is empty',
+    (tester) async {
+      final gateway = await open(tester, chat: 'Astation mobile');
+      final place = tester.getCenter(wave);
+      expect(send, findsNothing);
+      await tester.enterText(composer, ' ');
+      await tester.pump();
+      expect(send, findsNothing);
+      await tester.enterText(composer, 'Hi');
+      await tester.pump();
+      expect(wave, findsNothing);
+      expect(tester.getCenter(send), place);
+      await tester.enterText(composer, '');
+      await tester.pump();
+      expect(send, findsNothing);
+      expect(wave, findsOneWidget);
+
+      await tester.tap(find.byTooltip('Voice input'));
+      await pump(tester);
+      expect(wave, findsNothing);
+      await tester.tap(find.byTooltip('Cancel'));
+      await tester.pumpAndSettle();
+      expect(wave, findsOneWidget);
+
+      gateway.picks = [
+        (
+          file: const ChatFile(
+            id: 'a',
+            name: 'a.log',
+            size: 84000,
+            mediaType: 'text/plain',
+          ),
+          refusal: null,
+        ),
+      ];
+      await tester.tap(find.byTooltip('Add photos or files'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Files'));
+      await tester.pumpAndSettle();
+      expect(wave, findsNothing);
+      expect(send, findsOneWidget);
+      await close(tester, gateway);
+    },
+  );
+
+  testWidgets('it is off where nothing can be sent, and not among tasks', (
+    tester,
+  ) async {
+    final gateway = await open(
+      tester,
+      chat: 'Astation mobile',
+      setUp: (gateway) => gateway
+        ..canSendTask = true
+        ..access = DeviceAccess.view,
+    );
+    IconButton button() =>
+        tester.widget<IconButton>(find.byKey(const ValueKey('discussion')));
+    expect(button().onPressed, isNull);
+    gateway
+      ..access = DeviceAccess.control
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(button().onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey(('mode', 'Tasks'))));
+    await tester.pumpAndSettle();
+    expect(wave, findsNothing);
+    expect(send, findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the owner is asked once per repo', (tester) async {
+    final gateway = await open(tester);
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    expect(title, findsOneWidget);
+    expect(
+      find.text('In any language. The agents don’t hear it.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Talk about the work in any language. When you decide something, the '
+        'voice AI gives it to Claude.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('From this repo, Atem will share:'), findsOneWidget);
+    expect(find.text('•  This chat'), findsOneWidget);
+
+    // Not a yes.
+    await tester.fling(title, const Offset(0, 500), 2000);
+    await tester.pumpAndSettle();
+    expect(gateway.talks, isEmpty);
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    await tester.tap(allow);
+    await pump(tester);
+    expect(gateway.talks.single.target, claude);
+    expect(gateway.talks.single.about, (
+      agent: 'Claude',
+      chat: 'Relay reliability',
+      repo: 'Astation',
+      host: 'Genie',
+    ));
+    expect(find.text('Starting…'), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+    await tester.tap(find.byTooltip('End'));
+    await tester.pumpAndSettle();
+    expect(gateway.talkCalls, ['end']);
+    expect(title, findsNothing);
+
+    await tester.tap(wave);
+    await pump(tester);
+    expect(allow, findsNothing);
+    expect(gateway.talks, hasLength(2));
+    expect(gateway.talks.last.id, isNot(gateway.talks.first.id));
+    await close(tester, gateway);
+  });
+
+  testWidgets('the panel says why it can’t start', (tester) async {
+    final gateway = await open(tester, setUp: (g) => g.voice = false);
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Voice isn’t set up on your Station yet.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
+
+    gateway.voice = true;
+    gateway.speech.allowed = false;
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    await tester.tap(allow);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Allow microphone access in Settings to start a discussion.'),
+      findsOneWidget,
+    );
+    // Neither the Station nor Agora heard of it.
+    expect(gateway.talks, isEmpty);
+    expect(gateway.awakeFor, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('swept down it goes on, and the sound wave brings it back', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    expect(colour(tester, wave), AppColors.sage);
+    await start(tester, gateway);
+    expect(
+      find.textContaining('Knows Claude’s latest: this chat up to'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Not yet. The backup works, but a restore was never tried.'),
+      findsOneWidget,
+    );
+    await sweepDown(tester);
+    expect(gateway.talkCalls, isEmpty);
+    expect(colour(tester, wave), AppColors.deep);
+    expect(find.byTooltip('Voice input'), findsNothing);
+    expect(find.byTooltip('Listen'), findsNothing);
+
+    // The way back stays when something is in the box.
+    await tester.enterText(composer, 'Meanwhile');
+    await tester.pump();
+    expect(send, findsOneWidget);
+    gateway.tell(activity: TalkActivity.asking);
+    await tester.tap(wave);
+    await pump(tester);
+    expect(find.text('Asking Claude'), findsOneWidget);
+    expect(gateway.talks, hasLength(1));
+    // The part of the screen above it is a way down too.
+    await tester.tapAt(const Offset(195, 20));
+    await pump(tester);
+    expect(title, findsNothing);
+    expect(gateway.talkCalls, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('it can be reached while its host is away', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await sweepDown(tester);
+    gateway.drop();
+    await pump(tester);
+    expect(find.byKey(const ValueKey('chat-host-away')), findsOneWidget);
+    await tester.tap(wave);
+    await pump(tester);
+    expect(title, findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the card is sent, edited or put away', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    void show(TalkCardState state, {String text = work, String? problem}) =>
+        gateway.tell(
+          activity: TalkActivity.confirming,
+          entries: [
+            ...talked,
+            card(state, text: text, problem: problem),
+          ],
+        );
+    show(TalkCardState.open);
+    await pump(tester);
+    expect(find.text('Send this to Claude?'), findsOneWidget);
+    expect(find.text('Say “send it”'), findsOneWidget);
+
+    await tester.tap(find.text('Edit'));
+    await pump(tester);
+    expect(gateway.talkCalls, ['edit']);
+    expect(tester.widget<TextField>(field).controller!.text, work);
+    await tester.enterText(field, '/clear');
+    show(
+      TalkCardState.open,
+      text: '/clear',
+      problem: 'A message can’t start with / or !',
+    );
+    await pump(tester);
+    expect(find.text('A message can’t start with / or !'), findsOneWidget);
+    await tester.tap(find.text('Send'), warnIfMissed: false);
+    expect(gateway.talkCalls, ['edit', 'edit /clear']);
+    await tester.enterText(field, 'Test a restore.');
+    show(TalkCardState.open, text: 'Test a restore.');
+    await pump(tester);
+    await tester.tap(find.text('Send'));
+    expect(gateway.talkCalls.skip(2), ['edit Test a restore.', 'send']);
+
+    show(TalkCardState.sending, text: 'Test a restore.');
+    await pump(tester);
+    expect(field, findsNothing);
+    expect(find.text('Sending to Claude'), findsOneWidget);
+    show(TalkCardState.sent);
+    await pump(tester);
+    expect(find.text('Sent to Claude'), findsOneWidget);
+    show(TalkCardState.failed, problem: 'Another device controls this agent.');
+    await pump(tester);
+    expect(find.text('Not sent to Claude'), findsOneWidget);
+    expect(
+      find.text('Another device controls this agent. It waits in the chat.'),
+      findsOneWidget,
+    );
+    show(TalkCardState.open);
+    await pump(tester);
+    gateway.talkCalls.clear();
+    await tester.tap(find.text('Not now'));
+    expect(gateway.talkCalls, ['drop']);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a new card comes into sight, the reader’s place stays else', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    tester.view.physicalSize = const Size(390, 520);
+    await tester.pumpAndSettle();
+    await start(tester, gateway);
+    final scroll = tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(BottomSheet),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
+    expect(scroll.extentAfter, 0);
+    // The end stays in sight as words come.
+    gateway.tell(
+      entries: [
+        ...talked,
+        const TalkEntry(8, TalkEntryKind.voice, 'I read the chat again.'),
+      ],
+    );
+    await pump(tester);
+    expect(scroll.extentAfter, 0);
+    await tester.drag(find.byType(BottomSheet), const Offset(0, 120));
+    await pump(tester);
+    final read = scroll.pixels;
+    expect(scroll.extentAfter, greaterThan(50));
+    gateway.tell(
+      entries: [
+        ...talked,
+        const TalkEntry(8, TalkEntryKind.voice, 'I read the chat again. And'),
+        const TalkEntry(9, TalkEntryKind.user, 'OK'),
+      ],
+    );
+    await pump(tester);
+    expect(scroll.pixels, read);
+    gateway.tell(entries: [...talked, card(TalkCardState.open)]);
+    await pump(tester);
+    expect(scroll.extentAfter, 0);
+    await close(tester, gateway);
+  });
+
+  testWidgets('mute, unmute and the time', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    gateway.tell(
+      startedAt: DateTime.now().subtract(const Duration(seconds: 83)),
+    );
+    await pump(tester);
+    expect(find.textContaining('1:2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Mute'));
+    gateway.tell(activity: TalkActivity.muted);
+    await pump(tester);
+    expect(find.text('Muted'), findsOneWidget);
+    await tester.tap(find.byTooltip('Unmute'));
+    expect(gateway.talkCalls, ['mute true', 'mute false']);
+    await close(tester, gateway);
+  });
+
+  testWidgets('leaving the chat, another chat and signing out end it', (
+    tester,
+  ) async {
+    for (final leave in ['chat', 'account']) {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      await sweepDown(tester);
+      if (leave == 'chat') {
+        await tester.tap(find.byTooltip('Back to conversations'));
+      } else {
+        gateway
+          ..signedIn = false
+          ..emit();
+      }
+      await tester.pumpAndSettle();
+      expect(gateway.talkCalls, ['end'], reason: leave);
+      expect(gateway.awakeFor, isEmpty);
+      await close(tester, gateway);
+    }
+  });
+
+  testWidgets('the panel goes with the chat, and only the panel', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    gateway
+      ..signedIn = false
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
+    expect(gateway.talkCalls, ['end']);
+    await close(tester, gateway);
+  });
+
+  testWidgets('× ends it as End does', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    expect(gateway.awakeFor, hasLength(1));
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(gateway.talkCalls, ['end']);
+    expect(gateway.awakeFor, isEmpty);
+    expect(composer, findsOneWidget);
+    expect(colour(tester, wave), AppColors.sage);
+    await close(tester, gateway);
+  });
+
+  for (final why in [
+    'The discussion ended after 5 quiet minutes.',
+    'The discussion ended when you left Astation.',
+    'The connection to your Station was lost.',
+  ]) {
+    testWidgets('it stays with its words: $why', (tester) async {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      gateway.tell(phase: TalkPhase.over, why: why);
+      await tester.pumpAndSettle();
+      expect(find.text(why), findsOneWidget);
+      expect(find.byTooltip('Mute'), findsNothing);
+      // What was said is still there to read.
+      expect(find.text('那先测恢复，缓存放到后面。'), findsOneWidget);
+      expect(gateway.awakeFor, isEmpty);
+      expect(gateway.talkCalls, isEmpty);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+
+      // The next one is new.
+      await tester.tap(wave);
+      await pump(tester);
+      expect(find.text(why), findsNothing);
+      expect(gateway.talks, hasLength(2));
+      await close(tester, gateway);
+    });
+  }
+
+  testWidgets('swept down, the chat says why it ended', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await sweepDown(tester);
+    const why = 'The discussion ended when you left Astation.';
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    gateway.tell(phase: TalkPhase.over, why: why);
+    await tester.idle();
+    expect(find.text(why), findsNothing);
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pump(tester);
+    expect(find.text(why), findsOneWidget);
+    expect(colour(tester, wave), AppColors.sage);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text(why), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('an older one’s late words are dropped', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await tester.tap(find.byTooltip('End'));
+    await tester.pumpAndSettle();
+    gateway.tell(phase: TalkPhase.over, why: 'Late');
+    await tester.pumpAndSettle();
+    expect(find.text('Late'), findsNothing);
+    await tester.tap(wave);
+    await pump(tester);
+    gateway.talkStates.add(
+      TalkState(id: gateway.talks.first.id, phase: TalkPhase.over, why: 'Late'),
+    );
+    await pump(tester);
+    expect(find.text('Late'), findsNothing);
+    expect(find.text('Starting…'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('what it sent says so', (tester) async {
+    final gateway = await open(
+      tester,
+      chat: 'Astation mobile',
+      setUp: (gateway) => gateway
+        ..sent[PreviewGateway.codex] = [
+          ChatMessage(
+            id: 'sent',
+            role: MessageRole.user,
+            markdown: 'Test a restore.',
+            createdAt: DateTime(2026, 12, 30, 8, 52),
+            discussed: true,
+          ),
+        ]
+        ..sending = const [
+          SendingMessage(
+            requestId: 'r',
+            text: 'Then cache the dependencies.',
+            files: [],
+            state: SendingState.sent,
+            sent: 0,
+            total: 0,
+            discussed: true,
+          ),
+        ],
+    );
+    expect(find.textContaining('From your discussion · '), findsNWidgets(2));
+    await close(tester, gateway);
+  });
+
+  for (final dark in [false, true]) {
+    for (final (size, text, keyboard) in const [
+      (Size(320, 568), 1.0, 0.0),
+      (Size(320, 568), 2.0, 0.0),
+      (Size(390, 844), 3.0, 336.0),
+      (Size(667, 375), 1.0, 0.0),
+      (Size(667, 375), 1.0, 200.0),
+      (Size(667, 375), 2.0, 0.0),
+    ]) {
+      testWidgets(
+        'nothing overflows at ${size.width.round()}×${size.height.round()}, '
+        'text ×$text, keyboard $keyboard${dark ? ', dark' : ''}',
+        (tester) async {
+          tester.platformDispatcher.platformBrightnessTestValue = dark
+              ? Brightness.dark
+              : Brightness.light;
+          addTearDown(tester.platformDispatcher.clearAllTestValues);
+          final gateway = await open(
+            tester,
+            setUp: (gateway) => gateway.claudeActivity = AgentActivity.ready,
+          );
+          tester.view.physicalSize = size;
+          tester.platformDispatcher.textScaleFactorTestValue = text;
+          await tester.pumpAndSettle();
+          await tester.tap(wave);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          await tester.ensureVisible(allow);
+          await tester.pumpAndSettle();
+          await tester.tap(allow);
+          await pump(tester);
+          gateway.tell(activity: TalkActivity.asking);
+          await pump(tester);
+          expect(tester.takeException(), isNull);
+          gateway.tell(
+            activity: TalkActivity.confirming,
+            entries: [...talked, card(TalkCardState.open)],
+          );
+          await pump(tester);
+          await tester.ensureVisible(find.text('Edit'));
+          await pump(tester);
+          await tester.tap(find.text('Edit'));
+          tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          await pump(tester);
+          expect(tester.takeException(), isNull);
+          final bottom = size.height - keyboard;
+          expect(
+            tester.getRect(find.byTooltip('End')).bottom,
+            lessThanOrEqualTo(bottom),
+          );
+          if (text == 1) {
+            final buttons = tester.getRect(find.text('Send'));
+            expect(
+              buttons.bottom,
+              lessThanOrEqualTo(tester.getRect(find.byTooltip('End')).top),
+            );
+          }
+          tester.view.viewInsets = FakeViewPadding.zero;
+          gateway.tell(
+            phase: TalkPhase.over,
+            why: 'The discussion ended after 5 quiet minutes.',
+          );
+          await tester.pumpAndSettle();
+          await close(tester, gateway);
+        },
+      );
+    }
+  }
+
+  test('the repos are kept per account and gone after a sign-out', () async {
+    final folder = await Directory.systemTemp.createTemp('talks');
+    addTearDown(() => folder.delete(recursive: true));
+    Earlier earlier() => Earlier(() async => folder.path);
+    var kept = earlier()..open('a');
+    expect(await kept.mayTalkAbout('Portal'), isFalse);
+    kept.allowTalkAbout('Portal');
+    expect(await kept.mayTalkAbout('Portal'), isTrue);
+    expect(await kept.mayTalkAbout('Vox'), isFalse);
+    kept = earlier()..open('a');
+    expect(await kept.mayTalkAbout('Portal'), isTrue);
+    kept.open('b');
+    expect(await kept.mayTalkAbout('Portal'), isFalse);
+    kept.allowTalkAbout('Vox');
+    await kept.clear();
+    expect(await folder.list().isEmpty, isTrue);
+    kept = earlier()..open('b');
+    expect(await kept.mayTalkAbout('Vox'), isFalse);
+  });
+
+  group('the channel', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('build.agora.astation/mobile.v1');
+    const events = EventChannel('build.agora.astation/talk.v1');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<(String, Object?)> calls;
+    Object? Function(MethodCall) answer = (_) => null;
+    setUp(() {
+      calls = [];
+      answer = (_) => null;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add((call.method, call.arguments));
+        return answer(call);
+      });
+    });
+    tearDown(() {
+      messenger
+        ..setMockMethodCallHandler(channel, null)
+        ..setMockStreamHandler(events, null);
+    });
+
+    test('carries a discussion as both phones read it', () async {
+      const gateway = NativeGateway();
+      answer = (call) => switch (call.method) {
+        'talkRepo' => 'Portal',
+        'offersTalk' => true,
+        _ => null,
+      };
+      expect(await gateway.talkRepo('genie', 'portal-2'), 'Portal');
+      expect(await gateway.offersTalk('context'), isTrue);
+      await gateway.startTalk('context', 7, claude, (
+        agent: 'Claude',
+        chat: 'portal-2',
+        repo: 'Portal',
+        host: 'Genie',
+      ), language: 'zh-CN');
+      await gateway.muteTalk(true);
+      await gateway.editTalkCard();
+      await gateway.editTalkCard('Yes');
+      await gateway.sendTalkCard();
+      await gateway.dropTalkCard();
+      await gateway.endTalk();
+      expect(calls.map((call) => call.$1), [
+        'talkRepo', 'offersTalk', 'startTalk', 'muteTalk', 'editTalkCard', //
+        'editTalkCard', 'sendTalkCard', 'dropTalkCard', 'endTalk',
+      ]);
+      expect(calls.first.$2, {'host': 'genie', 'folder': 'portal-2'});
+      expect(calls[2].$2, {
+        'context': 'context',
+        'id': 7,
+        'target': claude.toJson(),
+        'about': {
+          'agent': 'Claude',
+          'chat': 'portal-2',
+          'repo': 'Portal',
+          'host': 'Genie',
+        },
+        'language': 'zh-CN',
+      });
+      expect(calls[4].$2, isEmpty);
+      expect(calls[5].$2, {'text': 'Yes'});
+
+      messenger.setMockStreamHandler(
+        events,
+        MockStreamHandler.inline(
+          onListen: (_, sink) => sink.success({
+            'id': 7,
+            'target': claude.toJson(),
+            'agent': 'Claude',
+            'state': 'over',
+            'why': 'Gone.',
+            'activity': 'listening',
+            'muted': false,
+            'entries': <Object?>[],
+          }),
+        ),
+      );
+      final state = await gateway.talk.first;
+      expect((state.id, state.phase, state.why), (7, TalkPhase.over, 'Gone.'));
+    });
+
+    test('one use doesn’t switch the screen off for another', () async {
+      const gateway = NativeGateway();
+      await gateway.keepAwake('voice input', true);
+      await gateway.keepAwake('discussion', true);
+      await gateway.keepAwake('voice input', false);
+      await gateway.keepAwake('voice input', false);
+      expect(calls, hasLength(1));
+      await gateway.keepAwake('discussion', false);
+      expect(calls.map((call) => call.$2), [
+        {'on': true},
+        {'on': false},
+      ]);
+    });
+  });
+}
