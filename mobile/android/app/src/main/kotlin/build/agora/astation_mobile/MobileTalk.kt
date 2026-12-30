@@ -387,7 +387,7 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
                 is News -> mapOf("id" to id, "kind" to "news", "text" to item.text)
                 is Trouble -> mapOf("id" to id, "kind" to "trouble", "text" to item.text)
                 is Card -> mapOf("id" to id, "kind" to "card", "text" to item.text) + when (val state = item.state) {
-                    CardState.Open -> mapOf("state" to "open")
+                    CardState.Open -> mapOf("state" to "open") + (problemWith(item.text)?.let { mapOf("problem" to it) } ?: emptyMap())
                     CardState.Sending -> mapOf("state" to "sending")
                     CardState.Sent -> mapOf("state" to "sent")
                     is CardState.Failed -> mapOf("state" to "failed", "problem" to state.problem)

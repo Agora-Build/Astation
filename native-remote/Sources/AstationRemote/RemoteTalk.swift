@@ -261,7 +261,7 @@ public final class RemoteTalk: ObservableObject {
     }
 
     /// Why this can't go to the agent as a message.
-    public static func problem(with text: String) -> String? {
+    public nonisolated static func problem(with text: String) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return "The message is empty." }
         // Those are commands for the agent, some of them for a shell.

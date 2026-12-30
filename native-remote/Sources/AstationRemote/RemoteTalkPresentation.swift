@@ -25,6 +25,7 @@ private extension RemoteTalk.Entry {
         case .card(let card):
             var row: [String: Any] = ["id": id, "kind": "card", "text": card.text, "state": "\(card.state)"]
             if case .failed(let problem) = card.state { (row["state"], row["problem"]) = ("failed", problem) }
+            if card.state == .open { row["problem"] = RemoteTalk.problem(with: card.text) }
             return row
         }
     }
