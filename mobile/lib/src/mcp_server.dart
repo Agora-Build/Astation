@@ -392,6 +392,11 @@ abstract final class McpRules {
   static const tooLong = 'That is too long to save.';
   static const notJson = 'This isn’t the JSON of an MCP server.';
 
+  /// A refused member's name comes from the pasted text and can be as long.
+  static String _short(String name) => name.runes.length > 40
+      ? '${String.fromCharCodes(name.runes.take(40))}…'
+      : name;
+
   /// The words for a refusal, of a save or of pasted JSON.
   static String refusal(McpRefusal refusal) {
     final (:code, :member, :name) = refusal;
@@ -410,10 +415,10 @@ abstract final class McpRules {
       'length' when member == 'command' => badCommand,
       'length' || 'size' => tooLong,
       'member' =>
-        'Astation can’t use “${member ?? ''}” in a server’s settings.',
+        'Astation can’t use “${_short(member ?? '')}” in a server’s settings.',
       'sse' => sse,
       'placeholder' =>
-        'Put the key itself in place of \${…}: ${[?member, ?name].join(' › ')}.',
+        'Put the key itself in place of \${…}: ${[?member, ?name].map(_short).join(' › ')}.',
       'not_object' || 'json' || 'servers' => notJson,
       _ => unsaved,
     };

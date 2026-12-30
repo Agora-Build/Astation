@@ -151,6 +151,7 @@ void main() {
     );
     expect(words('name_twice'), 'Another server has this name.');
     expect(words('member', 'cwd'), contains('“cwd”'));
+    expect(words('member', '𝒙' * 5000), contains('“${'𝒙' * 40}…”'));
     // An empty address is refused as its length.
     expect(words('length', 'url'), McpRules.badAddress);
     expect(words('length', 'headers'), McpRules.tooLong);
