@@ -46,6 +46,17 @@ final class CredentialPages: ObservableObject {
         kind == .credential ? .credentials(try custodian()) : ScopedItemStore(try rows())
     }
 
+    /// The agent tools, on the account signed in to now.
+    var tools: AgentToolsStore {
+        AgentToolsStore(read: {
+            await self.appeared()
+            return try await RemoteCredentialStore(self.custodian()).agentTools()
+        }, save: { entries, revision in
+            do { try await RemoteCredentialStore(self.custodian()).save(entries, revision: revision) }
+            catch RemoteCredentialStoreError.stale { throw StaleRevision() }
+        })
+    }
+
     /// Agora Console's connection. Every read of what was saved lands in `saved`.
     var connections: ConnectionSaving {
         ConnectionSaving(save: { try await self.agora().save($0, $1, $2) }, refresh: { try await self.agora().refresh() })

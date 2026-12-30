@@ -351,11 +351,19 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(bare.parts.map(\.title), ["Global"], "a part with nothing to tick isn't shown")
     }
 
+    func testAnAgentToolOrAnMCPServerNeedsAPlace() {
+        let access = ConnectionAccess("Phone control", places: [.global], button: "Save", needsPlace: true, groups: groups, hosts: hosts)
+        XCTAssertEqual(access.title, "Access for Phone control")
+        XCTAssertEqual(access.refusal([]), "Tick at least one place.")
+        XCTAssertNil(access.refusal([.group("p1")]))
+        XCTAssertNil(ConnectionAccess(dev, of: agora(), groups: groups, hosts: hosts).refusal([]), "a connection can stay without one")
+    }
+
     func testChangeAccessStartsFromThePlacesStillOnOffer() {
         var item = dev
         item.places = [.group("p1"), .group("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool"), .repo(atem)]
         let access = ConnectionAccess(item, of: agora(), groups: groups, hosts: hosts)
-        XCTAssertEqual(access.ticked(item), [.group("p1"), .repo(atem)])
+        XCTAssertEqual(access.ticked(item.places), [.group("p1"), .repo(atem)])
         XCTAssertEqual(access.parts[3].rows.map(\.title), ["agora-build/astation", "agora-build/atem"],
             "a repo no group holds any more isn't offered")
         XCTAssertEqual(access.places([.repo(atem)]),

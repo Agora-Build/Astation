@@ -1087,6 +1087,39 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(pages.saved?.revision, "2")
     }
 
+    func testAgentToolsAreSavedAndReadBack() async throws {
+        let account = try Account()
+        self.account = account
+        let pages = pages()
+        var tools = try await pages.tools.read()
+        XCTAssertEqual(appeared, 1)
+        XCTAssertNil(tools.revision)
+        XCTAssertEqual(Set(tools.entries.map(\.id)), Set(credToolsBuiltIn().map(\.id)), "with nothing saved, what comes with Atem")
+        XCTAssertEqual(account.station.commits, 0)
+
+        let first = tools.revision
+        tools.entries.append(RemoteAgentTool(kind: .tool, places: [RemoteConnectionPlace(.global)], name: "GitHub command line", command: "gh",
+            text: "For issues, use gh."))
+        try await pages.tools.save(tools.entries, tools.revision)
+        XCTAssertEqual(account.prompts.last?.hasPrefix("sign this change to Atem credentials: Save the agent tools"), true)
+        tools = try await pages.tools.read()
+        XCTAssertEqual([tools.revision, tools.entries.last?.name], ["1", "GitHub command line"])
+
+        // A tick asks nothing.
+        let asked = account.asked, dialf = try XCTUnwrap(tools.entries.firstIndex { $0.id == "dialf" })
+        tools.entries[dialf].on = true
+        try await pages.tools.save(tools.entries, tools.revision)
+        XCTAssertEqual(account.asked, asked)
+        let read = try await pages.tools.read()
+        XCTAssertEqual(read.entries, tools.entries)
+        do {
+            try await pages.tools.save(read.entries, first)
+            XCTFail("saved over a newer list")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+        let named = try await pages.items.read(.credential)
+        XCTAssertEqual(named, [], "it is no named value")
+    }
+
     func testEveryReadAndSaveIsOnTheAccountSignedInToNow() async throws {
         let first = try Account(), second = try Account()
         account = first
@@ -1172,13 +1205,13 @@ final class CredentialPagesTests: XCTestCase {
     func testConnectionsAndCredentialsAreSettingsPanesOnTheSameGroups() async throws {
         _ = NSApplication.shared
         let list = try GroupListFixture(), store = AccountGroups(access: list.access)
-        let (connections, credentials) = SettingsWindowController.credentialTabItems(
+        let (connections, tools, credentials) = SettingsWindowController.credentialTabItems(
             hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), groups: store)
-        XCTAssertEqual([connections, credentials].map { $0.identifier as? String }, ["connections", "credentials"])
-        XCTAssertEqual([connections, credentials].map(\.label), ["Connections", "Credentials"])
+        XCTAssertEqual([connections, tools, credentials].map { $0.identifier as? String }, ["connections", "agent-tools", "credentials"])
+        XCTAssertEqual([connections, tools, credentials].map(\.label), ["Connections", "Agent Tools", "Credentials"])
         // Each page has the design's colour behind its symbol.
-        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "groups": 0x6E56CF, "connections": 0x0B7285, "integrations": 0x2F9E57,
-            "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
+        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "groups": 0x6E56CF, "connections": 0x0B7285, "agent-tools": 0x6E56CF,
+            "integrations": 0x2F9E57, "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
             "security": 0x1C7ED6, "about": 0x8E8E93] {
             // Drawn as on a Retina screen: a thin symbol has no whole white pixel at 20.
             let tile = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4,

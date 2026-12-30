@@ -1024,6 +1024,13 @@ class AstationHubManager: ObservableObject {
         Set(r9Connections.values.map(\.context.device)).flatMap { host in (hostCred(host)?.pageDefaults ?? []).map { (host, $0) } }
     }
 
+    /// What the hosts that report to this Mac now say of the agent tools, by host.
+    @MainActor var hostTools: [String: HostTools] {
+        let reports = r9Connections.values.filter { $0.context.account == e2eDataAccount }
+            .compactMap { connection in connection.hostCred?.tools.map { (connection.context.device, $0) } }
+        return Dictionary(reports, uniquingKeysWith: { $0.version > $1.version ? $0 : $1 })
+    }
+
     @MainActor private func hostLockChanged(_ host: String) {
         Task { @MainActor [weak self] in
             await self?.hostLocks.read(host)
