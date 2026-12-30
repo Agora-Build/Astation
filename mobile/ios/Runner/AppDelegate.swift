@@ -87,6 +87,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// A manager's open offer to this phone, seen at the last refresh for this account and context.
   private var managerOfferSeen: (owner: String, context: String)?
   private var managerPrompt: LAContext?
+  private var lingering = UIBackgroundTaskIdentifier.invalid
   /// Taking the account keys by itself: the applicant in use while it runs, and whether this opening of the app
   /// already asked the owner, so a declined prompt doesn't come back until the app is opened again.
   private var managerKeys: (owner: String, applicant: RemotePhoneEnrollment)?
@@ -133,11 +134,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if UIApplication.shared.isProtectedDataAvailable, (try? RemotePhoneFreshStart.app().run()) != nil { listEraBegun = true }
     else { notice = "Astation could not finish updating. Close it, then open it again." }
     let center = NotificationCenter.default
-    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(leaveFront), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(endDiscussion), name: UIApplication.didEnterBackgroundNotification, object: nil)
-    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
-    center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(closeLinks), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    center.addObserver(self, selector: #selector(comeBack), name: UIApplication.didBecomeActiveNotification, object: nil)
     let station = savedStation(for: environment)
     do {
       let login = try MobileAccountLogin(development: environment == "development", station: station)
@@ -465,15 +466,51 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     sink?(snapshot())
   }
 
-  @objc private func suspendHome() {
-    // Ends the confirmation the agent and unlock channels share, before `disconnectAgents` drops the agent applicant.
-    for applicant in [homeApplicant, agentApplicant, enrollment?.applicant] { applicant?.endChannelConfirmation() }
+  /// The owner's Face ID ends too: the next connection asks again.
+  private func suspendHome() {
+    accountLogin?.channelConfirmation.end()
+    pauseHome()
+    closeLinks()
+  }
+
+  /// The links stay up for as long as iOS lets the app run, about half a minute, so a quick look at another app
+  /// interrupts nothing. The owner's Face ID counts for longer.
+  @objc private func leaveFront() {
+    accountLogin?.channelConfirmation.left()
+    pauseHome()
+    guard !agents.isEmpty || homeTask != nil else { return }
+    lingering = UIApplication.shared.beginBackgroundTask(withName: "Hosts") { [weak self] in self?.closeLinks() }
+    if lingering == .invalid { closeLinks() }
+  }
+
+  @objc private func comeBack() {
+    stopLingering()
+    accountLogin?.channelConfirmation.cameBack()
+    resumeHome()
+  }
+
+  private func stopLingering() {
+    guard lingering != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(lingering)
+    lingering = .invalid
+  }
+
+  private func pauseHome() {
     recentChatStore = nil
     integrationReview = nil
     integrationAction?.task.cancel()
     integrationAction = nil
     verifierGeneration = UUID()
     verifierCheck = nil
+    custody?.stopPolling()
+    custodySigner = nil
+    managerPrompt?.invalidate()
+    managerPrompt = nil
+    managerNotices?.notices.stop()
+    presence?.poller.stop()
+  }
+
+  @objc private func closeLinks() {
     if !agents.isEmpty {
       disconnectAgents()
       revision += 1
@@ -483,13 +520,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     homeHosts = []
     homeTask?.cancel()
     homeTask = nil
-    custody?.stopPolling()
-    custodySigner?.signer.invalidate()
-    custodySigner = nil
-    managerPrompt?.invalidate()
-    managerPrompt = nil
-    managerNotices?.notices.stop()
-    presence?.poller.stop()
+    stopLingering()
   }
 
   /// Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
@@ -879,7 +910,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  /// One routine owner confirmation covers this phone's unlock and agent channels for five minutes.
+  /// One routine owner confirmation covers this phone's unlock and agent channels.
   private func custodySigner(_ applicant: RemotePhoneEnrollment) -> RemoteRoutineChannelSigner {
     if let custodySigner, custodySigner.applicant == ObjectIdentifier(applicant) { return custodySigner.signer }
     let signer = applicant.custodySigner(active: {
@@ -950,6 +981,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// the app isn't in front, or the system ended the prompt.
   private func askOwner(_ reason: String, current: () -> Bool) async -> OwnerAnswer {
     if OwnerCheck.running?.covers == true { return current() ? .allowed : .unavailable }
+    // The app asks for its hosts while it opens, just before it is active.
+    await becomeActive()
     guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return .unavailable }
     let context = LAContext()
     managerPrompt = context
@@ -964,14 +997,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return .unavailable
       }
       // For a moment after Face ID the app isn't active yet, and a page's next call would be refused.
-      let deadline = ContinuousClock.now + .seconds(2)
-      while UIApplication.shared.applicationState == .inactive, ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(50))
-      }
+      await becomeActive()
       guard current(), !Task.isCancelled else { return .unavailable }
       OwnerCheck.running?.allowed()
       return .allowed
     } onCancel: { context.invalidate() }
+  }
+
+  private func becomeActive() async {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while UIApplication.shared.applicationState == .inactive, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
   }
 
   private func foregroundPresenter() -> UIViewController? {
@@ -1014,7 +1051,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let existing = self.activeApplicant(owner)
         let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
-        if state != .notEnrolled && !self.agents.contains(where: \.connecting) {
+        if state != .notEnrolled {
           let applicant = try existing ?? login.phoneEnrollment()
           do {
             let current = {
@@ -1552,7 +1589,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "connectHost":
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+            UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable,
             let login = accountLogin, let owner = login.subject, let id = args["host"] as? String,
             let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
         reply(FlutterError(code: "context_changed", message: "Return to Agents and choose the host again.", details: nil))
@@ -1588,10 +1625,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           },
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
           openLink: { [weak self] current, observe in
+            let confirm = { [weak self] in await self?.confirmAgents(generation) == true }
+            try await applicant.confirmAgents(current: current, confirm: confirm)
             if manager { await self?.homeSettled(host.atem_device_id, current: current) }
-            return try await applicant.connect(to: host, current: current, confirm: { [weak self] in
-              await self?.confirmAgents(generation) == true
-            }, observe: observe)
+            return try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner

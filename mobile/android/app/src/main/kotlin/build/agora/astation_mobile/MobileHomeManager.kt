@@ -444,15 +444,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
+    /** [saved]: as this phone keeps it, with nothing asked of Station. */
+    suspend fun directory(saved: Boolean = false, current: () -> Boolean): Directory =
+            withList(current, managerRequired = false, refresh = !saved) { state, log ->
         val job = currentCoroutineContext()
         val hosts = hosts(log)
         val manages = isActiveManager(log)
-        if (manages && state.has(MobileStationOwnership.PROOF)) tryRecordingOwner(state, log, current, null)
+        if (manages && !saved && state.has(MobileStationOwnership.PROOF)) tryRecordingOwner(state, log, current, null)
         val offerable = !manages && log.frozen() == null &&
             log.member(identity.deviceId)?.let { it.kind == "native" && it.status == MemberStatusKind.ACTIVE } == true
         // An open offer to this phone, shown on Account; a failed check is answered null and keeps the last answer.
-        val offered = if (!offerable) false else try {
+        val offered = if (!offerable) false else if (saved) null else try {
             auth.managerOffers(owner, current).open(MobileManagerList.of(log), identity.deviceId) {
                 job.ensureActive()
                 if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")

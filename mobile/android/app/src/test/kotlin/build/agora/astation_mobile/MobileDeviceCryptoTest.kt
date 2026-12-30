@@ -17,16 +17,25 @@ class MobileDeviceCryptoTest {
     private fun hex(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     /** The Wraith case: the owner's confirmation for a host's agents lets a key need's quiet custody channel open. */
-    @Test fun anAgentConfirmationLetsAQuietCustodyChannelOpenForUnderFiveMinutes() = kotlinx.coroutines.runBlocking {
+    @Test fun anAgentConfirmationLetsAQuietCustodyChannelOpenInFrontAndForUnder15MinutesAway() = kotlinx.coroutines.runBlocking {
         var now = 100L
         var prompts = 0
         val approval = MobileChannelApproval(this) { now }
         assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
         assertTrue(approval.confirm { prompts++; true })
-        now += 299_999
+        now += 7_200_000
         approval.quietly()
         assertTrue("Custody's own open doesn't ask again", approval.confirm { prompts++; true })
-        now += 1
+        approval.left()
+        now += 899_999
+        approval.left()
+        approval.cameBack()
+        now += 7_200_000
+        approval.quietly()
+        approval.left()
+        now += 900_000
+        assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        approval.cameBack()
         assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
         assertFalse(approval.confirm { prompts++; false })
         assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }

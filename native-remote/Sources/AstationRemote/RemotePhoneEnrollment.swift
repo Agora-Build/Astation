@@ -88,7 +88,7 @@ public final class RemotePhoneEnrollment {
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
-    private let channelConfirmation = RemoteRoutineConfirmation()
+    var channelConfirmation = RemoteRoutineConfirmation(onPhone: true)
     /// The device check of the list this phone is on, and its background round.
     private var deviceCheck: RemoteDeviceCheck?
     private(set) var deviceRound: Task<Void, Never>?
@@ -2339,13 +2339,15 @@ public final class RemotePhoneEnrollment {
         return relay
     }
 
+    /// The owner's Face ID for agent channels, before anything that waits for the network.
+    public func confirmAgents(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws {
+        try await agentSigner(current: current, confirm: confirm).prepare(isCurrent: current)
+    }
+
     func agentSigner(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
         identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: current,
             confirmation: channelConfirmation, confirm: confirm)
     }
-
-    /// Lock or background: the next agent or unlock channel asks the owner again.
-    public func endChannelConfirmation() { channelConfirmation.end() }
 
     public var deviceID: String { identity.publicIdentity.deviceID }
 
@@ -2377,7 +2379,7 @@ public final class RemotePhoneEnrollment {
     }
 
     /// A routine channel signer for the custodian's own channels. One owner confirmation covers them and the
-    /// agent channels for five minutes.
+    /// agent channels.
     public func custodySigner(active: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
         identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active,
             confirmation: channelConfirmation, confirm: confirm)

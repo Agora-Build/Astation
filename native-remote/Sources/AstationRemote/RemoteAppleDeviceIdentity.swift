@@ -227,7 +227,7 @@ public final class RemoteAppleDeviceIdentity {
         guard try read() == bytes else { throw RemoteDeviceIdentityError.storageUncertain }
     }
 
-    /// Uses the existing five-minute owner gate, invalidated by the caller on lock/background.
+    /// Uses the shared owner gate, `RemoteRoutineConfirmation`.
     /// Every network signature still binds the SDK's exact channel transcript.
     public func channelSigner(now: @escaping () -> UInt64, active: @escaping () -> Bool,
         waitForForeground: @escaping (RemoteOwnerAuthenticationStage) async throws -> Void = { _ in },
