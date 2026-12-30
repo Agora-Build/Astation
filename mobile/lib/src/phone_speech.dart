@@ -10,12 +10,16 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import 'voice_input.dart';
 
-typedef _ModelFile = ({String name, String url, int size, String sha256});
+typedef ModelFile = ({String name, String url, int size, String sha256});
 
 /// Writes down speech on this phone: Silero finds where a sentence ends, and
 /// SenseVoice takes Chinese and English in one.
 class PhoneSpeech implements Speech {
-  PhoneSpeech({required this._folder, required this._keepAwake});
+  PhoneSpeech({
+    required this._folder,
+    required this._keepAwake,
+    @visibleForTesting this._files = _model,
+  });
 
   /// Where the model is kept, out of the phone's backups.
   final Future<String> Function() _folder;
@@ -25,7 +29,8 @@ class PhoneSpeech implements Speech {
   final Future<void> Function(bool) _keepAwake;
 
   static const _from = 'https://huggingface.co/csukuangfj';
-  static const List<_ModelFile> _files = [
+  final List<ModelFile> _files;
+  static const List<ModelFile> _model = [
     (
       name: 'silero-vad.onnx',
       url:
@@ -66,10 +71,24 @@ class PhoneSpeech implements Speech {
   }
 
   @override
-  Stream<int> getModel() async* {
-    final folder = await _folder();
+  Stream<int> getModel() {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
+    final bytes = StreamController<int>();
+    bytes.onListen = () {
+      final download = _getModel(client)
+          .listen(bytes.add, onError: bytes.addError, onDone: bytes.close);
+      bytes.onCancel = () {
+        // Also ends a request nobody answers, which cancelling waits for.
+        client.close(force: true);
+        return download.cancel().catchError((_) {});
+      };
+    };
+    return bytes.stream;
+  }
+
+  Stream<int> _getModel(HttpClient client) async* {
+    final folder = await _folder();
     await _keepAwake(true);
     try {
       var done = 0;
@@ -89,14 +108,16 @@ class PhoneSpeech implements Speech {
   static Stream<int> _getFile(
     HttpClient client,
     String folder,
-    _ModelFile file,
+    ModelFile file,
   ) async* {
     final part = File('$folder/${file.name}.part');
     var have = await part.exists() ? await part.length() : 0;
     if (have < file.size) {
       final request = await client.getUrl(Uri.parse(file.url));
       if (have > 0) request.headers.set('range', 'bytes=$have-');
-      final response = await request.close();
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
       if (response.statusCode == 200) have = 0;
       if (response.statusCode != 200 && response.statusCode != 206) {
         throw HttpException('${response.statusCode}');

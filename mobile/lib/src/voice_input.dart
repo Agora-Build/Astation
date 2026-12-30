@@ -59,7 +59,7 @@ class VoiceInput extends ChangeNotifier {
 
   /// The box as voice input left it, and its cursor, right after the words.
   (String, int)? written;
-  String? _original, _polished;
+  ({AgentTarget target, String original, String polished})? _pair;
   bool _polishing = false;
 
   Recording? _recording;
@@ -117,6 +117,7 @@ class VoiceInput extends ChangeNotifier {
       (sentence) {
         if (run != _run || !_something.hasMatch(sentence)) return;
         _target = target;
+        if (_box.trim().isEmpty) _pair = null;
         _words = _joined(_words, sentence.trim());
         _waitForWords();
         final upToCursor = _joined(_before, _fitting);
@@ -181,12 +182,14 @@ class VoiceInput extends ChangeNotifier {
       return null;
     }
     if (_polishing) return SpokenOffer.polishing;
-    return draft == _polished ? SpokenOffer.showOriginal : SpokenOffer.polish;
+    return _pair?.target == target && _pair!.polished == draft
+        ? SpokenOffer.showOriginal
+        : SpokenOffer.polish;
   }
 
   void showOriginal(AgentTarget target) {
     if (offer(target) != SpokenOffer.showOriginal) return;
-    _controller.saveDraft(target, _original!);
+    _controller.saveDraft(target, _pair!.original);
     notifyListeners();
   }
 
@@ -195,7 +198,7 @@ class VoiceInput extends ChangeNotifier {
   Future<String?> polish(AgentTarget target) async {
     if (offer(target) != SpokenOffer.polish) return null;
     final run = _run, original = _controller.draft(target);
-    if (original != _original) {
+    if (_pair?.target != target || _pair!.original != original) {
       _polishing = true;
       notifyListeners();
       final (:text, :problem) = await _controller.polish(original.trim());
@@ -211,10 +214,9 @@ class VoiceInput extends ChangeNotifier {
         notifyListeners();
         return problem;
       }
-      _original = original;
-      _polished = text.trim();
+      _pair = (target: target, original: original, polished: text.trim());
     }
-    _controller.saveDraft(target, _polished!);
+    _controller.saveDraft(target, _pair!.polished);
     notifyListeners();
     return null;
   }

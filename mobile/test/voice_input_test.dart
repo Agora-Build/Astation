@@ -434,6 +434,13 @@ void main() {
     await tester.enterText(composer, 'Typed.');
     await tester.pump();
     expect(find.text('Polish'), findsNothing);
+
+    // Spoken anew, the same words have no original.
+    await tester.enterText(composer, '');
+    await tester.pump();
+    await say(tester, gateway, ['First. Check the log.']);
+    expect(find.text('Show Original'), findsNothing);
+    expect(find.text('Polish'), findsOneWidget);
     await close(tester, gateway);
   });
 
