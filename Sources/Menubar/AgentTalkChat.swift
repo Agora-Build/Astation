@@ -68,9 +68,10 @@ final class AgentTalkChat: RemoteTalkChat {
         }
         guard let request = sender.discussed[message], let target = targets[message] else { return .withdrawn }
         guard let chat = settled(target), let index = chat.messages.lastIndex(where: { $0.requestId == request }) else { return .delivered }
-        // A later prompt has a turn of its own. One sent into a running turn can have none, and shares that turn's answer.
-        let answers = chat.messages[index...].filter { $0.role == "assistant" && !$0.written.isEmpty }, turn = chat.messages[index].turnId
-        if let answer = answers.last(where: { $0.turnId == turn }) ?? answers.last { return .done(answer.written) }
+        // One sent into a running turn can have no turn of its own, and shares that turn's answer. A later prompt's isn't for it.
+        let rest = chat.messages[index...], turn = rest.first?.turnId
+        let answers = rest.filter { $0.role == "assistant" && !$0.written.isEmpty }, later = rest.dropFirst().filter { $0.role == "user" }.map(\.turnId)
+        if let answer = answers.last(where: { $0.turnId == turn }) ?? answers.last(where: { !later.contains($0.turnId) }) { return .done(answer.written) }
         // Stopped before it said anything.
         return seen.map { Date().timeIntervalSince($0.since) >= 10 } == true ? .done("") : .delivered
     }
