@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import org.json.JSONObject
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 /** What the owner is asked before Activity connects to a host whose agents aren't shown. */
@@ -87,6 +88,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var hostRepos = MobileHostRepos()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
+    private val readAloud = MobileReadAloud(this)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -798,22 +800,28 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "askAI" -> {
                 val active = account
                 val owner = active?.subject
-                val action = call.argument<String>("action")
-                val message = call.argument<String>("message")
-                val language = call.argument<String>("language")
+                val ask = call.argument<Map<*, *>>("ask")
                 val context = contextId
-                if (call.argument<String>("context") != context || active == null || owner == null || action == null ||
-                    message == null || language == null) {
+                if (call.argument<String>("context") != context || active == null || owner == null || ask == null) {
                     result.error("context_changed", null, null); return
                 }
                 accountScope.launch {
                     try {
-                        result.success(active.askAI(owner, action, message, language) { account === active && contextId == context })
+                        result.success(active.askAI(owner, JSONObject(ask)) { account === active && contextId == context })
                     } catch (error: Exception) {
                         result.error(MobileMessageAI.code(error), null, null)
                     }
                 }
             }
+            "share" -> {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, call.argument<String>("text"))
+                // Android takes a megabyte at most.
+                try { startActivity(Intent.createChooser(send, null)); result.success(null) }
+                catch (_: RuntimeException) { result.error("share_unavailable", null, null) }
+            }
+            "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
+                call.argument<Double>("speed")?.toFloat() ?: 1f, result)
+            "stopSpeaking" -> { readAloud.stop(); result.success(null) }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
@@ -3113,6 +3121,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onCancel(arguments: Any?) { events = null }
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         events = null
+        readAloud.close()
         account?.dispose(); account = null
         accountScope.cancel()
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null); loginResult = null

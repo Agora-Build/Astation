@@ -1,0 +1,103 @@
+import SwiftUI
+
+/// "Explain with AI", beside the chat.
+struct ExplainPanel: View {
+    static let width: CGFloat = 352
+
+    let help: ChatHelp
+    let explanation: ChatHelp.Explanation
+    @State private var question = ""
+    private let latest = -1
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            line
+            ScrollViewReader { scroll in
+                ScrollView { talk.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 12) }
+                    // An answer is read from its question on.
+                    .onChange(of: explanation) { scroll.scrollTo(latest, anchor: .top) }
+            }
+            line
+            HStack(alignment: .bottom, spacing: 8) {
+                MessageBox(placeholder: "Ask about this message", text: $question, send: ask).accessibilityLabel("Ask about this message")
+                Button("Ask", action: ask).buttonStyle(.borderedProminent).disabled(explanation.waiting || words.isEmpty)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .frame(width: Self.width - 1)
+        .padding(.leading, 1)
+        .background(Color(WindowLook.page))
+        .overlay(alignment: .leading) { Rectangle().fill(Color(WindowLook.line)).frame(width: 1) }
+        // A question without an answer can be sent again.
+        .onChange(of: explanation.problem) { if explanation.problem != nil, words.isEmpty { question = explanation.question ?? "" } }
+    }
+
+    private var words: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var line: some View { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Explain with AI").font(.system(size: 15, weight: .semibold))
+                Text("Only you see this. The agent doesn’t.").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(action: help.closeExplanation) { Image(systemName: "xmark").padding(5).contentShape(Rectangle()) }
+                .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
+        }
+        .padding(EdgeInsets(top: 13, leading: 18, bottom: 10, trailing: 12))
+    }
+
+    private var talk: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            about
+            if let answer = explanation.answer { text(answer) }
+            ForEach(Array(explanation.asked.enumerated()), id: \.offset) { index, asked in
+                bubble(asked.question, id: explanation.question == nil && index == explanation.asked.count - 1 ? latest : index)
+                text(asked.answer)
+            }
+            if let question = explanation.question { bubble(question, id: latest) }
+            if explanation.waiting { Text("Reading the message…").foregroundStyle(.secondary) }
+            if let problem = explanation.problem { Text(problem).foregroundStyle(.secondary) }
+            if explanation.offersReply {
+                Button("Write my reply") {
+                    if help.reply(to: explanation.message, before: explanation.before, asked: explanation.asked) { help.closeExplanation() }
+                }
+            }
+        }
+        .environment(\.openURL, OpenURLAction { ChatText.opens($0) ? .systemAction : .discarded })
+    }
+
+    /// The selected words, or how the message starts.
+    private var about: some View {
+        let start = String(ChatText.styled(explanation.words ?? String(explanation.message.text.prefix(300))).characters)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return Text(explanation.words == nil ? start : "“\(start)”")
+            .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) { Rectangle().fill(Color(WindowLook.line)).frame(width: 3) }
+    }
+
+    private func text(_ answer: String) -> some View {
+        Text(ChatText.styled(answer.replacingOccurrences(of: "(?m)^([ \\t]*)[-*] ", with: "$1•  ", options: .regularExpression)))
+            .textSelection(.enabled)
+    }
+
+    private func bubble(_ question: String, id: Int) -> some View {
+        Text(question).textSelection(.enabled)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .foregroundStyle(.white)
+            .background(Color(WindowLook.chosenItem), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 38)
+            .id(id)
+    }
+
+    private func ask() {
+        guard !explanation.waiting, !words.isEmpty else { return }
+        help.ask(words)
+        question = ""
+    }
+}

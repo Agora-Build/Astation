@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -13,9 +15,10 @@ import 'gateway.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'note.dart';
+import 'read_aloud.dart';
+import 'reveal.dart';
 import 'theme.dart';
 import 'workspace.dart';
-import 'reveal.dart';
 
 class ConversationPane extends StatefulWidget {
   const ConversationPane({
@@ -368,8 +371,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     agent.canControl &&
                                         controller.snapshot?.access ==
                                             DeviceAccess.control
-                                    ? () => _replyWithAi(message)
+                                    ? (asked) => _replyWithAi(message, asked)
                                     : null,
+                                onProblem: _problem,
                               ),
                             for (final request
                                 in controller.snapshot?.approvals.where(
@@ -427,93 +431,38 @@ class _ConversationPaneState extends State<ConversationPane> {
                       padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
                       child: AgentStatus(agent: agent, fontSize: 12),
                     ),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      border: Border.all(color: const Color(0xFFD5DDC8)),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: Padding(
-                            // One line is as tall as the send button's 48 px
-                            // target, so it centers on the button.
-                            padding: const EdgeInsets.symmetric(vertical: 12.8),
-                            child: TextField(
-                              key: const ValueKey('message-composer'),
-                              controller: _draft,
-                              onChanged: (value) =>
-                                  controller.saveDraft(agent.target, value),
-                              enabled: agent.connected && controller.foreground,
-                              minLines: 1,
-                              maxLines: 6,
-                              maxLength: 32768,
-                              textCapitalization: TextCapitalization.sentences,
-                              decoration: InputDecoration(
-                                hintText: taskMode
-                                    ? 'Describe a task…'
-                                    : 'Message your agent…',
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                disabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                filled: false,
-                                isDense: true,
-                                contentPadding: EdgeInsets.zero,
-                                counterText: '',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 16,
-                                height: 1.4,
-                                leadingDistribution:
-                                    TextLeadingDistribution.even,
-                              ),
-                            ),
-                          ),
+                  _MessageBox(
+                    fieldKey: const ValueKey('message-composer'),
+                    controller: _draft,
+                    hint: taskMode ? 'Describe a task…' : 'Message your agent…',
+                    enabled: agent.connected && controller.foreground,
+                    maxLength: 32768,
+                    onChanged: (value) =>
+                        controller.saveDraft(agent.target, value),
+                    buttons: (written) => [
+                      if (conversation?.interruptReview case final review?)
+                        IconButton(
+                          tooltip: 'Interrupt response',
+                          icon: const Icon(Icons.stop_circle_outlined),
+                          onPressed: controller.canOperate(agent.target)
+                              ? () =>
+                                    _interrupt(controller, agent.target, review)
+                              : null,
                         ),
-                        if (conversation?.interruptReview case final review?)
-                          IconButton(
-                            tooltip: 'Interrupt response',
-                            icon: const Icon(Icons.stop_circle_outlined),
-                            onPressed: controller.canOperate(agent.target)
-                                ? () => _interrupt(
-                                    controller,
-                                    agent.target,
-                                    review,
-                                  )
-                                : null,
-                          ),
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _draft,
-                          builder: (context, value, _) => IconButton.filled(
-                            key: const ValueKey('send-message'),
-                            tooltip: taskMode ? 'Send task' : 'Send',
-                            onPressed: value.text.trim().isEmpty
-                                ? null
-                                : taskMode
-                                ? controller.canSendTask(agent.target)
-                                      ? () =>
-                                            _sendTask(controller, agent.target)
-                                      : null
-                                : controller.canOperate(agent.target)
-                                ? () => _send(controller, agent.target)
-                                : null,
-                            style: IconButton.styleFrom(
-                              backgroundColor: AppColors.deep,
-                              foregroundColor: Colors.white,
-                              disabledBackgroundColor: AppColors.sage,
-                              disabledForegroundColor: AppColors.muted,
-                              minimumSize: const Size(40, 40),
-                              fixedSize: const Size(40, 40),
-                            ),
-                            icon: const Icon(Icons.arrow_upward, size: 20),
-                          ),
-                        ),
-                      ],
-                    ),
+                      _sendButton(
+                        key: const ValueKey('send-message'),
+                        tooltip: taskMode ? 'Send task' : 'Send',
+                        onPressed: !written
+                            ? null
+                            : taskMode
+                            ? controller.canSendTask(agent.target)
+                                  ? () => _sendTask(controller, agent.target)
+                                  : null
+                            : controller.canOperate(agent.target)
+                            ? () => _send(controller, agent.target)
+                            : null,
+                      ),
+                    ],
                   ),
                   if (controller.snapshot?.access == DeviceAccess.view)
                     const Padding(
@@ -591,10 +540,17 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 
-  Future<void> _replyWithAi(ChatMessage message) async {
-    final problem = await widget.controller.draftReply(widget.target, message);
-    if (problem == null || !mounted) return;
-    showNote(context, problem, problem: true, below: _title);
+  Future<void> _replyWithAi(ChatMessage message, List<AiAsked> asked) async {
+    final problem = await widget.controller.draftReply(
+      widget.target,
+      message,
+      asked: asked,
+    );
+    if (problem != null) _problem(problem);
+  }
+
+  void _problem(String text) {
+    if (mounted) showNote(context, text, problem: true, below: _title);
   }
 
   /// One request about a task. A failure shows as a note, and the task stays
@@ -669,6 +625,103 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 }
+
+/// Where the owner writes, with the buttons at its end: to the agent, or about
+/// a message in [_Explanation].
+class _MessageBox extends StatelessWidget {
+  const _MessageBox({
+    required this.fieldKey,
+    required this.controller,
+    required this.hint,
+    required this.maxLength,
+    required this.buttons,
+    this.enabled = true,
+    this.onChanged,
+  });
+  final Key fieldKey;
+  final TextEditingController controller;
+  final String hint;
+  final int maxLength;
+  final bool enabled;
+  final ValueChanged<String>? onChanged;
+
+  /// [written]: the box has words in it.
+  final List<Widget> Function(bool written) buttons;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      border: Border.all(color: const Color(0xFFD5DDC8)),
+      borderRadius: BorderRadius.circular(24),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Padding(
+            // One line is as tall as the send button's 48 px target, so it
+            // centers on the button.
+            padding: const EdgeInsets.symmetric(vertical: 12.8),
+            child: TextField(
+              key: fieldKey,
+              controller: controller,
+              onChanged: onChanged,
+              enabled: enabled,
+              minLines: 1,
+              maxLines: 6,
+              maxLength: maxLength,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                hintText: hint,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+                counterText: '',
+              ),
+              style: const TextStyle(
+                fontSize: 16,
+                height: 1.4,
+                leadingDistribution: TextLeadingDistribution.even,
+              ),
+            ),
+          ),
+        ),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (context, value, _) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: buttons(value.text.trim().isNotEmpty),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _sendButton({
+  Key? key,
+  required String tooltip,
+  required VoidCallback? onPressed,
+}) => IconButton.filled(
+  key: key,
+  tooltip: tooltip,
+  onPressed: onPressed,
+  style: IconButton.styleFrom(
+    backgroundColor: AppColors.deep,
+    foregroundColor: Colors.white,
+    disabledBackgroundColor: AppColors.sage,
+    disabledForegroundColor: AppColors.muted,
+    minimumSize: const Size(40, 40),
+    fixedSize: const Size(40, 40),
+  ),
+  icon: const Icon(Icons.arrow_upward, size: 20),
+);
 
 /// Chat | Tasks: a sliding pill, with the count of tasks still open.
 class _ModeSwitch extends StatelessWidget {
@@ -1432,6 +1485,7 @@ class MessageView extends StatelessWidget {
     this.target,
     this.writing = false,
     this.onReplyWithAi,
+    this.onProblem,
   });
   final ChatMessage message;
   final ChatMessage? previous;
@@ -1443,8 +1497,12 @@ class MessageView extends StatelessWidget {
   /// The agent is still working on this message.
   final bool writing;
 
-  /// Null where this phone can't write to the agent.
-  final VoidCallback? onReplyWithAi;
+  /// Takes what the owner asked about the message before. Null where this
+  /// phone can't write to the agent.
+  final ValueChanged<List<AiAsked>>? onReplyWithAi;
+
+  /// Shows why Share or Listen didn't work.
+  final ValueChanged<String>? onProblem;
 
   static bool _wordless(ChatMessage message) => message.markdown.trim().isEmpty;
 
@@ -1514,25 +1572,46 @@ class MessageView extends StatelessWidget {
               (message.tools.isEmpty
                   ? next == null || !_wordless(next)
                   : next == null && !writing))
-            _MessageActions(
-              text: message.markdown,
-              drafting:
-                  target != null &&
-                  controller.draftingReply ==
-                      (target: target!, message: message.id),
-              busy: controller.draftingReply != null,
-              onReply: writing ? null : onReplyWithAi,
-              onExplain: writing
-                  ? null
-                  : () => showModalBottomSheet<void>(
-                      context: context,
-                      isScrollControlled: true,
-                      useSafeArea: true,
-                      builder: (_) => _Explanation(controller, message),
-                    ),
+            ListenableBuilder(
+              listenable: controller.readAloud,
+              builder: (context, _) =>
+                  controller.readAloud.message == message.id
+                  ? _Player(controller.readAloud)
+                  : _actions(context),
             ),
         ],
       ),
+    );
+  }
+
+  Widget _actions(BuildContext context) {
+    final reply = writing ? null : onReplyWithAi;
+    final target = this.target;
+    return _MessageActions(
+      text: message.markdown,
+      drafting:
+          target != null &&
+          controller.draftingReply == (target: target, message: message.id),
+      busy: controller.draftingReply != null,
+      onShare: () => controller.gateway
+          .share(message.markdown)
+          .catchError(
+            (_) =>
+                onProblem?.call('Couldn’t open the share window. Try again.'),
+          ),
+      onListen: writing
+          ? null
+          : () => controller.readAloud.start(message, onProblem: onProblem),
+      onReply: reply == null ? null : () => reply(const []),
+      onExplain: writing || target == null
+          ? null
+          : () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              useSafeArea: true,
+              builder: (_) =>
+                  _Explanation(controller, target, message, onReply: reply),
+            ),
     );
   }
 
@@ -1841,13 +1920,16 @@ Widget _markdown(
   ),
 );
 
-/// Under an agent's reply: Copy, Reply with AI, which drafts an answer in the
-/// message box, and Explain with AI, which opens [_Explanation].
+/// Under an agent's reply: Copy, Share and Listen, then Reply with AI, which
+/// drafts an answer in the message box, and Explain with AI, which opens
+/// [_Explanation].
 class _MessageActions extends StatefulWidget {
   const _MessageActions({
     required this.text,
     required this.drafting,
     required this.busy,
+    required this.onShare,
+    this.onListen,
     this.onReply,
     this.onExplain,
   });
@@ -1858,6 +1940,8 @@ class _MessageActions extends StatefulWidget {
 
   /// The AI is writing one to some message.
   final bool busy;
+  final VoidCallback onShare;
+  final VoidCallback? onListen;
   final VoidCallback? onReply;
   final VoidCallback? onExplain;
   @override
@@ -1887,36 +1971,55 @@ class _MessageActionsState extends State<_MessageActions> {
   @override
   Widget build(BuildContext context) => Transform.translate(
     offset: const Offset(-8, 2),
+    // Where all five don't fit, the two with words go to the next line
+    // together.
     child: Wrap(
       children: [
-        _action(
-          icon: Icon(
-            _copied == null ? Icons.copy_outlined : Icons.check,
-            size: 15,
-          ),
-          label: _copied == null ? 'Copy' : 'Copied',
-          onPressed: _copy,
-        ),
-        if (widget.drafting)
-          _action(
-            icon: const SizedBox.square(
-              dimension: 13,
-              child: CircularProgressIndicator(strokeWidth: 1.5),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SmallIcon(
+              icon: _copied == null ? Icons.copy_outlined : Icons.check,
+              label: _copied == null ? 'Copy' : 'Copied',
+              onPressed: _copy,
             ),
-            label: 'Writing a reply…',
-          )
-        else if (widget.onReply case final reply?)
-          _action(
-            icon: const Icon(Icons.auto_awesome_outlined, size: 15),
-            label: 'Reply with AI',
-            onPressed: widget.busy ? null : reply,
-          ),
-        if (widget.onExplain case final explain?)
-          _action(
-            icon: const Icon(Icons.lightbulb_outline, size: 16),
-            label: 'Explain with AI',
-            onPressed: explain,
-          ),
+            _SmallIcon(
+              icon: Icons.ios_share,
+              label: 'Share',
+              onPressed: widget.onShare,
+            ),
+            if (widget.onListen case final listen?)
+              _SmallIcon(
+                icon: Icons.volume_up_outlined,
+                label: 'Listen',
+                onPressed: listen,
+              ),
+          ],
+        ),
+        Wrap(
+          children: [
+            if (widget.drafting)
+              _action(
+                icon: const SizedBox.square(
+                  dimension: 13,
+                  child: CircularProgressIndicator(strokeWidth: 1.5),
+                ),
+                label: 'Writing a reply…',
+              )
+            else if (widget.onReply case final reply?)
+              _action(
+                icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+                label: 'Reply with AI',
+                onPressed: widget.busy ? null : reply,
+              ),
+            if (widget.onExplain case final explain?)
+              _action(
+                icon: const Icon(Icons.lightbulb_outline, size: 16),
+                label: 'Explain with AI',
+                onPressed: explain,
+              ),
+          ],
+        ),
       ],
     ),
   );
@@ -1925,74 +2028,384 @@ class _MessageActionsState extends State<_MessageActions> {
     required Widget icon,
     required String label,
     VoidCallback? onPressed,
-  }) => TextButton.icon(
+  }) => TextButton(
     onPressed: onPressed,
-    icon: icon,
-    label: Text(
-      label,
-      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-    ),
     style: TextButton.styleFrom(
       foregroundColor: AppColors.muted,
       disabledForegroundColor: AppColors.muted,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 5),
       minimumSize: const Size(0, 32),
-      visualDensity: VisualDensity.compact,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _SmallIcon extends StatelessWidget {
+  const _SmallIcon({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: label,
+    onPressed: onPressed,
+    icon: Icon(icon, size: 17),
+    color: AppColors.muted,
+    padding: EdgeInsets.zero,
+    style: IconButton.styleFrom(
+      fixedSize: const Size(33, 32),
+      minimumSize: Size.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
   );
 }
 
+/// Stands where the actions were while their message is read aloud.
+class _Player extends StatelessWidget {
+  const _Player(this.reading);
+  final ReadAloud reading;
+
+  @override
+  Widget build(BuildContext context) {
+    final speed = '${reading.speed}'.replaceFirst('.0', '');
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          color: AppColors.sage,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _button(
+              label: reading.paused ? 'Continue' : 'Pause',
+              onPressed: reading.paused ? reading.resume : reading.pause,
+              child: Icon(
+                reading.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                size: 19,
+              ),
+            ),
+            const Flexible(
+              child: Text(
+                'Reading aloud',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            _button(
+              label: 'Speed $speed×',
+              onPressed: reading.nextSpeed,
+              child: ExcludeSemantics(
+                child: Text('$speed×', style: const TextStyle(fontSize: 13)),
+              ),
+            ),
+            _button(
+              label: 'Stop',
+              onPressed: reading.stop,
+              child: const Icon(Icons.close_rounded, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _button({
+    required String label,
+    required VoidCallback onPressed,
+    required Widget child,
+  }) => IconButton(
+    tooltip: label,
+    onPressed: onPressed,
+    icon: child,
+    color: AppColors.ink,
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    style: IconButton.styleFrom(
+      minimumSize: const Size(38, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+  );
+}
+
+/// What a message says in plain words, and the owner's own questions about
+/// it. Closing it forgets them.
 class _Explanation extends StatefulWidget {
-  const _Explanation(this.controller, this.message);
+  const _Explanation(
+    this.controller,
+    this.target,
+    this.message, {
+    this.onReply,
+  });
   final WorkspaceController controller;
+  final AgentTarget target;
   final ChatMessage message;
+  final ValueChanged<List<AiAsked>>? onReply;
   @override
   State<_Explanation> createState() => _ExplanationState();
 }
 
+/// [question] is null for the explanation itself.
+class _Round {
+  _Round(this.question);
+  final String? question;
+  final key = GlobalKey();
+  String? answer;
+  String? problem;
+}
+
 class _ExplanationState extends State<_Explanation> {
-  late final _answer = widget.controller.explain(widget.message);
+  final _box = TextEditingController();
+  final _scroll = ScrollController();
+  final _rounds = [_Round(null)];
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: _answer,
-    builder: (context, answer) => AnimatedSize(
-      duration: const Duration(milliseconds: 200),
-      alignment: Alignment.topCenter,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+  void initState() {
+    super.initState();
+    unawaited(_answer(_rounds.single));
+  }
+
+  @override
+  void dispose() {
+    _box.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool get _waiting =>
+      _rounds.last.answer == null && _rounds.last.problem == null;
+
+  List<AiAsked> get _asked => [
+    for (final round in _rounds)
+      if ((round.question, round.answer) case (final question?, final answer?))
+        (question: question, answer: answer),
+  ];
+
+  Future<void> _answer(_Round round) async {
+    final (:text, :problem) = await widget.controller.explain(
+      widget.target,
+      widget.message,
+      asked: [
+        // A further question can be about the explanation.
+        if ((round.question, _rounds.first) case (
+          _?,
+          _Round(question: null, :final answer?),
+        ))
+          (question: 'Explain this message.', answer: answer),
+        ..._asked,
+      ],
+      question: round.question,
+    );
+    if (!mounted) return;
+    setState(() {
+      round.answer = text;
+      round.problem = problem;
+      if (problem != null && _box.text.isEmpty) {
+        _box.text = round.question ?? '';
+      }
+    });
+    if (round.question != null) _show(round);
+  }
+
+  void _ask() {
+    final round = _Round(_box.text.trim());
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _box.clear();
+      _rounds
+        ..removeWhere((round) => round.problem != null)
+        ..add(round);
+    });
+    unawaited(_answer(round));
+    _show(round);
+  }
+
+  /// Glides to the question, so its answer is read from the start.
+  void _show(_Round round) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final shown = round.key.currentContext?.findRenderObject();
+    if (shown == null || !_scroll.hasClients) return;
+    final top = RenderAbstractViewport.of(shown).getOffsetToReveal(shown, 0);
+    unawaited(glide(_scroll.position, top.offset - 10));
+  });
+
+  void _writeReply() {
+    final asked = _asked;
+    Navigator.pop(context);
+    widget.onReply!(asked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    return LayoutBuilder(
+      builder: (context, space) => Container(
+        height: math.min(space.maxHeight, space.maxHeight * .72 + keyboard),
+        padding: EdgeInsets.only(
+          bottom: keyboard + MediaQuery.paddingOf(context).bottom,
+        ),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'In plain words',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 14),
-            if (answer.data?.text case final text?)
-              _markdown(context, widget.controller, text)
-            else if (answer.data?.problem case final problem?)
-              Text(problem, style: const TextStyle(color: AppColors.muted))
-            else
-              const Row(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox.square(
-                    dimension: 15,
-                    child: CircularProgressIndicator(strokeWidth: 1.5),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Explain with AI',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'Only you see this. The agent doesn’t.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  SizedBox(width: 10),
-                  Text(
-                    'Reading the message…',
-                    style: TextStyle(color: AppColors.muted),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, size: 20),
                   ),
                 ],
               ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: _scroll,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.only(left: 10),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          left: BorderSide(color: AppColors.line, width: 3),
+                        ),
+                      ),
+                      child: Text(
+                        plainLine(widget.message.markdown),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                    for (final round in _rounds) _round(round),
+                    if (!_waiting &&
+                        _asked.isNotEmpty &&
+                        widget.onReply != null)
+                      ListenableBuilder(
+                        listenable: widget.controller,
+                        builder: (context, _) => OutlinedButton(
+                          onPressed: widget.controller.draftingReply == null
+                              ? _writeReply
+                              : null,
+                          child: const Text('Write my reply'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+              child: _MessageBox(
+                fieldKey: const ValueKey('explain-question'),
+                controller: _box,
+                hint: 'Ask about this message',
+                maxLength: 4000,
+                buttons: (written) => [
+                  _sendButton(
+                    tooltip: 'Ask',
+                    onPressed: written && !_waiting ? _ask : null,
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
-    ),
+    );
+  }
+
+  Widget _round(_Round round) => Column(
+    key: round.key,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (round.question case final question?)
+        Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.only(left: 40, top: 4, bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: AppColors.sage,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              question,
+              style: const TextStyle(fontSize: 15, height: 1.45),
+            ),
+          ),
+        ),
+      if (round.answer case final answer?)
+        _markdown(context, widget.controller, answer)
+      else if (round.problem case final problem?)
+        Text(problem, style: const TextStyle(color: AppColors.muted))
+      else
+        const Row(
+          children: [
+            SizedBox.square(
+              dimension: 15,
+              child: CircularProgressIndicator(strokeWidth: 1.5),
+            ),
+            SizedBox(width: 10),
+            Text(
+              'Reading the message…',
+              style: TextStyle(color: AppColors.muted),
+            ),
+          ],
+        ),
+      const SizedBox(height: 14),
+    ],
   );
 }
 

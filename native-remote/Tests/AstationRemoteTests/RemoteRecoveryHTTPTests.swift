@@ -181,7 +181,7 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         }
     }
 
-    func testAskingTheAISendsTheOneMessageAndWaits() async throws {
+    func testAskingTheAISendsWhatItNeedsAndWaits() async throws {
         let (http, host) = try transport { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.path, "/api/remote/v1/message-ai")
@@ -190,8 +190,12 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
             return (200, Data(#"{"text":"Yes, open it."}"#.utf8))
         }
         defer { RecoveryHTTPStub.remove(host: host) }
-        let text = try await http.askAI("reply", about: "Shall I open the pull request?", language: "en-US")
+        let ask = RemoteAIAsk(.explain, "Shall I open the pull request?", language: "en-US", before: [.init(.person, "Is it done?")],
+            asked: [.init(question: "What ran?", answer: "The tests.")], question: "Do I have to do anything?")
+        let text = try await http.askAI(ask)
         XCTAssertEqual(text, "Yes, open it.")
+        XCTAssertEqual(try canonicalJson(json: String(decoding: JSONEncoder().encode(ask), as: UTF8.self)),
+            #"{"action":"explain","asked":[{"answer":"The tests.","question":"What ran?"}],"before":[{"from":"person","text":"Is it done?"}],"language":"en-US","message":"Shall I open the pull request?","question":"Do I have to do anything?"}"#)
     }
 
     func testAskingTheAIPassesOnTheStationsReason() async throws {
@@ -203,7 +207,7 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         ] {
             let (http, host) = try transport { _ in (status, Data(body.utf8)) }
             defer { RecoveryHTTPStub.remove(host: host) }
-            do { _ = try await http.askAI("explain", about: "Shall I?", language: "en-US"); XCTFail("accepted HTTP \(status)") }
+            do { _ = try await http.askAI(RemoteAIAsk(.explain, "Shall I?", language: "en-US")); XCTFail("accepted HTTP \(status)") }
             catch { XCTAssertEqual(error as? RemoteStationRefusal, RemoteStationRefusal(code: code)) }
         }
         for (status, body, expected) in [
@@ -212,7 +216,7 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         ] {
             let (http, host) = try transport { _ in (status, Data(body.utf8)) }
             defer { RecoveryHTTPStub.remove(host: host) }
-            do { _ = try await http.askAI("explain", about: "Shall I?", language: "en-US"); XCTFail("accepted HTTP \(status)") }
+            do { _ = try await http.askAI(RemoteAIAsk(.explain, "Shall I?", language: "en-US")); XCTFail("accepted HTTP \(status)") }
             catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, expected) }
         }
     }

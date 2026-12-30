@@ -217,8 +217,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         }, changed: changed)
     }
 
-    /// The Station's AI replies to or explains one chat message. Throws the code the chat explains.
-    public func askAI(_ action: String, about message: String, language: String) async throws -> String {
+    /// Throws the code the chat explains.
+    public func askAI(_ ask: RemoteAIAsk) async throws -> String {
         guard let owner = subject else { throw RemoteStationRefusal(code: "sign_in_required") }
         let epoch = generation
         do {
@@ -226,7 +226,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.enrollmentToken(owner: owner, epoch: epoch)
             }
-            return try await http.askAI(action, about: message, language: language)
+            return try await http.askAI(ask)
         } catch let refusal as RemoteStationRefusal {
             throw refusal
         } catch RemoteRecoveryTransportError.authenticationRequired, AccountLoginError.signInRequired {

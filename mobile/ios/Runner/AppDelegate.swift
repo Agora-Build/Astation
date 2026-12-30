@@ -100,6 +100,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// Each host's tasks since the app started, for this context.
   private var agentTasks: [RemoteWorkHost: RemoteAgentTasks] = [:]
   private var recentChatStore: PhoneRecentChats?
+  private lazy var readAloud = PhoneReadAloud()
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
@@ -1742,15 +1743,35 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
     case "askAI":
-      guard args["context"] as? String == contextID, let login = accountLogin, let action = args["action"] as? String,
-            let message = args["message"] as? String, let language = args["language"] as? String else {
+      guard args["context"] as? String == contextID, let login = accountLogin, let asked = args["ask"] as? [String: Any],
+            let json = try? JSONSerialization.data(withJSONObject: asked),
+            let ask = try? JSONDecoder().decode(RemoteAIAsk.self, from: json) else {
         reply(FlutterError(code: "context_changed", message: nil, details: nil)); return
       }
       Task {
-        do { reply(try await login.askAI(action, about: message, language: language)) } catch {
+        do { reply(try await login.askAI(ask)) } catch {
           reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
         }
       }
+    case "share":
+      guard let text = args["text"] as? String, let presenter = foregroundPresenter() else {
+        reply(FlutterError(code: "share_unavailable", message: nil, details: nil)); return
+      }
+      let share = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+      // An iPad shows it as a popover, which needs a place.
+      share.popoverPresentationController?.sourceView = presenter.view
+      share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+        width: 0, height: 0)
+      share.popoverPresentationController?.permittedArrowDirections = []
+      presenter.present(share, animated: true) { reply(nil) }
+    case "speak":
+      guard let text = args["text"] as? String, let language = args["language"] as? String, let speed = args["speed"] as? Double else {
+        reply(FlutterError(code: "unavailable", message: nil, details: nil)); return
+      }
+      readAloud.speak(text, language: language, speed: speed, reply: reply)
+    case "stopSpeaking":
+      readAloud.stop()
+      reply(nil)
     case "repoKey":
       reply((args["remote"] as? String).flatMap(RemoteGroupRepo.key))
     case "groupActivity", "sendWorkRequest":

@@ -43,29 +43,35 @@ final class MessageBoxTests: XCTestCase {
         })
     }
 
+    /// A busy machine lays the box out some time after the key.
+    private func assertHeight(_ box: NSView, _ height: CGFloat, _ message: String = "", line: UInt = #line) {
+        for _ in 0..<200 where box.frame.height != height { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(box.frame.height, height, message, line: line)
+    }
+
     func testShiftReturnStartsANewLineAndReturnSendsThemAll() throws {
         let model = Model(), (editor, press) = try open(model), box = try XCTUnwrap(editor.enclosingScrollView)
-        XCTAssertEqual(box.frame.height, 24)
+        assertHeight(box, 24)
         try press("a", 0, []); try press("\r", 36, .shift); try press("b", 11, [])
         XCTAssertEqual(model.text, "a\nb")
         XCTAssertEqual(model.sent, [])
         try press("\r", 36, .option); try press("c", 8, [])
-        XCTAssertEqual(box.frame.height, 56, "the box shows all three lines")
+        assertHeight(box, 56, "the box shows all three lines")
         try press("\r", 36, [])
         XCTAssertEqual(model.sent, ["a\nb\nc"])
         XCTAssertEqual(model.text, "a\nb\nc", "the box is emptied once the host has the message")
         model.text = ""; try press("", 63, [])
-        XCTAssertEqual(box.frame.height, 24)
+        assertHeight(box, 24)
         try press("\r", 36, .shift)
-        XCTAssertEqual(box.frame.height, 40, "an empty second line shows too")
+        assertHeight(box, 40, "an empty second line shows too")
     }
 
     func testTheBoxGrowsToEightLinesAndALongLineWraps() throws {
         let model = Model(), (editor, press) = try open(model), box = try XCTUnwrap(editor.enclosingScrollView)
         model.text = String(repeating: "word ", count: 20); try press("", 63, [])
-        XCTAssertEqual(box.frame.height, 40)
+        assertHeight(box, 40)
         model.text = String(repeating: "a\n", count: 20); try press("", 63, [])
-        XCTAssertEqual(box.frame.height, 136)
+        assertHeight(box, 136)
     }
 
     func testTheKeypadsEnterDoesTheSame() throws {

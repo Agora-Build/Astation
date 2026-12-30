@@ -32,13 +32,21 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published var selectedGroup: String?
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
-    @Published var tab = AgentPageTab.chat { didSet { terminal.isShown = tab == .terminal } }
+    @Published var tab = AgentPageTab.chat {
+        didSet {
+            terminal.isShown = tab == .terminal
+            if tab != .chat { help.reader.stop() }
+        }
+    }
     @Published private(set) var composer = Composer()
     @Published private(set) var canStop = false
     @Published private(set) var session: OpenSession?
     /// What the Terminal tab shows, kept while an agent is open.
     @Published private(set) var terminalView: NSView?
-    @Published var prompt = ""
+    @Published var prompt = "" { didSet { if prompt.isEmpty != oldValue.isEmpty { help.clearNote() } } }
+    private(set) lazy var help = ChatHelp(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 }) {
+        [hubManager] in try await hubManager.askAI($0)
+    }
     /// The Tasks tab's field, and why its last task wasn't sent.
     @Published var task = ""
     @Published private(set) var taskFailure: String?
@@ -122,6 +130,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func open(clientId: String, agent: AtemAgentInfo?, tab: AgentPageTab = .chat) {
         sessions.releaseAll()
         terminal.close()
+        help.reset()
         promptDraft = nil
         prompt = ""
         (task, taskFailure) = ("", nil)
@@ -205,6 +214,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        help.reset()
         opened = nil
         terminal.close()
         terminal.render = nil

@@ -6,9 +6,12 @@ struct AgentChatView: View {
     @ObservedObject var hub: AstationHubManager
     let clientID: String
     let target: AtemSessionTarget
+    let help: ChatHelp
+    /// The explanation stands beside it.
+    let narrow: Bool
 
     var body: some View {
-        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target)
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow)
     }
 }
 
@@ -17,14 +20,20 @@ struct AgentChatTimeline: View {
     let target: AtemSessionTarget
     /// SwiftUI draws this again only when one of its values differs, and the client stays the same object.
     private let changes: UInt64
+    private let narrow: Bool
+    @ObservedObject private var help: ChatHelp
+    @ObservedObject private var reader: MessageReader
     @State private var historyPageID: String?
+    @State private var spots = ChatSpots()
 
-    init(client: AtemSessionClient?, target: AtemSessionTarget) {
-        (self.client, self.target, changes) = (client, target, client?.changes ?? 0)
+    init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false) {
+        (self.client, self.target, changes, self.narrow) = (client, target, client?.changes ?? 0, narrow)
+        (self.help, reader) = (help, help.reader)
     }
 
     var body: some View {
         let snapshot = client?.activitySnapshot(target), messages = snapshot.map(shown) ?? []
+        let _ = connect(spots)
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
             VStack(alignment: .leading, spacing: 9) {
@@ -38,6 +47,8 @@ struct AgentChatTimeline: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
             .background(PlaceKeeper(first: messages.first?.rowID))
+            .overlay(ChatMenuArea(spots: spots, narrow: narrow, explained: help.explanation?.message.id))
+            .coordinateSpace(.named(ChatMenuArea.space))
         }
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
@@ -51,6 +62,51 @@ struct AgentChatTimeline: View {
     /// The first page shows as a whole, not message by message.
     private func shown(_ snapshot: AtemSessionChat.Snapshot) -> [AgentChatWire] {
         snapshot.loaded || snapshot.closed ? snapshot.messages.filter(\.isShown) : []
+    }
+
+    /// The agent still writes its newest message.
+    private static func writing(_ client: AtemSessionClient?, _ target: AtemSessionTarget) -> Bool {
+        client?.registry[target.session_id]?.activity == "working"
+    }
+
+    /// What stands under each message.
+    private func feet(_ messages: [AgentChatWire]) -> [MessageFoot] {
+        let writing = Self.writing(client, target)
+        return messages.indices.map { index in
+            let message = messages[index], unfinished = writing && index == messages.count - 1
+            if message.messageId != nil, message.messageId == reader.message {
+                return .reader(paused: reader.paused, speed: reader.speedName)
+            }
+            guard message.hasButtons(before: index + 1 < messages.count ? messages[index + 1] : nil, writing: unfinished) else { return .empty }
+            return .actions(ai: unfinished ? .none : help.drafting == nil ? .offered
+                : help.drafting == message.messageId ? .drafting : .busy)
+        }
+    }
+
+    /// The spots live as long as this view, so what they hold must not hold it.
+    private func connect(_ spots: ChatSpots) {
+        spots.reader = reader
+        spots.offers = { [client, target] spot in
+            guard let messages = client?.activitySnapshot(target)?.messages,
+                  let index = messages.lastIndex(where: { $0.messageId == spot.message }) else { return nil }
+            let done = index < messages.count - 1 || !Self.writing(client, target)
+            return (done && messages[index].words(at: spot).fromAgent, done)
+        }
+        spots.perform = { [client, target, help, weak spots] action, spot, words in
+            guard let messages = client?.activitySnapshot(target)?.messages,
+                  let message = messages.last(where: { $0.messageId == spot.message })?.words(at: spot) else { return }
+            var before: [RemoteAIAsk.Said] {
+                ChatHelp.before(spot.message, in: messages.map { ChatWords(id: $0.messageId ?? "", text: $0.written, fromAgent: $0.role != "user") })
+            }
+            switch action {
+            case .copyMessage: ChatMenuView.copy(message.text)
+            case .share: spots?.view?.share(words ?? message.text)
+            case .listen: help.reader.read(words ?? message.text, of: spot.message)
+            case .reply: help.reply(to: message, before: before)
+            case .explain: help.explain(message, words: words, before: before)
+            case .openLink, .copyLink, .copy, .lookUp: break
+            }
+        }
     }
 
     @ViewBuilder
@@ -84,8 +140,8 @@ struct AgentChatTimeline: View {
                 .frame(maxWidth: .infinity)
                 .id("older than " + first)
             }
-            ForEach(messages, id: \.rowID) { message in
-                AgentActivityMessageView(message: message).equatable()
+            ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
+                AgentActivityMessageView(message: message, foot: foot, narrow: narrow, spots: spots).equatable()
             }
             if snapshot.loaded && snapshot.messages.isEmpty {
                 Text("No messages yet.").foregroundStyle(.secondary)
@@ -225,6 +281,36 @@ extension AgentChatWire {
         return (parts, notes)
     }
 
+    /// What its text parts say, without the framing and the notes.
+    var written: String {
+        framed?.prompt ?? shown.parts.compactMap { $0.kind == "text" ? $0.markdown : nil }.joined(separator: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Buttons stand under an agent's answer. As on the phones, a step on the way to it needs none.
+    /// `writing`: the agent isn't done with this message.
+    func hasButtons(before next: AgentChatWire?, writing: Bool) -> Bool {
+        guard role == "assistant", hasText else { return false }
+        let next = next?.role == role ? next : nil
+        return parts?.contains { $0.kind != "text" } == true ? next == nil && !writing : next?.hasText != false
+    }
+
+    private var hasText: Bool {
+        parts?.contains { $0.kind == "text" && $0.markdown?.contains { !$0.isWhitespace } == true } == true
+    }
+
+    /// What a menu opened there is about. A tool's row or a note is nobody's message to answer.
+    fileprivate func words(at spot: ChatSpot) -> ChatWords {
+        if let note = spot.note {
+            let notes = shown.notes
+            return ChatWords(id: spot.message, text: notes.indices.contains(note) ? notes[note].summary : "", fromAgent: false)
+        }
+        let written = written
+        guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
+        let tools = (parts ?? []).map { [$0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n") }
+        return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
+    }
+
     fileprivate var rowID: String { messageId ?? "" }
 
     fileprivate var isShown: Bool {
@@ -256,12 +342,19 @@ enum ChatText {
 
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
+    let foot: MessageFoot
+    let narrow: Bool
+    let spots: ChatSpots
+
+    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.narrow == b.narrow }
 
     var body: some View {
         let framed = message.framed, own = message.role == "user"
         let (parts, notes) = framed == nil ? message.shown : ([], [])
         VStack(spacing: 9) {
-            ForEach(Array(notes.enumerated()), id: \.offset) { note($0.element) }
+            ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
+                note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
+            }
             if framed != nil || !parts.isEmpty { bubble(framed, parts, own: own) }
         }
     }
@@ -286,9 +379,14 @@ private struct AgentActivityMessageView: View, Equatable {
             if own, let date = message.createdAt?.date {
                 Text(ActivityListView.when(date)).font(.caption).foregroundStyle(.secondary)
             }
+            if foot != .empty {
+                MessageFootView(foot: foot, narrow: narrow, spots: spots, message: message.rowID)
+                    .textSelection(.disabled)
+            }
         }
         .textSelection(.enabled)
-        .padding(own ? .leading : .trailing, 90)
+        .spot(ChatSpot(message: message.rowID), in: spots)
+        .padding(own ? .leading : .trailing, narrow ? 40 : 90)
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
     }
 

@@ -97,6 +97,47 @@ int nextIntegrationOperation() => ++_integrationOperation;
 /// "Reply with AI" and "Explain with AI" under an agent's reply.
 enum AiAction { reply, explain }
 
+/// A question about a message, and what the AI answered.
+typedef AiAsked = ({String question, String answer});
+
+/// What the Station's AI is asked about [message], as relay-server/README.md
+/// describes it.
+class AiAsk {
+  const AiAsk(
+    this.action,
+    this.message, {
+    required this.language,
+    this.before = const [],
+    this.asked = const [],
+    this.question,
+  });
+  final AiAction action;
+  final String message;
+  final String language;
+
+  /// The messages just before it, oldest first.
+  final List<({bool agent, String text})> before;
+  final List<AiAsked> asked;
+  final String? question;
+
+  Map<String, Object?> toJson() => {
+    'action': action.name,
+    'message': message,
+    'language': language,
+    if (before.isNotEmpty)
+      'before': [
+        for (final said in before)
+          {'from': said.agent ? 'agent' : 'person', 'text': said.text},
+      ],
+    if (asked.isNotEmpty)
+      'asked': [
+        for (final round in asked)
+          {'question': round.question, 'answer': round.answer},
+      ],
+    'question': ?question,
+  };
+}
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -137,14 +178,24 @@ abstract class AstationGateway {
     required Duration deadline,
   });
 
-  /// What the Station's AI writes about [message], one chat message. A
-  /// failure's code says why there is nothing.
-  Future<String> askAi(
-    String context,
-    AiAction action,
-    String message, {
+  /// What the Station's AI writes about one chat message. A failure's code
+  /// says why there is nothing.
+  Future<String> askAi(String context, AiAsk ask);
+
+  /// Opens the phone's share window with [text].
+  Future<void> share(String text);
+
+  /// Says [text] with the phone's own voice for [language], in place of
+  /// anything it still says. Answers at its end, false if it was broken off.
+  /// `no_voice` is the code when the phone can't speak that language.
+  Future<bool> speak(
+    String text, {
     required String language,
+    required double speed,
   });
+
+  /// Also gives the sound back to what played before.
+  Future<void> stopSpeaking();
 
   /// This phone stops showing a Completed or Cancelled task.
   Future<void> removeTask(String context, AgentTarget target, String taskId);
@@ -1054,17 +1105,25 @@ class NativeGateway implements AstationGateway {
   Future<void> foldGroups(bool folded) =>
       _invoke<void>('foldGroups', {'folded': folded});
   @override
-  Future<String> askAi(
-    String context,
-    AiAction action,
-    String message, {
+  Future<String> askAi(String context, AiAsk ask) async =>
+      (await _invoke<String>('askAI', {
+        'context': context,
+        'ask': ask.toJson(),
+      }))!;
+  @override
+  Future<void> share(String text) => _invoke<void>('share', {'text': text});
+  @override
+  Future<bool> speak(
+    String text, {
     required String language,
-  }) async => (await _invoke<String>('askAI', {
-    'context': context,
-    'action': action.name,
-    'message': message,
+    required double speed,
+  }) async => (await _invoke<bool>('speak', {
+    'text': text,
     'language': language,
+    'speed': speed,
   }))!;
+  @override
+  Future<void> stopSpeaking() => _invoke<void>('stopSpeaking');
   @override
   Future<String> sendTask(
     String context,

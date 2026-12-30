@@ -22,6 +22,8 @@ private final class SessionDisk {
     }
 }
 
+private let noHelp = ChatHelp(prompt: .constant("")) { _ in "" }
+
 private final class SessionFixture {
     var time: TimeInterval = 0
     var source: AtemSessionContext? = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: "socket-1"),
@@ -2397,8 +2399,8 @@ final class AtemR9PresentationTests: XCTestCase {
         final class Hub: ObservableObject {}
         struct Page: View {
             @ObservedObject var hub: Hub
-            let client: AtemSessionClient, target: AtemSessionTarget
-            var body: some View { AgentChatTimeline(client: client, target: target) }
+            let client: AtemSessionClient, target: AtemSessionTarget, help = noHelp
+            var body: some View { AgentChatTimeline(client: client, target: target, help: help) }
         }
         _ = NSApplication.shared
         let f = SessionFixture(); try f.ready()
@@ -2499,10 +2501,10 @@ final class AtemR9PresentationTests: XCTestCase {
         final class Hub: ObservableObject { @Published var box: CGFloat = 24 }
         struct Page: View {
             @ObservedObject var hub: Hub
-            let client: AtemSessionClient, target: AtemSessionTarget
+            let client: AtemSessionClient, target: AtemSessionTarget, help = noHelp
             var body: some View {
                 VStack(spacing: 0) {
-                    AgentChatTimeline(client: client, target: target)
+                    AgentChatTimeline(client: client, target: target, help: help)
                     Color.clear.frame(height: hub.box)
                 }
             }
@@ -2538,6 +2540,144 @@ final class AtemR9PresentationTests: XCTestCase {
                 XCTAssertEqual(content.frame.height, height, "\(count) messages, box \(box)")
                 XCTAssertEqual(content.frame.height - scroll.contentView.bounds.maxY, 0, accuracy: 2, "the newest message shows with a box of \(box)")
             }
+        }
+    }
+
+    /// Astation's menu opens in place of the system's, and every other click still reaches the messages.
+    @MainActor
+    func testARightClickOpensAstationsMenuForWhatIsUnderIt() throws {
+        let help = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        _ = f.client.readChat(f.target)
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        var own = message("m1", text: "Is it done?", history: true); own["role"] = "user"
+        try event(f, "message", 1, fields: own)
+        try event(f, "message", 2, fields: message("m2", text: "https://example.org/run passed with pgbackrest", history: true))
+        try event(f, "history_end", 3, fields: ["page": page(2)])
+        let hosting = NSHostingView(rootView: AgentChatTimeline(client: f.client, target: f.target, help: help))
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let fields = views(hosting).compactMap { $0 as? NSTextField }
+        let question = try XCTUnwrap(fields.first { $0.stringValue.hasPrefix("Is it") }), answer = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix("pgbackrest") })
+
+        func click(_ type: NSEvent.EventType, _ field: NSView, x: CGFloat, _ flags: NSEvent.ModifierFlags = []) throws -> (view: NSView?, event: NSEvent) {
+            let point = field.convert(NSPoint(x: x, y: 8), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            // Taken from the queue, so it is the app's current event.
+            NSApp.postEvent(event, atStart: true)
+            _ = NSApp.nextEvent(matching: .init(type: type), until: .distantPast, inMode: .default, dequeue: true)
+            return (hosting.hitTest(point), event)
+        }
+        func menu(_ field: NSView, x: CGFloat, _ type: NSEvent.EventType = .rightMouseDown, _ flags: NSEvent.ModifierFlags = []) throws -> [String] {
+            let (view, event) = try click(type, field, x: x, flags)
+            return try XCTUnwrap(view as? ChatMenuView).menu(for: event)?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? []
+        }
+        let whole = ["Copy Message", "Share…", "-", "Listen", "-", "Reply with AI", "Explain with AI"]
+        XCTAssertEqual(try menu(answer, x: 200), whole)
+        XCTAssertEqual(try menu(answer, x: 200, .leftMouseDown, .control), whole)
+        XCTAssertEqual(try menu(answer, x: 20), ["Open Link", "Copy Link", "-", "Copy Message", "Share…", "-", "Reply with AI", "Explain with AI"])
+        XCTAssertEqual(try menu(question, x: 20), ["Copy Message", "Share…", "-", "Listen", "-", "Explain with AI"])
+        XCTAssertTrue(try click(.leftMouseDown, answer, x: 200).view === answer, "selecting works as before")
+
+        answer.selectText(nil)
+        let editor = try XCTUnwrap(answer.currentEditor())
+        editor.selectedRange = (editor.string as NSString).range(of: "pgbackrest")
+        XCTAssertEqual(try menu(answer, x: 200), ["Copy", "Copy Message", "Share…", "-", "Listen to “pgbackrest”", "-", "Reply with AI",
+            "Explain “pgbackrest” with AI", "-", "Look Up “pgbackrest”"])
+        XCTAssertEqual(try menu(question, x: 20).first, "Copy Message", "the words belong to the other message")
+
+        let (view, event) = try click(.rightMouseDown, answer, x: 200)
+        let chosen = try XCTUnwrap((view as? ChatMenuView)?.menu(for: event)), explain = try XCTUnwrap(chosen.items.first { $0.title.hasPrefix("Explain") })
+        _ = explain.target?.perform(explain.action, with: explain)
+        XCTAssertEqual(help.explanation?.words, "pgbackrest")
+        XCTAssertEqual(help.explanation?.message, ChatWords(id: "m2", text: "https://example.org/run passed with pgbackrest"))
+        XCTAssertEqual(help.explanation?.before, [.init(.person, "Is it done?")])
+    }
+
+    /// The explanation takes its room from the chat, whose messages get longer. The one it is about stays in place.
+    @MainActor
+    func testAClosedChatIsLetGo() throws {
+        _ = NSApplication.shared
+        weak var help: ChatHelp?
+        try autoreleasepool {
+            let f = SessionFixture(); try f.ready()
+            _ = f.client.readChat(f.target)
+            try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+            try event(f, "message", 1, fields: message("m1", text: "Done", history: true))
+            try event(f, "history_end", 2, fields: ["page": page(1)])
+            let theirs = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
+            help = theirs
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.alphaValue = 0
+            window.contentView = NSHostingView(rootView: AgentChatTimeline(client: f.client, target: f.target, help: theirs))
+            window.orderBack(nil)
+            for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            window.contentView = nil
+            window.close()
+        }
+        let end = Date().addingTimeInterval(3)
+        while help != nil, Date() < end { autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) } }
+        XCTAssertNil(help)
+    }
+
+    func testTheChatKeepsItsPlaceWhenTheExplanationOpens() throws {
+        final class Hub: ObservableObject { @Published var narrow = false }
+        let help = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            let client: AtemSessionClient, target: AtemSessionTarget, help: ChatHelp
+            var body: some View {
+                AgentChatTimeline(client: client, target: target, help: help, narrow: hub.narrow).padding(.trailing, hub.narrow ? 352 : 0)
+            }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let hub = Hub()
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, help: help))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ done: () -> Bool = { false }) {
+            for _ in 0..<15 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        settle { !f.chats.isEmpty }
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        let lengths = [0, 7, 40, 10, 6, 2, 90, 5, 1, 8, 20]
+        for index in 1...50 {
+            try event(f, "message", UInt64(index), fields: message("m\(index)",
+                text: "Message \(index). " + String(repeating: "with more to read ", count: lengths[index % lengths.count]), history: true))
+        }
+        try event(f, "history_end", 51, fields: ["page": page(50)])
+        settle()
+
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let scroll = try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first), content = try XCTUnwrap(scroll.documentView)
+        /// Where the text of message `index` ends, below the top of the window's content.
+        func end(_ index: Int) throws -> CGFloat {
+            let field = try XCTUnwrap(views(content).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("Message \(index). ") })
+            return field.convert(field.bounds, to: hosting).maxY
+        }
+        for (index, place) in [(50, nil), (49, nil), (30, 300), (20, 500), (6, 100)] as [(Int, CGFloat?)] {
+            if let place {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + (try end(index)) - place)); settle()
+            }
+            let before = try end(index), height = content.frame.height
+            help.explain(ChatWords(id: "m\(index)", text: "x"), words: nil, before: [])
+            hub.narrow = true; settle()
+            XCTAssertGreaterThan(content.frame.height, height * 1.3)
+            XCTAssertEqual(try end(index), before, accuracy: 2, "message \(index), opened")
+            help.closeExplanation()
+            hub.narrow = false; settle()
+            XCTAssertEqual(try end(index), before, accuracy: 2, "message \(index), closed")
+            XCTAssertEqual(content.frame.height, height)
         }
     }
 
