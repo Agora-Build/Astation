@@ -12,6 +12,8 @@ import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
 import 'controller.dart';
+import 'earlier.dart';
+import 'earlier_box.dart';
 import 'gateway.dart';
 import 'message_status.dart';
 import 'models.dart';
@@ -68,12 +70,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     text: widget.controller.draft(widget.target),
   );
   final _typing = FocusNode();
+  final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
 
   @override
   void initState() {
     super.initState();
     _voice.addListener(_spoke);
+    widget.controller.earlier.read(widget.target);
   }
 
   @override
@@ -81,6 +85,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     _voice.removeListener(_spoke);
     _draft.dispose();
     _typing.dispose();
+    _boxScroll.dispose();
     super.dispose();
   }
 
@@ -350,7 +355,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           children: [
                             if (conversation != null &&
                                 conversation.earlier != EarlierMessages.none)
-                              _EarlierMessages(
+                              OlderMessages(
                                 state: conversation.earlier,
                                 oldest: messages.firstOrNull?.id,
                                 load: () =>
@@ -508,10 +513,36 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   null => const SizedBox.shrink(),
                                 },
                           ),
+                        if (!taskMode)
+                          ValueListenableBuilder(
+                            valueListenable: _draft,
+                            builder: (context, draft, _) {
+                              final commands = ChatCommand.starting(draft.text);
+                              if (commands.isNotEmpty) {
+                                return CommandMenu(
+                                  commands,
+                                  onPick: (command) =>
+                                      _open(agent.target, command),
+                                );
+                              }
+                              return switch (controller.walk(agent.target)) {
+                                final walk? => WalkLine(
+                                  walk,
+                                  onBack: () =>
+                                      controller.endWalk(agent.target, walk),
+                                ),
+                                null => const SizedBox.shrink(),
+                              };
+                            },
+                          ),
                         _MessageBox(
                           fieldKey: const ValueKey('message-composer'),
                           controller: _draft,
                           focusNode: _typing,
+                          scroll: _boxScroll,
+                          onSwipe: taskMode
+                              ? null
+                              : (older) => _walk(agent.target, older),
                           listening: _voice.listeningIn == agent.target
                               ? ListeningRow(_voice)
                               : null,
@@ -618,6 +649,27 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (source != null && mounted) {
       await widget.controller.addFiles(target, source);
     }
+  }
+
+  void _walk(AgentTarget target, bool older) {
+    widget.controller.walkBy(target, older: older);
+    // It is read from its start.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _boxScroll.hasClients) _boxScroll.jumpTo(0);
+    });
+  }
+
+  Future<void> _open(AgentTarget target, ChatCommand command) async {
+    final controller = widget.controller..fillBox(target, '');
+    final picked = await showEarlier(
+      context,
+      controller: controller,
+      target: target,
+      command: command,
+    );
+    if (picked == null || !mounted || controller.selected != target) return;
+    controller.fillBox(target, picked);
+    _typing.requestFocus();
   }
 
   Future<void> _speak(AgentTarget target) async {
@@ -736,6 +788,9 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   Future<void> _send(WorkspaceController controller, AgentTarget target) async {
     final original = _draft.text;
+    if (ChatCommand.of(original) case final command?) {
+      return _open(target, command);
+    }
     var result = await controller.send(target);
     if (!mounted || result == null || controller.selected != target) return;
     final holder = result.controller;
@@ -811,6 +866,8 @@ class _MessageBox extends StatelessWidget {
     this.onPasteFiles,
     this.focusNode,
     this.listening,
+    this.scroll,
+    this.onSwipe,
   });
   final Key fieldKey;
   final TextEditingController controller;
@@ -830,6 +887,10 @@ class _MessageBox extends StatelessWidget {
 
   /// Stands under the words in place of all buttons.
   final Widget? listening;
+  final ScrollController? scroll;
+
+  /// With [scroll]: a swipe up (true) or down in the words.
+  final ValueChanged<bool>? onSwipe;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -848,7 +909,17 @@ class _MessageBox extends StatelessWidget {
           children: [
             if (listening == null) ?leading,
             // Stays the same one, with its cursor, when the buttons go.
-            Expanded(key: const ValueKey('field'), child: _field()),
+            Expanded(
+              key: const ValueKey('field'),
+              child: switch (scroll) {
+                final scroll? => BoxSwipe(
+                  scroll: scroll,
+                  onSwipe: enabled && listening == null ? onSwipe : null,
+                  child: _field(),
+                ),
+                null => _field(),
+              },
+            ),
             if (listening == null)
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: controller,
@@ -874,6 +945,7 @@ class _MessageBox extends StatelessWidget {
       key: fieldKey,
       controller: controller,
       focusNode: focusNode,
+      scrollController: scroll,
       onChanged: onChanged,
       enabled: enabled,
       // The keyboard goes, the cursor stays, and both are back afterwards.
@@ -1484,86 +1556,6 @@ class EmptyConversation extends StatelessWidget {
           ],
         ),
       ),
-    ),
-  );
-}
-
-/// The chat's top row. The list builds it as the reader comes near, and it asks
-/// for the page before [oldest] by itself; Retry shows only after a failure.
-class _EarlierMessages extends StatefulWidget {
-  const _EarlierMessages({
-    required this.state,
-    required this.oldest,
-    required this.load,
-  });
-  final EarlierMessages state;
-  final String? oldest;
-  final Future<bool> Function() load;
-
-  @override
-  State<_EarlierMessages> createState() => _EarlierMessagesState();
-}
-
-class _EarlierMessagesState extends State<_EarlierMessages> {
-  bool asked = false;
-  bool refused = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _next();
-  }
-
-  @override
-  void didUpdateWidget(_EarlierMessages old) {
-    super.didUpdateWidget(old);
-    if (widget.state != EarlierMessages.available ||
-        widget.oldest != old.oldest) {
-      asked = refused = false;
-    }
-    _next();
-  }
-
-  void _next() {
-    if (asked || widget.state != EarlierMessages.available) return;
-    // A page that just came may have moved this row out of reach.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !asked) _load();
-    });
-  }
-
-  Future<void> _load() async {
-    asked = true;
-    if (refused) setState(() => refused = false);
-    final loaded = await widget.load();
-    if (mounted && !loaded) setState(() => refused = true);
-  }
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Center(
-      child: refused || widget.state == EarlierMessages.failed
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Flexible(
-                  child: Text(
-                    "Couldn't load older messages.",
-                    style: TextStyle(fontSize: 13, color: AppColors.muted),
-                  ),
-                ),
-                TextButton(onPressed: _load, child: const Text('Retry')),
-              ],
-            )
-          : const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                semanticsLabel: 'Loading older messages',
-              ),
-            ),
     ),
   );
 }

@@ -68,6 +68,9 @@ class PreviewGateway implements AstationGateway {
   @override
   final PreviewSpeech speech = PreviewSpeech();
 
+  @override
+  Future<String?> earlierFolder() async => null;
+
   /// What the phone's windows and the clipboard give next.
   List<({ChatFile? file, String? refusal})> picks = [];
   final pickedFrom = <FileSource>[];

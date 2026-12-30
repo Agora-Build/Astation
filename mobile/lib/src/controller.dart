@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'account_group.dart';
+import 'earlier.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -93,6 +94,7 @@ class WorkspaceController extends ChangeNotifier {
 
   late final readAloud = ReadAloud(gateway);
   late final voice = VoiceInput(this);
+  late final earlier = Earlier(gateway.earlierFolder);
 
   String? selectedHost;
 
@@ -236,6 +238,43 @@ class WorkspaceController extends ChangeNotifier {
   String draft(AgentTarget target) => _drafts[target] ?? '';
   void saveDraft(AgentTarget target, String text) {
     _drafts[target] = text;
+  }
+
+  /// Puts [text] in the box in place of what is there.
+  void fillBox(AgentTarget target, String text) {
+    saveDraft(target, text);
+    notifyListeners();
+  }
+
+  final _walks = <AgentTarget, EarlierWalk>{};
+
+  /// Set while the box holds one of the chat's last messages, unchanged.
+  EarlierWalk? walk(AgentTarget target) {
+    final walk = _walks[target];
+    return walk != null && draft(target) == walk.text ? walk : null;
+  }
+
+  /// Puts the owner's next [older] or newer message of this chat in the box,
+  /// and after the newest what they were writing.
+  void walkBy(AgentTarget target, {required bool older}) {
+    var walk = this.walk(target);
+    if (walk == null) {
+      if (!older) return;
+      walk = EarlierWalk(
+        draft(target),
+        earlier.messages(target).take(10).toList(),
+      );
+    }
+    if (older && walk.at + 1 == walk.messages.length) return;
+    walk.at += older ? 1 : -1;
+    if (walk.at < 0) return endWalk(target, walk);
+    _walks[target] = walk;
+    fillBox(target, walk.text);
+  }
+
+  void endWalk(AgentTarget target, EarlierWalk walk) {
+    _walks.remove(target);
+    fillBox(target, walk.typed);
   }
 
   static const maximumFiles = 10;
@@ -572,6 +611,7 @@ class WorkspaceController extends ChangeNotifier {
       _generation++;
       voice.cancel();
       _drafts.clear();
+      _walks.clear();
       _clearFiles();
       _clearTaskChoices();
       _previews.clear();
@@ -588,6 +628,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    if (next.account?.id case final account?) earlier.open(account);
     _settleEndedOffer(next);
     if (previous?.account != null &&
         previous?.account?.id != next.account?.id) {
@@ -641,6 +682,7 @@ class WorkspaceController extends ChangeNotifier {
         !next.enrolled ||
         (!targets.contains(target) && !awaitingRegistry(target));
     _drafts.removeWhere((target, _) => ended(target));
+    _walks.removeWhere((target, _) => ended(target));
     _files.removeWhere((target, files) {
       if (!ended(target)) return false;
       _dropFiles(files);
@@ -654,6 +696,7 @@ class WorkspaceController extends ChangeNotifier {
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
       if (line.isNotEmpty) _previews[chat.target] = line;
+      earlier.see(chat, agent(chat.target));
     }
     final saved = next.savedChats.map((chat) => chat.target).toSet();
     _previews.removeWhere(
@@ -724,7 +767,10 @@ class WorkspaceController extends ChangeNotifier {
     await gateway.signIn(chooseAccount: chooseAccount);
     _accept(await gateway.readState());
   });
-  Future<void> signOut() => _reset(gateway.signOut);
+  Future<void> signOut() => _reset(() async {
+    await gateway.signOut();
+    await earlier.clear();
+  });
   Future<void> selectEnvironment(ServerEnvironment environment) =>
       _perform(() async {
         if (snapshot?.environment == environment) return;
@@ -746,6 +792,7 @@ class WorkspaceController extends ChangeNotifier {
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
     _drafts.clear();
+    _walks.clear();
     _clearFiles();
     _clearTaskChoices();
     _previews.clear();
@@ -1553,7 +1600,8 @@ class WorkspaceController extends ChangeNotifier {
     ControllerReference? takeover,
   }) async {
     if (!canOperate(target)) return null;
-    final text = draft(target).trim();
+    final typed = draft(target).trim();
+    final text = ChatCommand.forAgent(typed);
     final files = this.files(target);
     final long = utf8.encode(text).length > 32768;
     if (long && files.isNotEmpty) {
@@ -1581,7 +1629,7 @@ class WorkspaceController extends ChangeNotifier {
       if (files.isNotEmpty) {
         _files.remove(target);
         _fileNotes.remove(target);
-        if (draft(target).trim() == text) _drafts.remove(target);
+        if (draft(target).trim() == typed) _drafts.remove(target);
       }
       return result;
     });
@@ -1593,10 +1641,12 @@ class WorkspaceController extends ChangeNotifier {
           'executing',
           'completed',
           'outcome_unknown',
-        ].contains(result.status) &&
-        draft(target).trim() == text) {
-      _drafts.remove(target);
-      notifyListeners();
+        ].contains(result.status)) {
+      earlier.sent(target, agent(target)?.name, text, now());
+      if (draft(target).trim() == typed) {
+        _drafts.remove(target);
+        notifyListeners();
+      }
     }
     return result;
   }
@@ -2493,6 +2543,7 @@ class WorkspaceController extends ChangeNotifier {
       ..stop()
       ..dispose();
     voice.dispose();
+    earlier.dispose();
     super.dispose();
   }
 }

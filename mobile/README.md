@@ -388,6 +388,17 @@ and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), which finds wher
 a sentence ends. They stay out of the phone's backups. Sound is never stored or
 sent; Polish sends the text in the box to the Station's AI.
 
+## Earlier messages and links
+
+A quick swipe up or down in the message box goes through the owner's last 10
+messages of the chat. `/history` lists them, of this chat or of all, and
+`/links` the chat's links. Every other command goes to the agent, and two
+slashes send it one of its own with these names: `//links` arrives as `/links`.
+`earlier.dart` keeps up to 500 messages and 500 links a chat in one file each,
+only on the phone and out of its backups; of more, the least recently used go.
+Signing out, or in with another account, deletes them. `earlier_box.dart` shows
+them, and asks the agent's host for older ones as the list nears its end.
+
 ## Toolchain and dependencies
 
 - Flutter **3.47.9**, framework revision

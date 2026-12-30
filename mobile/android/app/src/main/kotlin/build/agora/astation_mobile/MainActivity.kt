@@ -857,7 +857,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
-            "speechFolder" -> result.success(File(noBackupFilesDir, "speech").apply { mkdirs() }.path)
+            "folder" -> when (val name = call.argument<String>("name")) {
+                "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
+                else -> result.error("unavailable", null, null)
+            }
             "keepAwake" -> {
                 val screen = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 if (call.argument<Boolean>("on") == true) window.addFlags(screen) else window.clearFlags(screen)

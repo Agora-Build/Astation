@@ -1,0 +1,452 @@
+import 'package:flutter/material.dart';
+
+import 'activity.dart';
+import 'controller.dart';
+import 'earlier.dart';
+import 'models.dart';
+import 'theme.dart';
+
+String _time(BuildContext context, DateTime time) => activityTime(
+  time,
+  DateTime.now(),
+  MaterialLocalizations.of(context),
+  use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+);
+
+/// A quick swipe up or down in the box. A text that scrolls does that first,
+/// so there a swipe only counts when it starts at that end of the text.
+class BoxSwipe extends StatefulWidget {
+  const BoxSwipe({
+    super.key,
+    required this.scroll,
+    required this.onSwipe,
+    required this.child,
+  });
+  final ScrollController scroll;
+  final ValueChanged<bool>? onSwipe;
+  final Widget child;
+
+  @override
+  State<BoxSwipe> createState() => _BoxSwipeState();
+}
+
+class _BoxSwipeState extends State<BoxSwipe> {
+  PointerDownEvent? _from;
+  bool _atStart = false, _atEnd = false;
+
+  void _down(PointerDownEvent event) {
+    _from = _from == null ? event : null;
+    final text = widget.scroll.hasClients ? widget.scroll.position : null;
+    _atStart = (text?.extentBefore ?? 0) < 1;
+    _atEnd = (text?.extentAfter ?? 0) < 1;
+  }
+
+  void _up(PointerUpEvent event) {
+    final from = _from;
+    _from = null;
+    if (from == null || from.pointer != event.pointer) return;
+    final way = event.position - from.position;
+    // A longer hold moves the cursor.
+    final quick = event.timeStamp - from.timeStamp < kLongPress;
+    if (!quick || way.dy.abs() < 24 || way.dy.abs() < way.dx.abs() * 2) return;
+    final older = way.dy < 0;
+    if (older ? _atEnd : _atStart) widget.onSwipe?.call(older);
+  }
+
+  static const kLongPress = Duration(milliseconds: 500);
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: _down,
+    onPointerUp: _up,
+    onPointerCancel: (_) => _from = null,
+    child: widget.child,
+  );
+}
+
+/// Which of the owner's last messages stands in the box.
+class WalkLine extends StatelessWidget {
+  const WalkLine(this.walk, {super.key, required this.onBack});
+  final EarlierWalk walk;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 16, bottom: 2),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Your message ${walk.at + 1} of ${walk.messages.length} · '
+            '${_time(context, walk.messages[walk.at].at)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Back to what you were writing',
+          visualDensity: VisualDensity.compact,
+          onPressed: onBack,
+          icon: const Icon(
+            Icons.close_rounded,
+            size: 16,
+            color: AppColors.muted,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Astation's own commands that fit what is typed.
+class CommandMenu extends StatelessWidget {
+  const CommandMenu(this.commands, {super.key, required this.onPick});
+  final List<ChatCommand> commands;
+  final ValueChanged<ChatCommand> onPick;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Material(
+      color: AppColors.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        side: const BorderSide(color: AppColors.line),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final command in commands)
+            InkWell(
+              onTap: () => onPick(command),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      command.name,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        command.about,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: AppColors.muted),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Shows the owner's messages or the chat's links. Answers with what goes in
+/// the box, if anything.
+Future<String?> showEarlier(
+  BuildContext context, {
+  required WorkspaceController controller,
+  required AgentTarget target,
+  required ChatCommand command,
+}) => showModalBottomSheet<String>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) => FractionallySizedBox(
+    heightFactor: .8,
+    child: _EarlierSheet(controller, target, command),
+  ),
+);
+
+class _EarlierSheet extends StatefulWidget {
+  const _EarlierSheet(this.controller, this.target, this.command);
+  final WorkspaceController controller;
+  final AgentTarget target;
+  final ChatCommand command;
+
+  @override
+  State<_EarlierSheet> createState() => _EarlierSheetState();
+}
+
+class _EarlierSheetState extends State<_EarlierSheet> {
+  bool _all = false;
+  bool get _links => widget.command == ChatCommand.links;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.command.about,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _links
+                        ? 'Yours and the agent’s. Tap one to open it.'
+                        : 'Tap one to put it in the message box.',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Close',
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close_rounded, size: 20),
+            ),
+          ],
+        ),
+      ),
+      if (!_links)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          child: SegmentedButton<bool>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: false, label: Text('This chat')),
+              ButtonSegment(value: true, label: Text('All chats')),
+            ],
+            selected: {_all},
+            onSelectionChanged: (picked) {
+              setState(() => _all = picked.first);
+              if (_all) widget.controller.earlier.read();
+            },
+          ),
+        ),
+      const Divider(height: 1),
+      Expanded(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            widget.controller,
+            widget.controller.earlier,
+          ]),
+          builder: (context, _) => _list(context),
+        ),
+      ),
+    ],
+  );
+
+  Widget _list(BuildContext context) {
+    final earlier = widget.controller.earlier;
+    final kept = _links
+        ? earlier.links(widget.target)
+        : earlier.messages(_all ? null : widget.target);
+    final chat = widget.controller.conversation(widget.target);
+    final more = !_all && chat != null && chat.earlier != EarlierMessages.none;
+    if (kept.isEmpty && !more) {
+      return Center(
+        child: Text(
+          _links ? 'No links yet.' : 'No messages yet.',
+          style: const TextStyle(color: AppColors.muted),
+        ),
+      );
+    }
+    return ListView.separated(
+      key: ValueKey(_all),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        8,
+        MediaQuery.paddingOf(context).bottom + 12,
+      ),
+      itemCount: kept.length + (more ? 1 : 0),
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (context, index) => index < kept.length
+          ? (_links ? _link : _message)(context, kept[index])
+          : OlderMessages(
+              state: chat!.earlier,
+              oldest: chat.messages.firstOrNull?.id,
+              load: () => widget.controller.loadEarlier(widget.target),
+            ),
+    );
+  }
+
+  void _pick(Kept kept, [String? text]) {
+    widget.controller.earlier.use(kept, widget.controller.now());
+    Navigator.pop(context, text);
+  }
+
+  Widget _message(BuildContext context, Kept message) => _row(
+    context,
+    message.text,
+    lines: 3,
+    below: [
+      if (_all && message.chat.isNotEmpty) message.chat,
+      _time(context, message.at),
+    ].join(' · '),
+    onTap: () => _pick(message, ChatCommand.asTyped(message.text)),
+  );
+
+  Widget _link(BuildContext context, Kept link) => Row(
+    children: [
+      Expanded(
+        child: _row(
+          context,
+          link.text.replaceFirst(RegExp('^https://'), ''),
+          lines: 2,
+          below:
+              '${switch (link.by) {
+                WrittenBy.you => 'You',
+                WrittenBy.agent => widget.controller.agent(widget.target)?.name ?? 'The agent',
+                WrittenBy.other => 'Another agent',
+              }} · ${_time(context, link.at)}',
+          onTap: () {
+            _pick(link);
+            widget.controller.openExternal(Uri.parse(link.text));
+          },
+        ),
+      ),
+      IconButton(
+        tooltip: 'Put in Message',
+        onPressed: () => _pick(link, link.text),
+        icon: const Icon(
+          Icons.keyboard_return_rounded,
+          size: 20,
+          color: AppColors.muted,
+        ),
+      ),
+    ],
+  );
+
+  Widget _row(
+    BuildContext context,
+    String text, {
+    required int lines,
+    required String below,
+    required VoidCallback onTap,
+  }) => InkWell(
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            text,
+            maxLines: lines,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 15,
+              height: 1.4,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            below,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// The chat's top row. The list builds it as the reader comes near, and it asks
+/// for the page before [oldest] by itself; Retry shows only after a failure.
+class OlderMessages extends StatefulWidget {
+  const OlderMessages({
+    super.key,
+    required this.state,
+    required this.oldest,
+    required this.load,
+  });
+  final EarlierMessages state;
+  final String? oldest;
+  final Future<bool> Function() load;
+
+  @override
+  State<OlderMessages> createState() => _OlderMessagesState();
+}
+
+class _OlderMessagesState extends State<OlderMessages> {
+  bool asked = false;
+  bool refused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _next();
+  }
+
+  @override
+  void didUpdateWidget(OlderMessages old) {
+    super.didUpdateWidget(old);
+    if (widget.state != EarlierMessages.available ||
+        widget.oldest != old.oldest) {
+      asked = refused = false;
+    }
+    _next();
+  }
+
+  void _next() {
+    if (asked || widget.state != EarlierMessages.available) return;
+    // A page that just came may have moved this row out of reach.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !asked) _load();
+    });
+  }
+
+  Future<void> _load() async {
+    asked = true;
+    if (refused) setState(() => refused = false);
+    final loaded = await widget.load();
+    if (mounted && !loaded) setState(() => refused = true);
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12),
+    child: Center(
+      child: refused || widget.state == EarlierMessages.failed
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Flexible(
+                  child: Text(
+                    "Couldn't load older messages.",
+                    style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  ),
+                ),
+                TextButton(onPressed: _load, child: const Text('Retry')),
+              ],
+            )
+          : const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                semanticsLabel: 'Loading older messages',
+              ),
+            ),
+    ),
+  );
+}

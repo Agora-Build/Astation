@@ -1836,12 +1836,15 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "stopSpeaking":
       readAloud.stop()
       reply(nil)
-    case "speechFolder":
+    case "folder":
+      guard let name = args["name"] as? String, ["speech", "earlier"].contains(name) else {
+        reply(FlutterError(code: "unavailable", message: nil, details: nil)); return
+      }
       do {
         var folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-          .appendingPathComponent("speech")
+          .appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // It can be downloaded again.
+        // The model can be downloaded again, and one's messages stay on this phone.
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)

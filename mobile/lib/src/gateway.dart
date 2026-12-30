@@ -209,6 +209,10 @@ abstract class AstationGateway {
   /// What writes down the owner's voice.
   Speech get speech;
 
+  /// Where the owner's earlier messages and the links are kept, out of
+  /// backups.
+  Future<String?> earlierFolder();
+
   /// Lets the owner pick files for a message. Each is a file, or why it can't
   /// be sent.
   Future<List<({ChatFile? file, String? refusal})>> pickFiles(
@@ -1166,8 +1170,12 @@ class NativeGateway implements AstationGateway {
   Future<void> stopSpeaking() => _invoke<void>('stopSpeaking');
   @override
   Speech get speech => _speech;
+  @override
+  Future<String?> earlierFolder() => _folder('earlier');
+  static Future<String?> _folder(String name) =>
+      _methods.invokeMethod<String>('folder', {'name': name});
   static final _speech = PhoneSpeech(
-    folder: () async => (await _methods.invokeMethod<String>('speechFolder'))!,
+    folder: () async => (await _folder('speech'))!,
     keepAwake: (on) => _methods.invokeMethod<void>('keepAwake', {'on': on}),
   );
   static Map<String, Object?> _row(Object? row) =>

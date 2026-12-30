@@ -1,0 +1,385 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+
+import 'models.dart';
+
+enum WrittenBy { you, agent, other }
+
+/// One of the owner's messages, or a link.
+class Kept {
+  Kept._(this._chat, this.text, this.at, this.by, this._used);
+  final _Chat _chat;
+  final String text;
+  final DateTime at;
+  final WrittenBy by;
+
+  /// When the owner last used it, or its time. Of too many, the ones not used
+  /// for the longest time go.
+  DateTime _used;
+  String get chat => _chat.name;
+}
+
+/// Astation's own commands. Everything else with a slash is the agent's.
+enum ChatCommand {
+  history('/history', 'Your messages'),
+  links('/links', 'Links in this chat');
+
+  const ChatCommand(this.name, this.about);
+  final String name, about;
+
+  /// The command [text] is, and nothing besides.
+  static ChatCommand? of(String text) =>
+      values.where((command) => command.name == text.trim()).firstOrNull;
+
+  /// Those that fit what is typed so far.
+  static List<ChatCommand> starting(String text) =>
+      RegExp(r'^/\w*$').hasMatch(text)
+      ? [
+          for (final command in values)
+            if (command.name.startsWith(text)) command,
+        ]
+      : const [];
+
+  /// Two slashes are a command of the agent's own: `//links` is its `/links`.
+  static String forAgent(String text) =>
+      RegExp(r'^//[A-Za-z][\w:-]*(?=\s|$)').hasMatch(text)
+      ? text.substring(1)
+      : text;
+
+  /// What was sent, as one types it.
+  static String asTyped(String sent) => of(sent) == null ? sent : '/$sent';
+}
+
+/// The web addresses in [text]. One that may still be half [written] at the
+/// end is left out.
+List<String> linksIn(String text, {bool written = true}) {
+  final links = <String>{};
+  for (final match in _link.allMatches(text)) {
+    if (!written && match.end == text.length) continue;
+    if (_userPart.hasMatch(text.substring(match.end))) continue;
+    var url = match[0]!;
+    while (_after.hasMatch(url) ||
+        url.endsWith(')') &&
+            ')'.allMatches(url).length > '('.allMatches(url).length) {
+      url = url.substring(0, url.length - 1);
+    }
+    links.add(url);
+  }
+  return links.toList();
+}
+
+final _link = RegExp(
+  r'https?://[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?'
+  r"(?:[/?#][A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]*)?",
+);
+final _userPart = RegExp(r'^:?[^\s/]*@');
+final _after = RegExp(r"[.,;:!?'*_~]$");
+
+/// Going through one's last messages in the box.
+class EarlierWalk {
+  EarlierWalk(this.typed, this.messages);
+
+  /// What stood in the box before.
+  final String typed;
+
+  /// Newest first.
+  final List<Kept> messages;
+  int at = -1;
+  String get text => ChatCommand.asTyped(messages[at].text);
+}
+
+/// The owner's messages and the links of every chat, kept only on this phone.
+class Earlier extends ChangeNotifier {
+  Earlier(this._folder);
+
+  /// Where they are kept, out of backups. Null keeps them only in memory.
+  final Future<String?> Function() _folder;
+
+  static const kept = 500;
+  // The box takes no more.
+  static const _longest = 32768;
+
+  Directory? _account;
+  String? _owner;
+  bool _disposed = false;
+  Future<void> _ready = Future.value();
+  final _chats = <String, _Chat>{};
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  static String _hash(String text) =>
+      sha256.convert(utf8.encode(text)).toString().substring(0, 32);
+  static String _key(AgentTarget target) =>
+      _hash('${target.host}\n${target.session}');
+
+  _Chat _chat(AgentTarget target) => _at(_key(target));
+  _Chat _at(String key) => _chats.putIfAbsent(key, () => _Chat(key));
+
+  /// Another account's are deleted.
+  void open(String owner) {
+    if (owner == _owner) return;
+    _owner = owner;
+    _chats.clear();
+    _account = null;
+    _ready = _ready.then((_) => _open(owner));
+    notifyListeners();
+  }
+
+  Future<void> _open(String owner) async {
+    try {
+      final folder = await _folder();
+      if (folder == null || owner != _owner) return;
+      final own = Directory('$folder/${_hash(owner)}');
+      await for (final other in Directory(folder).list()) {
+        if (other.path != own.path) await other.delete(recursive: true);
+      }
+      _account = await own.create();
+    } on Exception catch (_) {}
+  }
+
+  /// Signing out leaves nothing behind.
+  Future<void> clear() {
+    _owner = null;
+    _account = null;
+    _chats.clear();
+    notifyListeners();
+    return _ready = _ready.then((_) async {
+      try {
+        final folder = await _folder();
+        if (folder == null) return;
+        await for (final old in Directory(folder).list()) {
+          await old.delete(recursive: true);
+        }
+      } on Exception catch (_) {}
+    });
+  }
+
+  /// Takes what is new in a chat as it stands now.
+  void see(Conversation conversation, AgentSummary? agent) {
+    final chat = _chat(conversation.target);
+    final working = agent?.activity == AgentActivity.working;
+    var changed = false;
+    if (agent != null && agent.name != chat.name) {
+      chat.name = agent.name;
+      changed = true;
+    }
+    final last = conversation.messages.lastOrNull;
+    for (final message in conversation.messages) {
+      final written =
+          !working ||
+          message.role != MessageRole.assistant ||
+          !identical(message, last);
+      final seen = (message.id, message.markdown.length);
+      if (chat.seen.contains(seen)) continue;
+      if (written) chat.seen.add(seen);
+      final (text, by) = _words(message);
+      if (text == null) continue;
+      changed |= chat.add(text, message.createdAt, by, written: written);
+    }
+    if (changed) _changed(chat);
+  }
+
+  static (String?, WrittenBy) _words(ChatMessage message) {
+    if (message.role == MessageRole.assistant) {
+      return (message.markdown, WrittenBy.agent);
+    }
+    if (message.role != MessageRole.user) return (null, WrittenBy.other);
+    final framed = FramedPrompt.parse(message.markdown);
+    if (framed == null) return (message.markdown, WrittenBy.you);
+    final own = framed.isTask && framed.sender.startsWith('member:');
+    return (framed.text, own ? WrittenBy.you : WrittenBy.other);
+  }
+
+  /// The owner just sent it.
+  void sent(AgentTarget target, String? name, String text, DateTime at) {
+    final chat = _chat(target);
+    if (name != null) chat.name = name;
+    if (chat.add(text, at, WrittenBy.you)) _changed(chat);
+  }
+
+  /// The owner opened the link, or put it or the message in the box.
+  void use(Kept kept, DateTime now) {
+    kept._used = now;
+    _changed(kept._chat);
+  }
+
+  void _changed(_Chat chat) {
+    notifyListeners();
+    chat.changed = true;
+    _ready = _ready.then((_) async {
+      await _read(chat);
+      await _save(chat);
+    });
+  }
+
+  /// Null once the account is another one.
+  File? _file(_Chat chat) => switch (_account) {
+    final account? when _chats[chat.key] == chat => File(
+      '${account.path}/${chat.key}.json',
+    ),
+    _ => null,
+  };
+
+  Future<void> _read(_Chat chat) async {
+    final file = _file(chat);
+    if (chat.read || file == null) return;
+    chat.read = true;
+    try {
+      if (await file.exists()) {
+        chat.addSaved(jsonDecode(await file.readAsString()));
+        notifyListeners();
+      }
+    } on Exception catch (_) {}
+  }
+
+  Future<void> _save(_Chat chat) async {
+    final file = _file(chat);
+    if (!chat.changed || file == null) return;
+    chat.changed = false;
+    try {
+      final next = File('${file.path}.new');
+      await next.writeAsString(jsonEncode(chat.toSave()), flush: true);
+      await next.rename(file.path);
+    } on Exception catch (_) {
+      chat.changed = true;
+    }
+  }
+
+  /// Reads what is kept of [target]'s chat, or of every chat.
+  Future<void> read([AgentTarget? target]) => _ready = _ready.then((_) async {
+    if (target != null) return _read(_chat(target));
+    try {
+      final account = _account;
+      if (account == null) return;
+      await for (final file in account.list()) {
+        final name = file.uri.pathSegments.last;
+        if (!name.endsWith('.json')) continue;
+        await _read(_at(name.substring(0, name.length - 5)));
+      }
+    } on Exception catch (_) {}
+  });
+
+  /// Newest first; of every chat without a [target].
+  List<Kept> messages([AgentTarget? target]) => _newest([
+    for (final chat in target == null ? _chats.values : [_chat(target)])
+      ...chat.messages.values,
+  ]);
+
+  List<Kept> links(AgentTarget target) =>
+      _newest(_chat(target).links.values.toList());
+
+  /// Of two at one time the later one is the newer.
+  static List<Kept> _newest(List<Kept> all) {
+    final rows = all.reversed.toList();
+    mergeSort(rows, compare: (a, b) => b.at.compareTo(a.at));
+    return rows;
+  }
+}
+
+class _Chat {
+  _Chat(this.key);
+
+  /// Its file's name.
+  final String key;
+  String name = '';
+  final messages = <String, Kept>{}, links = <String, Kept>{};
+
+  /// The messages looked at, each with its length, which grows while the
+  /// agent writes.
+  final seen = <(String, int)>{};
+  bool read = false, changed = false;
+
+  /// Whether anything in it is new.
+  bool add(String words, DateTime at, WrittenBy by, {bool written = true}) {
+    final text = words.trim();
+    var changed =
+        by == WrittenBy.you &&
+        text.isNotEmpty &&
+        text.length <= Earlier._longest &&
+        _keep(messages, text, at, by, at);
+    for (final url in linksIn(words, written: written)) {
+      changed |= _keep(links, url, at, by, at);
+    }
+    return changed;
+  }
+
+  /// Each stands once, with its newest time.
+  bool _keep(
+    Map<String, Kept> all,
+    String text,
+    DateTime at,
+    WrittenBy by,
+    DateTime used,
+  ) {
+    final had = all[text];
+    if (had != null && had._used.isAfter(used)) used = had._used;
+    if (had != null && !at.isAfter(had.at)) {
+      final newer = used.isAfter(had._used);
+      had._used = used;
+      return newer;
+    }
+    all.remove(text);
+    all[text] = Kept._(this, text, at, by, used);
+    return true;
+  }
+
+  void addSaved(Object? saved) {
+    if (saved case {
+      'name': final String name,
+      'messages': final List own,
+      'links': final List found,
+    }) {
+      if (this.name.isEmpty) this.name = name;
+      for (final (all, rows) in [(messages, own), (links, found)]) {
+        for (final row in rows) {
+          if (row case [
+            final String text,
+            final int at,
+            final String by,
+            final int used,
+          ]) {
+            _keep(
+              all,
+              text,
+              DateTime.fromMillisecondsSinceEpoch(at),
+              WrittenBy.values.asNameMap()[by] ?? WrittenBy.other,
+              DateTime.fromMillisecondsSinceEpoch(used),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  Map<String, Object> toSave() => {
+    'name': name,
+    'messages': _rows(messages),
+    'links': _rows(links),
+  };
+
+  static List<Object> _rows(Map<String, Kept> all) {
+    final rows = all.values.toList()
+      ..sort((a, b) => b._used.compareTo(a._used));
+    return [
+      for (final kept in rows.take(Earlier.kept))
+        [
+          kept.text,
+          kept.at.millisecondsSinceEpoch,
+          kept.by.name,
+          kept._used.millisecondsSinceEpoch,
+        ],
+    ];
+  }
+}
