@@ -102,6 +102,13 @@ void main() {
     // The keyboard's own undo went back already.
     expect(steps.canGoForward('3'), isTrue);
     expect(steps.back('3'), 'own');
+    // Several undos in a row, too.
+    steps
+      ..keep('3')
+      ..keep('4');
+    expect(steps.canGoBack('own'), isFalse);
+    expect(steps.forward('own'), '3');
+    expect(steps.forward('3'), '4');
   });
 
   testWidgets('Translate asks for the language once and goes back', (
