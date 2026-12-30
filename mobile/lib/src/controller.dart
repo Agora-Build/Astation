@@ -197,6 +197,12 @@ class WorkspaceController extends ChangeNotifier {
     return null;
   }
 
+  /// What the pages call a host, or its ID when this phone doesn't know it.
+  String hostName(String id) => switch (host(id)) {
+    final HostSummary known => hostTitle(known, snapshot!.hosts),
+    null => id,
+  };
+
   List<RecentChat> get recentChats {
     final state = snapshot;
     if (state == null) return [];

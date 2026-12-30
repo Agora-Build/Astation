@@ -137,6 +137,13 @@ class AccountSummary {
   );
 }
 
+/// What a host is called: its name, with the end of its ID when another host
+/// has the same one.
+String hostTitle(HostSummary host, List<HostSummary> all) =>
+    all.where((other) => other.shortName == host.shortName).length > 1
+    ? '${host.shortName} · ${host.id.split('-').last}'
+    : host.shortName;
+
 @immutable
 class HostSummary {
   const HostSummary({
@@ -209,12 +216,6 @@ class HostSummary {
             RegExp(r'^[0-9a-f]+$').hasMatch(part.substring(dash + 1))
         ? part.substring(0, dash)
         : part;
-  }
-
-  String get displayName {
-    final named = hostName;
-    if (named != null) return '\u2068$named\u2069 · $id';
-    return id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $id';
   }
 
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
@@ -1725,10 +1726,6 @@ class IntegrationAccessReview {
   final DateTime expires;
 }
 
-/// A host's checked name in a bidi isolate, beside its atem_id.
-String custodyHostLabel(String host, String? name) =>
-    name == null ? host : '\u2068$name\u2069 ($host)';
-
 /// A host removal that didn't finish.
 @immutable
 class HostRemovalOffer {
@@ -1746,7 +1743,7 @@ class HostRemovalOffer {
 
   /// A signed removal is saved; Cancel Removal drops it.
   final bool canCancel;
-  String get hostLabel => custodyHostLabel(host, hostName);
+  String get hostLabel => hostName == null ? host : '\u2068$hostName\u2069';
 
   factory HostRemovalOffer.fromJson(Map<String, Object?> json) =>
       HostRemovalOffer(

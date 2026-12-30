@@ -105,13 +105,12 @@ class _GroupSheetState extends State<_GroupSheet> with SheetSaving {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller,
     builder: (context, _) {
-      final host = widget.controller.host(widget.host);
       final rows = [
         ('', 'Not now'),
         for (final group in loaded.groups) (group.id, group.name),
       ];
       return AccountSheet(
-        title: 'Add ${host?.shortName ?? widget.host} to a group?',
+        title: 'Add ${widget.controller.hostName(widget.host)} to a group?',
         text: GroupRules.hostsText,
         problem: problem,
         button: picked.isEmpty ? 'Done' : 'Add with $deviceCheck',

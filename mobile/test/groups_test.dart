@@ -1156,7 +1156,9 @@ void main() {
     expect(named.shortName, '\u2068Studio Mac\u2069');
   });
 
-  testWidgets('two hosts with one name show their IDs', (tester) async {
+  testWidgets('two hosts with one name show the ends of their IDs', (
+    tester,
+  ) async {
     final gateway =
         _gateway(
             groups: [
@@ -1179,7 +1181,7 @@ void main() {
           ];
     await _open(tester, gateway);
     await _tap(tester, _key('group-p1'));
-    expect(_in(_key('group-host-$_truck'), _truck), findsOneWidget);
+    expect(_in(_key('group-host-$_truck'), 'Truck · 1a2b3c4d'), findsOneWidget);
     expect(_in(_key('group-host-x'), 'Truck · x'), findsOneWidget);
     await gateway.dispose();
   });

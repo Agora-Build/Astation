@@ -53,7 +53,7 @@ void main() {
         ],
       );
       expect(
-        find.text('Removing \u2068Studio\u2069 (host-a) didn’t finish'),
+        find.text('Removing \u2068Studio\u2069 didn’t finish'),
         findsOneWidget,
       );
       expect(find.text('Removing host-b didn’t finish'), findsOneWidget);

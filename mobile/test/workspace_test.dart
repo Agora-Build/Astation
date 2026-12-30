@@ -736,7 +736,7 @@ void main() {
           find.descendant(of: card, matching: finder);
       final preview = inCard(find.byKey(const ValueKey('chat-preview')));
       final host = inCard(find.byKey(const ValueKey('chat-host')));
-      expect(tester.widget<Text>(host).data, 'genie-preview');
+      expect(tester.widget<Text>(host).data, 'Genie');
       expect(inCard(find.textContaining(provider)), findsNothing);
 
       final line = tester.renderObject<RenderParagraph>(preview);
@@ -1030,13 +1030,10 @@ void main() {
     await tester.pumpAndSettle();
     final title = find.byKey(const ValueKey('machine-name-Brents-Worki'));
     expect(tester.widget<Text>(title).data, '\u2068Brents-Working-Truck\u2069');
+    // Once: its ID is on its own page.
     expect(
-      tester
-          .widget<Text>(
-            find.byKey(const ValueKey('host-name-Brents-Worki-14021bef')),
-          )
-          .data,
-      '\u2068Brents-Working-Truck\u2069 · Brents-Worki-14021bef',
+      find.byKey(const ValueKey('host-name-Brents-Worki-14021bef')),
+      findsNothing,
     );
     // Its own page is headed by the name too, over the ID.
     await tester.tap(
@@ -1304,7 +1301,10 @@ void main() {
     gateway.drop();
     await tester.pumpAndSettle();
     expect(find.text('Astation mobile'), findsOneWidget);
-    expect(find.textContaining('Codex on '), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('chat-header-host'))).data,
+      'Genie',
+    );
     expect(words, findsOneWidget);
     expect(older, findsNothing);
     expect(box, findsNothing);

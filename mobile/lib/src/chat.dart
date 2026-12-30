@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
-import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
@@ -145,7 +144,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          host?.displayName ?? widget.target.host,
+                          controller.hostName(widget.target.host),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 12),
@@ -269,7 +268,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${agent.provider} on ${controller.host(agent.target.host)?.displayName ?? agent.target.host}',
+                              controller.hostName(agent.target.host),
+                              key: const ValueKey('chat-header-host'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -1884,7 +1884,8 @@ class MessageView extends StatelessWidget {
 
   Widget _bubble(BuildContext context) {
     final framed = FramedPrompt.parse(message.markdown);
-    final host = controller.host(target?.host)?.shortName ?? 'the host';
+    final id = target?.host;
+    final host = id == null ? 'the host' : controller.hostName(id);
     final body = _bubbleBody(
       context,
       controller,
@@ -1917,7 +1918,7 @@ class MessageView extends StatelessWidget {
         : null;
     final sender = host == null
         ? 'Message from an agent'
-        : 'Message from ${controller.host(host)?.displayName ?? host}';
+        : 'Message from ${controller.hostName(host)}';
     final label = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -2060,7 +2061,7 @@ class _SendingMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final host = controller.host(target.host)?.shortName ?? target.host;
+    final host = controller.hostName(target.host);
     return _OwnBubble(
       // The line's buttons reach below it.
       space:
@@ -3225,8 +3226,7 @@ Future<void> showConversationSwitcher(
                           subtitle: Text(
                             [
                               if (chat.provider.isNotEmpty) chat.provider,
-                              controller.host(chat.target.host)?.displayName ??
-                                  chat.target.host,
+                              controller.hostName(chat.target.host),
                             ].join(' · '),
                             style: const TextStyle(fontSize: 10),
                           ),
@@ -3290,10 +3290,7 @@ Future<void> showAgentDetails(
               contentPadding: EdgeInsets.zero,
               leading: ProviderSymbol(provider: agent.provider),
               title: Text(agent.name),
-              subtitle: Text(
-                controller.host(agent.target.host)?.displayName ??
-                    agent.target.host,
-              ),
+              subtitle: Text(controller.hostName(agent.target.host)),
               trailing: const Icon(Icons.swap_horiz),
               onTap: () {
                 Navigator.pop(sheetContext);
@@ -3449,8 +3446,7 @@ Future<void> _confirmStop(
 ) async {
   final scope = controller.snapshot?.context;
   if (scope == null) return;
-  final host =
-      controller.host(agent.target.host)?.displayName ?? agent.target.host;
+  final host = controller.hostName(agent.target.host);
   final confirmed = await showDialog<bool>(
     context: sheet,
     builder: (context) => AlertDialog(

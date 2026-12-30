@@ -616,7 +616,7 @@ class ApprovalPreview extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '${agent?.provider ?? 'Agent'} on ${controller.host(request.target.host)?.displayName ?? request.target.host}',
+                      '${agent?.provider ?? 'Agent'} on ${controller.hostName(request.target.host)}',
                       style: const TextStyle(
                         fontSize: 10,
                         color: AppColors.muted,
@@ -847,7 +847,7 @@ class ChatCard extends StatelessWidget {
       key: ValueKey('chat-${chat.target.key}'),
       controller: controller,
       chat: chat,
-      host: controller.host(chat.target.host)?.displayName ?? chat.target.host,
+      host: controller.hostName(chat.target.host),
       onTap: agent == null
           ? controller.busy || !controller.foreground
                 ? null
@@ -1095,7 +1095,7 @@ class _AgentsHomeState extends State<AgentsHome> {
     ),
     // Atem names a host by its machine, so the name usually
     // repeats the start of the ID shown below.
-    if (host.displayName != host.id) ...[
+    if (host.shortName != host.id) ...[
       Text(
         host.shortName,
         style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
@@ -1198,7 +1198,7 @@ class _AgentsHomeState extends State<AgentsHome> {
         for (final chat in controller.recentChats)
           if (found(
             '${chat.name} ${providerName(chat.provider)} ${chat.provider} '
-            '${controller.host(chat.target.host)?.displayName ?? chat.target.host}',
+            '${chat.target.host} ${controller.hostName(chat.target.host)}',
           ))
             chat,
     ];
@@ -1208,7 +1208,7 @@ class _AgentsHomeState extends State<AgentsHome> {
     ];
     final hosts = [
       for (final host in state.hosts)
-        if (found('${host.name} ${host.displayName}')) host,
+        if (found('${host.id} ${host.shortName}')) host,
     ];
     // A new group is saved on top of the groups read last.
     final canAdd =
@@ -1582,9 +1582,11 @@ class _MachineCard extends StatelessWidget {
     // The ID keeps at most 12 characters of the hostname; a name all its
     // hosts report is the whole one.
     final names = {for (final host in hosts) host.hostName};
-    final title = names.length == 1 && names.first != null
-        ? '\u2068${names.first}\u2069'
-        : machine;
+    final title = names.length != 1 || names.first == null
+        ? machine
+        : hosts.length == 1
+        ? controller.hostName(hosts.single.id)
+        : hosts.first.shortName;
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: QuietCard(
@@ -1632,7 +1634,13 @@ class _MachineCard extends StatelessWidget {
             ),
             for (final (index, host) in hosts.indexed) ...[
               if (index > 0) const Divider(height: 28),
-              _HostRow(controller: controller, host: host),
+              _HostRow(
+                controller: controller,
+                host: host,
+                name: hosts.length > 1 || host.hostName == null
+                    ? controller.hostName(host.id)
+                    : null,
+              ),
             ],
           ],
         ),
@@ -1642,9 +1650,16 @@ class _MachineCard extends StatelessWidget {
 }
 
 class _HostRow extends StatelessWidget {
-  const _HostRow({required this.controller, required this.host});
+  const _HostRow({
+    required this.controller,
+    required this.host,
+    required this.name,
+  });
   final WorkspaceController controller;
   final HostSummary host;
+
+  /// Null when the card's own title names it.
+  final String? name;
   @override
   Widget build(BuildContext context) {
     final connected = host.status == HostStatus.connected;
@@ -1662,35 +1677,40 @@ class _HostRow extends StatelessWidget {
         LayoutBuilder(
           builder: (context, row) => Row(
             children: [
-              Expanded(
-                child: Semantics(
-                  label: [
-                    host.displayName,
-                    if (host.status case final HostStatus status) status.label,
-                  ].join(', '),
-                  excludeSemantics: true,
-                  child: Text(
-                    host.displayName,
-                    key: ValueKey('host-name-${host.id}'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'PlexMono',
-                      fontSize: 12,
-                      color: connected ? AppColors.live : AppColors.muted,
+              if (name case final name?) ...[
+                Expanded(
+                  child: Semantics(
+                    label: [
+                      name,
+                      if (host.status case final HostStatus status)
+                        status.label,
+                    ].join(', '),
+                    excludeSemantics: true,
+                    child: Text(
+                      name,
+                      key: ValueKey('host-name-${host.id}'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'PlexMono',
+                        fontSize: 12,
+                        color: connected ? AppColors.live : AppColors.muted,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
+                const SizedBox(width: 12),
+              ],
               HostStatusDot(
                 key: ValueKey('host-dot-${host.id}'),
                 status: host.status,
               ),
               const SizedBox(width: 6),
-              // The name keeps at least about half the row.
+              // A name keeps at least about half the row.
               ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: row.maxWidth * .55),
+                constraints: BoxConstraints(
+                  maxWidth: row.maxWidth * (name == null ? .9 : .55),
+                ),
                 child: Text(
                   detail,
                   key: ValueKey('host-detail-${host.id}'),
@@ -2125,7 +2145,7 @@ Future<void> showLaunchAgent(
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Run on ${host.displayName}',
+                    'Run on ${controller.hostName(host.id)}',
                     style: const TextStyle(
                       color: AppColors.muted,
                       fontSize: 12,
@@ -2224,7 +2244,7 @@ Future<void> showLaunchAgent(
                             launchKeyLine(
                               profile.provider,
                               choice,
-                              host.shortName,
+                              controller.hostName(host.id),
                               group,
                               own,
                               items,

@@ -145,36 +145,22 @@ void main() {
     }
   });
 
-  test(
-    'a host name shows in a bidi isolate beside the ID, never in its place',
-    () {
-      HostSummary host(String name) => HostSummary.fromJson({
-        'id': 'Genie-0fed43X-b744b8c3',
-        'name': 'Genie-0fed43X-b744b8c3',
-        'platform': 'Atem host',
-        'status': 'available',
-        'hostName': name,
-      });
-      expect(
-        host('私のパソコン').displayName,
-        '\u2068私のパソコン\u2069 · Genie-0fed43X-b744b8c3',
-      );
-      expect(
-        host('اللابتوب').displayName,
-        startsWith('\u2068اللابتوب\u2069 · '),
-      );
-      expect(host('اللابتوب').id, 'Genie-0fed43X-b744b8c3');
-      expect(
-        HostSummary.fromJson({
-          'id': 'Genie-0fed43X-b744b8c3',
-          'name': 'Genie-0fed43X-b744b8c3',
-          'platform': 'Atem host',
-          'status': 'available',
-        }).displayName,
-        'Genie-0fed43X-b744b8c3',
-      );
-    },
-  );
+  test('a host shows its name, and its ID’s end only beside a namesake', () {
+    HostSummary host(String id, String? name) => HostSummary.fromJson({
+      'id': id,
+      'name': id,
+      'platform': 'Atem host',
+      'status': 'available',
+      'hostName': ?name,
+    });
+    final genie = host('Genie-0fed43X-b744b8c3', '私のパソコン');
+    final unnamed = host('Genie-0fed43X-11112222', null);
+    expect(hostTitle(genie, [genie, unnamed]), '\u2068私のパソコン\u2069');
+    expect(hostTitle(unnamed, [genie, unnamed]), 'Genie-0fed43X-11112222');
+    final other = host('Truck-0fed43X-33334444', '私のパソコン');
+    expect(hostTitle(genie, [genie, other]), '\u2068私のパソコン\u2069 · b744b8c3');
+    expect(hostTitle(other, [genie, other]), '\u2068私のパソコン\u2069 · 33334444');
+  });
 
   test('an account keeps only a real name and an https picture', () {
     final full = AccountSummary.fromJson({

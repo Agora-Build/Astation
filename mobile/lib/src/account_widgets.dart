@@ -185,13 +185,6 @@ class _ManagerScopeState<T extends ChangeNotifier>
   Widget build(BuildContext context) => widget.builder(context, _open?.value);
 }
 
-/// A host's row title: its short name, with its ID when another host has the
-/// same one.
-String hostTitle(HostSummary host, List<HostSummary> all) =>
-    all.where((other) => other.shortName == host.shortName).length > 1
-    ? host.displayName
-    : host.shortName;
-
 /// A section's label and line, as [SectionLabel] draws them, with Change at
 /// the end of the line.
 class AccountSection extends StatelessWidget {
