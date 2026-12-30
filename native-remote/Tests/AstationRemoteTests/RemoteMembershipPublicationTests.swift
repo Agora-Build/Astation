@@ -137,6 +137,17 @@ final class RemoteMembershipPublicationTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandsNeedAllFivePermissions() throws {
+        let f = try PublicationFixture()
+        let all = ["approval", "interrupt", "launch", "prompt", "stop"]
+        XCTAssertTrue(try RemoteServiceReview(approval: serviceApproval(f, operations: all + ["view"])).sendsCommands)
+        for missing in all {
+            let rest = all.filter { $0 != missing } + ["view"]
+            XCTAssertFalse(try RemoteServiceReview(approval: serviceApproval(f, operations: rest)).sendsCommands, missing)
+        }
+    }
+
+    @MainActor
     func testNotifyRequiresMessageAndPromptAndUnknownScopesFailClosed() throws {
         let f = try PublicationFixture(), approval = try serviceApproval(f)
         for scopes in [["agent.view", "agent.notify"], ["agent.view", "agent.message", "agent.notify"],

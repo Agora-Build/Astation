@@ -78,13 +78,14 @@ class PreviewGateway implements AstationGateway {
   /// Whether the Station has a voice, the discussions begun, what the owner
   /// did in them, and what the phone's native side says of them.
   bool voice = true;
+  String? repo = 'Astation';
   final talks = <({int id, AgentTarget target, TalkAbout about})>[];
   final talkCalls = <String>[];
   final talkStates = StreamController<TalkState>.broadcast();
   final awakeFor = <Object>{};
 
   @override
-  Future<String?> talkRepo(String host, String folder) async => 'Astation';
+  Future<String?> talkRepo(String host, String folder) async => repo;
   @override
   Future<bool> offersTalk(String context) async => voice;
   @override

@@ -991,7 +991,7 @@ final class PhoneAgentWorkspace {
       }
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
         "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools,
-        "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId)]
+        "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId), "command": message.command == true]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     let failed = snapshot.closed || snapshot.error != nil

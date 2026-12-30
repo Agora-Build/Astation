@@ -425,7 +425,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private func closeTalk() { MainActor.assumeIsolated { talk.close() } }
 
     @MainActor private func makeTalk() -> ChatTalk {
-        let repo = { [weak self] in self.flatMap { page in page.opened.map { page.hubManager.repo(of: $0, host: page.chat?.atem_device_id) } } ?? "" }
+        let repo = { [weak self] in self.flatMap { page in page.opened.map { page.hubManager.repo(of: $0, host: page.chat?.atem_device_id) ?? $0.agentID } } ?? "" }
         let talk = ChatTalk(.init(
             refusal: { [hubManager] in TalkVoice.refusal(hubManager.rtcManager) },
             isAllowed: { [hubManager] in hubManager.talkRepos?.contains(repo()) == true },

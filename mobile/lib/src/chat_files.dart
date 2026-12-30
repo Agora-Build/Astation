@@ -227,6 +227,7 @@ class SendingLine extends StatelessWidget {
     required this.message,
     required this.part,
     required this.host,
+    required this.agent,
     required this.arrived,
     required this.onCancel,
     required this.onRetry,
@@ -234,6 +235,7 @@ class SendingLine extends StatelessWidget {
   final SendingMessage message;
   final ValueListenable<double> part;
   final String host;
+  final String agent;
 
   /// The time [message] was on the host.
   final String arrived;
@@ -291,6 +293,9 @@ class SendingLine extends StatelessWidget {
               SendingState.held => const MessageFoot(
                 'Another device controls this agent.',
               ),
+              SendingState.menu => MessageFoot(
+                '$agent has a menu open, so this wasn’t sent.',
+              ),
               SendingState.failed => MessageFoot(
                 message.detail ?? 'It couldn’t be sent. Try again.',
                 color: Theme.of(context).colorScheme.error,
@@ -303,6 +308,12 @@ class SendingLine extends StatelessWidget {
                   _Choice(
                     'Take Over and Send',
                     () => onRetry(takeover: true),
+                    first: true,
+                  ),
+                if (message.state == SendingState.menu)
+                  _Choice(
+                    'Close Menu and Send',
+                    () => onRetry(takeover: false),
                     first: true,
                   ),
                 if (message.state == SendingState.failed)

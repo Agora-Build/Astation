@@ -538,6 +538,9 @@ enum SendingState {
 
   /// Another device controls the agent.
   held,
+
+  /// The agent has a menu open, which would take the message's keys.
+  menu,
   failed,
 }
 
@@ -689,6 +692,7 @@ class ChatMessage {
     this.notes = const [],
     this.files = const [],
     this.discussed = false,
+    this.command = false,
   });
   final String id;
   final MessageRole role;
@@ -700,6 +704,9 @@ class ChatMessage {
 
   /// A real-time discussion sent it.
   final bool discussed;
+
+  /// A command of the agent's own, such as /compact.
+  final bool command;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is
@@ -795,6 +802,7 @@ class ChatMessage {
     tools: _list(json['tools'], ToolActivity.fromJson, maximum: 64),
     files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
     discussed: _bool(json, 'discussed'),
+    command: json['command'] == true,
   );
 }
 

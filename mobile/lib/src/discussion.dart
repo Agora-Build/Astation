@@ -54,7 +54,8 @@ class Discussion extends ChangeNotifier {
         };
 
   AgentTarget? _target;
-  String _chat = '', _repo = '';
+  String _chat = '';
+  String? _repo;
   // Bumped whenever the panel closes, so that late answers are dropped. Also
   // the discussion's number.
   int _run = 0;
@@ -77,8 +78,9 @@ class Discussion extends ChangeNotifier {
     try {
       repo = await _gateway.talkRepo(target.host, agent.name);
     } catch (_) {}
-    _repo = repo ?? agent.name;
-    final allowed = await _controller.earlier.mayTalkAbout(_repo);
+    if (run != _run) return;
+    _repo = repo;
+    final allowed = await _controller.earlier.mayTalkAbout(_place);
     if (run != _run) return;
     if (allowed) return _start();
     try {
@@ -92,9 +94,13 @@ class Discussion extends ChangeNotifier {
     }
   }
 
+  /// What the owner allows: the repo, or only this chat when the repo isn't
+  /// known.
+  String get _place => _repo ?? _target!.session;
+
   void allow() {
     if (page != TalkPage.ask) return;
-    _controller.earlier.allowTalkAbout(_repo);
+    _controller.earlier.allowTalkAbout(_place);
     unawaited(_start());
   }
 
@@ -117,7 +123,7 @@ class Discussion extends ChangeNotifier {
       await _gateway.startTalk(_controller.snapshot!.context, run, target, (
         agent: agent,
         chat: _chat,
-        repo: _repo,
+        repo: _repo ?? _chat,
         host: _controller.hostName(target.host),
       ), language: WorkspaceController.language);
     } on GatewayFailure catch (failure) {

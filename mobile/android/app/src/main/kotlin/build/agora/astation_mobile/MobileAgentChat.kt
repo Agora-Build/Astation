@@ -48,12 +48,15 @@ internal class MobileAgentChat(val session: String, val process: String, private
     }
 
     /** A message as a discussion reads it. */
-    class Said(val request: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
+    class Said(val request: String?, val turn: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
         val files: List<String>) {
         /** What somebody wrote, without the framing and the notes. */
         val written by lazy { MobileChatText.written(byUser = !fromAgent, text) }
     }
     val said get() = order.mapNotNull { messages[it]?.said }
+    /** The agent has a menu open, which takes the keys. */
+    var menuOpen = false
+        private set
     /** Its newest page is here, and it is still followed. */
     val isWhole get() = loaded && notice == null
 
@@ -204,8 +207,9 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     loaded = true; ended = complete; endPage(failed = false)
                 }
                 "error" -> if (pageID != null) endPage(failed = true) else finishWithNotice()
-                "opened" -> retryOpenAt = null
-                "coverage", "status", "rules", "complete", "heartbeat" -> Unit
+                "opened" -> { retryOpenAt = null; menuOpen = data.optJSONObject("status")?.opt("menu") == true }
+                "status" -> menuOpen = data.opt("menu") == true
+                "coverage", "rules", "complete", "heartbeat" -> Unit
                 else -> finishWithNotice()
             }
         } catch (_: Exception) { finishWithNotice() }
@@ -280,8 +284,9 @@ internal class MobileAgentChat(val session: String, val process: String, private
         val markdown = text.joinToString("\n\n")
         require(markdown.toByteArray().size <= 262144)
         val files = presentFiles(data.optJSONArray("files"))
-        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "files" to files) to
-            Said(data.opt("requestId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "files" to files,
+            "command" to (data.opt("command") == true)) to
+            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
     }
 
     private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {

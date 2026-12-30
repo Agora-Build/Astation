@@ -37,8 +37,8 @@ class MobileAgentTalkChatTest {
             event("history_end", JSONObject().put("page", JSONObject().put("selector", "newest").put("count", messages.size).put("end", true)))
         }
         fun says(id: String, role: String, text: String, request: String? = null, at: Any = 60_000, history: Boolean = false,
-            vararg more: JSONObject) = event("message", JSONObject().put("messageId", id).put("role", role).put("createdAt", at)
-                .put("history", history).put("requestId", request)
+            turn: String = "turn-1", vararg more: JSONObject) = event("message", JSONObject().put("messageId", id).put("role", role).put("createdAt", at)
+                .put("history", history).put("requestId", request).put("turnId", turn)
                 .put("parts", JSONArray(listOf(JSONObject().put("kind", "text").put("markdown", text)) + more)))
 
         override val host = target.host
@@ -54,6 +54,10 @@ class MobileAgentTalkChatTest {
         override fun activity(target: MobileChatTarget) = activity
         override fun chat(target: MobileChatTarget) = chat
         override fun approvals(target: MobileChatTarget) = approvals
+        override fun menuOpen(target: MobileChatTarget) = chat.menuOpen
+        override fun controls(target: MobileChatTarget): Boolean? = null
+        override fun takeControl(target: MobileChatTarget, takeover: Boolean) {}
+        override fun closeMenu(target: MobileChatTarget): String? = null
 
         fun became(status: String, detail: String? = null) {
             val request = sender.messages.first().request
@@ -163,6 +167,31 @@ class MobileAgentTalkChatTest {
         assertEquals("stopped before it said anything", MobileTalkDelivery.Done(""), chat.delivery(message))
         sender.clear()
         assertEquals("another account", MobileTalkDelivery.Withdrawn, chat.delivery(message))
+    }
+
+    @Test fun theAnswerIsItsOwnTurns() {
+        host.opens()
+        fun asks(text: String, turn: String): String {
+            val message = chat.send(text)
+            val request = sender.messages.single().request
+            host.became("completed")
+            host.says(text, "user", text, request, turn = turn)
+            return message
+        }
+        val restore = asks("Is a restore tested?", "turn-1")
+        host.says("m2", "assistant", "Not yet.")
+        // Another prompt was asked and answered before the app looked.
+        host.says("m3", "user", "And the docs?", "another", turn = "turn-2")
+        host.says("m4", "assistant", "Up to date.", turn = "turn-2")
+        assertEquals(MobileTalkDelivery.Delivered, chat.delivery(restore))
+        now += 1_000
+        assertEquals(MobileTalkDelivery.Done("Not yet."), chat.delivery(restore))
+
+        val midTurn = asks("And the phones?", "turn-3")
+        host.says("m6", "assistant", "All three.", turn = "turn-2")
+        assertEquals(MobileTalkDelivery.Delivered, chat.delivery(midTurn))
+        now += 1_000
+        assertEquals("sent into a running turn", MobileTalkDelivery.Done("All three."), chat.delivery(midTurn))
     }
 
     @Test fun flutterMarksItsMessages() {

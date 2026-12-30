@@ -344,7 +344,7 @@ final class AtemSessionChat {
             view.snapshot.holes = holes; view.snapshot.holes_more = event.holes_more == true
         case "status":
             if let state = event.state, let since = event.since {
-                let status = AgentChatStatus(state: state, since: since, detail: event.detail)
+                let status = AgentChatStatus(state: state, since: since, detail: event.detail, menu: event.menu)
                 if status.isValid { view.snapshot.status = status } else { valid = false }
             } else { valid = false }
         case "error":

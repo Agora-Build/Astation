@@ -186,6 +186,11 @@ public struct RemoteServiceReview: Equatable, Sendable {
               let expiry = record.expiry, expiresAt <= expiry, expiresAt > now else { throw AccountLoginError.changed }
     }
 
+    /// An agent's own commands (`/model`) can do what each of these allows, so a host takes one only with all of them.
+    public var sendsCommands: Bool {
+        Set(operations).isSuperset(of: ["prompt", "interrupt", "stop", "launch", "approval"])
+    }
+
     public var requiredHostFeatures: Set<String> {
         let mapping = ["launch": "host.launch", "message": "host.messages", "notify": "host.work"]
         return Set(operations.compactMap { mapping[$0] })

@@ -300,6 +300,7 @@ extension ChatFileSender.Message {
     case .sent: row["state"] = "sent"
     case .queued: row["state"] = "queued"
     case .held: row["state"] = "held"
+    case .menu: row["state"] = "menu"
     case .failed(let reason): (row["state"], row["detail"]) = ("failed", reason)
     }
     return row
