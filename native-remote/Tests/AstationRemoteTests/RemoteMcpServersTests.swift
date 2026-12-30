@@ -289,6 +289,15 @@ final class RemoteMcpServersTests: XCTestCase {
         XCTAssertEqual(names, CredNamesList(entries: [], defaults: []))
     }
 
+    func testAnApprovalCopiesTheRowsToOneMorePlace() async throws {
+        try await save(github)
+        try await change("GitHub") { $0.places = [inGroup] }
+        try await store.approve("mcp:github", in: onHost, session: nil, connections: { [] }, key: { _ in throw RemoteCredentialError.notFound })
+        let github = try await servers()[0]
+        XCTAssertEqual(github.places, [inGroup, onHost])
+        XCTAssertEqual(try atHost(host, "MCP:GitHub")?.secret.map(\.value), [#"{"Authorization":"Bearer example-1"}"#])
+    }
+
     func testDeletingTakesTheRowsAndTheEntry() async throws {
         try await save(github)
         try await save(database)

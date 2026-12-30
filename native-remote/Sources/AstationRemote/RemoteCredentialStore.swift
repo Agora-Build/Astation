@@ -517,6 +517,8 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         var rows: [RemoteCredentialChange] = [.put(scope: scope, reference: asked.reference, content: source.with(sessions: sessions))]
         if session == nil {
             if isConnection(asked.reference) {
+                // A connection's rows are written together.
+                rows += asked.scopes.map { .put(scope: $0, reference: asked.reference, content: source) }
                 list.entries[index].scopes.append(scope)
             } else {
                 var copy = asked
