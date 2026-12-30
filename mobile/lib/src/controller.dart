@@ -10,6 +10,7 @@ import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'read_aloud.dart';
+import 'voice_input.dart';
 
 enum WorkspaceTab { chats, agents, account }
 
@@ -79,15 +80,19 @@ class WorkspaceController extends ChangeNotifier {
   Timer? _openTargetExpiry;
   bool _openTargetChecked = false;
 
-  /// The open chat. Leaving it ends the reading aloud.
+  /// The open chat. Leaving it ends the reading aloud and the listening.
   AgentTarget? get selected => _selected;
   AgentTarget? _selected;
   set selected(AgentTarget? target) {
-    if (target != _selected) readAloud.stop();
+    if (target != _selected) {
+      readAloud.stop();
+      voice.done();
+    }
     _selected = target;
   }
 
   late final readAloud = ReadAloud(gateway);
+  late final voice = VoiceInput(this);
 
   String? selectedHost;
 
@@ -418,29 +423,36 @@ class WorkspaceController extends ChangeNotifier {
     question: question,
   );
 
+  /// "Polish": spoken words without "um" and repeats.
+  Future<({String? text, String? problem})> polish(String words) =>
+      _askStation(AiAsk(AiAction.polish, words, language: _language));
+
+  static String get _language =>
+      WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
+
   Future<({String? text, String? problem})> _askAi(
     AiAction action,
     AgentTarget target,
     ChatMessage message, {
     List<AiAsked> asked = const [],
     String? question,
-  }) async {
+  }) => _askStation(
+    AiAsk(
+      action,
+      message.markdown,
+      language: _language,
+      before: _saidBefore(target, message, [
+        question ?? '',
+        for (final (:question, :answer) in asked) ...[question, answer],
+      ]),
+      asked: asked,
+      question: question,
+    ),
+  );
+
+  Future<({String? text, String? problem})> _askStation(AiAsk ask) async {
     try {
-      final text = await gateway.askAi(
-        snapshot?.context ?? '',
-        AiAsk(
-          action,
-          message.markdown,
-          language: WidgetsBinding.instance.platformDispatcher.locale
-              .toLanguageTag(),
-          before: _saidBefore(target, message, [
-            question ?? '',
-            for (final (:question, :answer) in asked) ...[question, answer],
-          ]),
-          asked: asked,
-          question: question,
-        ),
-      );
+      final text = await gateway.askAi(snapshot?.context ?? '', ask);
       return (text: text, problem: null);
     } on GatewayFailure catch (failure) {
       return (
@@ -558,6 +570,7 @@ class WorkspaceController extends ChangeNotifier {
         _retiredContexts.add(previous.context);
       }
       _generation++;
+      voice.cancel();
       _drafts.clear();
       _clearFiles();
       _clearTaskChoices();
@@ -731,6 +744,7 @@ class WorkspaceController extends ChangeNotifier {
     _dropOpenTarget();
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
+    voice.cancel();
     _drafts.clear();
     _clearFiles();
     _clearTaskChoices();
@@ -1596,6 +1610,7 @@ class WorkspaceController extends ChangeNotifier {
   bool composingTask(AgentTarget target) => _taskMode.contains(target);
   void setComposingTask(AgentTarget target, bool task) {
     if (task ? !_taskMode.add(target) : !_taskMode.remove(target)) return;
+    voice.done();
     notifyListeners();
   }
 
@@ -2245,7 +2260,10 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setForeground(bool value) async {
     foreground = value;
-    if (!value) readAloud.stop();
+    if (!value) {
+      readAloud.stop();
+      voice.done();
+    }
     if (value) _keysWait = 0;
     _owesReconnect = value;
     _reconnectWaits = false;
@@ -2474,6 +2492,7 @@ class WorkspaceController extends ChangeNotifier {
     readAloud
       ..stop()
       ..dispose();
+    voice.dispose();
     super.dispose();
   }
 }

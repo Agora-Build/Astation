@@ -35,6 +35,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan setup codes, and take photos to send to your agents.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Write down what you say to your agents. Your voice stays on this phone.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm your request to enroll this device in your Agora.Build account.</string>
 	<key>UIApplicationSceneManifest</key>

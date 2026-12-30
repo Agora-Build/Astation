@@ -8,8 +8,10 @@ import 'agent_request.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
+import 'phone_speech.dart';
 import 'scoped_item.dart';
 import 'session_access.dart';
+import 'voice_input.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
@@ -95,7 +97,7 @@ int _integrationOperation = 0;
 int nextIntegrationOperation() => ++_integrationOperation;
 
 /// "Reply with AI" and "Explain with AI" under an agent's reply.
-enum AiAction { reply, explain }
+enum AiAction { reply, explain, polish }
 
 /// A question about a message, and what the AI answered.
 typedef AiAsked = ({String question, String answer});
@@ -203,6 +205,9 @@ abstract class AstationGateway {
 
   /// Also gives the sound back to what played before.
   Future<void> stopSpeaking();
+
+  /// What writes down the owner's voice.
+  Speech get speech;
 
   /// Lets the owner pick files for a message. Each is a file, or why it can't
   /// be sent.
@@ -1159,6 +1164,12 @@ class NativeGateway implements AstationGateway {
   }))!;
   @override
   Future<void> stopSpeaking() => _invoke<void>('stopSpeaking');
+  @override
+  Speech get speech => _speech;
+  static final _speech = PhoneSpeech(
+    folder: () async => (await _methods.invokeMethod<String>('speechFolder'))!,
+    keepAwake: (on) => _methods.invokeMethod<void>('keepAwake', {'on': on}),
+  );
   static Map<String, Object?> _row(Object? row) =>
       Map<String, Object?>.from(row! as Map);
   @override

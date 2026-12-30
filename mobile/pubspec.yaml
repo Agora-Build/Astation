@@ -7,10 +7,13 @@ environment:
   sdk: ^3.13.7
 
 dependencies:
+  crypto: ^3.0.8
   flutter:
     sdk: flutter
   flutter_markdown_plus: ^1.0.12
   markdown: ^7.3.1
+  record: 7.2.0
+  sherpa_onnx: 2.0.4
 
 dev_dependencies:
   integration_test:

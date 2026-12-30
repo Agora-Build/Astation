@@ -9,6 +9,42 @@ import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/session_access.dart';
+import 'package:astation_mobile/src/voice_input.dart';
+import 'package:flutter/foundation.dart';
+
+/// A phone that hears what the test says.
+class PreviewSpeech implements Speech {
+  bool model = true, allowed = true;
+  StreamController<int>? download;
+  PreviewRecording? recording;
+
+  @override
+  int get modelBytes => 241357257;
+  @override
+  Future<bool> hasModel() async => model;
+  @override
+  Stream<int> getModel() => (download = StreamController()).stream;
+  @override
+  Future<Recording?> listen() async =>
+      allowed ? recording = PreviewRecording() : null;
+}
+
+class PreviewRecording implements Recording {
+  final _sentences = StreamController<String>();
+  bool stopped = false, cancelled = false;
+
+  void say(String sentence) => _sentences.add(sentence);
+  void end() => _sentences.close();
+
+  @override
+  Stream<String> get sentences => _sentences.stream;
+  @override
+  final level = ValueNotifier(0.0);
+  @override
+  Future<void> stop() async => stopped = true;
+  @override
+  Future<void> cancel() async => cancelled = true;
+}
 
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
@@ -28,6 +64,9 @@ class PreviewGateway implements AstationGateway {
 
   @override
   Future<void> stopSpeaking() async {}
+
+  @override
+  final PreviewSpeech speech = PreviewSpeech();
 
   /// What the phone's windows and the clipboard give next.
   List<({ChatFile? file, String? refusal})> picks = [];

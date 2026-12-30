@@ -1836,6 +1836,20 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "stopSpeaking":
       readAloud.stop()
       reply(nil)
+    case "speechFolder":
+      do {
+        var folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+          .appendingPathComponent("speech")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // It can be downloaded again.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+        reply(folder.path)
+      } catch { reply(FlutterError(code: "unavailable", message: nil, details: nil)) }
+    case "keepAwake":
+      UIApplication.shared.isIdleTimerDisabled = args["on"] as? Bool == true
+      reply(nil)
     case "repoKey":
       reply((args["remote"] as? String).flatMap(RemoteGroupRepo.key))
     case "groupActivity", "sendWorkRequest":
