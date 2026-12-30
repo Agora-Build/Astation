@@ -146,9 +146,10 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         var lastList = CredNamesList(entries: [], defaults: [])
         for vector in commits["cases"] as! [[String: Any]] {
             let name = vector["name"] as! String
-            // The client always gives the committed row, and the last three cases are on other states.
-            if ["without_the_committed_row", "a_sessions_row_put_for_every_session", "a_new_index_key", "a_host_was_removed"]
-                .contains(name) { continue }
+            // These three are on other states.
+            if ["a_sessions_row_put_for_every_session", "a_new_index_key", "a_host_was_removed"].contains(name) { continue }
+            // The client always gives the committed row, and then nobody is asked.
+            let isRoutine = ["without_the_committed_row", "an_mcp_server_on_without_a_committed_row"].contains(name)
             let listed = vector["changes"] as! [[String: Any]]
             if (vector["directory"] as? [String: Any]) == nil { feed.push(commits["index"] as! [String: Any]) }
             var added = Dictionary(uniqueKeysWithValues: try listed.filter { $0["change"] as? String == "add_scope" }
@@ -157,7 +158,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             for change in listed {
                 let kind = change["change"] as! String
                 if kind == "add_scope" { continue }
-                let scope = kind == "names" ? CredScope.global : try CredVectors.scope(change["scope"])
+                let scope = ["names", "tools"].contains(kind) ? CredScope.global : try CredVectors.scope(change["scope"])
                 if let key = added.removeValue(forKey: scope) { feed.push(key) }
                 let reference = change["ref"] as? String ?? ""
                 switch kind {
@@ -171,6 +172,9 @@ final class RemoteCredentialCustodianTests: XCTestCase {
                     guard case .names(let list) = try CredVectors.content(change["content"]) else { return XCTFail(name) }
                     changes.append(.names(list))
                     lastList = list
+                case "tools":
+                    guard case .tools(let tools) = try CredVectors.content(change["content"]) else { return XCTFail(name) }
+                    changes.append(.tools(tools))
                 case "remove_sessions":
                     changes.append(.removeSessions(scope: scope, reference: reference, sessions: change["sessions"] as! [String]))
                 default: XCTFail("\(name): \(kind)")
@@ -181,7 +185,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             written += 1
 
             let expect = vector["expect"] as! [String: Any]
-            if expect["confirmation"] as? String == "routine" {
+            if isRoutine || expect["confirmation"] as? String == "routine" {
                 XCTAssertEqual(signer.summaries.count, asked, "\(name) asked the owner")
                 XCTAssertGreaterThan(signer.routine, routine, name)
             } else {
@@ -196,11 +200,11 @@ final class RemoteCredentialCustodianTests: XCTestCase {
                 XCTAssertEqual(read, try CredVectors.content(change["content"]), name)
             }
         }
-        XCTAssertEqual(written, 17)
+        XCTAssertEqual(written, 34)
         let overview = try await custodian.overview()
         XCTAssertEqual(overview.names, lastList)
         XCTAssertEqual(overview.scopes.map(\.scope), [.global, .host("dev-1")])
-        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["OpenRouter:work"], []])
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["MCP:files-db", "MCP:GitHub Copilot", "OpenRouter:work"], ["MCP:GitHub Copilot"]])
     }
 
     /// The last commit's rows, pins and grants are the ones a vector expects.
