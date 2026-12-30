@@ -158,10 +158,12 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         /** The bytes the host has of all files. */
         var received = 0L
         val total get() = files.sumOf { it.size }
-        /** Not once the host was given the message: it may have it already. */
-        val canCancel get() = state != State.Sent && (state != State.Sending || submitted == null)
+        /** Not while the host may have the message: sent again, the agent would get it twice. */
+        val canCancel get() = state != State.Sent && !given
         var request = id
         var submitted: Submission? = null
+        /** The host was given it and hasn't refused it. */
+        var given = false
         var tries = 0
         var takeover = false
         val percent get() = if (total == 0L) 0 else (received * 100 / total).toInt()
@@ -190,6 +192,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         const val MAXIMUM_TRIES = 5
         /** Of UTF-8. The host refuses a longer prompt. */
         const val MAXIMUM_TEXT = 32_768
+        val REFUSED = setOf("rejected", "refused", "takeoverRequired")
     }
 
     var messages = emptyList<Message>()
@@ -249,7 +252,11 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         val attachment = through.attachment ?: return
         follow(through, attachment)
         val message = messages.find { it.state == State.Sending && it.target.host == through.host } ?: return
-        if (!through.runs(message.target)) { stop(message, "This agent isn’t running any more."); return }
+        if (!through.runs(message.target)) {
+            message.given = false
+            stop(message, "This agent isn’t running any more.")
+            return
+        }
         val upload = uploads[through.host]?.takeIf { it.message == message.id }
             ?: Upload(message.id, now()).also { uploads[through.host] = it }
         if (now() < upload.notBefore) return
@@ -355,6 +362,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         if (message.submitted != null ||
             !through.submitFiles(message.target, message.request, message.text, message.files.map { it.id }, message.takeover)) return
         message.submitted = Submission(now(), attachment)
+        message.given = true
         message.takeover = false
         changed()
     }
@@ -363,6 +371,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     private fun follow(through: MobileChatFileHost, attachment: String) {
         for (message in messages.filter { it.submitted != null && it.target.host == through.host }) {
             val record = through.request(message.request)
+            if (record?.status in REFUSED) message.given = false
             when (record?.status) {
                 "rejected" -> {
                     message.request = UUID.randomUUID().toString()

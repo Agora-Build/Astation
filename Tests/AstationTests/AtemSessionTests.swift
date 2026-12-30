@@ -3426,6 +3426,29 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
         XCTAssertEqual(host.stored[file.id]?.count, 10)
     }
+
+    func testAMessageTheHostMayHaveCanOnlyBeSentAgain() throws {
+        let host = try FileHost()
+        let id = host.sender.send("text", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        host.fixture.time = 20
+        host.fixture.client.tick()
+        let unclear = ChatFileSender.Message.State.failed("It isn’t clear whether the host has this message. Try again.")
+        XCTAssertEqual(host.sender.messages.first?.state, unclear)
+        XCTAssertEqual(host.sender.messages.first?.canCancel, false)
+        XCTAssertNil(host.sender.cancel(id, through: host.fixture.client), "sent as a new message, the agent would get it twice")
+        host.sender.retry(id, takeover: false, through: host.fixture.client)
+        XCTAssertEqual(host.sender.messages.first?.canCancel, false)
+        try host.answer()
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[1].id; refusal.code = "busy"
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("The host didn’t take this message. Try again."))
+        XCTAssertEqual(host.sender.cancel(id, through: host.fixture.client)?.text, "text")
+    }
 }
 
 /// Files in the chat, as the view shows them.
@@ -3605,6 +3628,15 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertEqual(texts, ["No messages yet."])
         XCTAssertEqual(prompt.text, "Look at this\nLook at this")
         XCTAssertEqual(box.drafts.map(\.name), ["a.bin"])
+    }
+
+    func testAMessageTheHostMayHaveOffersNoCancel() throws {
+        try endPage()
+        host.sender.send("Look at this", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        host.fixture.time = 20
+        host.fixture.client.tick(); settle()
+        XCTAssertEqual(texts.suffix(2), ["It isn’t clear whether the host has this message. Try again. · ", "Try Again"])
     }
 
     func testAMessageOfFilesAloneShowsAndIsKnownByTheirNames() throws {

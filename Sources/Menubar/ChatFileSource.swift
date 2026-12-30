@@ -82,27 +82,46 @@ extension ChatFileSource {
         }
     }
 
-    /// A file the app it is dragged from writes now, as Photos and browsers do.
-    init(promise: NSFilePromiseReceiver) {
-        let (files, arrived) = AsyncStream<File?>.makeStream()
-        if let folder = try? Self.place(), (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil {
-            promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: Self.promises) { url, error in
-                let copy = try? Self.place()
-                let moved = error == nil && copy.map { (try? FileManager.default.moveItem(at: url, to: $0)) != nil } == true
-                try? FileManager.default.removeItem(at: folder)
-                arrived.yield(moved ? copy.map { File(url: $0, name: url.lastPathComponent, isCopy: true) } : nil)
-                arrived.finish()
+    /// The files of one drag that the app they come from writes now, as Photos and browsers do.
+    static func promised(_ receivers: [NSFilePromiseReceiver]) -> [ChatFileSource] {
+        // macOS wants the same folder for all of them.
+        let folder = try? place()
+        if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        // Older apps promise several files at once.
+        let counts = receivers.map { max($0.fileTypes.count, 1) }
+        var left = counts.reduce(0, +)
+        return zip(receivers, counts).flatMap { promise, count in
+            let (files, arrived) = AsyncStream<File?>.makeStream()
+            if let folder {
+                promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: promises) { url, error in
+                    let copy = try? place()
+                    let moved = error == nil && copy.map { (try? FileManager.default.moveItem(at: url, to: $0)) != nil } == true
+                    let file = moved ? copy.map { File(url: $0, name: url.lastPathComponent, isCopy: true) } : nil
+                    // Too late: nobody waits for it now.
+                    if case .terminated = arrived.yield(file), let copy { try? FileManager.default.removeItem(at: copy) }
+                    left -= 1
+                    if left == 0 { try? FileManager.default.removeItem(at: folder) }
+                }
+                // Send waits for them, so not forever.
+                DispatchQueue.global().asyncAfter(deadline: .now() + patience) { arrived.finish() }
+            } else { arrived.finish() }
+            return (0..<count).map { index in
+                ChatFileSource {
+                    for await file in files { if let file { return file } else { break } }
+                    throw ChatFileDraft.Refusal.unreadable(promise.fileNames.dropFirst(index).first ?? "The file")
+                }
             }
-        } else { arrived.finish() }
-        // Send waits for it, so not forever.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { arrived.finish() }
-        self.init {
-            for await file in files { if let file { return file } }
-            throw ChatFileDraft.Refusal.unreadable(promise.fileNames.first ?? "The file")
         }
     }
 
-    private static let promises = OperationQueue()
+    static var patience: TimeInterval = 120
+
+    /// One at a time, so they are counted safely.
+    private static let promises: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
 }
 
 // MARK: - Drag and paste
@@ -118,8 +137,12 @@ extension ChatFileSource {
     private static func classes(dragged: Bool) -> [AnyClass] { (dragged ? [NSFilePromiseReceiver.self] : []) + [NSURL.self] }
 
     /// The picture on it, unless there is text too, as from a web page or Excel: then it is the text one wants.
+    /// A picture copied in a browser has its own address as text.
     private static func picture(on board: NSPasteboard) -> UTType? {
-        guard board.availableType(from: [.string]) == nil else { return nil }
+        if let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            guard !text.contains(where: \.isWhitespace), ["http", "https", "data", "blob"].contains(URL(string: text)?.scheme?.lowercased())
+            else { return nil }
+        }
         return board.availableType(from: pictures.map { NSPasteboard.PasteboardType($0.identifier) }).flatMap { UTType($0.rawValue) }
     }
 
@@ -132,7 +155,7 @@ extension ChatFileSource {
         guard found.isEmpty else {
             // One more than a message can have, so its owner reads that there were too many.
             let promises = found.compactMap { $0 as? NSFilePromiseReceiver }.prefix(ChatFileDraft.maximumFiles + 1)
-            return found.compactMap { ($0 as? URL).map { ChatFileSource($0) } } + promises.map { ChatFileSource(promise: $0) }
+            return found.compactMap { ($0 as? URL).map { ChatFileSource($0) } } + promised(Array(promises))
         }
         guard let type = picture(on: board), let data = board.data(forType: .init(type.identifier)) else { return [] }
         return [ChatFileSource(picture: data, type)]

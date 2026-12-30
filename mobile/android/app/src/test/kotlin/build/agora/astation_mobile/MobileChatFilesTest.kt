@@ -396,6 +396,7 @@ class MobileChatFilesTest {
         host.became(host.prompts[1].request, "refused", "busy")
         host.sender.advance(host)
         assertEquals(failed("The host didn’t take this message. Try again."), host.message.state)
+        assertTrue(host.message.canCancel)
     }
 
     @Test fun anUnansweredMessageSaysSoAndAsksWithTheSameRequest() {
@@ -405,7 +406,9 @@ class MobileChatFilesTest {
         host.time = 20_000
         host.sender.advance(host)
         assertEquals(failed("It isn’t clear whether the host has this message. Try again."), host.message.state)
+        assertNull("sent as a new message, the agent would get it twice", host.sender.cancel(id, host))
         host.sender.retry(id, takeover = false, through = host)
+        assertFalse(host.message.canCancel)
         host.answer()
         assertEquals(host.prompts[0].request, host.prompts[1].request)
         host.became(host.prompts[0].request, "completed")

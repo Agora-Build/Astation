@@ -80,8 +80,8 @@ final class ChatFileSender: ObservableObject {
         fileprivate(set) var received: UInt64 = 0
         var total: UInt64 { files.reduce(0) { $0 + $1.size } }
 
-        /// Not once the host was given the message: it may have it already.
-        var canCancel: Bool { state != .sent && (state != .sending || submitted == nil) }
+        /// Not while the host may have the message: sent again, the agent would get it twice.
+        var canCancel: Bool { state != .sent && !given }
 
         fileprivate struct Submission: Equatable {
             var at: TimeInterval
@@ -89,6 +89,8 @@ final class ChatFileSender: ObservableObject {
         }
         fileprivate(set) var requestID: String
         fileprivate var submitted: Submission?
+        /// The host was given it and hasn't refused it.
+        fileprivate var given = false
         fileprivate var tries = 0
         fileprivate var takeover: AtemSessionController?
     }
@@ -177,6 +179,7 @@ final class ChatFileSender: ObservableObject {
         let message = messages[index]
         guard message.target == client.target(sessionId: message.target.session_id, process: message.target.process_gen),
               client.registry[message.target.session_id]?.state == "running" else {
+            messages[index].given = false
             stop(index, "This agent isn’t running any more.")
             return
         }
@@ -303,6 +306,7 @@ final class ChatFileSender: ObservableObject {
               client.submit(message.target, kind: "prompt", text: message.text, files: message.files.map(\.id),
                 requestID: message.requestID, takeover: message.takeover, again: true) != nil else { return }
         messages[index].submitted = .init(at: now(), attachment: client.welcome?.attachment_gen)
+        messages[index].given = true
         messages[index].takeover = nil
         onChange?()
     }
@@ -316,12 +320,14 @@ final class ChatFileSender: ObservableObject {
             if let receipt = record?.receipt {
                 switch receipt.state {
                 case .rejected:
+                    messages[index].given = false
                     messages[index].requestID = UUID().uuidString.lowercased()
                     stop(index, receipt.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() + "." } ?? "The host refused this message.")
                 case .completed, .outcome_unknown: arrived(request: message.requestID)
                 case .accepted, .executing: change(index, .sent)
                 }
             } else if let refusal = record?.refusal {
+                messages[index].given = false
                 if refusal.code == "lease_held", let holder = refusal.controller { change(index, .held(holder)); continue }
                 guard message.state == .sending else { continue }
                 messages[index].submitted = nil

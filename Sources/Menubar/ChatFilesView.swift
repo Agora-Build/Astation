@@ -307,7 +307,7 @@ private struct WaitingRows: View, Equatable {
         case .held:
             line("Another device controls this agent.", row, [.takeOver, .cancel])
         case .failed(let reason):
-            line(reason, row, [.again, .cancel]).foregroundStyle(.red)
+            line(reason, row, row.canCancel ? [.again, .cancel] : [.again]).foregroundStyle(.red)
         }
     }
 

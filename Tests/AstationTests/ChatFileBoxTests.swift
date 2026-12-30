@@ -191,28 +191,47 @@ final class ChatFileBoxTests: XCTestCase {
 
     /// Another app keeps its promise only in a real drag.
     private final class Promise: NSFilePromiseReceiver {
-        let data: Data?
-        init(_ data: Data?) { self.data = data; super.init() }
+        let files: [Data?], delay: TimeInterval
+        private(set) var folder: URL?
+        init(_ files: Data?..., after delay: TimeInterval = 0) { (self.files, self.delay) = (files, delay); super.init() }
         required init?(pasteboardPropertyList: Any, ofType: NSPasteboard.PasteboardType) { nil }
-        override var fileNames: [String] { ["Beach.png"] }
+        override var fileTypes: [String] { files.map { _ in "public.png" } }
+        override var fileNames: [String] { files.indices.map { $0 == 0 ? "Beach.png" : "Beach \($0 + 1).png" } }
         override func receivePromisedFiles(atDestination folder: URL, options: [AnyHashable: Any] = [:], operationQueue: OperationQueue,
                                            reader: @escaping (URL, Error?) -> Void) {
-            operationQueue.addOperation { [data] in
-                let url = folder.appendingPathComponent("Beach.png")
-                try? data?.write(to: url)
-                reader(url, data == nil ? CocoaError(.fileWriteUnknown) : nil)
+            self.folder = folder
+            for (name, data) in zip(fileNames, files) {
+                operationQueue.addOperation { [delay] in
+                    Thread.sleep(forTimeInterval: delay)
+                    let url = folder.appendingPathComponent(name)
+                    try? data?.write(to: url)
+                    reader(url, data == nil ? CocoaError(.fileWriteUnknown) : nil)
+                }
             }
         }
     }
 
-    func testAnotherAppWritesThePictureOneDrags() async throws {
-        let data = try png()
-        box.add([ChatFileSource(promise: Promise(data)), try file("after.txt"), ChatFileSource(promise: Promise(nil))])
+    func testAnotherAppWritesThePicturesOneDrags() async throws {
+        let data = try png(), one = Promise(data), several = Promise(data, nil, data)
+        box.add([try file("before.txt")] + ChatFileSource.promised([one, several]) + [try file("after.txt")])
         try await settle { box.reading == 0 }
-        XCTAssertEqual(box.drafts.map(\.name), ["Beach.png", "after.txt"])
-        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(box.drafts.first).url), data)
+        XCTAssertEqual(box.drafts.map(\.name), ["before.txt", "Beach.png", "Beach.png", "Beach 3.png", "after.txt"])
+        XCTAssertEqual(try Data(contentsOf: box.drafts[3].url), data)
+        XCTAssertEqual(box.notes, ["Beach 2.png can’t be read."])
+        XCTAssertEqual(one.folder, several.folder, "macOS wants one folder for a drag")
+        XCTAssertEqual(copies.count, 3, "only the pictures are left in the folder")
+    }
+
+    func testAPictureThatComesTooLateIsNotKept() async throws {
+        let patience = ChatFileSource.patience
+        defer { ChatFileSource.patience = patience }
+        ChatFileSource.patience = 0.05
+        box.add(ChatFileSource.promised([Promise(try png(), after: 0.3)]))
+        try await settle { box.reading == 0 }
         XCTAssertEqual(box.notes, ["Beach.png can’t be read."])
-        XCTAssertEqual(copies.count, 1, "only the picture is left in the folder")
+        XCTAssertEqual(copies.count, 1, "the other app hasn't written it yet")
+        try await settle { copies.isEmpty }
+        XCTAssertEqual(box.drafts, [])
     }
 
     private final class Drag: NSObject, NSDraggingInfo {
@@ -266,5 +285,17 @@ final class ChatFileBoxTests: XCTestCase {
         board.clearContents()
         board.setString("Words from the chat", forType: .string)
         XCTAssertEqual(view.draggingEntered(drag), [], "text is for the box below")
+    }
+
+    func testAPictureCopiedInABrowserIsPastedAsAPicture() throws {
+        let board = NSPasteboard.withUniqueName(), picture = try png()
+        defer { board.releaseGlobally() }
+        for (text, isPicture) in [("https://example.com/beach.png", true), ("data:image/png;base64,AAAA", true),
+                                  ("A1\tB1", false), ("See https://example.com/beach.png", false), ("Note: later", false)] {
+            board.clearContents()
+            board.setString(text, forType: .string)
+            board.setData(picture, forType: .png)
+            XCTAssertEqual(ChatFileSource.isOn(board), isPicture, text)
+        }
     }
 }
