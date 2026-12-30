@@ -343,8 +343,8 @@ cloud, or a custom OpenAI-compatible endpoint. Polishing defaults off; remote te
 uploads require endpoint-specific consent and API keys stay in Keychain. Local
 Qwen requires a separately installed runtime/model; there is no silent cloud fallback.
 
-Words open first in a small window in the captions' place, to correct, polish or add
-to. Return puts them into the text box you were in and Esc drops them. Turn off
+Words open first in a small window in the captions' place, to correct, polish, translate
+or add to. Return puts them into the text box you were in and Esc drops them. Turn off
 **Show the words first, to edit or polish** to skip the window.
 
 Choose independent outputs: typing into the active text box of any app, terminals

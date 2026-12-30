@@ -74,7 +74,7 @@ int _integrationOperation = 0;
 int nextIntegrationOperation() => ++_integrationOperation;
 
 /// "Reply with AI" and "Explain with AI" under an agent's reply.
-enum AiAction { reply, explain, polish }
+enum AiAction { reply, explain, polish, translate }
 
 /// A question about a message, and what the AI answered.
 typedef AiAsked = ({String question, String answer});

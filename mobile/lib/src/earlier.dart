@@ -114,6 +114,9 @@ class Earlier extends ChangeNotifier {
   /// The repos the voice AI may hear of, as the owner allowed on this phone.
   final _talkRepos = <String>{};
 
+  /// The language the owner last translated into, for every chat.
+  String? _translateTo;
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -159,6 +162,10 @@ class Earlier extends ChangeNotifier {
       if (await _saved(_talks) case final List repos when owner == _owner) {
         _talkRepos.addAll(repos.whereType());
       }
+      if (await _saved(_translation) case final String tag
+          when owner == _owner) {
+        _translateTo ??= tag;
+      }
       if (await _saved(_drafts) case final Map drafts when owner == _owner) {
         for (final MapEntry(:key, :value) in drafts.entries) {
           // What was typed meanwhile is newer.
@@ -178,6 +185,7 @@ class Earlier extends ChangeNotifier {
     _chats.clear();
     _typed.clear();
     _talkRepos.clear();
+    _translateTo = null;
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -199,7 +207,7 @@ class Earlier extends ChangeNotifier {
     });
   }
 
-  static const _drafts = 'drafts', _talks = 'talks';
+  static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -208,11 +216,21 @@ class Earlier extends ChangeNotifier {
 
   void allowTalkAbout(String repo) {
     if (!_talkRepos.add(repo)) return;
+    _keep(_talks, () => _talkRepos.toList());
+  }
+
+  String? get translateTo => _translateTo;
+  set translateTo(String? tag) {
+    _translateTo = tag;
+    _keep(_translation, () => _translateTo);
+  }
+
+  void _keep(String name, Object? Function() content) {
     _ready = _ready.then((_) async {
       final account = _account;
       if (account == null) return;
       try {
-        await _write('${account.path}/$_talks', _talkRepos.toList());
+        await _write('${account.path}/$name', content());
       } on Exception catch (_) {}
     });
   }
@@ -266,7 +284,7 @@ class Earlier extends ChangeNotifier {
     });
   }
 
-  static Future<void> _write(String path, Object content) async {
+  static Future<void> _write(String path, Object? content) async {
     final next = File('$path.new');
     await next.writeAsString(jsonEncode(content), flush: true);
     await next.rename(path);

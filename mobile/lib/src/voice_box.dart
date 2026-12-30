@@ -171,41 +171,6 @@ class _LoudnessState extends State<_Loudness> {
   );
 }
 
-/// Above the box, once the owner spoke.
-class PolishButton extends StatelessWidget {
-  const PolishButton(this.offer, {super.key, required this.onPressed});
-  final SpokenOffer offer;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-    child: TextButton.icon(
-      onPressed: offer == SpokenOffer.polishing ? null : onPressed,
-      style: TextButton.styleFrom(
-        backgroundColor: AppColors.sage,
-        foregroundColor: AppColors.ink,
-        disabledBackgroundColor: AppColors.sage,
-        disabledForegroundColor: AppColors.muted,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
-        minimumSize: const Size(0, 32),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      icon: offer == SpokenOffer.polishing
-          ? const SizedBox.square(
-              dimension: 13,
-              child: CircularProgressIndicator(strokeWidth: 1.5),
-            )
-          : const Icon(Icons.auto_awesome_outlined, size: 15),
-      label: Text(switch (offer) {
-        SpokenOffer.polish => 'Polish',
-        SpokenOffer.polishing => 'Polishing…',
-        SpokenOffer.showOriginal => 'Show Original',
-      }, style: const TextStyle(fontSize: 13)),
-    ),
-  );
-}
-
 /// Offers the speech model. True once it is on the phone.
 Future<bool?> showSpeechModelSheet(BuildContext context, VoiceInput voice) =>
     showModalBottomSheet<bool>(

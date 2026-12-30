@@ -669,6 +669,18 @@ final class StationHostSessionRoutingTests: XCTestCase {
         guard case .context(let about)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
         XCTAssertTrue(about.contains("Not yet."))
 
+        // Stopped before it said anything, and then another prompt was answered.
+        let stopped = try chatted.send("And the tablet?")
+        receipt.request_id = try XCTUnwrap(sender.messages.first).requestID
+        client.receive(receipt, from: context.route)
+        client.tick()
+        try message("m7", "user", "And the tablet?", request: receipt.request_id, turn: "turn-3")
+        try message("m8", "user", "Go on", turn: "turn-4")
+        try message("m9", "assistant", "Going on.", turn: "turn-4")
+        _ = chatted.delivery(of: stopped)
+        try await Task.sleep(for: .milliseconds(1_100))
+        XCTAssertEqual(chatted.delivery(of: stopped), .delivered, "a later prompt's answer isn't its own")
+
         var approval = AtemSessionMessage(op: "approval_request")
         (approval.approval_id, approval.session_id, approval.process_gen) = ("88888888-8888-4888-8888-888888888888", target.session_id, target.process_gen)
         (approval.tool, approval.summary, approval.created_at, approval.always_rules) = ("Bash", "npm test --token=secret", 1_760_500_000_000, [])

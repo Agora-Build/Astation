@@ -382,14 +382,23 @@ existing signed entries keep the name they were signed with.
 The microphone in a chat's message box writes down speech on the phone, Chinese
 and English also in one sentence, where the cursor is or in place of what is
 selected, and never sends by itself. `voice_input.dart`
-holds the words and Polish, `voice_box.dart` shows them, `phone_speech.dart`
+holds the words, `voice_box.dart` shows them, `phone_speech.dart`
 records and recognizes with `record` and `sherpa_onnx`. The first use downloads
 three files (241 MB, pinned by revision and SHA-256) from Hugging Face:
 [SenseVoice Small](https://github.com/FunAudioLLM/SenseVoice) from FunASR, under
 the [FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE),
 and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), which finds where
 a sentence ends. They stay out of the phone's backups. Sound is never stored or
-sent; Polish sends the text in the box to the Station's AI.
+sent.
+
+## Polish and Translate
+
+Both stand above the box while words are in it, except for a command, and send
+the text in the box to the Station's AI. Translate asks for the language once,
+and again when held; it is kept for all chats until the owner signs out. ↶ and ↷
+go through the latest five texts, and the owner's own words come first
+(`TextSteps` in `rewrite.dart`). They are in memory only, until the message is
+sent or the box emptied.
 
 ## Real-time discussion
 

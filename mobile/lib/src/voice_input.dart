@@ -36,9 +36,6 @@ abstract interface class Recording {
   Future<void> cancel();
 }
 
-/// What the button above the box does with the words spoken last.
-enum SpokenOffer { polish, polishing, showOriginal }
-
 /// Voice input: what the owner says lands in the box of one chat, sentence by
 /// sentence, where the cursor is. Nothing is sent by itself.
 class VoiceInput extends ChangeNotifier {
@@ -54,16 +51,12 @@ class VoiceInput extends ChangeNotifier {
   /// The owner is done, and the last words are still to come.
   bool finishing = false;
 
-  // The chat with spoken words in its box, and the one before this recording.
-  AgentTarget? _target, _targetBefore;
   // The words go between what stood before and after the cursor.
   String _box = '', _before = '', _after = '';
   String _words = '';
 
   /// The box as voice input left it, and its cursor, right after the words.
   (String, int)? written;
-  ({AgentTarget target, String original, String polished})? _pair;
-  bool _polishing = false;
 
   Recording? _recording;
   // Bumped at every start and cancel, so that late words are dropped.
@@ -88,14 +81,12 @@ class VoiceInput extends ChangeNotifier {
     final run = ++_run;
     _controller.readAloud.stop();
     listeningIn = target;
-    _targetBefore = _target;
     _box = _controller.draft(target);
     final known = cursor.isValid && cursor.end <= _box.length;
     _before = known ? _box.substring(0, cursor.start) : _box;
     // What is selected makes way for the words.
     _after = known ? _box.substring(cursor.end) : '';
     _words = '';
-    _polishing = false;
     since = DateTime.now();
     notifyListeners();
     void problem(String text) {
@@ -123,8 +114,6 @@ class VoiceInput extends ChangeNotifier {
     recording.sentences.listen(
       (sentence) {
         if (run != _run || !_something.hasMatch(sentence)) return;
-        _target = target;
-        if (_box.trim().isEmpty) _pair = null;
         _words = _joined(_words, sentence.trim());
         _waitForWords();
         final upToCursor = _joined(_before, _fitting);
@@ -155,7 +144,6 @@ class VoiceInput extends ChangeNotifier {
     _run++;
     unawaited(_recording?.cancel());
     _write(target, _box, _box.length - _after.length);
-    _target = _targetBefore;
     _over();
   }
 
@@ -177,55 +165,6 @@ class VoiceInput extends ChangeNotifier {
   void _write(AgentTarget target, String text, int cursor) {
     written = (text, cursor);
     _controller.saveDraft(target, text);
-  }
-
-  /// What the button above [target]'s box does now, null without one. It
-  /// stays until the box is empty.
-  SpokenOffer? offer(AgentTarget target) {
-    if (target != _target || listeningIn != null) return null;
-    final draft = _controller.draft(target);
-    if (draft.trim().isEmpty) {
-      _target = null;
-      return null;
-    }
-    if (_polishing) return SpokenOffer.polishing;
-    return _pair?.target == target && _pair!.polished == draft
-        ? SpokenOffer.showOriginal
-        : SpokenOffer.polish;
-  }
-
-  void showOriginal(AgentTarget target) {
-    if (offer(target) != SpokenOffer.showOriginal) return;
-    _controller.saveDraft(target, _pair!.original);
-    notifyListeners();
-  }
-
-  /// Lets the Station's AI write what is in the box as a clear message.
-  /// Answers why it didn't.
-  Future<String?> polish(AgentTarget target) async {
-    if (offer(target) != SpokenOffer.polish) return null;
-    final run = _run, original = _controller.draft(target);
-    if (_pair?.target != target || _pair!.original != original) {
-      _polishing = true;
-      notifyListeners();
-      final (:text, :problem) = await _controller.polish(original.trim());
-      // The owner spoke again meanwhile, or signed out.
-      if (run != _run) return null;
-      _polishing = false;
-      // The owner went on writing, or sent it.
-      if (target != _target || _controller.draft(target) != original) {
-        notifyListeners();
-        return null;
-      }
-      if (text == null) {
-        notifyListeners();
-        return problem;
-      }
-      _pair = (target: target, original: original, polished: text.trim());
-    }
-    _controller.saveDraft(target, _pair!.polished);
-    notifyListeners();
-    return null;
   }
 
   static final _something = RegExp(r'[\p{L}\p{N}]', unicode: true);

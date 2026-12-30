@@ -118,7 +118,10 @@ class AstationApp: NSObject, NSApplicationDelegate {
         voiceDictationManager = statusBarController.dictationManager
         transcriptionToast?.attachDictation(statusBarController.dictationManager)
         dictationReview = DictationReviewController(dictation: statusBarController.dictationManager,
-            shortcut: { shortcuts.bindings[.voice]?.displayName ?? "" })
+            shortcut: { shortcuts.bindings[.voice]?.displayName ?? "" }, askAI: { [hubManager] in
+                guard let hubManager else { throw AccountLoginError.signInRequired }
+                return try await hubManager.askAI($0)
+            })
         
         // Connect the saved global shortcuts to voice and video actions.
         hotkeyManager?.onVoiceKeyDown = { [weak self] in

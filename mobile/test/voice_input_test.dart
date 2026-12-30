@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/app.dart';
-import 'package:astation_mobile/src/gateway.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -9,14 +8,6 @@ import 'support/preview_gateway.dart';
 
 class _Station extends PreviewGateway {
   _Station() : super(signedIn: true);
-  final asked = <AiAsk>[];
-  Completer<String> answer = Completer();
-
-  @override
-  Future<String> askAi(String context, AiAsk ask) {
-    asked.add(ask);
-    return answer.future;
-  }
 }
 
 void main() {
@@ -70,19 +61,6 @@ void main() {
     await tester.tap(microphone);
     await pump(tester);
     return gateway.speech.recording!;
-  }
-
-  Future<void> say(
-    WidgetTester tester,
-    _Station gateway,
-    List<String> sentences,
-  ) async {
-    final recording = await listen(tester, gateway);
-    sentences.forEach(recording.say);
-    await pump(tester);
-    await tester.tap(done);
-    recording.end();
-    await tester.pumpAndSettle();
   }
 
   testWidgets('the words land in the box after what was in it, unsent', (
@@ -257,7 +235,6 @@ void main() {
     recording.say('Late.');
     await tester.pumpAndSettle();
     expect(written(tester), 'First.');
-    expect(find.text('Polish'), findsNothing);
     expect(microphone, findsOneWidget);
     await close(tester, gateway);
   });
@@ -408,111 +385,5 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     await close(tester, gateway);
-  });
-
-  testWidgets('Polish works on the whole box, and gives the words back', (
-    tester,
-  ) async {
-    final gateway = await open(tester);
-    await tester.enterText(composer, 'First.');
-    expect(find.text('Polish'), findsNothing);
-    await say(tester, gateway, ['Um, check, check the log.']);
-    await tester.tap(find.text('Polish'));
-    await tester.pump();
-    expect(find.text('Polishing…'), findsOneWidget);
-    expect(gateway.asked.single.toJson(), {
-      'action': 'polish',
-      'message': 'First. Um, check, check the log.',
-      'language': 'en-US',
-    });
-    gateway.answer.complete('First. Check the log.');
-    await tester.pumpAndSettle();
-    expect(written(tester), 'First. Check the log.');
-
-    await tester.tap(find.text('Show Original'));
-    await tester.pumpAndSettle();
-    expect(written(tester), 'First. Um, check, check the log.');
-    await tester.tap(find.text('Polish'));
-    await tester.pumpAndSettle();
-    expect(written(tester), 'First. Check the log.');
-    expect(gateway.asked, hasLength(1));
-
-    // Changed words are new ones to polish; an empty box is over with them.
-    await tester.enterText(composer, 'Check the log now.');
-    await tester.pump();
-    expect(find.text('Polish'), findsOneWidget);
-    final again = await listen(tester, gateway);
-    again.say('Never mind.');
-    await pump(tester);
-    await tester.tap(cancel);
-    await tester.pumpAndSettle();
-    expect(written(tester), 'Check the log now.');
-    expect(find.text('Polish'), findsOneWidget);
-    await tester.enterText(composer, '');
-    await tester.pump();
-    expect(find.text('Polish'), findsNothing);
-    await tester.enterText(composer, 'Typed.');
-    await tester.pump();
-    expect(find.text('Polish'), findsNothing);
-
-    // Spoken anew, the same words have no original.
-    await tester.enterText(composer, '');
-    await tester.pump();
-    await say(tester, gateway, ['First. Check the log.']);
-    expect(find.text('Show Original'), findsNothing);
-    expect(find.text('Polish'), findsOneWidget);
-    await close(tester, gateway);
-  });
-
-  testWidgets('Polish leaves what was changed meanwhile, and says why not', (
-    tester,
-  ) async {
-    final gateway = await open(tester);
-    await say(tester, gateway, ['Um, check the log.']);
-    await tester.tap(find.text('Polish'));
-    await tester.pump();
-    await tester.enterText(composer, 'Um, check the log today.');
-    gateway.answer.complete('Check the log.');
-    await tester.pumpAndSettle();
-    expect(written(tester), 'Um, check the log today.');
-
-    gateway.answer = Completer();
-    await tester.tap(find.text('Polish'));
-    await tester.pump();
-    gateway.answer.completeError(const GatewayFailure('ai_not_set_up', ''));
-    await pump(tester);
-    expect(find.text('AI isn’t set up on your Station yet.'), findsOneWidget);
-    expect(written(tester), 'Um, check the log today.');
-    expect(find.text('Polish'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    await close(tester, gateway);
-  });
-
-  testWidgets('a late Polish answer is for the old words only', (tester) async {
-    final gateway = await open(tester);
-    await say(tester, gateway, ['Um, check the log.']);
-    await tester.tap(find.text('Polish'));
-    await tester.pump();
-    final late = gateway.answer;
-    gateway.answer = Completer();
-    await listen(tester, gateway);
-    gateway.speech.recording!.say('Then, um, tell me.');
-    await pump(tester);
-    await tester.tap(done);
-    gateway.speech.recording!.end();
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Polish'));
-    await tester.pump();
-    late.complete('Check the log.');
-    await pump(tester);
-    expect(written(tester), 'Um, check the log. Then, um, tell me.');
-    expect(find.text('Polishing…'), findsOneWidget);
-
-    // One that comes when everything is closed.
-    await close(tester, gateway);
-    gateway.answer.complete('Then tell me.');
-    await tester.idle();
-    expect(tester.takeException(), isNull);
   });
 }

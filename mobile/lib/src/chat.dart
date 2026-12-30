@@ -20,6 +20,7 @@ import 'models.dart';
 import 'note.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
+import 'rewrite_box.dart';
 import 'talk.dart';
 import 'theme.dart';
 import 'voice_box.dart';
@@ -559,15 +560,17 @@ class _ConversationPaneState extends State<ConversationPane> {
                           if (!taskMode)
                             ValueListenableBuilder(
                               valueListenable: _draft,
-                              builder: (context, _, _) =>
-                                  switch (_voice.offer(agent.target)) {
-                                    final offer? => PolishButton(
-                                      offer,
-                                      onPressed: () =>
-                                          _polish(agent.target, offer),
-                                    ),
-                                    null => const SizedBox.shrink(),
-                                  },
+                              builder: (context, _, _) => ListenableBuilder(
+                                listenable: controller.rewriter,
+                                builder: (context, _) =>
+                                    controller.rewriter.offers(agent.target)
+                                    ? RewriteRow(
+                                        controller.rewriter,
+                                        agent.target,
+                                        onProblem: _problem,
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
                             ),
                           if (!taskMode)
                             ValueListenableBuilder(
@@ -758,12 +761,6 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     if (!mounted || widget.controller.selected != target) return;
     await _voice.start(target, cursor: cursor, onProblem: _problem);
-  }
-
-  Future<void> _polish(AgentTarget target, SpokenOffer offer) async {
-    if (offer == SpokenOffer.showOriginal) return _voice.showOriginal(target);
-    final problem = await _voice.polish(target);
-    if (problem != null) _problem(problem);
   }
 
   /// The messages that the chat itself doesn't show yet.

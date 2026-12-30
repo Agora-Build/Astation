@@ -192,6 +192,15 @@ class MobileAgentTalkChatTest {
         assertEquals(MobileTalkDelivery.Delivered, chat.delivery(midTurn))
         now += 1_000
         assertEquals("sent into a running turn", MobileTalkDelivery.Done("All three."), chat.delivery(midTurn))
+
+        val stopped = asks("And the tablet?", "turn-4")
+        host.says("m8", "user", "Go on", "third", turn = "turn-5")
+        host.says("m9", "assistant", "Going on.", turn = "turn-5")
+        assertEquals(MobileTalkDelivery.Delivered, chat.delivery(stopped))
+        now += 1_000
+        assertEquals("a later prompt's answer isn't its own", MobileTalkDelivery.Delivered, chat.delivery(stopped))
+        now += 9_000
+        assertEquals(MobileTalkDelivery.Done(""), chat.delivery(stopped))
     }
 
     @Test fun flutterMarksItsMessages() {
