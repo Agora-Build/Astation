@@ -109,6 +109,9 @@ class Earlier extends ChangeNotifier {
 
   /// By the name of the chat's file. Empty where the box was emptied.
   final _typed = <String, String>{};
+
+  /// The messages no host has yet, as [_typed].
+  Map<String, String> _underway = const {};
   Timer? _typing;
 
   @override
@@ -164,6 +167,7 @@ class Earlier extends ChangeNotifier {
     _account = null;
     _chats.clear();
     _typed.clear();
+    _underway = const {};
     _typing?.cancel();
     _typing = null;
   }
@@ -194,6 +198,21 @@ class Earlier extends ChangeNotifier {
     final key = _key(target);
     if (_typed[key] == text) return;
     _typed[key] = text;
+    _saveSoon();
+  }
+
+  /// The messages no host has yet. After a crash they are in the box again,
+  /// before what was typed since.
+  set underway(Map<AgentTarget, String> texts) {
+    final next = {
+      for (final MapEntry(:key, :value) in texts.entries) _key(key): value,
+    };
+    if (mapEquals(next, _underway)) return;
+    _underway = next;
+    _saveSoon();
+  }
+
+  void _saveSoon() {
     _typing?.cancel();
     _typing = Timer(const Duration(milliseconds: 500), saveTyped);
   }
@@ -210,6 +229,11 @@ class Earlier extends ChangeNotifier {
         await _write('${account.path}/$_drafts', {
           for (final MapEntry(:key, :value) in _typed.entries)
             if (value.trim().isNotEmpty) key: value,
+          for (final MapEntry(:key, :value) in _underway.entries)
+            key: [
+              value,
+              ?_typed[key],
+            ].where((text) => text.isNotEmpty).join('\n'),
         });
       } on Exception catch (_) {}
     });

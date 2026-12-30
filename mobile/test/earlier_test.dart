@@ -453,15 +453,52 @@ void main() {
         expect(await kept(controller), 'message $index');
         await send();
         expect(controller.draft(codex), '', reason: '$index');
-        // At once: closed now, it must not come back as unsent.
+        // At once: closed now, it must not come back as unsent. The last one's
+        // file is still on its way.
         await controller.earlier.read();
         final (_, again) = await launch();
-        expect(again.draft(codex), '', reason: '$index');
+        final unsent = index == 2 ? 'message 2' : '';
+        expect(again.draft(codex), unsent, reason: '$index');
       }
+      gateway
+        ..sending = const []
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
       controller.saveDraft(codex, 'half a thou');
       expect(await kept(controller), 'half a thou');
       controller.saveDraft(codex, '');
       expect(await kept(controller), '');
+    });
+
+    test('comes back with the messages no host has yet', () async {
+      final (gateway, controller) = await launch();
+      await controller.selectConversation(codex);
+      Future<void> show(Map<String, SendingState> messages) async {
+        gateway
+          ..sending = [
+            for (final MapEntry(:key, :value) in messages.entries)
+              SendingMessage(
+                requestId: key,
+                text: key,
+                files: const [],
+                state: value,
+              ),
+          ]
+          ..emit();
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      controller.saveDraft(codex, 'typed since');
+      await show({
+        'refused': SendingState.failed,
+        'there': SendingState.sent,
+        'read next': SendingState.queued,
+        '/links': SendingState.waiting,
+      });
+      expect(controller.draft(codex), 'typed since');
+      expect(await kept(controller), 'refused\n//links\ntyped since');
+      await show(const {});
+      expect(await kept(controller), 'typed since');
     });
 
     test('stays until a connected host no longer lists the session', () async {
@@ -813,21 +850,14 @@ class _Station extends PreviewGateway {
   final opened = <Uri>[];
 
   @override
-  Future<CommandResult> sendPrompt(
+  Future<void> sendPrompt(
     String context,
     AgentTarget target,
     String text, {
-    ControllerReference? takeover,
     List<String> files = const [],
   }) async {
     prompts.add(text);
-    return super.sendPrompt(
-      context,
-      target,
-      text,
-      takeover: takeover,
-      files: files,
-    );
+    return super.sendPrompt(context, target, text, files: files);
   }
 
   @override

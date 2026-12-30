@@ -58,15 +58,17 @@ struct ChatFileDraft: Identifiable, Equatable {
     func removeCopy() { if isCopy { try? FileManager.default.removeItem(at: url) } }
 }
 
-/// Brings the files of chat messages to their hosts and then sends each message with them. The messages wait here,
-/// not in a view or a connection: closing the chat or losing the host doesn't stop them.
+/// Sends chat messages, each after its files are on the host. The messages wait here until the chat shows them, not in
+/// a view or a connection: closing the chat or losing the host doesn't stop them.
 final class ChatFileSender: ObservableObject {
     struct Message: Identifiable, Equatable {
         enum State: Equatable {
-            /// The files are on their way, or wait for the host to come back.
+            /// It is on its way with its files, or waits for the host to come back.
             case sending
             /// The host has every file, and the message.
             case sent
+            /// The agent was working when it got the message. It reads it at its next step.
+            case queued
             /// Another device controls this agent. Nothing goes on until the owner takes over.
             case held(AtemSessionController)
             case failed(String)
@@ -81,7 +83,7 @@ final class ChatFileSender: ObservableObject {
         var total: UInt64 { files.reduce(0) { $0 + $1.size } }
 
         /// Not while the host may have the message: sent again, the agent would get it twice.
-        var canCancel: Bool { state != .sent && !given }
+        var canCancel: Bool { ![.sent, .queued].contains(state) && !given }
 
         fileprivate struct Submission: Equatable {
             var at: TimeInterval
@@ -147,6 +149,12 @@ final class ChatFileSender: ObservableObject {
         return message
     }
 
+    /// Another account is on this Mac, or none.
+    func clear() {
+        messages.flatMap(\.files).forEach { $0.removeCopy() }
+        (messages, uploads, reading) = ([], [:], nil)
+    }
+
     /// Goes on with a message that stopped; `takeover` moves control of the agent here.
     func retry(_ id: String, takeover: Bool = false, through client: AtemSessionClient?) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
@@ -173,9 +181,16 @@ final class ChatFileSender: ObservableObject {
     func advance(_ client: AtemSessionClient) {
         guard let context = client.context, client.hasRegistrySnapshot else { return }
         follow(client, context)
-        guard let index = messages.firstIndex(where: {
-            $0.state == .sending && $0.target.atem_device_id == context.device && $0.target.account_id == context.account
-        }) else { return }
+        // One without files doesn't wait for another one's files.
+        for hasFiles in [false, true] {
+            if let index = messages.firstIndex(where: {
+                $0.state == .sending && $0.files.isEmpty != hasFiles
+                    && $0.target.atem_device_id == context.device && $0.target.account_id == context.account
+            }) { proceed(index, client, context) }
+        }
+    }
+
+    private func proceed(_ index: Int, _ client: AtemSessionClient, _ context: AtemSessionContext) {
         let message = messages[index]
         guard message.target == client.target(sessionId: message.target.session_id, process: message.target.process_gen),
               client.registry[message.target.session_id]?.state == "running" else {
@@ -183,6 +198,7 @@ final class ChatFileSender: ObservableObject {
             stop(index, "This agent isn’t running any more.")
             return
         }
+        guard !message.files.isEmpty else { submit(index, client); return }
         if uploads[context.device]?.message != message.id { uploads[context.device] = Upload(message: message.id, heardAt: now()) }
         guard var upload = uploads[context.device], now() >= upload.notBefore else { return }
         if upload.attachment != client.welcome?.attachment_gen {
@@ -322,10 +338,12 @@ final class ChatFileSender: ObservableObject {
             let record = client.journal.snapshot.requests.first { $0.requestId == message.requestID }
             if let receipt = record?.receipt {
                 switch receipt.state {
-                case .rejected:
-                    messages[index].given = false
-                    messages[index].requestID = UUID().uuidString.lowercased()
-                    stop(index, receipt.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() + "." } ?? "The host refused this message.")
+                case .rejected: refuse(index, receipt.detail.map(Self.sentence) ?? "The host refused this message.")
+                case .outcome_unknown where receipt.detail == "write interrupted":
+                    refuse(index, "It isn’t clear whether the agent got this message.")
+                case .completed where receipt.detail == "delivered while busy"
+                    && ["working", "waiting"].contains(client.registry[message.target.session_id]?.activity ?? ""):
+                    change(index, .queued)
                 case .completed, .outcome_unknown: arrived(request: message.requestID)
                 case .accepted, .executing: change(index, .sent)
                 }
@@ -338,8 +356,7 @@ final class ChatFileSender: ObservableObject {
                     messages[index].tries += 1
                     uploads[context.device] = nil
                 } else {
-                    messages[index].requestID = UUID().uuidString.lowercased()
-                    stop(index, "The host didn’t take this message. Try again.")
+                    refuse(index, refusal.code == "busy" ? refusal.detail.map(Self.sentence) ?? Self.notTaken : Self.notTaken)
                 }
             } else if message.submitted?.attachment != client.welcome?.attachment_gen {
                 messages[index].submitted = .init(at: now(), attachment: client.welcome?.attachment_gen)
@@ -348,6 +365,17 @@ final class ChatFileSender: ObservableObject {
                 stop(index, "It isn’t clear whether the host has this message. Try again.")
             }
         }
+    }
+
+    private static let notTaken = "The host didn’t take this message. Try again."
+
+    private static func sentence(_ detail: String) -> String { detail.prefix(1).uppercased() + detail.dropFirst() + "." }
+
+    /// Sent again, it is another request.
+    private func refuse(_ index: Int, _ reason: String) {
+        messages[index].given = false
+        messages[index].requestID = UUID().uuidString.lowercased()
+        stop(index, reason)
     }
 
     private func stop(_ index: Int, _ reason: String) {

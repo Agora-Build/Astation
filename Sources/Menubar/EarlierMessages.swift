@@ -65,24 +65,28 @@ final class EarlierMessages: ObservableObject {
     /// What the text boxes hold, nil until the file is read.
     private var unsent: [String: Unsent]?
     private var unsentWaits = false
+    /// The messages no host has yet, by chat.
+    private var underway: [ChatID: String] = [:]
     private let disk = DispatchQueue(label: "build.agora.EarlierMessages", qos: .utility)
 
     init(folder: URL? = nil) { self.folder = folder }
 
     // MARK: - The account
 
-    /// Another account's messages go. With none signed in, nothing is saved.
-    func use(account: String) {
-        guard account != self.account else { return }
+    /// Another account's messages go. With none signed in, nothing is saved. False when it is the same account.
+    @discardableResult
+    func use(account: String) -> Bool {
+        guard account != self.account else { return false }
         forget()
         self.account = account
-        guard let folder else { return }
+        guard let folder else { return true }
         let own = Self.name(account)
         disk.sync {
             for other in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where other != own {
                 Self.remove(folder.appendingPathComponent(other))
             }
         }
+        return true
     }
 
     /// For signing out.
@@ -95,7 +99,7 @@ final class EarlierMessages: ObservableObject {
     private func forget() {
         objectWillChange.send()
         (chats, seen, hasAll, all) = ([:], [:], false, nil)
-        (unsent, unsentWaits) = (nil, false)
+        (unsent, unsentWaits, underway) = (nil, false, [:])
     }
 
     private static func remove(_ url: URL) {
@@ -187,6 +191,17 @@ final class EarlierMessages: ObservableObject {
         guard text != texts[Self.key(id, box)]?.text ?? "" else { return }
         texts[Self.key(id, box)] = text.isEmpty ? nil : Unsent(text: text, at: Date())
         unsent = texts
+        writeUnsentSoon()
+    }
+
+    /// After a crash these are in the box again, before what was typed since.
+    func keep(underway texts: [ChatID: String]) {
+        guard account != nil, texts != underway else { return }
+        underway = texts
+        writeUnsentSoon()
+    }
+
+    private func writeUnsentSoon() {
         guard !unsentWaits else { return }
         unsentWaits = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.writeUnsent() }
@@ -201,8 +216,13 @@ final class EarlierMessages: ObservableObject {
     }
 
     private func writeUnsent() {
-        guard unsentWaits, let texts = unsent else { return }
+        guard unsentWaits else { return }
         unsentWaits = false
+        var texts = unsentTexts()
+        for (id, text) in underway {
+            let key = Self.key(id, .message)
+            texts[key] = Unsent(text: [text, texts[key]?.text].compactMap { $0 }.joined(separator: "\n"), at: Date())
+        }
         write(Self.unsentFile) { Dictionary(uniqueKeysWithValues: texts.sorted { $0.value.at > $1.value.at }.prefix(Self.mostUnsent).map { ($0, $1) }) }
     }
 

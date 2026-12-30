@@ -271,6 +271,31 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a message without files says how far it is', (tester) async {
+    final gateway = await open(tester);
+    Future<void> at(SendingState state, {String? detail}) => show(
+      tester,
+      gateway,
+      [_message(state, files: const [], detail: detail, canCancel: false)],
+    );
+    await at(SendingState.sending);
+    expect(find.text('See the log.'), findsOneWidget);
+    expect(find.text('Sending to Genie'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await at(SendingState.sent);
+    expect(find.textContaining(RegExp(r'^Sent · .+')), findsOneWidget);
+    await at(SendingState.queued);
+    expect(
+      find.text('Sent. The agent reads it at its next step.'),
+      findsOneWidget,
+    );
+    const reason = 'An approval is waiting; answer it, then send.';
+    await at(SendingState.failed, detail: reason);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('Try Again'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
   testWidgets('Cancel puts the message back, before what is in the box', (
     tester,
   ) async {
@@ -510,9 +535,8 @@ void main() {
     expect(picked.first.file!.name, 'a.log');
     expect(picked.last, (file: null, refusal: 'b.mov is too big.'));
 
-    answer = {'requestId': 'r', 'status': 'sending'};
-    final sent = await gateway.sendPrompt('c', codex, '', files: ['a']);
-    expect(sent.requestId, 'r');
+    answer = null;
+    await gateway.sendPrompt('c', codex, '', files: ['a']);
 
     answer = {
       'text': 'See the log.',

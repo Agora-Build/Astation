@@ -33,52 +33,21 @@ class GatewayFailure implements Exception {
   String toString() => message;
 }
 
-class ControllerReference {
-  const ControllerReference(
-    this.session,
-    this.epoch,
-    this.label, [
-    this.requestId,
-  ]);
-  final String session;
-  final int epoch;
-  final String label;
-  final String? requestId;
-  Map<String, Object?> toJson() => {
-    'controllerSession': session,
-    'leaseEpoch': epoch,
-    if (requestId != null) 'requestId': requestId,
-  };
-}
-
 class CommandResult {
   const CommandResult({
     required this.requestId,
     required this.status,
     this.detail,
-    this.controller,
   });
   final String requestId;
   final String status;
   final String? detail;
-  final ControllerReference? controller;
 
-  factory CommandResult.fromJson(Map<String, Object?> json) {
-    final holder = json['controller'];
-    return CommandResult(
-      requestId: json['requestId'] as String,
-      status: json['status'] as String,
-      detail: json['detail'] as String?,
-      controller: holder is Map
-          ? ControllerReference(
-              holder['controllerSession'] as String,
-              holder['leaseEpoch'] as int,
-              holder['label'] as String,
-              json['requestId'] as String,
-            )
-          : null,
-    );
-  }
+  factory CommandResult.fromJson(Map<String, Object?> json) => CommandResult(
+    requestId: json['requestId'] as String,
+    status: json['status'] as String,
+    detail: json['detail'] as String?,
+  );
 }
 
 class DeviceVerifierCheck {
@@ -561,13 +530,11 @@ abstract class AstationGateway {
   );
   Future<void> loadEarlier(String context, AgentTarget target);
 
-  /// With [files] it answers at once, and the message shows in the
-  /// conversation's `sending`.
-  Future<CommandResult> sendPrompt(
+  /// It answers at once, and the message shows in the conversation's `sending`.
+  Future<void> sendPrompt(
     String context,
     AgentTarget target,
     String text, {
-    ControllerReference? takeover,
     List<String> files = const [],
   });
   Future<CommandResult> interruptTurn(
@@ -1513,17 +1480,15 @@ class NativeGateway implements AstationGateway {
     Map<String, Object?>.from((await _invoke<Map>(method, args))!),
   );
   @override
-  Future<CommandResult> sendPrompt(
+  Future<void> sendPrompt(
     String context,
     AgentTarget target,
     String text, {
-    ControllerReference? takeover,
     List<String> files = const [],
-  }) => _command('sendPrompt', {
+  }) => _invoke<void>('sendPrompt', {
     ..._target(context, target),
     'text': text,
     if (files.isNotEmpty) 'files': files,
-    if (takeover != null) 'expectedController': takeover.toJson(),
   });
   @override
   Future<bool> requestControl(

@@ -212,7 +212,7 @@ final class ChatDropView: NSView {
 
 // MARK: - On the way
 
-/// The messages with files that the chat doesn't show yet. It watches the sender by itself, and the progress of a file
+/// The messages that the chat doesn't show yet. It watches the sender by itself, and the progress of a file
 /// reaches only its line: neither draws or lays out the whole chat again.
 struct WaitingMessages: View {
     @ObservedObject private var sender: ChatFileSender
@@ -273,7 +273,7 @@ private struct WaitingRows: View, Equatable {
             VStack(alignment: .trailing, spacing: 4) {
                 VStack(alignment: .leading, spacing: 8) {
                     if row.text.contains(where: { !$0.isWhitespace }) { Text(ChatText.styled(row.text)) }
-                    ChatFileRow(files: row.files, host: host)
+                    if !row.files.isEmpty { ChatFileRow(files: row.files, host: host) }
                 }
                 .bubble(own: true)
                 state(of: row).font(.caption).foregroundStyle(.secondary)
@@ -286,6 +286,8 @@ private struct WaitingRows: View, Equatable {
     @ViewBuilder
     private func state(of row: WaitingRow) -> some View {
         switch row.state {
+        case .sending where row.files.isEmpty:
+            line(isAway ? "Waiting for \(host)" : "Sending to \(host)", row, row.canCancel ? [.cancel] : [])
         case .sending:
             Capsule().fill(Color(WindowLook.chip)).frame(width: 190, height: 3)
                 .overlay(alignment: .leading) {
@@ -302,8 +304,10 @@ private struct WaitingRows: View, Equatable {
                     ProgressPart(sender: box.sender, id: row.id) { line("Sending to \(host) · \(Int($0 * 100))%", row, choices) }
                 }
             }
+        case .queued:
+            Text("Sent. The agent reads it at its next step.")
         case .sent:
-            Text((ChatFileItem.place(row.files, host: host) ?? host) + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
+            Text((ChatFileItem.place(row.files, host: host) ?? "Sent") + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
         case .held:
             line("Another device controls this agent.", row, [.takeOver, .cancel])
         case .failed(let reason):

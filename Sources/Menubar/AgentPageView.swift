@@ -101,7 +101,7 @@ struct AgentPageView: View {
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
             }
         }
-        .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.editable) } }
+        .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
@@ -181,15 +181,15 @@ private struct ChatComposer: View {
             if let walk = recall.walk { WalkLine(walk: walk, stop: recall.stopWalking) }
             HStack(alignment: .bottom, spacing: 8) {
                 ChatFileMenu(box: files) { [weak terminal] in terminal?.terminalView?.window }
-                    .disabled(!terminal.composer.editable)
+                    .disabled(!terminal.composer.canSend)
                 MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send, pasteFiles: { board in
                     let pasted = ChatFileSource.read(board)
                     files.add(pasted)
                     return !pasted.isEmpty
                 }, press: recall.press, focus: recall.focus)
-                .disabled(!terminal.composer.editable)
+                .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                Button(terminal.composer.title, action: terminal.send)
+                Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)
             }
@@ -206,7 +206,7 @@ private struct ChatComposer: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
         .overlay(alignment: .topLeading) {
-            if !recall.offered.isEmpty, terminal.composer.editable {
+            if !recall.offered.isEmpty, terminal.composer.canSend {
                 // Above the line, over the chat.
                 ChatCommandMenu(recall: recall).fixedSize().padding(.leading, 22).frame(height: 0, alignment: .bottom)
             }

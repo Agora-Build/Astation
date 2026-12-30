@@ -479,12 +479,15 @@ enum SendingState {
   /// The host has it, and the chat will show it.
   sent,
 
+  /// The agent was working when it got it, and reads it at its next step.
+  queued,
+
   /// Another device controls the agent.
   held,
   failed,
 }
 
-/// A message with files the chat doesn't show yet.
+/// A message the chat doesn't show yet.
 @immutable
 class SendingMessage {
   const SendingMessage({
@@ -677,7 +680,6 @@ class ChatRequestStatus {
 
   String get label => switch (status) {
     'pending' => 'Waiting for receipt',
-    'takeoverRequired' => 'Another controller holds the session',
     'outcome_unknown' => 'Outcome unknown',
     'accepted' => 'Accepted',
     'executing' => 'Running',
@@ -748,7 +750,7 @@ class Conversation {
   final AgentTarget target;
   final List<ChatMessage> messages;
 
-  /// Messages with files on their way, oldest first. They keep a conversation
+  /// Messages on their way, oldest first. They keep a conversation
   /// listed while its host is away.
   final List<SendingMessage> sending;
   final List<ChatRequestStatus> requests;

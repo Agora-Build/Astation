@@ -713,12 +713,7 @@ final class PhoneAgentWorkspace {
         return result
       }
       if let refusal = item.refusal {
-        if item.kind == "prompt", refusal.code == "lease_held", let holder = refusal.controller {
-          return ["requestId":requestID, "status":"takeoverRequired",
-            "controller":["controllerSession":holder.controller_session, "leaseEpoch":holder.lease_epoch,
-                          "label":"Another controller"], "detail":"Another controller holds this session."]
-        }
-        return ["requestId":requestID, "status":"rejected", "detail":refusal.code]
+        return ["requestId":requestID, "status":"rejected", "detail":refusal.detail ?? refusal.code]
       }
     }
     return ["requestId":requestID, "status":"pending", "detail":"Waiting for the host's receipt."]
@@ -742,41 +737,13 @@ final class PhoneAgentWorkspace {
     }
   }
 
-  func send(_ input: [String: Any], text: String, expected: [String: Any]?) async throws -> [String: Any] {
-    let target = try checkedTarget(input)
-    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true,
-          client.registry[target.session_id]?.state == "running", !text.isEmpty, text.utf8.count <= 32_768,
-          matches(try membership()) else { throw RemoteChannelError.staleLink }
-    let digest = try AtemSessionJSON.object(["text": .string(text)]).digest()
-    var requestID = UUID().uuidString.lowercased()
-    var takeover: AtemSessionController?
-    if let expected {
-      guard let id = expected["requestId"] as? String, let item = record(id), item.kind == "prompt",
-            item.target == target, item.digest == digest, item.receipt == nil, item.refusal?.code == "lease_held",
-            let holder = item.refusal?.controller, expected["controllerSession"] as? String == holder.controller_session,
-            Self.counter(expected["leaseEpoch"]) == holder.lease_epoch else { throw RemoteChannelError.staleLink }
-      requestID = id
-      takeover = holder
-    } else if let unresolved = client.journal.snapshot.requests.last(where: {
-      $0.target == target && $0.kind == "prompt" && $0.digest == digest && $0.receipt == nil && $0.refusal == nil
-    }) {
-      client.refreshReceipt(unresolved.requestId, target: target)
-      return await firstAnswer(unresolved.requestId)
-    }
-    guard client.submit(target, kind: "prompt", text: text, requestID: requestID, takeover: takeover) != nil else {
-      throw RemoteChannelError.notReady
-    }
-    changed()
-    return await firstAnswer(requestID)
-  }
-
-  /// Sends a message once the host has its files. It goes on by itself, also when the chat is left.
-  func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws -> String {
+  /// Sends a message, once the host has its files. It goes on by itself, also when the chat is left.
+  func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws {
     guard text.utf8.count <= 32_768 else { throw PhoneAgentRequestError.refused("This message is too long.") }
     let target = try checkedTarget(input)
     guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target),
-          (1...ChatFileDraft.maximumFiles).contains(picked.count), matches(try membership()) else { throw RemoteChannelError.staleLink }
-    return files.send(text, files: picked, to: target, through: client)
+          !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles, matches(try membership()) else { throw RemoteChannelError.staleLink }
+    files.send(text, files: picked, to: target, through: client)
   }
 
   private func controlLease(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {

@@ -96,9 +96,9 @@ private final class SessionFixture {
         try receive(reply)
     }
 
-    static func descriptor(session: String = sessionID, state: String = "running", process: String = processID, provider: String = "claude", controller: AtemSessionController? = nil) throws -> AtemSessionDescriptor {
+    static func descriptor(session: String = sessionID, state: String = "running", process: String = processID, provider: String = "claude", activity: String = "ready", controller: AtemSessionController? = nil) throws -> AtemSessionDescriptor {
         let json: [String: Any] = ["session_id": session, "process_gen": process, "provider": provider, "cwd_label": "Atem",
-            "state": state, "activity": "ready", "activity_since": 1_760_500_000_000,
+            "state": state, "activity": activity, "activity_since": 1_760_500_000_000,
             "controller": controller.map { ["controller_session": $0.controller_session, "lease_epoch": $0.lease_epoch] } as Any? ?? NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1_760_490_000_000]
         return try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: json))
     }
@@ -123,12 +123,13 @@ private final class SessionFixture {
         else { client.receive(decoded, from: route ?? self.route) }
     }
 
-    func receipt(_ request: String, state: AtemReceiptState, time: UInt64 = 100) throws {
+    func receipt(_ request: String, state: AtemReceiptState, detail: String? = nil, time: UInt64 = 100) throws {
         var reply = AtemSessionMessage(op: "receipt")
         reply.request_id = request
         reply.target = target
         reply.kind = "prompt"
         reply.state = state
+        reply.detail = detail
         reply.updated_at = time
         try receive(reply)
     }
@@ -201,6 +202,7 @@ final class LocalControlAPISessionTests: XCTestCase {
             "request_id": UUID().uuidString.lowercased(), "kind": "prompt", "text": "one test prompt"]
         XCTAssertEqual(try post(api, "sessions/submit", input).status, .accepted)
         XCTAssertEqual(f.sent.last?.acquire, true)
+        XCTAssertEqual(f.sent.last?.deliver, "force_send", "a working agent gets it at once")
         XCTAssertNil(f.sent.last?.binding?.lease_epoch)
         XCTAssertEqual(try post(api, "sessions/submit", input).status, .accepted)
         XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 1)
@@ -3221,6 +3223,7 @@ final class AtemSessionModelTests: XCTestCase {
         XCTAssertEqual(submit.payload, .object(["model": .string("opus")]))
         XCTAssertEqual(submit.binding?.lease_epoch, 1)
         XCTAssertNil(submit.acquire)
+        XCTAssertNil(submit.deliver)
         XCTAssertEqual(f.client.journal.snapshot.requests.last?.kind, "model")
 
         var receipt = AtemSessionMessage(op: "receipt")
@@ -3404,6 +3407,73 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertTrue(host.sender.messages.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: files[2].url.path), "our own copy goes")
         XCTAssertTrue(FileManager.default.fileExists(atPath: files[0].url.path), "the owner's file stays")
+    }
+
+    func testAMessageWithoutFilesDoesNotWaitForAnothersFiles() throws {
+        let host = try FileHost(), file = try file("a.bin", 1_000_000)
+        host.sender.send("Look at this", files: [file], to: host.fixture.target, through: host.fixture.client)
+        try host.answer(4)
+        host.sender.send("And stop the server", files: [], to: host.fixture.target, through: host.fixture.client)
+        XCTAssertEqual(host.prompts.map { $0.payload?["text"]?.string }, ["And stop the server"])
+        XCTAssertNil(host.prompts.first?.payload?["files"])
+        XCTAssertEqual(host.prompts.first?.deliver, "force_send")
+        try host.answer()
+        XCTAssertEqual(host.stored[file.id], try Data(contentsOf: file.url), "the upload went on")
+        XCTAssertEqual(host.asked.filter { $0.op == "file_open" }.count, 1)
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertEqual(host.prompts.last?.deliver, "force_send")
+    }
+
+    func testWhatAWorkingAgentGotWaitsUntilTheChatShowsIt() throws {
+        let host = try FileHost(), f = host.fixture
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(activity: "working")])
+        for text in ["Also the linter", "And the tests"] {
+            host.sender.send(text, files: [], to: f.target, through: f.client)
+            let request = try XCTUnwrap(host.prompts.last?.request_id)
+            try f.receipt(request, state: .accepted); f.client.tick()
+            XCTAssertEqual(host.sender.messages.last?.state, .sent)
+            try f.receipt(request, state: .completed, detail: "delivered while busy", time: 101); f.client.tick()
+        }
+        XCTAssertEqual(host.sender.messages.map(\.state), [.queued, .queued])
+        XCTAssertEqual(host.sender.messages.map(\.canCancel), [false, false])
+        host.sender.arrived(request: try XCTUnwrap(host.prompts.first?.request_id))
+        XCTAssertEqual(host.sender.messages.map(\.text), ["And the tests"])
+        // The turn is over, so the agent has read it.
+        try f.snapshot(sequence: 3); f.client.tick()
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        // It had the message, whatever became of its turn.
+        host.sender.send("One more", files: [], to: f.target, through: f.client)
+        try f.receipt(XCTUnwrap(host.prompts.last?.request_id), state: .outcome_unknown, detail: "the host restarted"); f.client.tick()
+        XCTAssertTrue(host.sender.messages.isEmpty)
+    }
+
+    func testARefusedMessageStaysWithTheHostsReason() throws {
+        let host = try FileHost(), f = host.fixture
+        let id = host.sender.send("Run it", files: [], to: f.target, through: f.client)
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[0].id; refusal.code = "busy"; refusal.detail = "an approval is waiting; answer it, then send"
+        try f.receive(refusal); f.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("An approval is waiting; answer it, then send."))
+        XCTAssertEqual(f.client.status, AtemSessionClient.viewing, "the chat says it")
+        host.sender.retry(id, through: f.client)
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertNotEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        try f.receipt(XCTUnwrap(host.prompts[1].request_id), state: .rejected, detail: "could not write to the terminal"); f.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("Could not write to the terminal."))
+        host.sender.retry(id, through: f.client)
+        try f.receipt(XCTUnwrap(host.prompts[2].request_id), state: .outcome_unknown, detail: "write interrupted"); f.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("It isn’t clear whether the agent got this message."))
+        XCTAssertEqual(host.sender.cancel(id, through: f.client)?.text, "Run it")
+    }
+
+    func testAnotherAccountStartsWithNothing() throws {
+        let host = try FileHost(), file = try file("a.bin", 300_000, isCopy: true)
+        host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
+        host.sender.clear()
+        try host.answer(); host.fixture.client.tick()
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
+        XCTAssertEqual(host.asked.count, 1, "nothing goes on")
     }
 
     func testALostConnectionGoesOnWhereTheHostIs() throws {
@@ -3681,6 +3751,28 @@ final class ChatFilesViewTests: XCTestCase {
         try event("message", own("m1", text: "Look at this", files: host.sender.messages[0].files.map { wire($0) }, request: request)); settle()
         XCTAssertEqual(texts, arrived, "once, as before")
         XCTAssertEqual(host.sender.messages.count, 0)
+    }
+
+    func testAMessageWithoutFilesShowsAtOnce() throws {
+        let f = host.fixture
+        try endPage()
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(activity: "working")])
+        prompt.text = "Also the linter"
+        XCTAssertEqual(box.send(to: f.target, through: f.client), "Also the linter"); settle()
+        XCTAssertEqual(prompt.text, "")
+        XCTAssertEqual(texts.suffix(2), ["Also the linter", "Sending to Genie"])
+        let request = try XCTUnwrap(host.prompts.first?.request_id), time = Date(timeIntervalSince1970: 1_760_500_000)
+        try f.receipt(request, state: .accepted, time: 1_760_500_000_000); f.client.tick(); settle()
+        XCTAssertEqual(texts.last, "Sent · " + ActivityListView.when(time))
+        try f.receipt(request, state: .completed, detail: "delivered while busy", time: 1_760_500_000_001); f.client.tick(); settle()
+        XCTAssertEqual(texts.last, "Sent. The agent reads it at its next step.")
+        try event("message", own("m1", text: "Also the linter", files: [], request: request)); settle()
+        XCTAssertEqual(texts.filter { $0 == "Also the linter" }.count, 1)
+        XCTAssertTrue(host.sender.messages.isEmpty)
+
+        prompt.text = " \n"
+        XCTAssertNil(box.send(to: f.target, through: f.client))
+        XCTAssertEqual(prompt.text, " \n")
     }
 
     func testAMessageStillWaitingHereIsHiddenOnceTheChatHasIt() throws {

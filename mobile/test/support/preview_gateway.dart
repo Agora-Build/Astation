@@ -791,8 +791,6 @@ class PreviewGateway implements AstationGateway {
   final Map<String, AgentSummary> _launches = {};
   final Map<String, LaunchReceipt> _receipts = {};
   final Map<String, _SignInLaunch> _signIns = {};
-  ControllerReference? holder;
-  ControllerReference? lastTakeover;
   String? lastDecision;
   String? lastRule;
   Uri? lastExternal;
@@ -803,6 +801,7 @@ class PreviewGateway implements AstationGateway {
   int earlierAsks = 0;
   Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
+  Completer<void>? sendBarrier;
 
   List<LaunchProfile> profiles = const [
     LaunchProfile(
@@ -1496,18 +1495,19 @@ class PreviewGateway implements AstationGateway {
     emit();
   }
 
+  /// Holds every message where the chat doesn't show it yet.
+  SendingState? holds;
+
   @override
-  Future<CommandResult> sendPrompt(
+  Future<void> sendPrompt(
     String context,
     AgentTarget target,
     String text, {
-    ControllerReference? takeover,
     List<String> files = const [],
   }) async {
     commandCount++;
-    lastTakeover = takeover;
-    if (commandBarrier != null) return commandBarrier!.future;
-    if (files.isNotEmpty) {
+    if (sendBarrier != null) return sendBarrier!.future;
+    if (files.isNotEmpty || holds != null) {
       final known = {for (final (:file, refusal: _) in picks) ?file?.id: ?file};
       sending = [
         ...sending,
@@ -1516,24 +1516,11 @@ class PreviewGateway implements AstationGateway {
           text: text,
           files: [for (final id in files) known[id]!],
           total: files.fold(0, (sum, id) => sum + known[id]!.size),
-          state: SendingState.sending,
+          state: holds ?? SendingState.sending,
           canCancel: true,
         ),
       ];
-      emit();
-      return CommandResult(
-        requestId: 'request-$commandCount',
-        status: 'sending',
-      );
-    }
-    if (holder != null &&
-        (takeover?.session != holder!.session ||
-            takeover?.epoch != holder!.epoch)) {
-      return CommandResult(
-        requestId: 'preview-held',
-        status: 'takeoverRequired',
-        controller: holder,
-      );
+      return emit();
     }
     sent
         .putIfAbsent(target, () => [])
@@ -1546,11 +1533,6 @@ class PreviewGateway implements AstationGateway {
           ),
         );
     emit();
-    return CommandResult(
-      requestId: 'preview-$commandCount',
-      status: 'completed',
-      detail: 'Preview only; no agent command was sent.',
-    );
   }
 
   @override

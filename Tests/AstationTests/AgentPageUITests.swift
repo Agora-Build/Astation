@@ -29,7 +29,6 @@ final class AgentPageUITests: XCTestCase {
         let terminal = try XCTUnwrap(controller.terminalView)
         XCTAssertNil(controller.session, "An unauthenticated host lists no session to chat with")
         XCTAssertFalse(controller.composer.canSend)
-        XCTAssertFalse(controller.composer.editable)
         XCTAssertFalse(controller.canStop)
 
         let controls = try XCTUnwrap(terminal.subviews.compactMap { $0 as? NSStackView }.first)

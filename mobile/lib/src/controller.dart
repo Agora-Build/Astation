@@ -373,7 +373,7 @@ class WorkspaceController extends ChangeNotifier {
   static double _part(int sent, int total) =>
       total <= 0 ? 0 : (sent / total).clamp(0, 1).toDouble();
 
-  /// When the host had a message whose files are there.
+  /// When the host had a message.
   DateTime arrivedAt(SendingMessage message) =>
       _arrived[message.requestId] ?? now();
 
@@ -388,9 +388,21 @@ class WorkspaceController extends ChangeNotifier {
     }
     _sendingParts.removeWhere((id, _) => !sending.containsKey(id));
     _arrived.removeWhere((id, _) => !sending.containsKey(id));
+    earlier.underway = {
+      for (final chat in next.conversations)
+        if ([
+              for (final message in chat.sending)
+                if (message.text.isNotEmpty &&
+                    message.state != SendingState.sent &&
+                    message.state != SendingState.queued)
+                  ChatCommand.asTyped(message.text),
+            ]
+            case final waiting when waiting.isNotEmpty)
+          chat.target: waiting.join('\n'),
+    };
   }
 
-  /// Puts a message with files back into the box, before what is there by now.
+  /// Puts a message back into the box, before what is there by now.
   Future<void> cancelFiles(AgentTarget target, SendingMessage message) async {
     try {
       final back = await gateway.cancelFiles(message.requestId);
@@ -400,7 +412,10 @@ class WorkspaceController extends ChangeNotifier {
       }
       saveDraft(
         target,
-        [back.text, draft(target)].where((text) => text.isNotEmpty).join('\n'),
+        [
+          ChatCommand.asTyped(back.text),
+          draft(target),
+        ].where((text) => text.isNotEmpty).join('\n'),
       );
       _putFiles(target, [...back.files, ...files(target)]);
     } catch (failure) {
@@ -1632,11 +1647,10 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.watchConversation(snapshot!.context, target));
   }
 
-  Future<CommandResult?> send(
-    AgentTarget target, {
-    ControllerReference? takeover,
-  }) async {
-    if (!canOperate(target)) return null;
+  /// Sends what is in the box. The message shows in the chat's `sending` until
+  /// the agent has it. False when it stays in the box.
+  Future<bool> send(AgentTarget target) async {
+    if (!canOperate(target)) return false;
     final typed = draft(target).trim();
     final text = ChatCommand.forAgent(typed);
     final files = this.files(target);
@@ -1644,48 +1658,31 @@ class WorkspaceController extends ChangeNotifier {
     if (long && files.isNotEmpty) {
       _fileNotes[target] = const ['This message is too long.'];
       notifyListeners();
-      return null;
+      return false;
     }
     if (long || (text.isEmpty && files.isEmpty)) {
       error = text.isEmpty
           ? 'Write a message first.'
           : 'This message is too large. Shorten it and try again.';
       notifyListeners();
-      return null;
+      return false;
     }
-    final generation = _generation;
-    final result = await _result(() async {
-      final result = await gateway.sendPrompt(
+    final sent = await _result(() async {
+      await gateway.sendPrompt(
         snapshot!.context,
         target,
         text,
-        takeover: takeover,
         files: [for (final file in files) file.id],
       );
-      // The phone brings it to the host now, whatever becomes of the chat.
-      if (files.isNotEmpty) {
-        _files.remove(target);
-        _fileNotes.remove(target);
-        if (draft(target).trim() == typed) _emptyBox(target);
-      }
-      return result;
+      return true;
     });
-    if (_generation != generation) return null;
-    if (result != null &&
-        [
-          'pending',
-          'accepted',
-          'executing',
-          'completed',
-          'outcome_unknown',
-        ].contains(result.status)) {
-      earlier.sent(target, agent(target)?.name, text, now());
-      if (draft(target).trim() == typed) {
-        _emptyBox(target);
-        notifyListeners();
-      }
-    }
-    return result;
+    if (sent != true) return false;
+    _files.remove(target);
+    _fileNotes.remove(target);
+    earlier.sent(target, agent(target)?.name, text, now());
+    if (draft(target).trim() == typed) _emptyBox(target);
+    notifyListeners();
+    return true;
   }
 
   static const taskDeadlines = [

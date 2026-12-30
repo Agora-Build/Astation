@@ -213,6 +213,33 @@ final class UnsentTextTests: XCTestCase {
         XCTAssertEqual(found.sentMessages(), [], "it is no message")
     }
 
+    func testAMessageNoHostHasYetIsInTheBoxAgain() {
+        let store = store()
+        store.keep("typed since", in: id)
+        XCTAssertFalse(store.use(account: "owner"), "as after an expired sign-in")
+        store.keep(underway: [id: "Run it", other: "Stop"])
+        store.finishWriting()
+        XCTAssertEqual(store.unsentText(in: id), "typed since", "not in this run")
+        let found = self.store()
+        XCTAssertEqual([found.unsentText(in: id), found.unsentText(in: other)], ["Run it\ntyped since", "Stop"])
+        store.keep(underway: [:])
+        store.finishWriting()
+        let later = self.store()
+        XCTAssertEqual([later.unsentText(in: id), later.unsentText(in: other)], ["typed since", ""])
+    }
+
+    @MainActor func testTheHubKeepsWhatWaitsInItsChats() throws {
+        let store = store(), hub = AstationHubManager(skipProjectLoad: true, earlierMessages: store)
+        let target = AtemSessionTarget(account_id: "account", atem_device_id: id.host, host_trust_gen: 1, session_id: id.session,
+            process_gen: UUID().uuidString.lowercased())
+        for text in ["Run it", "/links"] { hub.chatFiles.send(text, files: [], to: target, through: nil) }
+        store.finishWriting()
+        XCTAssertEqual(self.store().unsentText(in: id), "Run it\n//links")
+        hub.chatFiles.arrived(request: hub.chatFiles.messages[0].requestID)
+        store.finishWriting()
+        XCTAssertEqual(self.store().unsentText(in: id), "//links")
+    }
+
     func testItGoesWithTheTextAndWithTheAccount() {
         var store = store()
         store.keep("one", in: id); store.keep("two", in: other)

@@ -990,17 +990,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     val workspace = agentWorkspace(target)
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
-                    val files = call.argument<List<String>>("files").orEmpty()
-                    val answer = if (call.method == "sendPrompt" && files.isNotEmpty()) {
+                    val answer = if (call.method == "sendPrompt") {
                         val text = requireNotNull(call.argument<String>("text"))
+                        val files = call.argument<List<String>>("files").orEmpty()
                         require(files.size <= 10 && workspace.owner == account?.subject)
-                        val request = workspace.sendFiles(target, text, files.map { requireNotNull(pickedFiles[it]) })
+                        workspace.send(target, text, files.map { requireNotNull(pickedFiles[it]) })
                         pickedFiles -= files.toSet()
-                        mapOf("requestId" to request, "status" to "sending")
-                    } else if (call.method == "sendPrompt") {
-                        val expected = call.argument<Any>("expectedController")
-                        require(expected == null || expected is Map<*, *>)
-                        workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
+                        null
                     } else if (call.method == "interruptTurn") {
                         workspace.interrupt(target, requireNotNull(call.argument<String>("review")))
                     } else if (call.method == "requestControl") {

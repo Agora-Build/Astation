@@ -63,6 +63,7 @@ final class ChatFileBox: NSObject, ObservableObject {
     @discardableResult
     func send(to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
         let text = ChatCommand.sent(prompt.wrappedValue)
+        guard !drafts.isEmpty || text.contains(where: { !$0.isWhitespace }) else { return nil }
         guard text.utf8.count <= 32_768 else { notes = ["This message is too long."]; return nil }
         sender.send(text, files: drafts, to: target, through: client)
         (drafts, notes, prompt.wrappedValue) = ([], [], "")

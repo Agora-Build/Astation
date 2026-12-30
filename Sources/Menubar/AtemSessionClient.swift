@@ -458,11 +458,12 @@ final class AtemSessionClient {
         message.request_id = requestID
         message.kind = kind
         message.payload = payload
+        if kind == "prompt" { message.deliver = "force_send" }
         if held == nil {
             message.acquire = true
             if let takeover { message.takeover = true; message.expected_controller = takeover }
         } else if takeover != nil { return nil }
-        return submitDurably(message, again: again, adopt: files.isEmpty || keepsControl(target), owner: owner)
+        return submitDurably(message, again: again, adopt: owner != "native" || keepsControl(target), owner: owner)
     }
 
     func stop(_ target: AtemSessionTarget) -> String? {
@@ -764,7 +765,8 @@ final class AtemSessionClient {
                    target(sessionId: queried.session_id, process: queried.process_gen) != queried { return }
                 if operation.message.op == "submit", let requestID = operation.message.request_id,
                    let index = journal.snapshot.requests.firstIndex(where: { $0.requestId == requestID }) {
-                    let refusal = AtemSessionRefusal(code: message.code ?? "invalid_request", controller: message.controller)
+                    let refusal = AtemSessionRefusal(code: message.code ?? "invalid_request", controller: message.controller,
+                        detail: message.detail)
                     if refusal.valid { try journal.update { $0.requests[index].refusal = refusal } }
                 }
                 if let target = operation.message.binding?.target,
@@ -774,12 +776,13 @@ final class AtemSessionClient {
                     || ["unauthorized", "forbidden", "paused", "unsupported_version"].contains(message.code ?? "") {
                     handleRefusal(code: message.code ?? "request failed", target: operation.message.binding?.target)
                 }
-                if message.code == "busy", operation.message.op == "submit" {
+                if operation.message.kind == "prompt", ["busy", "lease_held"].contains(message.code) {
+                    // The chat says so under the message.
+                    status = Self.viewing
+                } else if message.code == "busy", operation.message.op == "submit" {
                     status = "Atem refused this request as busy. It will not be resent automatically."
                 } else if message.code == "lease_held" {
-                    // A message with files says so itself.
-                    status = operation.message.payload?["files"] != nil ? Self.viewing
-                        : "Another controller holds this session. Confirm Take over and send to continue."
+                    status = "Another controller holds this session."
                 }
                 if message.code == "stale_target", operation.message.kind == "approval",
                    let id = operation.message.payload?["approval_id"]?.string {

@@ -527,12 +527,9 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.recall.list, .history)
         XCTAssertEqual(store.chat(chat).messages.map(\.text), ["/links"])
         XCTAssertEqual(store.sentMessages().map(\.chat), [agent.name])
-        XCTAssertEqual(controller.prompt, "//links", "until the host has it")
-        var receipt = AtemSessionMessage(op: "receipt")
-        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (client.journal.snapshot.requests.last?.requestId,
-            target, "prompt", .accepted, 100)
-        client.receive(receipt, from: try XCTUnwrap(client.context).route)
-        XCTAssertEqual(controller.prompt, "")
+        XCTAssertEqual(controller.prompt, "", "it waits in the chat")
+        XCTAssertEqual(f.hub.chatFiles.messages.map(\.text), ["/links"])
+        XCTAssertEqual(store.unsentText(in: chat), "")
         controller.open(clientId: id, agent: agent)
         XCTAssertNil(controller.recall.list)
         XCTAssertEqual(store.chat(chat).messages.count, 1)
@@ -557,13 +554,18 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let target = try XCTUnwrap(controller.session?.target)
 
         controller.send()
+        XCTAssertEqual(controller.prompt, "")
         XCTAssertEqual(store.unsentText(in: .init(target)), "", "it is among the sent ones")
         var receipt = AtemSessionMessage(op: "receipt")
         (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (client.journal.snapshot.requests.last?.requestId,
             target, "prompt", .rejected, 100)
         client.receive(receipt, from: try XCTUnwrap(client.context).route)
-        XCTAssertEqual(controller.prompt, "half a thought")
-        XCTAssertEqual(store.unsentText(in: .init(target)), "half a thought", "a refused one is still in the box")
+        client.tick()
+        let refused = try XCTUnwrap(f.hub.chatFiles.messages.first)
+        XCTAssertEqual(refused.state, .failed("The host refused this message."))
+        controller.prompt = "and more"
+        controller.files.cancel(refused.id, through: client)
+        XCTAssertEqual(controller.prompt, "half a thought\nand more")
     }
 
     func testTheMenuOverTheChatTakesClicks() throws {

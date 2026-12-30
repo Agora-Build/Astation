@@ -255,6 +255,8 @@ struct AtemSessionMessage: Codable, Equatable {
     var features: [String]?
     var host_error: String?
     var acquire: Bool?
+    /// `force_send`: a working agent gets the prompt at once instead of refusing it.
+    var deliver: String?
     var expected_controller: AtemSessionController?
     var lease: AtemSessionSendLease?
     var result: AtemSessionResult?
@@ -305,6 +307,7 @@ struct AtemSessionMessage: Codable, Equatable {
             try AtemSessionWire.check(canonical.utf8.count <= 65_536)
             if kind == "approval" { try AtemApprovalAnswer.validate(payload!) }
             try AtemSessionWire.check(acquire == nil || (acquire == true && kind == "prompt" && binding?.lease_epoch == nil))
+            try AtemSessionWire.check(deliver == nil || (deliver == "force_send" && kind == "prompt"))
             try AtemSessionWire.check(takeover == nil || (takeover == true && acquire == true && expected_controller?.valid == true))
             try AtemSessionWire.check(expected_controller == nil || takeover == true)
             if ["prompt", "interrupt", "stop", "model"].contains(kind ?? ""), acquire != true {

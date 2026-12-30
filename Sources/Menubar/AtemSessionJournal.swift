@@ -18,7 +18,11 @@ struct AtemSessionRequestRecord: Codable, Equatable {
 struct AtemSessionRefusal: Codable, Equatable {
     let code: String
     var controller: AtemSessionController?
-    var valid: Bool { AtemSessionWire.diagnosticErrorCode(code) != "unknown_error" && controller?.valid != false }
+    /// The host's own words.
+    var detail: String?
+    var valid: Bool {
+        AtemSessionWire.diagnosticErrorCode(code) != "unknown_error" && controller?.valid != false && (detail?.utf8.count ?? 0) <= 512
+    }
 }
 
 struct AtemSessionHostFence: Codable, Equatable {

@@ -715,7 +715,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (problem != null) _problem(problem);
   }
 
-  /// The messages with files that the chat itself doesn't show yet.
+  /// The messages that the chat itself doesn't show yet.
   List<Widget> _sending() => [
     for (final message
         in widget.controller.conversation(widget.target)?.sending ??
@@ -817,61 +817,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (ChatCommand.of(original) case final command?) {
       return _open(target, command);
     }
-    var result = await controller.send(target);
-    if (!mounted || result == null || controller.selected != target) return;
-    final holder = result.controller;
-    if (holder != null && result.status == 'takeoverRequired') {
-      final approved = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Take over and send?'),
-          content: Text(
-            '${holder.label} currently controls this agent. Take over to send your message?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Take over and send'),
-            ),
-          ],
-        ),
-      );
-      if (approved != true ||
-          !mounted ||
-          controller.selected != target ||
-          _draft.text != original) {
-        return;
-      }
-      result = await controller.send(target, takeover: holder);
-      if (!mounted || result == null || controller.selected != target) return;
-    }
-    if (_draft.text == original && controller.draft(target).isEmpty) {
+    if (!await controller.send(target)) return;
+    if (mounted &&
+        controller.selected == target &&
+        _draft.text == original &&
+        controller.draft(target).isEmpty) {
       _draft.clear();
-    }
-    if ([
-      'pending',
-      'outcome_unknown',
-      'rejected',
-      'takeoverRequired',
-    ].contains(result.status)) {
-      final label = ChatRequestStatus(
-        result.requestId,
-        result.status,
-        result.detail,
-      ).label;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            result.status == 'rejected' && result.detail != null
-                ? '$label · ${result.detail}'
-                : label,
-          ),
-        ),
-      );
     }
   }
 }
@@ -2095,7 +2046,7 @@ class _OwnBubble extends StatelessWidget {
   );
 }
 
-/// A message with files the chat doesn't show yet.
+/// A message the chat doesn't show yet.
 class _SendingMessage extends StatelessWidget {
   const _SendingMessage({
     super.key,
@@ -2112,7 +2063,11 @@ class _SendingMessage extends StatelessWidget {
     final host = controller.host(target.host)?.shortName ?? target.host;
     return _OwnBubble(
       // The line's buttons reach below it.
-      space: message.state == SendingState.sent ? 22 : 4,
+      space:
+          message.state == SendingState.sent ||
+              message.state == SendingState.queued
+          ? 22
+          : 4,
       foot: SendingLine(
         message: message,
         part: controller.sendingPart(message),

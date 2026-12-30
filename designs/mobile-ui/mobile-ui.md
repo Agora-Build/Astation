@@ -121,7 +121,7 @@ flowchart LR
   remote images or execute embedded markup automatically.
 - Tool activity collapses to a short row and expands to its captured details.
 - **Send** uses the agreed atomic acquire-and-submit path when free. If another
-  device holds control, show **Take over and send?**, naming the observed holder.
+  device holds control, the message waits in the chat with **Take Over and Send**.
   A stale confirmation must be rejected against the original controller/epoch.
   The user does not manually take control before ordinary chat sends.
 - Drafts remain per agent and survive navigation/resizing in the real app.

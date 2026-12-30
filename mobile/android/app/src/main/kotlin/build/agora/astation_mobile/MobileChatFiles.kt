@@ -120,18 +120,20 @@ internal interface MobileChatFileHost {
     /** Another connection has another one. Null while the host's agents aren't listed. */
     val attachment: String?
     fun runs(target: MobileChatTarget): Boolean
+    /** Its agent is in a turn. */
+    fun works(target: MobileChatTarget): Boolean
     /** These two answer the ID of the message, whose answer [MobileChatFileSender.answered] gets, or null when it can't go now. */
     fun openFile(target: MobileChatTarget, file: MobileChatFile): String?
     fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray): String?
     fun dropFile(target: MobileChatTarget, id: String)
     /** False when it can't go now. The same request again is safe: the host answers it with the first one's receipt. */
-    fun submitFiles(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
+    fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
     fun request(id: String): MobilePromptJournal.Record?
 }
 
 /**
- * Brings the files of chat messages to their hosts and then sends each message with them. The messages wait here, not in
- * a page or a connection: closing the chat or losing the host doesn't stop them. The twin of the Mac's and the iPhone's
+ * Sends chat messages, each after its files are on the host. The messages wait here until the chat shows them, not in a
+ * page or a connection: closing the chat or losing the host doesn't stop them. The twin of the Mac's and the iPhone's
  * `ChatFileSender`. All operations run on the UI thread.
  */
 internal class MobileChatFileSender(private val pieceBytes: Int, private val now: () -> Long,
@@ -143,10 +145,12 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     private val progressed: (Message) -> Unit) {
 
     sealed interface State {
-        /** The files are on their way, or wait for the host to come back. */
+        /** It is on its way with its files, or waits for the host to come back. */
         data object Sending : State
         /** The host has every file, and the message. */
         data object Sent : State
+        /** The agent was working when it got the message. It reads it at its next step. */
+        data object Queued : State
         /** Another device controls this agent. Nothing goes on until the owner takes over. */
         data object Held : State
         data class Failed(val reason: String) : State
@@ -159,7 +163,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         var received = 0L
         val total get() = files.sumOf { it.size }
         /** Not while the host may have the message: sent again, the agent would get it twice. */
-        val canCancel get() = state != State.Sent && !given
+        val canCancel get() = state != State.Sent && state != State.Queued && !given
         var request = id
         var submitted: Submission? = null
         /** The host was given it and hasn't refused it. */
@@ -251,12 +255,19 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     fun advance(through: MobileChatFileHost) {
         val attachment = through.attachment ?: return
         follow(through, attachment)
-        val message = messages.find { it.state == State.Sending && it.target.host == through.host } ?: return
+        // One without files doesn't wait for another one's files.
+        for (hasFiles in listOf(false, true))
+            messages.find { it.state == State.Sending && it.files.isNotEmpty() == hasFiles && it.target.host == through.host }
+                ?.let { proceed(it, through, attachment) }
+    }
+
+    private fun proceed(message: Message, through: MobileChatFileHost, attachment: String) {
         if (!through.runs(message.target)) {
             message.given = false
             stop(message, "This agent isn’t running any more.")
             return
         }
+        if (message.files.isEmpty()) { submit(message, through, attachment); return }
         val upload = uploads[through.host]?.takeIf { it.message == message.id }
             ?: Upload(message.id, now()).also { uploads[through.host] = it }
         if (now() < upload.notBefore) return
@@ -363,7 +374,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
 
     private fun submit(message: Message, through: MobileChatFileHost, attachment: String) {
         if (message.submitted != null ||
-            !through.submitFiles(message.target, message.request, message.text, message.files.map { it.id }, message.takeover)) return
+            !through.submit(message.target, message.request, message.text, message.files.map { it.id }, message.takeover)) return
         message.submitted = Submission(now(), attachment)
         message.given = true
         message.takeover = false
@@ -376,11 +387,13 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             val record = through.request(message.request)
             if (record?.status in REFUSED) message.given = false
             when (record?.status) {
-                "rejected" -> {
-                    message.request = UUID.randomUUID().toString()
-                    stop(message, record.detail?.let { it.replaceFirstChar(Char::uppercase) + "." } ?: "The host refused this message.")
-                }
-                "completed", "outcome_unknown" -> arrived(message.request)
+                "rejected" -> refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
+                "completed" ->
+                    if (record.detail == "delivered while busy" && through.works(message.target)) change(message, State.Queued)
+                    else arrived(message.request)
+                "outcome_unknown" ->
+                    if (record.detail == "write interrupted") refuse(message, "It isn’t clear whether the agent got this message.")
+                    else arrived(message.request)
                 "accepted", "executing" -> change(message, State.Sent)
                 "takeoverRequired" -> change(message, State.Held)
                 "refused" -> if (message.state == State.Sending) {
@@ -389,8 +402,9 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                         message.tries++
                         uploads.remove(through.host)
                     } else {
-                        message.request = UUID.randomUUID().toString()
-                        stop(message, "The host didn’t take this message. Try again.")
+                        // Of a refusal that isn't "busy" there is only a code.
+                        refuse(message, record.detail?.takeIf { ' ' in it }?.let(::sentence)
+                            ?: "The host didn’t take this message. Try again.")
                     }
                 }
                 else -> {
@@ -401,6 +415,15 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                 }
             }
         }
+    }
+
+    private fun sentence(detail: String) = detail.replaceFirstChar(Char::uppercase) + "."
+
+    /** Sent again, it is another request. */
+    private fun refuse(message: Message, reason: String) {
+        message.given = false
+        message.request = UUID.randomUUID().toString()
+        stop(message, reason)
     }
 
     private fun stop(message: Message, reason: String) {
@@ -430,6 +453,7 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
         "state" to when (message.state) {
             MobileChatFileSender.State.Sending -> if (reached) "sending" else "waiting"
             MobileChatFileSender.State.Sent -> "sent"
+            MobileChatFileSender.State.Queued -> "queued"
             MobileChatFileSender.State.Held -> "held"
             is MobileChatFileSender.State.Failed -> "failed"
         },
