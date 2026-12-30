@@ -441,8 +441,7 @@ struct ScopedValueSheet: View {
     }
 }
 
-/// A credential's value under its title: dots until it has a line break, and in full from then on, with a sentence
-/// that says so. A secure field would draw a pasted key as one line of dots.
+/// A credential's value under its title.
 struct ScopedValueField: View {
     let title: String
     @Binding var value: String
@@ -450,13 +449,27 @@ struct ScopedValueField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            if ScopePick.severalLines(value) {
+            SecretInput(title: title, value: $value)
+        }
+    }
+}
+
+/// A secret: dots until it has a line break, and in full from then on, with a sentence that says so. A secure field
+/// would draw a pasted key as one line of dots.
+struct SecretInput: View {
+    let title: String
+    var prompt = ""
+    @Binding var value: String
+
+    var body: some View {
+        if ScopePick.severalLines(value) {
+            VStack(alignment: .leading, spacing: 4) {
                 // A text field leaves quotes and dashes as typed, which a text editor doesn't.
                 TextField("", text: $value, axis: .vertical).lineLimit(2...6).autocorrectionDisabled().accessibilityLabel(title)
                 Text(ScopePick.valueShown).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                SecureField("", text: $value).accessibilityLabel(title)
             }
+        } else {
+            SecureField("", text: $value, prompt: Text(prompt)).accessibilityLabel(title)
         }
     }
 }

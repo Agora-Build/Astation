@@ -231,8 +231,7 @@ struct ConnectionSaving {
 }
 
 enum ConnectionPage {
-    static let lead = "Services you sign in to on Agora.Build. Each one brings its own keys and keeps them up to date. "
-        + "Atem sees only what you tick, and never a key."
+    static let lead = "Services your agents can use."
     static let empty = "No connections yet."
     static let signInEnded = "Hosts keep using what you saved. Updates and changes wait until you sign in again."
     static let noDescription = "No description. Agents see only the name."

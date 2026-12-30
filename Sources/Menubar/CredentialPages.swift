@@ -2,11 +2,13 @@ import AstationRemote
 import SwiftUI
 
 /// What Settings › Credentials and Connections and a group's page share: the stores of what is in a scope, and what was saved for
-/// Agora Console, which the pages show.
+/// Agora Console and of the MCP servers, which the pages show.
 @MainActor
 final class CredentialPages: ObservableObject {
     /// nil until it is read, and when it can't be.
     @Published private(set) var saved: AccountConnection?
+    /// The MCP servers, read with it.
+    @Published private(set) var servers: RemoteMcpServers?
     /// Why what was saved can't be read now; nil while it can.
     @Published private(set) var unread: String?
     /// No device can open the saved credentials any more: Connections offers to start over.
@@ -37,8 +39,13 @@ final class CredentialPages: ObservableObject {
 
     /// The named values, the memory and the vaults, each in the store of its kind.
     var items: ScopedItemStore {
-        ScopedItemStore(read: { try await self.store($0).read($0) }, save: { try await self.store($0.item.kind).save($0, $1) },
-            unfinished: { try await self.store(.credential).unfinished() }, finish: { try await self.store(.credential).finish() },
+        ScopedItemStore(read: { try await self.store($0).read($0) }, save: {
+            try await self.store($0.item.kind).save($0, $1)
+            if $0.item.kind == .credential { await self.readServers() }
+        }, unfinished: { try await self.store(.credential).unfinished() }, finish: {
+            try await self.store(.credential).finish()
+            await self.readServers()
+        },
             startOver: { try await self.startOver() })
     }
 
@@ -57,9 +64,38 @@ final class CredentialPages: ObservableObject {
         })
     }
 
-    /// Agora Console's connection. Every read of what was saved lands in `saved`.
+    /// Agora Console's connection. Every read of what was saved lands in `saved`. Each save raises the one revision of
+    /// the account's credentials, so the MCP servers are read again too.
     var connections: ConnectionSaving {
-        ConnectionSaving(save: { try await self.agora().save($0, $1, $2) }, refresh: { try await self.agora().refresh() })
+        ConnectionSaving(save: {
+            try await self.agora().save($0, $1, $2)
+            await self.readServers()
+        }, refresh: { try await self.readSaved() })
+    }
+
+    /// The MCP servers, read again with Agora Console's connection after every save.
+    var serverSaving: McpServerSaving {
+        func saving(_ save: (RemoteCredentialStore) async throws -> Void) async throws {
+            do { try await save(RemoteCredentialStore(custodian())) } catch RemoteCredentialStoreError.stale { throw StaleRevision() }
+            try await readSaved()
+        }
+        return McpServerSaving(save: { server, revision in try await saving { try await $0.save(server, revision: revision) } },
+            changeKey: { change, value, revision in
+                try await saving {
+                    try await $0.changeKey(of: change.ref, kind: change.key.kind, name: change.key.name, value: value, revision: revision)
+                }
+            }, delete: { ref, revision in try await saving { try await $0.deleteMcpServer(ref, revision: revision) } },
+            refresh: { try await self.readSaved() })
+    }
+
+    private func readSaved() async throws {
+        try await agora().refresh()
+        servers = try await RemoteCredentialStore(custodian()).mcpServers()
+    }
+
+    /// After a save that went through: one that can't be read now is read again when its page finds it stale.
+    private func readServers() async {
+        if let read = try? await RemoteCredentialStore(custodian()).mcpServers() { servers = read }
     }
 
     private func agora() throws -> ConnectionSaving {
@@ -81,6 +117,7 @@ final class CredentialPages: ObservableObject {
         do { try await connections.refresh() } catch {
             guard !Task.isCancelled else { return }
             saved = nil
+            servers = nil
             unread = error.localizedDescription
             lost = ScopedList.startsOver(error)
             Log.info("[Connections] What was saved couldn't be read: \(error.localizedDescription)")
@@ -116,7 +153,8 @@ struct ConnectionsPane: View {
     var body: some View {
         AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, groups: groups.groups,
             saving: pages.connections, startOver: pages.lost ? { try await pages.startOver() } : nil,
-            requests: hubManager.agentRequests, showCredentials: showCredentials)
+            servers: pages.servers, serverSaving: pages.serverSaving, requests: hubManager.agentRequests,
+            showCredentials: showCredentials)
             .groupBoxStyle(CardGroupBoxStyle())
             .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }
             .task { await hubManager.agentRequests.read() }

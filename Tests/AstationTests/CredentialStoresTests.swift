@@ -1120,6 +1120,45 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(named, [], "it is no named value")
     }
 
+    func testMCPServersAreReadAgainAfterEverySave() async throws {
+        let account = try Account()
+        self.account = account
+        let pages = pages(), saving = pages.serverSaving
+        await pages.refresh()
+        XCTAssertEqual(pages.servers, RemoteMcpServers(revision: nil, servers: []))
+
+        try await saving.save(RemoteMcpServer(name: "GitHub", places: [RemoteConnectionPlace(.global)], url: "https://mcp.example.com/",
+            keys: [RemoteMcpKey(kind: .header, name: "Authorization", value: "Bearer sample-1")]), pages.servers?.revision)
+        let github = try XCTUnwrap(pages.servers?.servers.first)
+        XCTAssertEqual([github.ref, github.name, github.url], ["MCP:GitHub", "GitHub", "https://mcp.example.com/"])
+        XCTAssertEqual(github.keys, [RemoteMcpKey(kind: .header, name: "Authorization")], "a page never gets the value")
+        XCTAssertEqual(pages.saved?.revision, "1", "Agora Console's connection is read with them")
+        XCTAssertEqual(pages.saved?.shown, [], "which they are no part of")
+
+        // Each save of the account's credentials is what the next one of either is based on.
+        try await tick(pages)
+        try await saving.changeKey(try XCTUnwrap(McpKeyChange.all([github]).first), "Bearer sample-2", pages.servers?.revision)
+        try await pages.items.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+        var off = github
+        off.on = false
+        let asked = account.asked
+        try await saving.save(off, pages.servers?.revision)
+        XCTAssertEqual(account.asked, asked, "a tick asks nothing")
+        XCTAssertEqual(pages.servers?.servers, [off])
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
+        let named = try await pages.items.read(.credential)
+        XCTAssertEqual(named.map(\.name), ["NPM_TOKEN"], "a server's row isn't a named value")
+
+        do {
+            try await saving.delete(github.id, "1")
+            XCTFail("deleted on an older list")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+        try await saving.delete(github.id, pages.servers?.revision)
+        XCTAssertEqual(pages.servers?.servers, [])
+        XCTAssertNil(try account.station.hostRead(.global, "MCP:GitHub"))
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
+    }
+
     func testEveryReadAndSaveIsOnTheAccountSignedInToNow() async throws {
         let first = try Account(), second = try Account()
         account = first

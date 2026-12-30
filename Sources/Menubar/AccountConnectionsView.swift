@@ -13,6 +13,8 @@ struct AccountConnectionsPage: View {
     let saving: ConnectionSaving
     /// Starts the credentials over, once no device can open them any more; nil while one can.
     var startOver: (() async throws -> Void)?
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     var requests: AgentRequests?
     var showCredentials: () -> Void = {}
 
@@ -25,8 +27,9 @@ struct AccountConnectionsPage: View {
 
     var body: some View {
         AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), groups: groups,
-            hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, requests: requests,
-            openPortal: openPortal, showCredentials: showCredentials)
+            hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, servers: servers,
+            serverSaving: serverSaving, requests: requests, openPortal: openPortal,
+            showCredentials: showCredentials)
             // The owner may be back from signing in to Agora Console on Agora.Build.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if hubManager.agoraSignInEnded { hubManager.refreshProjects() }
@@ -75,6 +78,9 @@ struct AccountConnectionsView: View {
     var unread: String?
     /// Takes the list's place, under `unread`, once no device can open what was saved any more.
     var startOver: (() async throws -> Void)?
+    /// The MCP servers, nil while they can't be read.
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     /// Agents' requests for a connection, above the list.
     var requests: AgentRequests?
     /// Opens Agora.Build, where you sign in to a service and out of it. nil while this Mac can't.
@@ -115,6 +121,9 @@ struct AccountConnectionsView: View {
                 if startOver == nil {
                     if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
                     ForEach(connections, content: service)
+                }
+                if let servers, let serverSaving {
+                    McpServersSection(servers: servers, groups: groups, hosts: hosts, saving: serverSaving)
                 }
                 Text(footer).font(.caption).foregroundStyle(.secondary)
                     .environment(\.openURL, OpenURLAction { _ in
