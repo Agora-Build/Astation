@@ -672,7 +672,7 @@ final class AtemCustodyControllerTests: XCTestCase {
     // MARK: Host locks
 
     private func cred(_ state: LockState, _ cause: CredCause, lock: UInt64 = 0, by: String? = nil) -> CredState {
-        CredState(state: state, since: 1_793_264_100_000, cause: cause, by: by, lock: lock, defaults: [])
+        CredState(state: state, since: 1_793_264_100_000, cause: cause, by: by, lock: lock, defaults: [], tools: nil)
     }
 
     /// `host-a` asks to be unlocked, and its prompt is up.

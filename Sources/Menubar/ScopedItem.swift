@@ -127,9 +127,10 @@ enum ScopedList {
 
     /// Why the list couldn't be read. A group's tab names the page that offers Start Over….
     static func unread(_ error: Error, in group: AccountGroup?) -> String {
-        guard group != nil, startsOver(error) else { return error.localizedDescription }
-        return "The devices that could open this account’s saved credentials are gone. Start over in Settings › Credentials."
+        group != nil && startsOver(error) ? gone : error.localizedDescription
     }
+
+    static let gone = "The devices that could open this account’s saved credentials are gone. Start over in Settings › Credentials."
 
     /// The scope filter: All, then each scope as Atem writes it, in the list's order.
     static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("group", "Group"),
@@ -306,8 +307,7 @@ struct ScopePick: Equatable, Identifiable {
     static let noText = "Write something first."
     static let nameTaken = "That name is already in this scope."
     static let sameScope = "It’s already in this scope. Pick another."
-    static let reservedName = "atem.names"
-    static let nameReserved = "Atem keeps its list of names under that name. Pick another."
+    static let nameReserved = "Atem keeps its own list under that name. Pick another."
     /// Atem's bound for a credential as it is sealed.
     static let sealedBytes = 65_536
     static let valueTooLong = "That value is too long. Atem keeps at most 65,536 bytes, counting what it adds to store it."
@@ -420,7 +420,7 @@ struct ScopePick: Equatable, Identifiable {
                 return .save(.add(ScopedItem(kind: kind, name: name, scope: place), value: nil), reason: nil)
             }
             guard credNameValid(name: name) else { return .refused(RemoteCredentialError.invalidName.errorDescription ?? "") }
-            guard name.lowercased() != Self.reservedName else { return .refused(Self.nameReserved) }
+            guard !RemoteCredentialStore.isReserved(name) else { return .refused(Self.nameReserved) }
             if let refusal = Self.refusal(value: value, of: name, holds: { taken($0, except: nil) }) { return .refused(refusal) }
             let service = service.trimmingCharacters(in: .whitespacesAndNewlines)
             guard service.isEmpty || AccountConnection.isService(service) else { return .refused(Self.badService) }

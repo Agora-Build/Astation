@@ -8,7 +8,7 @@ struct SessionAccess: Equatable, Identifiable {
 
     /// What its store names it by.
     let id: String
-    /// The credential or the connection, as the agent asked for it.
+    /// The credential or the connection, as the pages name it.
     let name: String
     /// The host the agent runs on.
     let host: String

@@ -463,7 +463,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
             welcomed: { _ in }, receive: { _ in XCTFail("A lock report was passed on") },
             failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in }, credChanged: { changes += 1 })
         func report(_ cred: CredState) { channel.observe(.update(.credChanged(cred: cred))) }
-        let locked = CredState(state: .locked, since: 1_793_264_100_000, cause: .command, by: nil, lock: 3, defaults: [])
+        let locked = CredState(state: .locked, since: 1_793_264_100_000, cause: .command, by: nil, lock: 3, defaults: [], tools: nil)
         report(locked)
         XCTAssertEqual(channel.hostCred?.state, .locked)
         XCTAssertEqual(channel.hostCred?.cause, .command)
@@ -471,7 +471,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
         report(locked)
         XCTAssertEqual(changes, 1, "the same report changes nothing")
 
-        report(CredState(state: .unlocked, since: 1_793_264_100_002, cause: .grant, by: "manager-a", lock: 3, defaults: []))
+        report(CredState(state: .unlocked, since: 1_793_264_100_002, cause: .grant, by: "manager-a", lock: 3, defaults: [], tools: nil))
         XCTAssertEqual(channel.hostCred?.by, "manager-a")
         channel.disconnect()
         XCTAssertNil(channel.hostCred, "a host without a channel says nothing")
@@ -483,7 +483,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let f = try NativeChannelFixture()
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
             account: "account-a", device: "host-a", pairingSession: "pairing-a")
-        for cred in [CredState(state: .unlocked, since: 1, cause: .grant, by: "manager-a", lock: 0, defaults: []), nil] {
+        for cred in [CredState(state: .unlocked, since: 1, cause: .grant, by: "manager-a", lock: 0, defaults: [], tools: nil), nil] {
             var changes = 0
             let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
                 welcomed: { _ in }, receive: { _ in }, failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in },

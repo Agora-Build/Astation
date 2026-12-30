@@ -1222,6 +1222,7 @@ final class AgentRequestStoresTests: XCTestCase {
     private let session = "ses-abcdefgh2345", id = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private var answers: [CredAnswer] = []
     private var isAsking = true
+    private var asksFor = "NPM_TOKEN"
     private lazy var items = RemoteHostItems(host: RemoteWorkHost(account: "acct-1", device: "dev-1", trust: 1)) { [unowned self] in
         try perform($0)
     }
@@ -1231,7 +1232,7 @@ final class AgentRequestStoresTests: XCTestCase {
         let operationID = UUID().uuidString.lowercased(), op: String, fields: [String: Any]
         switch operation {
         case .credRequests:
-            (op, fields) = ("cred_requests_result", ["requests": isAsking ? [["request_id": id, "ref": "NPM_TOKEN",
+            (op, fields) = ("cred_requests_result", ["requests": isAsking ? [["request_id": id, "ref": asksFor,
                 "why": "Publish the package", "session_id": session, "group_id": Account.group, "repo": Account.repo,
                 "created_at": 1_799_999_999_000, "expires_at": 1_800_086_399_000] as [String: Any]] : []])
         case .credAnswer(let request, let answer):
@@ -1293,6 +1294,22 @@ final class AgentRequestStoresTests: XCTestCase {
         XCTAssertTrue(sessions.list.isEmpty)
         XCTAssertEqual(account.asked, asked + 1, "taking access away asks nothing")
         XCTAssertNil(try account.station.hostRead(host, "NPM_TOKEN"))
+    }
+
+    func testAnMCPServerForTheSessionIsListedByItsName() async throws {
+        let account = try Account(), host = CredScope.host("dev-1")
+        try await RemoteCredentialStore(account.custodian).save(RemoteMcpServer(name: "GitHub",
+            places: [RemoteConnectionPlace(.repo(Account.repo))], url: "https://mcp.example.com/",
+            keys: [RemoteMcpKey(kind: .header, name: "Authorization", value: "Bearer sample-1")]), revision: nil)
+        asksFor = "MCP:GitHub"
+        let (requests, sessions, shared) = pages(account)
+        await shared.read("dev-1")
+        await requests.read()
+        let request = try XCTUnwrap(requests.on(.connections).first, "Connections has it")
+        await requests.answer(request, .session, reason: nil)
+        XCTAssertNil(requests.failure)
+        XCTAssertNotNil(try account.station.hostRead(host, "MCP:GitHub"))
+        XCTAssertEqual(sessions.list.map(\.name), ["MCP server GitHub"])
     }
 
     func testTheAnswerThatOpenedTheChannelSignsTheApprovalToo() async throws {

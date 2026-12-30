@@ -325,7 +325,7 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(refused("  "), "Give it a name.")
         XCTAssertEqual(refused("NPM TOKEN"), "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit.")
         XCTAssertEqual(refused("-NPM"), RemoteCredentialError.invalidName.errorDescription)
-        XCTAssertEqual(refused("Atem.Names"), "Atem keeps its list of names under that name. Pick another.")
+        for own in ["Atem.Names", "atem.tools"] { XCTAssertEqual(refused(own), "Atem keeps its own list under that name. Pick another.") }
         XCTAssertEqual(refused("NPM_TOKEN", ""), "Enter a value of 1 to 65,536 bytes with no NUL character.")
         XCTAssertEqual(refused("NPM_TOKEN", "a\0b"), RemoteCredentialError.invalidValue.errorDescription)
         XCTAssertEqual(refused("NPM_TOKEN", service: "Fish/Audio"), ScopePick.badService)
