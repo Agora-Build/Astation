@@ -138,6 +138,20 @@ void main() {
       expect(texts(earlier, _chat), hasLength(3));
     });
 
+    test('a task’s result from Atem isn’t the owner’s message', () {
+      final earlier = store();
+      see(earlier, [
+        _message(
+          1,
+          '[atem 7QK2-M9XD-4TPA] Result of task 3f2a6c1e: completed\n'
+          'See https://a.com/log',
+        ),
+        _message(2, '[atem] is a command, isn’t it?'),
+      ]);
+      expect(texts(earlier, _chat), ['[atem] is a command, isn’t it?']);
+      expect(earlier.links(_chat).single.by, WrittenBy.other);
+    });
+
     test('keeps links with who gave them, and none half written', () {
       final earlier = store();
       ChatMessage answer(String text) =>

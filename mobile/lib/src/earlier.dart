@@ -191,13 +191,19 @@ class Earlier extends ChangeNotifier {
     if (changed) _changed(chat);
   }
 
+  static final _atemTag = RegExp(r'^\[atem [0-9A-Z]{4}(-[0-9A-Z]{4}){2}\]');
+
   static (String?, WrittenBy) _words(ChatMessage message) {
     if (message.role == MessageRole.assistant) {
       return (message.markdown, WrittenBy.agent);
     }
     if (message.role != MessageRole.user) return (null, WrittenBy.other);
     final framed = FramedPrompt.parse(message.markdown);
-    if (framed == null) return (message.markdown, WrittenBy.you);
+    if (framed == null) {
+      // Atem's own words, such as a task's result, start with its tag too.
+      final atem = _atemTag.hasMatch(message.markdown);
+      return (message.markdown, atem ? WrittenBy.other : WrittenBy.you);
+    }
     final own = framed.isTask && framed.sender.startsWith('member:');
     return (framed.text, own ? WrittenBy.you : WrittenBy.other);
   }
