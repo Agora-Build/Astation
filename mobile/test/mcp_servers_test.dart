@@ -181,6 +181,16 @@ void main() {
       const {genie: 'Genie'},
     );
     expect(review.title, 'Let agents use MCP server GitHub?');
+    // A session that runs already never gets it.
+    expect(review.choices.map((choice) => choice.answer), [
+      AgentAnswer.host,
+      AgentAnswer.global,
+    ]);
+    expect(review.initial, isNull);
+    expect(
+      review.hint,
+      'Every agent you start there afterwards gets it, until you remove it.',
+    );
     const access = SessionAccess(id: '1', name: 'MCP:GitHub', host: genie);
     expect(
       access.removed(const {genie: 'Genie'}),

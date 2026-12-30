@@ -283,9 +283,11 @@ final class AgentRequestsTests: XCTestCase {
     func testAnMCPServerIsAskedForByItsName() {
         let github = request("q", .connection, "MCP:GitHub", why: "Read the issues")
         XCTAssertEqual(github.title(hosts: hosts), "Claude Code on Genie asks for MCP server GitHub")
-        XCTAssertEqual(review(github).title, "Let agents use MCP server GitHub?")
-        XCTAssertEqual(review(github).choices.map(\.reason).prefix(2), ["let Claude Code on Genie use MCP server GitHub until it stops",
-            "let agents use MCP server GitHub in agora-build/astation"])
+        let sheet = review(github)
+        XCTAssertEqual(sheet.title, "Let agents use MCP server GitHub?")
+        XCTAssertEqual(sheet.choices.first?.reason, "let agents use MCP server GitHub in agora-build/astation")
+        XCTAssertNil(sheet.initial, "a running session never gets it")
+        XCTAssertEqual(sheet.hint, "Agents never see its key. Every agent you start there afterwards gets it, until you remove it.")
     }
 
     func testEachChoiceSaysWhatTouchIDConfirms() {

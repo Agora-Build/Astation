@@ -85,6 +85,10 @@ class AgentRequest {
 
   String get quote => '“$why”';
 
+  /// An agent gets its MCP servers at its start, so access for a session that
+  /// runs already would do nothing.
+  bool get isMcpServer => credentialName(ref) != ref;
+
   /// Where an approval gives access. This session's row is in the asking
   /// host's scope and names the session. Null for a denial, and for a choice
   /// the request carries nothing for.
@@ -92,7 +96,7 @@ class AgentRequest {
     final repo = this.repo, group = this.group;
     return switch (answer) {
       AgentAnswer.session =>
-        session == null ? null : ConnectionPlace.host(host),
+        session == null || isMcpServer ? null : ConnectionPlace.host(host),
       AgentAnswer.repo => repo == null ? null : ConnectionPlace.repo(repo),
       AgentAnswer.group => group == null ? null : ConnectionPlace.group(group),
       AgentAnswer.host => ConnectionPlace.host(host),
@@ -214,7 +218,7 @@ class AgentRequestReview {
       text = '${request.who(hosts)} asks for it: ${request.quote}',
       hint =
           '${request.kind == AgentRequestKind.credential ? 'With access, an agent can also read the value. ' : ''}'
-          'With any other choice than this session, every agent there can use it until you remove it.',
+          '${request.isMcpServer ? 'Every agent you start there afterwards gets it, until you remove it.' : 'With any other choice than this session, every agent there can use it until you remove it.'}',
       choices = [
         for (final answer in AgentAnswer.values)
           ?_choice(request, answer, groups, hosts),

@@ -46,6 +46,9 @@ struct AgentRequest: Equatable, Identifiable {
     /// What it asks for, as the pages name it: "NPM_TOKEN", "MCP server GitHub".
     var name: String { RemoteMcpServer.label(ref) }
 
+    /// An agent gets its MCP servers at its start, so access for a session that runs already would do nothing.
+    var isMcpServer: Bool { name != ref }
+
     /// "Claude Code on Genie". From a terminal, the host alone.
     func who(hosts: [GroupHost]) -> String { Self.who(agent: agent, host: host, hosts: hosts) }
 
@@ -68,7 +71,7 @@ struct AgentRequest: Equatable, Identifiable {
     /// session. nil for a denial, and for a choice the request carries nothing for.
     func place(_ answer: Answer) -> ConnectionPlace? {
         switch answer {
-        case .session: return session == nil ? nil : .host(host)
+        case .session: return session == nil || isMcpServer ? nil : .host(host)
         case .repo: return repo.map { .repo($0) }
         case .group: return group.map { .group($0) }
         case .host: return .host(host)
@@ -207,7 +210,8 @@ struct AgentRequestReview: Equatable {
         self.who = who
         text = who + " asks for it" + (group.map { " while working in \($0.name)" } ?? "") + ". In its words: \(request.quote)"
         hint = (value ? "With access, an agent can also read the value. " : "Agents never see its key. ")
-            + "With any other choice than this session, every agent there can use it until you remove it."
+            + (request.isMcpServer ? "Every agent you start there afterwards gets it, until you remove it."
+                : "With any other choice than this session, every agent there can use it until you remove it.")
         choices = AgentRequest.Answer.allCases.compactMap { answer in
             guard let place = request.place(answer) else { return nil }
             let name = ScopedList.name(place, groups: groups, hosts: hosts)
