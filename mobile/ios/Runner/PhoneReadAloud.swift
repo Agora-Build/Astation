@@ -30,15 +30,12 @@ final class PhoneReadAloud: NSObject {
     let session = AVAudioSession.sharedInstance()
     try? session.setCategory(.playback, mode: .spokenAudio)
     try? session.setActive(true)
-    // Leaving the app ends the reading, and so would the phone locking itself.
-    UIApplication.shared.isIdleTimerDisabled = true
     synthesizer.speak(utterance)
   }
 
   func stop() {
     end(finished: false)
     synthesizer.stopSpeaking(at: .immediate)
-    UIApplication.shared.isIdleTimerDisabled = false
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 

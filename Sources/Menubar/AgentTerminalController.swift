@@ -1,4 +1,6 @@
 import AppKit
+import AstationRemote
+import Combine
 import SwiftUI
 
 /// The terminal, prompts and control lease of the one agent the Agents window has open.
@@ -25,9 +27,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
 
     /// The host list's selected row, by its client ID.
-    @Published var selectedClientId: String?
+    @Published var selectedClientId: String? { didSet { if selectedClientId != opened?.clientID { closeTalk() } } }
     /// The group whose page shows in place of the host's, by its ID.
-    @Published var selectedGroup: String?
+    @Published var selectedGroup: String? { didSet { if selectedGroup != nil { closeTalk() } } }
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
     @Published var tab = AgentPageTab.chat {
@@ -55,6 +57,12 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The files in the Chat tab's message box.
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
+    /// Its microphone and the AI's voice, and its line to the Station.
+    lazy var talkVoice: @MainActor () -> RemoteTalkVoice = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
+    lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
+    lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
+    @MainActor private(set) lazy var talk = makeTalk()
+    private var accountChange: AnyCancellable?
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
@@ -121,8 +129,15 @@ final class AgentTerminalController: NSObject, ObservableObject {
         self.hubManager = hubManager
         super.init()
         // One panel at a time stands beside the chat.
-        help.willExplain = { [weak self] in self?.recall.close() }
-        recall.willOpen = { [weak self] in self?.help.closeExplanation() }
+        help.willExplain = { [weak self] in
+            self?.recall.close()
+            MainActor.assumeIsolated { self?.talk.hide() }
+        }
+        recall.willOpen = { [weak self] in
+            self?.help.closeExplanation()
+            MainActor.assumeIsolated { self?.talk.hide() }
+        }
+        accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in self?.closeTalk() }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
         terminal.sessionClient = sessions
@@ -145,6 +160,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// Opens `agent`'s session on `clientId`, viewing only. With no agent, the host's first terminal.
     func open(clientId: String, agent: AtemAgentInfo?, tab: AgentPageTab = .chat) {
+        if opened?.clientID != clientId || opened?.agentID != agent?.id { closeTalk() }
         sessions.releaseAll()
         terminal.close()
         help.reset()
@@ -234,6 +250,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        closeTalk()
         help.reset()
         files.reset()
         chat = nil
@@ -329,6 +346,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
             sessions.context.map { OpenSession(clientID: $0.route.clientId, target: target) }
         }
         publish(session: open, composer: composer, canStop: terminal.canInput)
+        MainActor.assumeIsolated { talk.refresh() }
         if renderer?.isReady == true && (lastInputEnabled != terminal.canInput || lastInputEpoch != inputEpoch) {
             lastInputEnabled = terminal.canInput
             lastInputEpoch = inputEpoch
@@ -398,6 +416,32 @@ final class AgentTerminalController: NSObject, ObservableObject {
         refresh()
     }
 
+    /// The sound wave beside Send, and the one in the page's header.
+    @MainActor func openTalk() {
+        tab = .chat
+        talk.open()
+    }
+
+    private func closeTalk() { MainActor.assumeIsolated { talk.close() } }
+
+    @MainActor private func makeTalk() -> ChatTalk {
+        let repo = { [weak self] in self.flatMap { page in page.opened.map { page.hubManager.repo(of: $0, host: page.chat?.atem_device_id) } } ?? "" }
+        let talk = ChatTalk(.init(
+            refusal: { [hubManager] in TalkVoice.refusal(hubManager.rtcManager) },
+            isAllowed: { [hubManager] in hubManager.talkRepos?.contains(repo()) == true },
+            allow: { [hubManager] in hubManager.talkRepos?.add(repo()) },
+            isSetUp: { [weak self] in try await self?.offersTalk() == true },
+            make: { [weak self] in
+                guard let self, let opened else { throw AgentTalkChat.Refused() }
+                return RemoteTalk(chat: AgentTalkChat(terminal: self, hub: hubManager, opened: opened), voice: talkVoice(), link: try talkLink())
+            }))
+        talk.willOpen = { [weak self] in
+            self?.help.closeExplanation()
+            self?.recall.close()
+        }
+        return talk
+    }
+
     /// Gives the open agent the Tasks tab's task. The text stays in the field until the host has it.
     @MainActor func sendTask() async {
         let text = task, agent = opened
@@ -416,6 +460,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let index = sessionPicker.indexOfSelectedItem
         if displayedSessions.indices.contains(index) {
             sessions.releaseAll()
+            closeTalk()
             files.reset()
             chat = nil
             prompt = ""

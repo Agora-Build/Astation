@@ -1,0 +1,69 @@
+import 'package:astation_mobile/src/models.dart';
+
+import 'preview_gateway.dart';
+
+/// The time of the chat's newest message in [talked], 8:48 AM.
+final knownUpTo = DateTime(2026, 12, 30, 8, 48);
+
+/// The words of the design.
+const talked = [
+  TalkEntry(0, TalkEntryKind.voice, '早。想聊什么？'),
+  TalkEntry(1, TalkEntryKind.user, 'CI 为什么每次都这么慢？'),
+  TalkEntry(
+    2,
+    TalkEntryKind.voice,
+    '每次都从头下载 Rust 的依赖，要一分多钟。Claude 建议先按 Cargo.lock 缓存。',
+  ),
+  TalkEntry(3, TalkEntryKind.user, 'Did it ever test a restore from backup?'),
+  TalkEntry(
+    4,
+    TalkEntryKind.asked,
+    'Asked Claude: “Was a restore from backup ever tested?”',
+  ),
+  TalkEntry(
+    5,
+    TalkEntryKind.news,
+    'Claude answered: Not yet. The backup works, a restore was never tried.',
+  ),
+  TalkEntry(
+    6,
+    TalkEntryKind.voice,
+    'Not yet. The backup works, but a restore was never tried.',
+  ),
+  TalkEntry(7, TalkEntryKind.user, '那先测恢复，缓存放到后面。'),
+];
+
+const work =
+    'Before the CI cache, test a full restore from the pgbackrest backup into '
+    'a scratch database. Report how long it takes. Don’t touch production.';
+
+TalkEntry card(
+  TalkCardState state, {
+  int id = 8,
+  String text = work,
+  String? problem,
+}) => TalkEntry(id, TalkEntryKind.card, text, card: state, problem: problem);
+
+extension NativeTalk on PreviewGateway {
+  /// What the phone's native side says of the newest discussion.
+  void tell({
+    TalkPhase phase = TalkPhase.on,
+    TalkActivity activity = TalkActivity.listening,
+    String why = '',
+    List<TalkEntry> entries = talked,
+    DateTime? startedAt,
+  }) => talkStates.add(
+    TalkState(
+      id: talks.last.id,
+      phase: phase,
+      activity: activity,
+      why: why,
+      muted: activity == TalkActivity.muted,
+      startedAt: phase == TalkPhase.starting
+          ? null
+          : startedAt ?? DateTime.now(),
+      knownUpTo: knownUpTo,
+      entries: entries,
+    ),
+  );
+}

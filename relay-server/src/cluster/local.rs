@@ -59,6 +59,8 @@ pub enum SocketRole {
     Atem { atem_id: String },
     HostCandidate,
     Astation,
+    /// An app's real-time discussion, or one of its tool calls waiting for the app.
+    Talk,
 }
 
 /// A request to close with this code and reason, sent to the writer.
@@ -394,6 +396,7 @@ impl LocalSockets {
     pub fn room_count(&self) -> usize {
         self.lock()
             .values()
+            .filter(|conn| conn.role != SocketRole::Talk)
             .map(|conn| conn.code.as_str())
             .collect::<HashSet<_>>()
             .len()
@@ -411,7 +414,8 @@ impl LocalSockets {
             .values()
             .filter(|conn| conn.role == SocketRole::Astation)
             .count();
-        (conns.len() - astations, astations)
+        let talks = conns.values().filter(|conn| conn.role == SocketRole::Talk).count();
+        (conns.len() - astations - talks, astations)
     }
 
     // Only tests use it; kept as the clippy len_without_is_empty pair of is_empty.

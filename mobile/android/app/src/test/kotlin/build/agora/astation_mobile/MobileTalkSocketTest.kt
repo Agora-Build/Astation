@@ -1,0 +1,274 @@
+package build.agora.astation_mobile
+
+import build.agora.astation_mobile.MobileTalkReply.Tool
+import build.agora.astation_mobile.MobileTalkRequest.Outcome
+import java.io.DataInputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+
+private const val STARTED = """{"op":"started","talk":"talk-1","app_id":"app","channel":"talk-1","uid":1,"token":"007x","agent_uid":2,"minutes":30}"""
+
+/** The Station's side of discussions, on loopback. It answers each message with what [answer] says; null hangs up. */
+private class TalkStation : AutoCloseable {
+    private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
+    val origin = "http://127.0.0.1:${server.localPort}"
+    val messages: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
+    val tokens: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val lines: MutableList<Socket> = Collections.synchronizedList(mutableListOf())
+    @Volatile var answer: (JSONObject) -> List<String?> = { emptyList() }
+    /** Doesn't answer pings. */
+    @Volatile var isDead = false
+    val ops get() = messages.map { it.getString("op") }
+
+    init {
+        thread(isDaemon = true) {
+            while (!server.isClosed) try {
+                val line = server.accept()
+                thread(isDaemon = true) { try { line.use(::serve) } catch (_: IOException) {} }
+            } catch (_: IOException) {}
+        }
+    }
+
+    private fun serve(line: Socket) {
+        val input = DataInputStream(line.getInputStream())
+        @Suppress("DEPRECATION")
+        val asked = generateSequence { input.readLine()?.takeIf(String::isNotEmpty) }.toList()
+        assertEquals("GET /api/remote/v1/talk HTTP/1.1", asked.first())
+        val headers = asked.drop(1).associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
+        tokens += headers["authorization"].orEmpty()
+        val accepted = MessageDigest.getInstance("SHA-1")
+            .digest((headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
+        line.getOutputStream().write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: ${Base64.getEncoder().encodeToString(accepted)}\r\n\r\n").toByteArray())
+        lines += line
+        while (true) {
+            val op = input.readUnsignedByte() and 15
+            val size = when (val short = input.readUnsignedByte() and 127) {
+                126 -> input.readUnsignedShort()
+                127 -> input.readLong().toInt()
+                else -> short
+            }
+            val mask = ByteArray(4).also(input::readFully)
+            val data = ByteArray(size).also(input::readFully)
+            for (i in data.indices) data[i] = (data[i].toInt() xor mask[i % 4].toInt()).toByte()
+            when (op) {
+                1 -> {
+                    val message = JSONObject(data.decodeToString())
+                    messages += message
+                    for (reply in answer(message)) if (reply == null) { frame(line, 8, ByteArray(0)); return } else frame(line, 1, reply.toByteArray())
+                }
+                8 -> return
+                9 -> if (!isDead) frame(line, 10, data)
+            }
+        }
+    }
+
+    private fun frame(line: Socket, op: Int, data: ByteArray) = synchronized(line) {
+        val size = if (data.size < 126) byteArrayOf(data.size.toByte()) else byteArrayOf(126, (data.size shr 8).toByte(), data.size.toByte())
+        line.getOutputStream().write(byteArrayOf((0x80 or op).toByte()) + size + data)
+    }
+
+    fun send(text: String) = frame(lines.last(), 1, text.toByteArray())
+    fun hangUp() = lines.toList().forEach { it.close() }
+    override fun close() { server.close(); hangUp() }
+}
+
+/** The twin of `RemoteTalkSocketTests`. */
+class MobileTalkSocketTest {
+    private var station = TalkStation()
+    private lateinit var socket: MobileTalkSocket
+    private val heard = Collections.synchronizedList(mutableListOf<MobileTalkReply>())
+    private var token: () -> String = { "account-token" }
+
+    @After fun close() = station.close()
+
+    private fun test(ping: Long = 10_000, lost: Long = 30_000, body: suspend CoroutineScope.() -> Unit) = runBlocking {
+        val client = OkHttpClient.Builder().pingInterval(ping, TimeUnit.MILLISECONDS).build()
+        station.answer = { message ->
+            when (message.getString("op")) { "start" -> listOf(STARTED); "resume" -> listOf("""{"op":"resumed"}"""); else -> emptyList() }
+        }
+        coroutineScope {
+            socket = MobileTalkSocket(this, lost, retry = 50) { MobileTalkSocket.open(station.origin, token(), it, client) }
+            socket.heard = { heard += it }
+            try { body() } finally { socket.stop() }
+        }
+        client.dispatcher.executorService.shutdown()
+    }
+
+    private fun start() = socket.start("Agent: Claude", "Claude\n" + "x".repeat(200), "Portal", "zh-Hans-CN")
+
+    private suspend fun until(what: String, met: () -> Boolean) {
+        repeat(400) { if (!met()) delay(10) }
+        assertTrue(what, met())
+    }
+
+    private suspend fun started() {
+        start()
+        until("started") { heard.size == 1 }
+    }
+
+    @Test fun startsWithTheAccountsTokenAndCarriesBothWays() = test {
+        started()
+        assertEquals(listOf(MobileTalkReply.Started("talk-1", "app", "talk-1", 1, "007x")), heard)
+        assertEquals(listOf("Bearer account-token"), station.tokens)
+        val first = station.messages[0]
+        assertEquals("Agent: Claude", first.getString("about"))
+        assertEquals("the Station takes 100 plain characters", "Claude" + "x".repeat(94), first.getString("agent"))
+        assertEquals("zh-Hans-CN", first.getString("language"))
+
+        station.send("""{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"}}""")
+        station.send("""{"op":"call","call":"r1_b","tool":"send_message","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_c","tool":"ask_agent","arguments":{"question":"Is it tested?"}}""")
+        station.send("""{"op":"call","call":"r1_d","tool":"approve","arguments":{}}""")
+        station.send("""{"op":"something new"}""")
+        station.send("""{"op":"error","code":"ai_unavailable"}""")
+        // An error after `started` isn't the end.
+        until("calls") { heard.size == 6 }
+        assertEquals(listOf(MobileTalkReply.Call("r1_a", Tool.ShowMessage("Run the tests")), MobileTalkReply.Call("r1_b", Tool.SendMessage),
+            MobileTalkReply.Call("r1_c", Tool.AskAgent("Is it tested?")), MobileTalkReply.Call("r1_d", Tool.Unknown),
+            MobileTalkReply.Error("ai_unavailable")), heard.drop(1))
+
+        socket.send(MobileTalkRequest.Result("r1_a", Outcome.Shown))
+        socket.send(MobileTalkRequest.Result("r1_b", Outcome.Error("not confirmed")))
+        socket.send(MobileTalkRequest.Tell("[Claude finished] Done."))
+        socket.send(MobileTalkRequest.Context("Agent: Claude\nNew"))
+        until("said") { station.messages.size == 5 }
+        assertEquals(listOf("start", "result", "result", "tell", "context"), station.ops)
+        assertTrue(station.messages[1].getJSONObject("result").getBoolean("shown"))
+        assertEquals("not confirmed", station.messages[2].getJSONObject("result").getString("error"))
+
+        socket.stop()
+        until("stop") { station.ops.last() == "stop" }
+        assertEquals(6, heard.size)
+    }
+
+    @Test fun resumesAfterADropAndSaysThenWhatWaited() = test {
+        started()
+        station.hangUp()
+        until("resume") { "resume" in station.ops }
+        assertEquals("talk-1", station.messages[1].getString("talk"))
+        socket.send(MobileTalkRequest.Tell("[Claude finished] Done."))
+        until("told") { station.ops == listOf("start", "resume", "tell") }
+        assertEquals(2, station.tokens.size)
+        assertEquals("nobody needs to know", 1, heard.size)
+    }
+
+    @Test fun whatIsSaidWhileTheLineIsGoneWaits() = test {
+        var refused = 0
+        station.answer = { message ->
+            when (message.getString("op")) {
+                "start" -> listOf(STARTED)
+                // The Station's store is away: it says so and hangs up, and the app tries again.
+                "resume" -> if (++refused < 3) listOf("""{"op":"error","code":"ai_unavailable"}""", null) else listOf("""{"op":"resumed"}""")
+                else -> emptyList()
+            }
+        }
+        started()
+        station.hangUp()
+        until("a refused resume") { refused > 0 }
+        socket.send(MobileTalkRequest.Tell("[Claude answered] Not yet."))
+        until("told") { station.ops.last() == "tell" }
+        assertEquals(listOf("start", "resume", "resume", "resume", "tell"), station.ops)
+        assertEquals(1, heard.size)
+    }
+
+    @Test fun aDeadLineIsNoticed() = test(ping = 80) {
+        started()
+        delay(400)
+        assertEquals("answered pings keep the line", listOf("start"), station.ops)
+        station.isDead = true
+        until("resume") { "resume" in station.ops }
+        station.isDead = false
+    }
+
+    @Test fun nothingToResumeEndsIt() = test {
+        station.answer = { if (it.getString("op") == "start") listOf(STARTED) else listOf("""{"op":"ended","reason":"lost"}""", null) }
+        started()
+        station.hangUp()
+        until("ended") { heard.size == 2 }
+        assertEquals(MobileTalkReply.Ended("lost"), heard.last())
+        delay(200)
+        assertEquals(listOf("start", "resume"), station.ops)
+    }
+
+    @Test fun aLineThatStaysAwayEndsIt() = test(lost = 300) {
+        started()
+        station.close()
+        until("ended") { heard.size == 2 }
+        assertEquals(MobileTalkReply.Ended("lost"), heard.last())
+    }
+
+    @Test fun theStationsEndIsTheLastWord() = test {
+        started()
+        station.send("""{"op":"ended","reason":"time_limit"}""")
+        until("ended") { heard.size == 2 }
+        assertEquals(MobileTalkReply.Ended("time_limit"), heard.last())
+        station.hangUp()
+        delay(200)
+        assertEquals(listOf("start"), station.ops)
+    }
+
+    @Test fun aRefusedStart() = test {
+        station.answer = { listOf("""{"op":"error","code":"talk_not_set_up"}""", null) }
+        start()
+        until("refused") { heard.size == 1 }
+        delay(200)
+        assertEquals(listOf(MobileTalkReply.Error("talk_not_set_up")), heard)
+        assertEquals("not tried again", listOf("start"), station.ops)
+    }
+
+    @Test fun noStation() = test {
+        station.close()
+        start()
+        until("unreachable") { heard.size == 1 }
+        assertEquals(listOf(MobileTalkReply.Error("unreachable")), heard)
+    }
+
+    @Test fun noSignIn() = test {
+        token = { throw MobileLoginFailure("sign_in_required") }
+        start()
+        until("signed out") { heard.size == 1 }
+        assertEquals(listOf(MobileTalkReply.Error("sign_in_required")), heard)
+        assertEquals(emptyList<String>(), station.tokens)
+    }
+
+    @Test fun aStationThatNeverAnswersIsGivenUp() = test(lost = 200) {
+        station.answer = { emptyList() }
+        start()
+        until("given up") { heard.size == 1 }
+        assertEquals(listOf(MobileTalkReply.Error("unreachable")), heard)
+    }
+
+    @Test fun whetherTheStationHasIt() {
+        for ((body, expected) in listOf("""{"api":"atem-remote","talk":true}""" to true, """{"api":"atem-remote","talk":false}""" to false,
+            """{"api":"atem-remote"}""" to false, """{"api":"atem-remote","talk":1}""" to false, """{"api":"other","talk":true}""" to false))
+            assertEquals(body, expected, MobileTalkSocket.offered(JSONObject(body)))
+    }
+
+    /** As on the main thread, where a launch runs right away. */
+    @Test fun anEndRightAwayIsHeard() = runBlocking {
+        val now = CoroutineScope(coroutineContext + kotlinx.coroutines.Dispatchers.Unconfined)
+        val socket = MobileTalkSocket(now) { throw MobileLoginFailure("sign_in_required") }
+        socket.heard = { heard += it }
+        socket.start("", "", "", "en")
+        assertEquals(listOf(MobileTalkReply.Error("sign_in_required")), heard)
+    }
+}

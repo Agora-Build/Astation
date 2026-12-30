@@ -1,0 +1,290 @@
+import Foundation
+import Network
+import XCTest
+@testable import AstationRemote
+
+/// The Station's side of discussions, on loopback. It answers each message with what `answer` says.
+private final class TalkStation: @unchecked Sendable {
+    enum Reply { case text(String), hangUp }
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "talk-station")
+    private let lock = NSLock()
+    private var said: [[String: Any]] = []
+    private var lines: [NWConnection] = []
+    private let asked: Tokens
+    var answer: ([String: Any]) -> [Reply] = { _ in [] }
+    /// Doesn't answer pings.
+    var isDead = false
+
+    private final class Tokens: @unchecked Sendable { var all: [String] = [] }
+
+    init() throws {
+        let asked = Tokens(), lock = lock, queue = queue
+        self.asked = asked
+        let parameters = NWParameters.tcp, options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = false
+        options.setClientRequestHandler(queue) { _, headers in
+            lock.withLock { asked.all.append(headers.first { $0.name == "Authorization" }?.value ?? "") }
+            return .init(status: .accept, subprotocol: nil)
+        }
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() async -> UInt16 {
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            lock.withLock { self.lines.append(connection) }
+            connection.start(queue: queue)
+            receive(on: connection)
+        }
+        return await withCheckedContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                guard case .ready = state else { return }
+                listener.stateUpdateHandler = nil
+                continuation.resume(returning: listener.port!.rawValue)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel(); hangUp() }
+    func hangUp() { lock.withLock { lines }.forEach { $0.cancel() } }
+    var messages: [[String: Any]] { lock.withLock { said } }
+    var ops: [String] { messages.map { $0["op"] as? String ?? "" } }
+    var tokens: [String] { lock.withLock { asked.all } }
+
+    func send(_ text: String) { if let line = lock.withLock({ lines.last }) { send(text, on: line) } }
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, context, _, error in
+            guard let self, error == nil, let data else { return }
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if metadata?.opcode == .ping {
+                if !isDead {
+                    let context = NWConnection.ContentContext(identifier: "pong", metadata: [NWProtocolWebSocket.Metadata(opcode: .pong)])
+                    connection.send(content: data, contentContext: context, completion: .idempotent)
+                }
+            } else if let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                lock.withLock { self.said.append(message) }
+                for reply in answer(message) {
+                    switch reply {
+                    case .text(let text): send(text, on: connection)
+                    case .hangUp:
+                        let context = NWConnection.ContentContext(identifier: "close", metadata: [NWProtocolWebSocket.Metadata(opcode: .close)])
+                        return connection.send(content: nil, contentContext: context, completion: .contentProcessed { _ in connection.cancel() })
+                    }
+                }
+            }
+            receive(on: connection)
+        }
+    }
+
+    private func send(_ text: String, on connection: NWConnection) {
+        let context = NWConnection.ContentContext(identifier: "frame", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connection.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
+    }
+}
+
+private let startedReply = #"{"op":"started","talk":"talk-1","app_id":"app","channel":"talk-1","uid":1,"token":"007x","agent_uid":2,"minutes":30}"#
+
+@MainActor
+final class RemoteTalkSocketTests: XCTestCase {
+    private var station: TalkStation!
+    private var socket: RemoteTalkSocket!
+    private var heard: [RemoteTalkReply] = []
+
+    override func tearDown() async throws {
+        socket?.stop()
+        station?.stop()
+    }
+
+    private func connect(ping: Duration = .seconds(10), lost: Duration = .seconds(30), token: @escaping @Sendable () async throws -> String = { "account-token" }) async throws {
+        station = try TalkStation()
+        station.answer = { $0["op"] as? String == "start" ? [.text(startedReply)] : $0["op"] as? String == "resume" ? [.text(#"{"op":"resumed"}"#)] : [] }
+        let http = try RemoteRecoveryHTTP(relayURL: "http://127.0.0.1:\(await station.start())", accessToken: token)
+        socket = RemoteTalkSocket(connect: { try await http.talkSocket() }, timing: .init(ping: ping, lost: lost, retry: .milliseconds(50)))
+        socket.heard = { [weak self] in self?.heard.append($0) }
+    }
+
+    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN") }
+
+    private func until(_ what: String, _ met: () -> Bool) async throws {
+        for _ in 0..<400 where !met() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(met(), what)
+    }
+
+    func testStartsWithTheAccountsTokenAndCarriesBothWays() async throws {
+        try await connect()
+        start()
+        try await until("started") { heard.count == 1 }
+        XCTAssertEqual(heard, [.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x"))])
+        XCTAssertEqual(station.tokens, ["Bearer account-token"])
+        let first = station.messages[0]
+        XCTAssertEqual(first["about"] as? String, "Agent: Claude")
+        XCTAssertEqual(first["agent"] as? String, "Claude" + String(repeating: "x", count: 94), "the Station takes 100 plain characters")
+        XCTAssertEqual(first["language"] as? String, "zh-Hans-CN")
+
+        station.send(#"{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"}}"#)
+        station.send(#"{"op":"call","call":"r1_b","tool":"send_message","arguments":{}}"#)
+        station.send(#"{"op":"call","call":"r1_c","tool":"ask_agent","arguments":{"question":"Is it tested?"}}"#)
+        station.send(#"{"op":"call","call":"r1_d","tool":"approve","arguments":{}}"#)
+        station.send(#"{"op":"something new"}"#)
+        station.send(#"{"op":"error","code":"ai_unavailable"}"#)
+        // An error after `started` isn't the end.
+        try await until("calls") { heard.count == 6 }
+        XCTAssertEqual(Array(heard.dropFirst()), [.call(id: "r1_a", .showMessage("Run the tests")), .call(id: "r1_b", .sendMessage),
+            .call(id: "r1_c", .askAgent("Is it tested?")), .call(id: "r1_d", .unknown), .error("ai_unavailable")])
+
+        socket.send(.result(call: "r1_a", .shown))
+        socket.send(.result(call: "r1_b", .error("not confirmed")))
+        socket.send(.tell("[Claude finished] Done."))
+        socket.send(.context(about: "Agent: Claude\nNew"))
+        try await until("said") { station.messages.count == 5 }
+        XCTAssertEqual(station.ops, ["start", "result", "result", "tell", "context"])
+        XCTAssertEqual(station.messages[1]["result"] as? [String: Bool], ["shown": true])
+        XCTAssertEqual(station.messages[2]["result"] as? [String: String], ["error": "not confirmed"])
+
+        socket.stop()
+        try await until("stop") { station.ops.last == "stop" }
+        XCTAssertEqual(heard.count, 6)
+    }
+
+    func testResumesAfterADropAndSaysThenWhatWaited() async throws {
+        try await connect()
+        start()
+        try await until("started") { heard.count == 1 }
+        station.hangUp()
+        try await until("resume") { station.ops.contains("resume") }
+        XCTAssertEqual(station.messages[1]["talk"] as? String, "talk-1")
+        socket.send(.tell("[Claude finished] Done."))
+        try await until("told") { station.ops == ["start", "resume", "tell"] }
+        XCTAssertEqual(station.tokens.count, 2)
+        XCTAssertEqual(heard.count, 1, "nobody needs to know")
+    }
+
+    func testWhatIsSaidWhileTheLineIsGoneWaits() async throws {
+        try await connect()
+        nonisolated(unsafe) var refused = 0
+        station.answer = { message in
+            guard message["op"] as? String == "resume" else { return message["op"] as? String == "start" ? [.text(startedReply)] : [] }
+            refused += 1
+            // The Station's store is away: it says so and hangs up, and the app tries again.
+            if refused < 3 { return [.text(#"{"op":"error","code":"ai_unavailable"}"#), .hangUp] }
+            return [.text(#"{"op":"resumed"}"#)]
+        }
+        start()
+        try await until("started") { heard.count == 1 }
+        station.hangUp()
+        try await until("a refused resume") { refused > 0 }
+        socket.send(.tell("[Claude answered] Not yet."))
+        try await until("told") { station.ops.last == "tell" }
+        XCTAssertEqual(station.ops, ["start", "resume", "resume", "resume", "tell"])
+        XCTAssertEqual(heard.count, 1)
+    }
+
+    func testADeadLineIsNoticed() async throws {
+        try await connect(ping: .milliseconds(80))
+        start()
+        try await until("started") { heard.count == 1 }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(station.ops, ["start"], "answered pings keep the line")
+        station.isDead = true
+        try await until("resume") { station.ops.contains("resume") }
+        station.isDead = false
+    }
+
+    func testNothingToResumeEndsIt() async throws {
+        try await connect()
+        station.answer = { $0["op"] as? String == "start" ? [.text(startedReply)] : [.text(#"{"op":"ended","reason":"lost"}"#), .hangUp] }
+        start()
+        try await until("started") { heard.count == 1 }
+        station.hangUp()
+        try await until("ended") { heard.count == 2 }
+        XCTAssertEqual(heard.last, .ended("lost"))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(station.ops, ["start", "resume"])
+    }
+
+    func testALineThatStaysAwayEndsIt() async throws {
+        try await connect(lost: .milliseconds(300))
+        start()
+        try await until("started") { heard.count == 1 }
+        station.stop()
+        try await until("ended") { heard.count == 2 }
+        XCTAssertEqual(heard.last, .ended("lost"))
+    }
+
+    func testTheStationsEndIsTheLastWord() async throws {
+        try await connect()
+        start()
+        try await until("started") { heard.count == 1 }
+        station.send(#"{"op":"ended","reason":"time_limit"}"#)
+        try await until("ended") { heard.count == 2 }
+        XCTAssertEqual(heard.last, .ended("time_limit"))
+        station.hangUp()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(station.ops, ["start"])
+    }
+
+    func testARefusedStart() async throws {
+        try await connect()
+        station.answer = { _ in [.text(#"{"op":"error","code":"talk_not_set_up"}"#), .hangUp] }
+        start()
+        try await until("refused") { heard.count == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(heard, [.error("talk_not_set_up")])
+        XCTAssertEqual(station.ops, ["start"], "not tried again")
+    }
+
+    func testNoStationAndNoSignIn() async throws {
+        try await connect()
+        station.stop()
+        start()
+        try await until("unreachable") { heard.count == 1 }
+        XCTAssertEqual(heard, [.error("unreachable")])
+
+        heard = []
+        try await connect(token: { throw AccountLoginError.signInRequired })
+        start()
+        try await until("signed out") { heard.count == 1 }
+        XCTAssertEqual(heard, [.error("sign_in_required")])
+        XCTAssertEqual(station.tokens, [])
+    }
+
+    func testAStationThatNeverAnswersIsGivenUp() async throws {
+        try await connect(lost: .milliseconds(200))
+        station.answer = { _ in [] }
+        start()
+        try await until("given up") { heard.count == 1 }
+        XCTAssertEqual(heard, [.error("unreachable")])
+    }
+
+    func testWhetherTheStationHasIt() async throws {
+        // Its capabilities, over HTTP.
+        for (body, expected) in [(#"{"api":"atem-remote","talk":true}"#, true), (#"{"api":"atem-remote","talk":false}"#, false),
+                                 (#"{"api":"atem-remote"}"#, false), (#"{"api":"atem-remote","talk":1}"#, false)] {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [Capabilities.self]
+            Capabilities.body = body
+            let http = try RemoteRecoveryHTTP(relayURL: "http://127.0.0.1:1", configuration: configuration, accessToken: { "account-token" })
+            let offered = try await http.offersTalk()
+            XCTAssertEqual(offered, expected, body)
+        }
+    }
+}
+
+private final class Capabilities: URLProtocol {
+    nonisolated(unsafe) static var body = ""
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        XCTAssertEqual(request.url?.path, "/api/remote/v1/capabilities")
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(Self.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

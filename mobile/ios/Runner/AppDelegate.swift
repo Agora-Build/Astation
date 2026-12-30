@@ -107,6 +107,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private let fileProgress = PhoneFileProgress()
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
+  private let discussion = PhoneTalk()
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
@@ -134,6 +135,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(endDiscussion), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
     let station = savedStation(for: environment)
@@ -147,6 +149,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
     FlutterEventChannel(name: "build.agora.astation/workspace.v1", binaryMessenger: messenger).setStreamHandler(self)
     FlutterEventChannel(name: "build.agora.astation/files.v1", binaryMessenger: messenger).setStreamHandler(fileProgress)
+    FlutterEventChannel(name: "build.agora.astation/talk.v1", binaryMessenger: messenger).setStreamHandler(discussion)
     Task.detached {
       PhoneChatFileCopies.removeLeftovers()
       ChatPictures.removeOld()
@@ -444,6 +447,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func publish(reset: Bool = false) {
     if reset || (homeOwner != nil && homeOwner != accountLogin?.subject) {
       suspendHome()
+      discussion.end()
       homeApplicant = nil
       homeOwner = nil
       stationDevices = [:]
@@ -1773,6 +1777,40 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
         }
       }
+    case "talkRepo":
+      reply((args["host"] as? String).flatMap { host in
+        (args["folder"] as? String).flatMap { accountLogin?.seenRepos.repo(of: $0, on: host) }
+      })
+    case "offersTalk":
+      Task {
+        do { reply(try await accountLogin?.offersTalk() == true) } catch { refuseTalk(error, reply: reply) }
+      }
+    case "startTalk":
+      guard args["context"] as? String == contextID, let login = accountLogin, let id = args["id"] as? Int,
+            let target = args["target"] as? [String: Any], let host = target["host"] as? String, let agents = connection(host),
+            let about = args["about"] as? [String: String] else { refuseTalk(AgentTalkChat.Refused(), reply: reply); return }
+      do {
+        let context = RemoteTalkContext(agent: about["agent"] ?? "", chat: about["chat"] ?? "", group: nil, repo: about["repo"],
+          host: about["host"] ?? "", status: "", messages: [])
+        let chat = try agents.discussed(target, context) { [weak self] in self?.connection(host) }
+        discussion.start(id, about: target, chat: chat, voice: PhoneTalkVoice(), link: try login.talkLink(), language: args["language"] as? String ?? "en")
+        reply(nil)
+      } catch { refuseTalk(error, reply: reply) }
+    case "endTalk":
+      discussion.end()
+      reply(nil)
+    case "muteTalk":
+      discussion.setMuted(args["muted"] as? Bool == true)
+      reply(nil)
+    case "sendTalkCard":
+      discussion.sendCard()
+      reply(nil)
+    case "editTalkCard":
+      discussion.edit(args["text"] as? String)
+      reply(nil)
+    case "dropTalkCard":
+      discussion.dropCard()
+      reply(nil)
     case "pickFiles":
       let context = contextID
       guard args["context"] as? String == context, let source = args["source"] as? String, let presenter = foregroundPresenter() else {
@@ -2070,6 +2108,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
 
+  @objc private func endDiscussion() { discussion.appLeft() }
+
   /// A manager phone without the account keys reads what another manager sent it and takes them, with no screen.
   /// Before it first accepts a handoff the owner confirms, as on the manager access screen: asked once each time
   /// the app is opened.
@@ -2114,6 +2154,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return agents.first { $0.host.atem_device_id == host }
   }
 
+  private func refuseTalk(_ error: Error, reply: FlutterResult) {
+    let why = (error as? AgentTalkChat.Refused)?.errorDescription ?? RemoteTalk.problem(RemoteTalkSocket.code(error))
+    reply(FlutterError(code: "talk_refused", message: why, details: nil))
+  }
+
   private func newFileSender() -> ChatFileSender {
     let sender = ChatFileSender()
     var shown: [ChatFileSender.Message.Shown] = []
@@ -2135,6 +2180,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   /// The owner's own step shows before its answer.
   private func showFiles() {
+    discussion.refresh()
     revision += 1
     sink?(snapshot())
   }
@@ -2181,6 +2227,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
       guard let self, agentGeneration == generation else { return }
       agentUpdate = nil
+      discussion.refresh()
       revision += 1
       sink?(snapshot())
     }

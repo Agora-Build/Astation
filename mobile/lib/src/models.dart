@@ -553,10 +553,14 @@ class SendingMessage {
     this.total = 0,
     this.detail,
     this.canCancel = false,
+    this.discussed = false,
   });
   final String requestId;
   final String text;
   final List<ChatFile> files;
+
+  /// A real-time discussion sent it.
+  final bool discussed;
 
   /// The bytes of the files on the host, of [total].
   final int sent;
@@ -578,7 +582,90 @@ class SendingMessage {
     state: _enum(json, 'state', SendingState.values),
     detail: json['detail'] as String?,
     canCancel: _bool(json, 'canCancel'),
+    discussed: _bool(json, 'discussed'),
   );
+}
+
+/// What the voice AI hears of a chat before its messages.
+typedef TalkAbout = ({String agent, String chat, String repo, String host});
+
+enum TalkPhase { starting, on, over }
+
+enum TalkActivity { starting, listening, speaking, asking, confirming, muted }
+
+enum TalkEntryKind { user, voice, asked, news, trouble, card }
+
+enum TalkCardState { open, sending, sent, failed }
+
+/// A line of a real-time discussion, or a message the voice AI wants to send.
+@immutable
+class TalkEntry {
+  const TalkEntry(this.id, this.kind, this.text, {this.card, this.problem});
+  final int id;
+  final TalkEntryKind kind;
+  final String text;
+
+  /// Only of a card, with why it can't be sent or wasn't.
+  final TalkCardState? card;
+  final String? problem;
+
+  factory TalkEntry.fromJson(Map<String, Object?> json) {
+    final kind = _enum(json, 'kind', TalkEntryKind.values);
+    return TalkEntry(
+      _integer(json, 'id'),
+      kind,
+      _string(json, 'text', empty: true, maximum: 1000000),
+      card: kind == TalkEntryKind.card
+          ? _enum(json, 'state', TalkCardState.values)
+          : null,
+      problem: json['problem'] as String?,
+    );
+  }
+}
+
+/// A real-time discussion as the phone's native side has it.
+@immutable
+class TalkState {
+  const TalkState({
+    required this.id,
+    required this.phase,
+    this.activity = TalkActivity.listening,
+    this.why = '',
+    this.muted = false,
+    this.startedAt,
+    this.knownUpTo,
+    this.entries = const [],
+  });
+
+  /// The number it was started with.
+  final int id;
+  final TalkPhase phase;
+  final TalkActivity activity;
+
+  /// Why it is over, empty when the owner ended it.
+  final String why;
+  final bool muted;
+  final DateTime? startedAt;
+
+  /// The time of the chat's newest message that the voice AI knows.
+  final DateTime? knownUpTo;
+  final List<TalkEntry> entries;
+
+  factory TalkState.fromJson(Map<String, Object?> json) => TalkState(
+    id: _integer(json, 'id'),
+    phase: _enum(json, 'state', TalkPhase.values),
+    activity: _enum(json, 'activity', TalkActivity.values),
+    why: json['why'] as String? ?? '',
+    muted: _bool(json, 'muted'),
+    startedAt: _moment(json, 'startedAt'),
+    knownUpTo: _moment(json, 'knownUpTo'),
+    entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
+  );
+
+  static DateTime? _moment(Map<String, Object?> json, String key) =>
+      json[key] == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 }
 
 enum NoteOutcome { done, failed, news }
@@ -601,6 +688,7 @@ class ChatMessage {
     this.tools = const [],
     this.notes = const [],
     this.files = const [],
+    this.discussed = false,
   });
   final String id;
   final MessageRole role;
@@ -609,6 +697,9 @@ class ChatMessage {
   final List<ToolActivity> tools;
   final List<ChatNote> notes;
   final List<ChatFile> files;
+
+  /// A real-time discussion sent it.
+  final bool discussed;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is
@@ -692,6 +783,7 @@ class ChatMessage {
       tools: tools,
       notes: notes,
       files: files,
+      discussed: discussed,
     );
   }
 
@@ -702,6 +794,7 @@ class ChatMessage {
     createdAt: _date(json['createdAt']),
     tools: _list(json['tools'], ToolActivity.fromJson, maximum: 64),
     files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
+    discussed: _bool(json, 'discussed'),
   );
 }
 

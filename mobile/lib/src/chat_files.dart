@@ -7,6 +7,9 @@ import 'gateway.dart';
 import 'models.dart';
 import 'theme.dart';
 
+/// Under a message that a real-time discussion sent.
+const fromDiscussion = 'From your discussion';
+
 /// "Files on Genie", for the files the host still has.
 String? filesPlace(List<ChatFile> files, String host) =>
     switch (files.where((file) => !file.removed).length) {
@@ -280,7 +283,7 @@ class SendingLine extends StatelessWidget {
               ),
               SendingState.waiting => MessageFoot('Waiting for $host'),
               SendingState.sent => MessageFoot(
-                '${filesPlace(message.files, host) ?? 'Sent'} · $arrived',
+                '${message.discussed ? fromDiscussion : filesPlace(message.files, host) ?? 'Sent'} · $arrived',
               ),
               SendingState.queued => const MessageFoot(
                 'Sent. The agent reads it at its next step.',

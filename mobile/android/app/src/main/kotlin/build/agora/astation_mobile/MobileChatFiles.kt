@@ -157,7 +157,9 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     }
 
     /** Only the sender changes one. */
-    class Message(val id: String, val target: MobileChatTarget, val text: String, var files: List<MobileChatFile>) {
+    class Message(val id: String, val target: MobileChatTarget, val text: String, var files: List<MobileChatFile>,
+        /** A real-time discussion sent it. */
+        val discussed: Boolean) {
         var state: State = State.Sending
         /** The bytes the host has of all files. */
         var received = 0L
@@ -201,12 +203,16 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
 
     var messages = emptyList<Message>()
         private set
+    /** The requests of a discussion's messages that the agent has, by the message's ID. Only while the app runs. */
+    var discussed = emptyMap<String, String>()
+        private set
     private val uploads = mutableMapOf<String, Upload>()
 
     /** Queues a message. [through] is its host's connection, if there is one now. */
-    fun send(text: String, files: List<MobileChatFile>, target: MobileChatTarget, through: MobileChatFileHost?): String {
+    fun send(text: String, files: List<MobileChatFile>, target: MobileChatTarget, through: MobileChatFileHost?,
+        discussed: Boolean = false): String {
         if (text.toByteArray().size > MAXIMUM_TEXT) throw MobileChatFileRefusal.tooLong()
-        val message = Message(UUID.randomUUID().toString(), target, text, files)
+        val message = Message(UUID.randomUUID().toString(), target, text, files, discussed)
         messages = messages + message
         changed()
         through?.let(::advance)
@@ -241,13 +247,18 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         val message = messages.find { it.request == request } ?: return
         messages = messages - message
         message.files.forEach { it.file.delete() }
+        if (message.discussed) discussed = discussed + (message.id to request)
         changed()
     }
+
+    /** The chat marks a discussion's messages. */
+    fun isDiscussed(request: String?) = discussed.containsValue(request) || messages.any { it.discussed && it.request == request }
 
     /** Another account is on this phone, or none. */
     fun clear() {
         messages.forEach { message -> message.files.forEach { it.file.delete() } }
         messages = emptyList()
+        discussed = emptyMap()
         uploads.clear()
     }
 
@@ -458,7 +469,8 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
             MobileChatFileSender.State.Held -> "held"
             is MobileChatFileSender.State.Failed -> "failed"
         },
-        "detail" to (message.state as? MobileChatFileSender.State.Failed)?.reason, "canCancel" to message.canCancel)
+        "detail" to (message.state as? MobileChatFileSender.State.Failed)?.reason, "canCancel" to message.canCancel,
+        "discussed" to message.discussed)
 
     /** Chats that aren't followed now, for the messages that wait in them. [trusts] has the listed hosts. */
     fun waitingChats(messages: List<MobileChatFileSender.Message>, followed: Set<MobileChatTarget>, trusts: Map<String, Long>,

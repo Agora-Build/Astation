@@ -2,6 +2,8 @@ package build.agora.astation_mobile
 
 import android.app.KeyguardManager
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -80,7 +82,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
     private var credentialAnswer: Boolean? = null
-    private var cameraPermission: CancellableContinuation<Boolean>? = null
+    private var permissionAnswer: CancellableContinuation<Boolean>? = null
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
@@ -101,6 +103,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private val readAloud = MobileReadAloud(this)
+    private val discussion = MobileDiscussion(accountScope)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -192,6 +195,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { fileEvents = sink }
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
+        EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
         accountScope.launch {
@@ -348,6 +352,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             retireVerifierCheck()
             deviceRoundJob?.cancel()
             deviceRoundHead = null
+            discussion.end()
             disconnectAgents()
             hostTasks.clear()
             hostNeeds.clear()
@@ -416,6 +421,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         if (foreground && managerAccess == "enrolled" && deviceListGenesis != null) updateRecentChats()
         updateManagerRequestPolling()
+        discussion.refresh()
         revision++
         events?.success(snapshot())
         if (changed) refreshHosts()
@@ -858,6 +864,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
+            "talkRepo" -> result.success(call.argument<String>("host")?.let { host ->
+                call.argument<String>("folder")?.let { hostRepos.repo(it, host) }
+            })
+            "offersTalk" -> offersTalk(result)
+            "startTalk" -> accountScope.launch { askForHeadphones(); startTalk(call, result) }
+            "endTalk" -> { discussion.end(); result.success(null) }
+            "muteTalk" -> { discussion.setMuted(call.argument<Boolean>("muted") == true); result.success(null) }
+            "sendTalkCard" -> { discussion.sendCard(); result.success(null) }
+            "editTalkCard" -> { discussion.edit(call.argument<String>("text")); result.success(null) }
+            "dropTalkCard" -> { discussion.dropCard(); result.success(null) }
             "folder" -> when (val name = call.argument<String>("name")) {
                 "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
                 else -> result.error("unavailable", null, null)
@@ -1052,6 +1068,45 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
+    }
+
+    private fun offersTalk(result: MethodChannel.Result) {
+        val context = contextId
+        val active = account
+        accountScope.launch {
+            try {
+                val owner = active?.subject ?: throw MobileLoginFailure("sign_in_required")
+                result.success(active.offersTalk(owner) { contextId == context && account === active })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { result.error("talk_refused", MobileTalk.problem(MobileTalkSocket.code(error)), null) }
+        }
+    }
+
+    /** Without the permission a discussion's voice stays on the phone's speaker, so its answer doesn't matter here. */
+    private suspend fun askForHeadphones() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val headphones = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        if (getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in headphones })
+            requestPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+    }
+
+    private fun startTalk(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            require(call.argument<String>("context") == contextId && foreground)
+            val active = requireNotNull(account)
+            val owner = requireNotNull(active.subject)
+            val target = requireNotNull(call.argument<Map<*, *>>("target"))
+            val about = requireNotNull(call.argument<Map<String, String?>>("about"))
+            val workspace = requireNotNull(agentWorkspace(target))
+            val agent = workspace.target(target)
+            require(workspace.canSend(agent))
+            val names = MobileTalkContext(about["agent"].orEmpty(), about["chat"].orEmpty(), about["repo"], about["host"].orEmpty(),
+                status = "", messages = emptyList())
+            discussion.start(requireNotNull(call.argument<Int>("id")), target,
+                MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }, MobileAgoraVoice(this),
+                MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
+            result.success(null)
+        } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
     }
 
     private suspend fun pickFiles(call: MethodCall, result: MethodChannel.Result) {
@@ -3045,12 +3100,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
     }
 
-    private suspend fun requestScanPermission(): Boolean {
-        val permission = android.Manifest.permission.CAMERA
+    private suspend fun requestScanPermission() = requestPermission(android.Manifest.permission.CAMERA)
+
+    private suspend fun requestPermission(permission: String): Boolean {
         if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
         return suspendCancellableCoroutine { waiter ->
-            cameraPermission = waiter
-            waiter.invokeOnCancellation { runOnUiThread { if (cameraPermission === waiter) cameraPermission = null } }
+            permissionAnswer = waiter
+            waiter.invokeOnCancellation { runOnUiThread { if (permissionAnswer === waiter) permissionAnswer = null } }
             requestPermissions(arrayOf(permission), 3181)
         }
     }
@@ -3058,10 +3114,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 3181) {
-            val waiter = cameraPermission
-            cameraPermission = null
-            if (waiter?.isActive == true) waiter.resume(checkSelfPermission(android.Manifest.permission.CAMERA) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED)
+            val waiter = permissionAnswer
+            permissionAnswer = null
+            // Empty when Android cancelled the request.
+            if (waiter?.isActive == true) waiter.resume(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
         }
     }
 
@@ -3177,7 +3233,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
-        if (credential == null) { integrationReview = null; managerKeysAsked = false }
+        // The device credential screen stops this activity too.
+        if (credential == null) { integrationReview = null; managerKeysAsked = false; discussion.appLeft() }
         retireVerifierCheck()
         deviceRoundJob?.cancel()
         deviceRoundHead = null
@@ -3258,6 +3315,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         events = null
         fileEvents = null
+        discussion.end()
         readAloud.close()
         account?.dispose(); account = null
         accountScope.cancel()

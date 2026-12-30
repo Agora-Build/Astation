@@ -29,6 +29,22 @@ extension View {
     }
 }
 
+/// What the owner said, in a panel.
+struct OwnWords: View {
+    let words: String
+
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        Text(words).textSelection(.enabled)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .foregroundStyle(.white)
+            .background(Color(WindowLook.chosenItem), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 38)
+    }
+}
+
 /// "Explain with AI", beside the chat.
 struct ExplainPanel: View {
     static let width: CGFloat = 352
@@ -68,10 +84,10 @@ struct ExplainPanel: View {
             about
             if let answer = explanation.answer { text(answer) }
             ForEach(Array(explanation.asked.enumerated()), id: \.offset) { index, asked in
-                bubble(asked.question, id: explanation.question == nil && index == explanation.asked.count - 1 ? latest : index)
+                OwnWords(asked.question).id(explanation.question == nil && index == explanation.asked.count - 1 ? latest : index)
                 text(asked.answer)
             }
-            if let question = explanation.question { bubble(question, id: latest) }
+            if let question = explanation.question { OwnWords(question).id(latest) }
             if explanation.waiting { Text("Reading the message…").foregroundStyle(.secondary) }
             if let problem = explanation.problem { Text(problem).foregroundStyle(.secondary) }
             if explanation.offersReply {
@@ -96,16 +112,6 @@ struct ExplainPanel: View {
     private func text(_ answer: String) -> some View {
         Text(ChatText.styled(answer.replacingOccurrences(of: "(?m)^([ \\t]*)[-*] ", with: "$1•  ", options: .regularExpression)))
             .textSelection(.enabled)
-    }
-
-    private func bubble(_ question: String, id: Int) -> some View {
-        Text(question).textSelection(.enabled)
-            .padding(.horizontal, 11).padding(.vertical, 6)
-            .foregroundStyle(.white)
-            .background(Color(WindowLook.chosenItem), in: RoundedRectangle(cornerRadius: 12))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 38)
-            .id(id)
     }
 
     private func ask() {

@@ -50,6 +50,39 @@ Map<String, Object?> target() => {
 };
 
 void main() {
+  test('a discussion is read as both phones send it', () {
+    final states = jsonDecode(
+      File(
+        '../native-remote/Tests/AstationRemoteTests/Fixtures/talk-state.json',
+      ).readAsStringSync(),
+    ) as List;
+    final [starting, on, muted, over] = [
+      for (final state in states)
+        TalkState.fromJson({...state as Map<String, Object?>, 'id': 7}),
+    ];
+    expect(starting.phase, TalkPhase.starting);
+    expect(starting.startedAt, isNull);
+    expect(starting.knownUpTo?.millisecondsSinceEpoch, 60000);
+    expect(on.id, 7);
+    expect(on.activity, TalkActivity.confirming);
+    expect(on.startedAt?.millisecondsSinceEpoch, 1000000000);
+    expect(on.entries.map((entry) => entry.kind), [
+      TalkEntryKind.voice,
+      TalkEntryKind.user,
+      TalkEntryKind.asked,
+      TalkEntryKind.news,
+      TalkEntryKind.trouble,
+      TalkEntryKind.card,
+      TalkEntryKind.card,
+    ]);
+    expect(on.entries.last.card, TalkCardState.open);
+    expect(muted.muted, isTrue);
+    expect(muted.entries.last.card, TalkCardState.failed);
+    expect(muted.entries.last.problem, 'Another device controls this agent.');
+    expect(over.phase, TalkPhase.over);
+    expect(over.why, 'The discussion ended because it was quiet.');
+  });
+
   test('a message still waiting keeps the chat of a host that is away', () {
     Map<String, Object?> away({
       List<Object?>? sending,
@@ -93,6 +126,7 @@ void main() {
         'total': 84000,
         'state': 'waiting',
         'canCancel': true,
+        'discussed': false,
       },
     ];
     final chat = WorkspaceSnapshot.fromJson(away(sending: waiting))
@@ -238,6 +272,7 @@ void main() {
               '$tag begin prompt (8 bytes)\nTell me\n$tag end prompt',
           'createdAt': '2026-12-25T06:00:00Z',
           'tools': [],
+          'discussed': false,
         },
       ],
       'loading': false,
@@ -1102,6 +1137,7 @@ void main() {
                 'markdown': text,
                 'createdAt': '2026-12-25T06:00:00Z',
                 'tools': [],
+                'discussed': false,
               },
           ],
           'loading': false,

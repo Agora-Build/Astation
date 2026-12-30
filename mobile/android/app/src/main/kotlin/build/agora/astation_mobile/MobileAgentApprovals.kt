@@ -91,6 +91,10 @@ internal class MobileAgentApprovals(private val host: WelcomeInfo, private val p
         return previous == null || previous.status == "rejected" || previous.id == grant.previousRevoke
     }
 
+    /** The IDs of a session's requests. */
+    fun waiting(session: String, process: String): Set<String> =
+        requests.values.map { it.value }.filter { it.session == session && it.process == process }.map { it.id }.toSet()
+
     fun approvals(target: (String) -> Map<String, Any>): List<Map<String, Any>> =
         requests.values.sortedWith(compareBy({ it.value.created }, { it.value.id })).map { entry ->
             val item = entry.value

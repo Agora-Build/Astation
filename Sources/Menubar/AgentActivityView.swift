@@ -135,7 +135,8 @@ struct AgentChatTimeline: View {
             OlderMessages(client: client, target: target, snapshot: snapshot)
             let joins = messages.indices.map { TerminalJoin(messages, at: $0) }
             ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
-                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host, spots: spots).equatable()
+                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host,
+                    discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, spots: spots).equatable()
                     .padding(.top, join.above ? -Self.spacing : 0)
             }
             // The first page shows as a whole, and may have one of these.
@@ -299,39 +300,6 @@ extension AstationHubManager {
 }
 
 extension AgentChatWire {
-    /// A task Atem framed for the agent shows the sender's words, not the framing.
-    var framed: FramedTask? {
-        guard role == "user", let parts, !parts.isEmpty, parts.allSatisfy({ $0.kind == "text" }) else { return nil }
-        return FramedTask.parse(parts.compactMap(\.markdown).joined())
-    }
-
-    /// The parts somebody sent, and a line for each note Claude Code put among them. What was run in its terminal is a tool.
-    var shown: (parts: [AgentChatPart], notes: [PromptNote]) {
-        guard role == "user" else { return (parts ?? [], []) }
-        var notes: [PromptNote] = [], sent = parts ?? []
-        // Atem says in a part of its own that it cut a text short.
-        let text = sent.compactMap(\.markdown).joined(separator: "\n\n"), (ran, rest) = TerminalText.split(text)
-        if rest != text {
-            sent = ran.enumerated().map { AgentChatPart(id: "terminal-\($0.offset)", kind: "tool", name: $0.element.kind.rawValue, summary: $0.element.text) }
-                + [AgentChatPart(id: "rest", kind: "text", markdown: rest.trimmingCharacters(in: .whitespacesAndNewlines))] + sent.filter { $0.kind != "text" }
-        }
-        let parts = sent.compactMap { part -> AgentChatPart? in
-            guard part.kind == "text", let markdown = part.markdown else { return part }
-            let split = PromptNote.split(markdown)
-            notes += split.notes
-            var part = part
-            part.markdown = split.words
-            return split.words.isEmpty ? nil : part
-        }
-        return (parts, notes)
-    }
-
-    /// What its text parts say, without the framing and the notes.
-    var written: String {
-        framed?.prompt ?? shown.parts.compactMap { $0.kind == "text" ? $0.markdown : nil }.joined(separator: "\n\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// Buttons stand under an agent's answer. As on the phones, a step on the way to it needs none.
     /// `writing`: the agent isn't done with this message.
     func hasButtons(before next: AgentChatWire?, writing: Bool) -> Bool {
@@ -422,9 +390,12 @@ private struct AgentActivityMessageView: View, Equatable {
     let join: TerminalJoin
     let narrow: Bool
     let host: String
+    let discussed: Bool
     let spots: ChatSpots
 
-    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host }
+    static func == (a: Self, b: Self) -> Bool {
+        a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host && a.discussed == b.discussed
+    }
 
     var body: some View {
         let framed = message.framed, own = message.role == "user"
@@ -458,7 +429,7 @@ private struct AgentActivityMessageView: View, Equatable {
             }
             .bubble(own: own)
             if own, let date = message.createdAt?.date {
-                Text((ChatFileItem.place(files, host: host).map { $0 + " · " } ?? "") + ActivityListView.when(date))
+                Text(((discussed ? ChatFileItem.discussed : ChatFileItem.place(files, host: host)).map { $0 + " · " } ?? "") + ActivityListView.when(date))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if foot != .empty {

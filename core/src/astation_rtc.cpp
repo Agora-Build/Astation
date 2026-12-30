@@ -48,6 +48,7 @@ struct AStationRtcEngineImpl
     int enable_audio{1};
     int enable_video{0};
     bool custom_audio{false};
+    bool ai_voice{false};
     agora::rtc::track_id_t audio_track{UINT32_MAX};
 
     // User-provided C callbacks + context
@@ -80,6 +81,7 @@ struct AStationRtcEngineImpl
           enable_audio(config.enable_audio),
           enable_video(config.enable_video),
           custom_audio(config.custom_audio != 0),
+          ai_voice(config.ai_voice != 0),
           callbacks(cb),
           callback_ctx(ctx) {}
 
@@ -219,7 +221,7 @@ struct AStationRtcEngineImpl
         ctx.appId = app_id.c_str();
         ctx.eventHandler = this;
         ctx.channelProfile = agora::CHANNEL_PROFILE_LIVE_BROADCASTING;
-        ctx.audioScenario = agora::rtc::AUDIO_SCENARIO_DEFAULT;
+        ctx.audioScenario = ai_voice ? agora::rtc::AUDIO_SCENARIO_AI_CLIENT : agora::rtc::AUDIO_SCENARIO_DEFAULT;
         ctx.areaCode = area_code != 0 ? area_code : agora::rtc::AREA_CODE_GLOB;
 
         int ret = rtc_engine->initialize(ctx);
@@ -275,7 +277,8 @@ struct AStationRtcEngineImpl
             audio_config.enableLocalPlayback = false;
             screen_audio_track = media_engine->createCustomAudioTrack(
                 agora::rtc::AUDIO_TRACK_MIXABLE, audio_config);
-            rtc_engine->setAudioProfile(agora::rtc::AUDIO_PROFILE_MUSIC_HIGH_QUALITY_STEREO);
+            // For a shared screen's sound. Speech keeps the scenario's own.
+            if (!ai_voice) rtc_engine->setAudioProfile(agora::rtc::AUDIO_PROFILE_MUSIC_HIGH_QUALITY_STEREO);
         } else {
             std::fprintf(stderr,
                 "[AStationRtc] Warning: could not obtain IMediaEngine\n");
@@ -367,6 +370,14 @@ struct AStationRtcEngineImpl
         std::lock_guard<std::mutex> lock(mtx);
         if (callbacks.on_user_joined) {
             callbacks.on_user_joined(static_cast<uint32_t>(u), callback_ctx);
+        }
+    }
+
+    void onStreamMessage(agora::rtc::uid_t u, int stream_id, const char* data, size_t length,
+                         uint64_t /*sentTs*/) override {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (callbacks.on_stream_message && data) {
+            callbacks.on_stream_message(static_cast<uint32_t>(u), stream_id, data, length, callback_ctx);
         }
     }
 

@@ -11,6 +11,7 @@ import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
 import 'controller.dart';
+import 'discussion.dart';
 import 'earlier.dart';
 import 'earlier_box.dart';
 import 'gateway.dart';
@@ -19,6 +20,7 @@ import 'models.dart';
 import 'note.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
+import 'talk.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
@@ -69,6 +71,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final _typing = FocusNode();
   final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
+  Discussion get _talk => widget.controller.talk;
 
   // As they last stood, for while the host is away and until the chat is back.
   AgentSummary? _agent;
@@ -78,6 +81,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   void initState() {
     super.initState();
     _voice.addListener(_spoke);
+    _talk.running.addListener(_talked);
     // What was typed when the app last ran shows once it is read.
     widget.controller.earlier.read(widget.target).then((_) {
       if (mounted) setState(() {});
@@ -87,6 +91,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   @override
   void dispose() {
     _voice.removeListener(_spoke);
+    _talk.running.removeListener(_talked);
     _draft.dispose();
     _typing.dispose();
     _boxScroll.dispose();
@@ -105,8 +110,24 @@ class _ConversationPaneState extends State<ConversationPane> {
     });
   }
 
+  void _talked() {
+    if (mounted) setState(() {});
+  }
+
+  /// The discussion ended by itself while its panel was swept down.
+  void _sayWhyTalkEnded() {
+    final why = _talk.endedUnseen;
+    if (why == null || !widget.controller.foreground) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _talk.endedUnseen != why) return;
+      _talk.close();
+      _problem(why);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    _sayWhyTalkEnded();
     final controller = widget.controller;
     final live = controller.agent(widget.target);
     if (live == null && _voice.listeningIn == widget.target) {
@@ -214,6 +235,9 @@ class _ConversationPaneState extends State<ConversationPane> {
             conversation.tasks.isNotEmpty);
     final taskMode = tasksOffered && controller.composingTask(widget.target);
     final files = controller.files(widget.target);
+    final withFiles =
+        files.isNotEmpty || controller.pickingFiles == agent.target;
+    final talking = _talk.running.value;
     final addsFiles =
         controller.pickingFiles == null && controller.canOperate(agent.target);
     final draft = controller.draft(widget.target);
@@ -621,7 +645,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                         )
                                       : null,
                                 ),
-                              if (!taskMode)
+                              if (!taskMode && !talking)
                                 IconButton(
                                   tooltip: 'Voice input',
                                   icon: const Icon(
@@ -638,26 +662,40 @@ class _ConversationPaneState extends State<ConversationPane> {
                                       ? () => _speak(agent.target)
                                       : null,
                                 ),
-                              _sendButton(
-                                key: const ValueKey('send-message'),
-                                tooltip: taskMode ? 'Send task' : 'Send',
-                                onPressed: taskMode
-                                    ? written &&
-                                              controller.canSendTask(
+                              if (talking ||
+                                  !taskMode && !written && !withFiles)
+                                TalkButton(
+                                  running: talking,
+                                  onPressed:
+                                      talking ||
+                                          controller.canOperate(agent.target)
+                                      ? () => showTalk(
+                                          context,
+                                          controller,
+                                          agent.target,
+                                        )
+                                      : null,
+                                ),
+                              if (taskMode || written || withFiles)
+                                _sendButton(
+                                  key: const ValueKey('send-message'),
+                                  tooltip: taskMode ? 'Send task' : 'Send',
+                                  onPressed: taskMode
+                                      ? written &&
+                                                controller.canSendTask(
+                                                  agent.target,
+                                                )
+                                            ? () => _sendTask(
+                                                controller,
                                                 agent.target,
                                               )
-                                          ? () => _sendTask(
-                                              controller,
-                                              agent.target,
-                                            )
-                                          : null
-                                    : (written || files.isNotEmpty) &&
-                                          controller.pickingFiles !=
-                                              agent.target &&
-                                          controller.canOperate(agent.target)
-                                    ? () => _send(controller, agent.target)
-                                    : null,
-                              ),
+                                            : null
+                                      : controller.pickingFiles !=
+                                                agent.target &&
+                                            controller.canOperate(agent.target)
+                                      ? () => _send(controller, agent.target)
+                                      : null,
+                                ),
                             ],
                           ),
                         ],
@@ -914,6 +952,13 @@ class _HostAwayState extends State<_HostAway> with WidgetsBindingObserver {
                     : null,
                 child: const Text('Reconnect to chat'),
               ),
+            if (controller.talk.running.value) ...[
+              const SizedBox(width: 8),
+              TalkButton(
+                running: true,
+                onPressed: () => showTalk(context, controller, widget.target),
+              ),
+            ],
           ],
         ),
       ),
@@ -1686,7 +1731,7 @@ class _ChatTimelineState extends State<_ChatTimeline> {
           anchor: 1,
           center: center,
           semanticChildCount: rows.length,
-          physics: const _ChatScrollPhysics(),
+          physics: const StayAtEndPhysics(),
           slivers: [
             SliverList(
               delegate: SliverChildListDelegate(
@@ -1708,32 +1753,6 @@ class _ChatTimelineState extends State<_ChatTimeline> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _ChatScrollPhysics extends ScrollPhysics {
-  const _ChatScrollPhysics({super.parent});
-
-  @override
-  _ChatScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      _ChatScrollPhysics(parent: buildParent(ancestor));
-
-  @override
-  double adjustPositionForNewDimensions({
-    required ScrollMetrics oldPosition,
-    required ScrollMetrics newPosition,
-    required bool isScrolling,
-    required double velocity,
-  }) {
-    if (!isScrolling && oldPosition.extentAfter == 0) {
-      return newPosition.maxScrollExtent;
-    }
-    return super.adjustPositionForNewDimensions(
-      oldPosition: oldPosition,
-      newPosition: newPosition,
-      isScrolling: isScrolling,
-      velocity: velocity,
     );
   }
 }
@@ -1872,7 +1891,7 @@ class MessageView extends StatelessWidget {
             (_) =>
                 onProblem?.call('Couldn’t open the share window. Try again.'),
           ),
-      onListen: writing
+      onListen: writing || controller.talk.running.value
           ? null
           : () {
               controller.voice.done();
@@ -1922,7 +1941,9 @@ class MessageView extends StatelessWidget {
       message.files,
       host,
     );
-    final place = filesPlace(message.files, host);
+    final place = message.discussed
+        ? fromDiscussion
+        : filesPlace(message.files, host);
     return _OwnBubble(
       foot: place == null
           ? null
@@ -2643,40 +2664,10 @@ class _ExplanationState extends State<_Explanation> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Explain with AI',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Only you see this. The agent doesn’t.',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: AppColors.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
-              ),
+            SheetHeader(
+              title: 'Explain with AI',
+              hint: 'Only you see this. The agent doesn’t.',
+              onClose: () => Navigator.pop(context),
             ),
             const Divider(height: 1),
             Expanded(

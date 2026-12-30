@@ -294,7 +294,7 @@ extension ChatFileSender.Message {
   /// `reached`: the message's host is connected.
   func presentation(reached: Bool) -> [String: Any] {
     var row: [String: Any] = ["requestId": id, "text": text, "files": files.map(\.presentation), "sent": received,
-      "total": total, "canCancel": canCancel]
+      "total": total, "canCancel": canCancel, "discussed": discussed]
     switch state {
     case .sending: row["state"] = reached ? "sending" : "waiting"
     case .sent: row["state"] = "sent"

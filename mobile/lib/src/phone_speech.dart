@@ -26,7 +26,7 @@ class PhoneSpeech implements Speech {
 
   /// The phone would lock in the middle of a longer talk or download, and
   /// that ends it.
-  final Future<void> Function(bool) _keepAwake;
+  final Future<void> Function(Object use, bool on) _keepAwake;
 
   static const _from = 'https://huggingface.co/csukuangfj';
   final List<ModelFile> _files;
@@ -89,7 +89,7 @@ class PhoneSpeech implements Speech {
 
   Stream<int> _getModel(HttpClient client) async* {
     final folder = await _folder();
-    await _keepAwake(true);
+    await _keepAwake(client, true);
     try {
       var done = 0;
       for (final file in _files) {
@@ -100,7 +100,7 @@ class PhoneSpeech implements Speech {
       }
     } finally {
       client.close(force: true);
-      await _keepAwake(false);
+      await _keepAwake(client, false);
     }
   }
 
@@ -152,6 +152,16 @@ class PhoneSpeech implements Speech {
   }
 
   @override
+  Future<bool> mayListen() async {
+    final microphone = AudioRecorder();
+    try {
+      return await microphone.hasPermission();
+    } finally {
+      await microphone.dispose();
+    }
+  }
+
+  @override
   Future<Recording?> listen() async {
     final folder = await _folder();
     final microphone = AudioRecorder();
@@ -188,7 +198,7 @@ class _PhoneRecording implements Recording {
     Stream<Uint8List> sound,
     this._keepAwake,
   ) {
-    unawaited(_keepAwake(true));
+    unawaited(_keepAwake(this, true));
     _answers.listen(_answered);
     unawaited(
       Isolate.spawn(
@@ -206,7 +216,7 @@ class _PhoneRecording implements Recording {
   }
 
   final AudioRecorder _microphone;
-  final Future<void> Function(bool) _keepAwake;
+  final Future<void> Function(Object use, bool on) _keepAwake;
   late final StreamSubscription<Uint8List> _sound;
   late final StreamSubscription<RecordState> _states;
   final _allHeard = Completer<void>();
@@ -267,7 +277,7 @@ class _PhoneRecording implements Recording {
   Future<void> _end(Object? last) async {
     if (_stopped) return;
     _stopped = true;
-    unawaited(_keepAwake(false));
+    unawaited(_keepAwake(this, false));
     try {
       await _microphone.stop();
       await _allHeard.future.timeout(const Duration(seconds: 1));

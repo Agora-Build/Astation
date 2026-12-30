@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'account_group.dart';
+import 'discussion.dart';
 import 'earlier.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
@@ -81,19 +82,22 @@ class WorkspaceController extends ChangeNotifier {
   Timer? _openTargetExpiry;
   bool _openTargetChecked = false;
 
-  /// The open chat. Leaving it ends the reading aloud and the listening.
+  /// The open chat. Leaving it ends the reading aloud, the listening and the
+  /// discussion.
   AgentTarget? get selected => _selected;
   AgentTarget? _selected;
   set selected(AgentTarget? target) {
     if (target != _selected) {
       readAloud.stop();
       voice.done();
+      talk.close();
     }
     _selected = target;
   }
 
   late final readAloud = ReadAloud(gateway);
   late final voice = VoiceInput(this);
+  late final talk = Discussion(this);
   late final earlier = Earlier(gateway.earlierFolder);
 
   String? selectedHost;
@@ -500,9 +504,9 @@ class WorkspaceController extends ChangeNotifier {
 
   /// "Polish": spoken words as the message they were meant to be.
   Future<({String? text, String? problem})> polish(String words) =>
-      _askStation(AiAsk(AiAction.polish, words, language: _language));
+      _askStation(AiAsk(AiAction.polish, words, language: language));
 
-  static String get _language =>
+  static String get language =>
       WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
 
   Future<({String? text, String? problem})> _askAi(
@@ -515,7 +519,7 @@ class WorkspaceController extends ChangeNotifier {
     AiAsk(
       action,
       message.markdown,
-      language: _language,
+      language: language,
       before: _saidBefore(target, message, [
         question ?? '',
         for (final (:question, :answer) in asked) ...[question, answer],
@@ -2621,6 +2625,7 @@ class WorkspaceController extends ChangeNotifier {
       ..stop()
       ..dispose();
     voice.dispose();
+    talk.dispose();
     earlier.dispose();
     super.dispose();
   }

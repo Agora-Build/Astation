@@ -45,7 +45,7 @@ fn normalize_public_base_url(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn configured_public_base_url() -> Option<String> {
+pub(crate) fn configured_public_base_url() -> Option<String> {
     PUBLIC_BASE_URL_CACHE
         .get_or_init(|| {
             for key in PUBLIC_BASE_URL_ENV_KEYS {

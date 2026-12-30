@@ -29,7 +29,7 @@ void main() {
 
   PhoneSpeech speech() => PhoneSpeech(
     folder: () async => folder.path,
-    keepAwake: (on) async => awake.add(on),
+    keepAwake: (_, on) async => awake.add(on),
     files: [
       (
         name: 'model',

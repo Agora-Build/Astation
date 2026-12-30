@@ -29,8 +29,8 @@ for (const path of ["ws", "health"]) {
   );
 }
 
-const remoteChannel = config.match(/location\s*=\s*\/api\/remote\/v1\/channels\s*\{([^}]+)\}/);
-assert.ok(remoteChannel, "the native channel needs its own WebSocket proxy");
+const remoteChannel = config.match(/location\s+~\s+\^\/api\/remote\/v1\/\(channels\|talk\)\$\s*\{([^}]+)\}/);
+assert.ok(remoteChannel, "the native channel and a discussion need a WebSocket proxy");
 assert.match(remoteChannel[1], /proxy_http_version\s+1\.1;/);
 assert.match(remoteChannel[1], /proxy_set_header\s+Upgrade\s+\$http_upgrade;/);
 assert.match(remoteChannel[1], /proxy_set_header\s+Connection\s+\$station_agent_connection;/);

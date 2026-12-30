@@ -1,3 +1,4 @@
+import AstationRemote
 import Foundation
 
 enum AgentChatTimestamp: Codable, Equatable {
@@ -208,5 +209,40 @@ struct AtemChatPage: Codable, Equatable {
     static func validToken(_ value: String) -> Bool {
         (1...512).contains(value.utf8.count)
             && value.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+    }
+}
+
+extension AgentChatWire {
+    /// A task Atem framed for the agent shows the sender's words, not the framing.
+    var framed: FramedTask? {
+        guard role == "user", let parts, !parts.isEmpty, parts.allSatisfy({ $0.kind == "text" }) else { return nil }
+        return FramedTask.parse(parts.compactMap(\.markdown).joined())
+    }
+
+    /// The parts somebody sent, and a line for each note Claude Code put among them. What was run in its terminal is a tool.
+    var shown: (parts: [AgentChatPart], notes: [PromptNote]) {
+        guard role == "user" else { return (parts ?? [], []) }
+        var notes: [PromptNote] = [], sent = parts ?? []
+        // Atem says in a part of its own that it cut a text short.
+        let text = sent.compactMap(\.markdown).joined(separator: "\n\n"), (ran, rest) = TerminalText.split(text)
+        if rest != text {
+            sent = ran.enumerated().map { AgentChatPart(id: "terminal-\($0.offset)", kind: "tool", name: $0.element.kind.rawValue, summary: $0.element.text) }
+                + [AgentChatPart(id: "rest", kind: "text", markdown: rest.trimmingCharacters(in: .whitespacesAndNewlines))] + sent.filter { $0.kind != "text" }
+        }
+        let parts = sent.compactMap { part -> AgentChatPart? in
+            guard part.kind == "text", let markdown = part.markdown else { return part }
+            let split = PromptNote.split(markdown)
+            notes += split.notes
+            var part = part
+            part.markdown = split.words
+            return split.words.isEmpty ? nil : part
+        }
+        return (parts, notes)
+    }
+
+    /// What its text parts say, without the framing and the notes.
+    var written: String {
+        framed?.prompt ?? shown.parts.compactMap { $0.kind == "text" ? $0.markdown : nil }.joined(separator: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -27,6 +27,8 @@ class PreviewSpeech implements Speech {
   @override
   Stream<int> getModel() => (download = StreamController()).stream;
   @override
+  Future<bool> mayListen() async => allowed;
+  @override
   Future<Recording?> listen() async =>
       allowed ? recording = PreviewRecording() : null;
 }
@@ -72,6 +74,43 @@ class PreviewGateway implements AstationGateway {
 
   @override
   Future<String?> earlierFolder() async => null;
+
+  /// Whether the Station has a voice, the discussions begun, what the owner
+  /// did in them, and what the phone's native side says of them.
+  bool voice = true;
+  final talks = <({int id, AgentTarget target, TalkAbout about})>[];
+  final talkCalls = <String>[];
+  final talkStates = StreamController<TalkState>.broadcast();
+  final awakeFor = <Object>{};
+
+  @override
+  Future<String?> talkRepo(String host, String folder) async => 'Astation';
+  @override
+  Future<bool> offersTalk(String context) async => voice;
+  @override
+  Future<void> startTalk(
+    String context,
+    int id,
+    AgentTarget target,
+    TalkAbout about, {
+    required String language,
+  }) async => talks.add((id: id, target: target, about: about));
+  @override
+  Stream<TalkState> get talk => talkStates.stream;
+  @override
+  Future<void> muteTalk(bool muted) async => talkCalls.add('mute $muted');
+  @override
+  Future<void> endTalk() async => talkCalls.add('end');
+  @override
+  Future<void> sendTalkCard() async => talkCalls.add('send');
+  @override
+  Future<void> editTalkCard([String? text]) async =>
+      talkCalls.add(text == null ? 'edit' : 'edit $text');
+  @override
+  Future<void> dropTalkCard() async => talkCalls.add('drop');
+  @override
+  Future<void> keepAwake(Object use, bool on) async =>
+      on ? awakeFor.add(use) : awakeFor.remove(use);
 
   /// What the phone's windows and the clipboard give next.
   List<({ChatFile? file, String? refusal})> picks = [];

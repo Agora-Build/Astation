@@ -213,6 +213,37 @@ abstract class AstationGateway {
   /// Too often for a new snapshot each time.
   Stream<FileProgress> get fileProgress;
 
+  /// The repo in [folder] on [host], null when the host names none.
+  Future<String?> talkRepo(String host, String folder);
+
+  /// Whether the Station has a voice. A failure says in words why it couldn't
+  /// be asked.
+  Future<bool> offersTalk(String context);
+
+  /// Starts the discussion [id] in place of any other. What becomes of it is
+  /// told by [talk].
+  Future<void> startTalk(
+    String context,
+    int id,
+    AgentTarget target,
+    TalkAbout about, {
+    required String language,
+  });
+
+  /// The discussion as it is now, whenever something of it changes. Words come
+  /// too often for a snapshot.
+  Stream<TalkState> get talk;
+  Future<void> muteTalk(bool muted);
+  Future<void> endTalk();
+  Future<void> sendTalkCard();
+
+  /// The owner changes the card. Without [text] they only began to.
+  Future<void> editTalkCard([String? text]);
+  Future<void> dropTalkCard();
+
+  /// Keeps the screen on while [use] needs it. Each use has its own say.
+  Future<void> keepAwake(Object use, bool on);
+
   /// This phone stops showing a Completed or Cancelled task.
   Future<void> removeTask(String context, AgentTarget target, String taskId);
   Future<IntegrationCleanup> readIntegrationRevocation(
@@ -1231,6 +1262,7 @@ class NativeGateway implements AstationGateway {
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');
   static const _progress = EventChannel('build.agora.astation/files.v1');
+  static const _talk = EventChannel('build.agora.astation/talk.v1');
 
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? args]) async {
     try {
@@ -1322,8 +1354,59 @@ class NativeGateway implements AstationGateway {
       _methods.invokeMethod<String>('folder', {'name': name});
   static final _speech = PhoneSpeech(
     folder: () async => (await _folder('speech'))!,
-    keepAwake: (on) => _methods.invokeMethod<void>('keepAwake', {'on': on}),
+    keepAwake: _keepAwake,
   );
+  static final _awakeFor = <Object>{};
+  static Future<void> _keepAwake(Object use, bool on) async {
+    final before = _awakeFor.isNotEmpty;
+    on ? _awakeFor.add(use) : _awakeFor.remove(use);
+    if (_awakeFor.isNotEmpty == before) return;
+    await _methods.invokeMethod<void>('keepAwake', {'on': !before});
+  }
+
+  @override
+  Future<void> keepAwake(Object use, bool on) => _keepAwake(use, on);
+  @override
+  Future<String?> talkRepo(String host, String folder) =>
+      _invoke<String>('talkRepo', {'host': host, 'folder': folder});
+  @override
+  Future<bool> offersTalk(String context) async =>
+      await _invoke<bool>('offersTalk', {'context': context}) == true;
+  @override
+  Future<void> startTalk(
+    String context,
+    int id,
+    AgentTarget target,
+    TalkAbout about, {
+    required String language,
+  }) => _invoke<void>('startTalk', {
+    'context': context,
+    'id': id,
+    'target': target.toJson(),
+    'about': {
+      'agent': about.agent,
+      'chat': about.chat,
+      'repo': about.repo,
+      'host': about.host,
+    },
+    'language': language,
+  });
+  @override
+  Stream<TalkState> get talk => _talk.receiveBroadcastStream().map(
+    (event) => TalkState.fromJson(_row(event)),
+  );
+  @override
+  Future<void> muteTalk(bool muted) =>
+      _invoke<void>('muteTalk', {'muted': muted});
+  @override
+  Future<void> endTalk() => _invoke<void>('endTalk');
+  @override
+  Future<void> sendTalkCard() => _invoke<void>('sendTalkCard');
+  @override
+  Future<void> editTalkCard([String? text]) =>
+      _invoke<void>('editTalkCard', {'text': ?text});
+  @override
+  Future<void> dropTalkCard() => _invoke<void>('dropTalkCard');
   static Map<String, Object?> _row(Object? row) =>
       Map<String, Object?>.from(row! as Map);
   @override

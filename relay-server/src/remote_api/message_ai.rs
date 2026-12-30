@@ -168,9 +168,12 @@ impl Ask {
             && (self.before.is_empty() || !matches!(self.action, Action::Polish))
             && self.before.len() <= MOST_BEFORE
             && self.asked.len() <= MOST_ASKED
-            && (1..=35).contains(&self.language.len())
-            && self.language.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && is_language(&self.language)
     }
+}
+
+pub(super) fn is_language(tag: &str) -> bool {
+    (1..=35).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 pub(crate) async fn ask(State(state): State<AppState>, headers: HeaderMap, Json(ask): Json<Ask>) -> Response {
@@ -196,12 +199,12 @@ pub(crate) async fn ask(State(state): State<AppState>, headers: HeaderMap, Json(
     }
 }
 
-fn refuse(status: StatusCode, code: &'static str) -> Response {
+pub(super) fn refuse(status: StatusCode, code: &'static str) -> Response {
     (status, Json(json!({"error": {"code": code}}))).into_response()
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         account_identity::{VerifiedIdentity, LEGACY_ISSUER},
@@ -213,7 +216,8 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    struct Verifier;
+    /// Every token is its account's name, but for `rejected`.
+    pub(in crate::remote_api) struct Verifier;
     #[async_trait::async_trait]
     impl AccountIdentityVerifier for Verifier {
         async fn verify(&self, token: &str) -> Result<VerifiedIdentity, VerifyError> {

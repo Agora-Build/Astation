@@ -346,12 +346,14 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return try Self.page(data)
     }
 
-    public func offersHostMessagingEnrollment() async throws -> Bool {
+    public func offersHostMessagingEnrollment() async throws -> Bool { try await offers("host_messaging_enrollment") }
+
+    /// Whether the Station's capabilities say so.
+    private func offers(_ capability: String) async throws -> Bool {
         let url = URL(string: stationOrigin)!.appendingPathComponent("api/remote/v1/capabilities")
         let (_, data) = try await perform(url: url, method: "GET")
         let object = try Self.dictionary(data)
-        guard object["api"] as? String == "atem-remote",
-              let enabled = object["host_messaging_enrollment"] as? NSNumber,
+        guard object["api"] as? String == "atem-remote", let enabled = object[capability] as? NSNumber,
               CFGetTypeID(enabled) == CFBooleanGetTypeID() else { return false }
         return enabled.boolValue
     }
@@ -410,6 +412,17 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
         return text
     }
+
+    /// A real-time discussion's socket, not yet resumed.
+    func talkSocket() async throws -> URLSessionWebSocketTask {
+        guard var parts = URLComponents(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        parts.percentEncodedPath += "/api/remote/v1/talk"
+        guard let url = parts.url else { throw RemoteRecoveryTransportError.insecureURL }
+        return session.webSocketTask(with: try await signed(URLRequest(url: url)))
+    }
+
+    public func offersTalk() async throws -> Bool { try await offers("talk") }
 
     private static func hostList(_ value: Any?) -> Set<String>? {
         guard let rows = value as? [Any], let hosts = rows as? [String], hosts.count == rows.count,
@@ -990,6 +1003,17 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         baseURL.appendingPathComponent(genesis, isDirectory: true).appendingPathComponent(suffix)
     }
 
+    private func signed(_ request: URLRequest) async throws -> URLRequest {
+        var request = request
+        let token = try await accessToken()
+        try Task.checkCancellation()
+        guard !token.isEmpty, token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
+            throw RemoteRecoveryTransportError.authenticationRequired
+        }
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     private func perform(url: URL, method: String, body: Data? = nil, headers: [String: String] = [:],
         allowConflict: Bool = false, enrollmentErrors: Bool = false, refusals: Bool = false, timeout: TimeInterval? = nil,
         maximumResponse: Int = 262_144) async throws -> (Int, Data) {
@@ -999,12 +1023,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let token = try await accessToken()
-        try Task.checkCancellation()
-        guard !token.isEmpty, token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
-            throw RemoteRecoveryTransportError.authenticationRequired
-        }
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request = try await signed(request)
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         let (stream, response) = try await session.bytes(for: request)
         defer { stream.task.cancel() }

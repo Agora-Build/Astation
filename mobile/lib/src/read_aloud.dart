@@ -72,11 +72,19 @@ class ReadAloud extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _silence() => unawaited(_gateway.stopSpeaking().catchError((_) {}));
+  void _silence() {
+    unawaited(_gateway.stopSpeaking().catchError((_) {}));
+    _keepAwake(false);
+  }
+
+  /// The phone locking itself would end the reading, as leaving the app does.
+  void _keepAwake(bool on) =>
+      unawaited(_gateway.keepAwake(this, on).catchError((_) {}));
 
   Future<void> _read() async {
     final run = ++_run;
     paused = false;
+    _keepAwake(true);
     notifyListeners();
     while (_at < _sentences.length) {
       final (:text, :language) = _sentences[_at];

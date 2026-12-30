@@ -23,6 +23,9 @@ struct ChatFileItem: Identifiable, Equatable {
 
     static func size(_ bytes: UInt64) -> String { sizes.string(fromByteCount: Int64(clamping: bytes)) }
 
+    /// Under a message that a real-time discussion sent.
+    static let discussed = "From your discussion"
+
     /// "Files on Genie", for the files the host still has.
     static func place(_ files: [ChatFileItem], host: String) -> String? {
         let there = files.filter { !$0.isRemoved }
@@ -234,7 +237,7 @@ struct WaitingMessages: View {
         let rows = sender.messages(for: target).filter { shown?.contains($0.requestID) != true }.map { message in
             let time = message.state != .sent ? nil
                 : client?.journal.snapshot.requests.first { $0.requestId == message.requestID }?.receipt?.updated_at
-            return WaitingRow(id: message.id, text: message.text, files: message.files.map { ChatFileItem($0) }, state: message.state,
+            return WaitingRow(id: message.id, text: message.text, discussed: message.discussed, files: message.files.map { ChatFileItem($0) }, state: message.state,
                 canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
         WaitingRows(rows: rows, host: host, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client).equatable()
@@ -245,6 +248,7 @@ struct WaitingMessages: View {
 private struct WaitingRow: Identifiable, Equatable {
     let id: String
     let text: String
+    let discussed: Bool
     let files: [ChatFileItem]
     let state: ChatFileSender.Message.State
     let canCancel: Bool
@@ -307,7 +311,7 @@ private struct WaitingRows: View, Equatable {
         case .queued:
             Text("Sent. The agent reads it at its next step.")
         case .sent:
-            Text((ChatFileItem.place(row.files, host: host) ?? "Sent") + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
+            Text((row.discussed ? ChatFileItem.discussed : ChatFileItem.place(row.files, host: host) ?? "Sent") + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
         case .held:
             line("Another device controls this agent.", row, [.takeOver, .cancel])
         case .failed(let reason):

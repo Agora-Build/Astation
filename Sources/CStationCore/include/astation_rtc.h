@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -17,6 +18,8 @@ struct AStationRtcConfig {
     int enable_audio;
     int enable_video;
     int custom_audio;
+    // The other side is an AI's voice: the SDK's echo cancellation and latency for that.
+    int ai_voice;
 };
 
 typedef struct {
@@ -27,6 +30,8 @@ typedef struct {
     void (*on_user_joined)(uint32_t uid, void* ctx);
     void (*on_user_left)(uint32_t uid, void* ctx);
     void (*on_token_expiring)(void* ctx);
+    // `data` is gone once this returns.
+    void (*on_stream_message)(uint32_t uid, int stream_id, const char* data, size_t length, void* ctx);
 } AStationRtcCallbacks;
 
 AStationRtcEngine* astation_rtc_create(struct AStationRtcConfig config, AStationRtcCallbacks cb, void* ctx);

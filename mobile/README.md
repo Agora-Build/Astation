@@ -391,6 +391,23 @@ and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT), which finds wher
 a sentence ends. They stay out of the phone's backups. Sound is never stored or
 sent; Polish sends the text in the box to the Station's AI.
 
+## Real-time discussion
+
+The sound wave in a chat's empty message box starts a talk with the voice AI
+about that chat. `native-remote`'s `RemoteTalk` holds its rules for the Mac and
+the iPhone, and `MobileTalk*.kt` is its Kotlin twin: both show the same states
+to Flutter, checked against one fixture, `talk-state.json`. They arrive on an
+event channel of their own because words come often. `discussion.dart` holds the
+panel's state and `talk.dart` shows it.
+
+The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
+in `app/build.gradle.kts`. The engine exists only during a talk, so that voice
+input and Read aloud find the sound as they left it. Leaving the app ends the
+talk, because the hosts' connections go then too. After a minute without a word
+or a touch the voice asks whether the user is still there, and 20 seconds later
+the talk ends. Android asks for "Nearby devices" when Bluetooth headphones are
+connected as a talk starts; without it the voice stays on the phone's speaker.
+
 ## Earlier messages and links
 
 A quick swipe up or down in the message box goes through the owner's last 10

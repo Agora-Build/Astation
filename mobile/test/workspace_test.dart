@@ -154,10 +154,10 @@ void main() {
         )
         .focusNode
         .hasFocus;
-    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    expect(send, findsNothing);
     await tester.enterText(composer, '   ');
     await tester.pump();
-    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    expect(send, findsNothing);
     await tester.enterText(composer, 'Hi');
     await tester.pump();
     expect(tester.widget<IconButton>(send).onPressed, isNotNull);
@@ -263,7 +263,7 @@ void main() {
     final bottom = tester.view.physicalSize.height;
     expect(tester.getRect(find.byType(ConversationPane)).bottom, bottom);
     expect(
-      tester.getRect(find.byKey(const ValueKey('send-message'))).bottom,
+      tester.getRect(find.byKey(const ValueKey('discussion'))).bottom,
       lessThanOrEqualTo(bottom - 34),
     );
     await tester.tap(find.byTooltip('Back to conversations'));

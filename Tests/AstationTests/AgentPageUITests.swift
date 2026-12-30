@@ -72,7 +72,7 @@ final class AgentPageUITests: XCTestCase {
                 createdAt: Date(), sessions: [opened.agentID]), from: host)
         }
         let hosting = NSHostingView(rootView: AgentPageView(hub: fixture.hub, terminal: controller, inbox: fixture.hub.approvalInbox,
-            activity: fixture.hub.activity, groups: fixture.hub.accountGroups, help: controller.help, recall: controller.recall, opened: opened))
+            activity: fixture.hub.activity, groups: fixture.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk, opened: opened))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

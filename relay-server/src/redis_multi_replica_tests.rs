@@ -1137,3 +1137,45 @@ async fn redis_an_oversize_frame_is_not_published_across_replicas() {
     );
     assert_eq!(dropped(), dropped_before + 1);
 }
+
+/// The app's socket on one replica, Agora's requests on the other; then the
+/// app comes back on the other one, and a new talk there ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn redis_a_talk_works_across_replicas() {
+    use crate::remote_api::talk::tests as talk;
+    let _guard = REDIS_LOCK.lock().await;
+    flush().await;
+    let mut shared = Shared::new();
+    shared.accounts = talk::accounts(shared.knowledge.clone(), shared.vault.clone());
+    let (one, two) = (start_replica(&shared).await, start_replica(&shared).await);
+    one.cluster.health.refresh().await.unwrap();
+    let mut script = talk::one_call();
+    script.extend(talk::one_call());
+    let cloud = talk::Cloud::new(script).await;
+    for replica in [&one, &two] {
+        replica.cluster.relay.configure_talks(Arc::new(cloud.talks(replica.cluster.talks.clone())));
+    }
+
+    let (mut app, started) = talk::start(&one.ws, "owner").await;
+    talk::calls_reach_the_app(&cloud, &mut app, &two.ws).await;
+
+    let mut back = talk::open(&two.ws, "owner").await;
+    send_json(&mut back, serde_json::json!({"op": "resume", "talk": started["talk"]})).await;
+    assert_eq!(next_frame(&mut back).await["op"], "resumed");
+    wait_closed(&mut app).await;
+    talk::calls_reach_the_app(&cloud, &mut back, &one.ws).await;
+
+    let old = cloud.token();
+    let (mut new, _) = talk::start(&one.ws, "owner").await;
+    assert_eq!(next_frame(&mut back).await, serde_json::json!({"op": "ended", "reason": "replaced"}));
+    cloud.until_asked("leave voice1").await;
+    assert_eq!(talk::answer(&two.ws, &old, talk::user("Hello?")).await.0, 401);
+
+    // Redis gone: no answers and no new talk, but this one goes on.
+    two.proxy.cut();
+    assert_eq!(talk::answer(&two.ws, &cloud.token(), talk::user("Hello?")).await.0, 503);
+    send_json(&mut new, serde_json::json!({"op": "stop"})).await;
+    assert_eq!(next_frame(&mut new).await["reason"], "stopped");
+    cloud.until_asked("leave voice2").await;
+}

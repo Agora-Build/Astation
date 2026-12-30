@@ -16,6 +16,9 @@ abstract interface class Speech {
   /// time.
   Stream<int> getModel();
 
+  /// Asks the owner for the microphone if they weren't asked yet.
+  Future<bool> mayListen();
+
   /// Turns the microphone on. Null when the owner doesn't allow it.
   Future<Recording?> listen();
 }
@@ -77,7 +80,11 @@ class VoiceInput extends ChangeNotifier {
     required ValueChanged<String> onProblem,
   }) async {
     // The owner may have left the app while the speech model came.
-    if (listeningIn != null || !_controller.foreground) return;
+    if (listeningIn != null ||
+        !_controller.foreground ||
+        _controller.talk.running.value) {
+      return;
+    }
     final run = ++_run;
     _controller.readAloud.stop();
     listeningIn = target;

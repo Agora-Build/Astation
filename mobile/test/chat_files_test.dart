@@ -53,6 +53,7 @@ void main() {
   String written(WidgetTester tester) =>
       tester.widget<TextField>(composer).controller!.text;
   bool canSend(WidgetTester tester) =>
+      send.evaluate().isNotEmpty &&
       tester.widget<IconButton>(send).onPressed != null;
 
   Future<PreviewGateway> open(
@@ -492,6 +493,7 @@ void main() {
       'markdown': '[Image: source: /tmp/a.png]',
       'createdAt': '2026-12-29T10:00:00Z',
       'tools': <Object?>[],
+      'discussed': true,
       'files': [
         {
           'id': 'a',
@@ -504,6 +506,7 @@ void main() {
       ],
     }).withoutNotes!;
     expect(message.markdown, '');
+    expect(message.discussed, isTrue);
     expect(message.files.single.picture, '/caches/a');
     expect(message.files.single.removed, isTrue);
   });
