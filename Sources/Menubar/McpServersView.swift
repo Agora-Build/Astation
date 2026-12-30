@@ -130,7 +130,77 @@ struct McpServersSection: View {
     }
 }
 
+/// The keys of the MCP servers, at the end of Settings › Credentials. Each is changed here and belongs to its server.
+struct McpKeysSection: View {
+    let servers: RemoteMcpServers
+    let saving: McpServerSaving
+    @State private var changing: McpKeyChange?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(McpServerPage.title).font(.headline)
+                Spacer()
+                Text(ScopedList.connectionsNote).font(.caption).foregroundStyle(.secondary)
+            }
+            GroupBox {
+                VStack(spacing: 0) {
+                    ForEach(Array(McpKeyChange.all(servers.servers).enumerated()), id: \.element.id) { index, key in
+                        if index > 0 { Divider() }
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(key.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                Text(key.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Change Value…") { changing = key }.controlSize(.small)
+                        }
+                        .padding(.vertical, 6).padding(.horizontal, 4)
+                    }
+                }
+            }
+        }
+        .sheet(item: $changing) { key in
+            McpKeySheet(change: key) { value in
+                do {
+                    try await saving.changeKey(key, value, servers.revision)
+                    changing = nil
+                    return nil
+                } catch is CancellationError { return nil } catch is StaleRevision {
+                    changing = nil
+                    do {
+                        try await saving.refresh()
+                        failure = StaleRevision.text
+                    } catch { failure = error.localizedDescription }
+                    return nil
+                } catch { return McpServerPage.refusal(of: error).text }
+            }
+        }
+        .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(failure ?? "") }
+    }
+}
+
 // MARK: - Sheets
+
+/// Change Value… of an MCP server's key.
+struct McpKeySheet: View {
+    let change: McpKeyChange
+    /// Why it can't be saved.
+    let save: (String) async -> String?
+    @State private var value = ""
+    @State private var refusal: String?
+
+    var body: some View {
+        GroupSheet(title: change.title, text: change.text, refusal: refusal) {
+            ScopedValueField(title: change.field, value: $value)
+        } actions: {
+            SheetSaveButton(isReady: !value.isEmpty) { refusal = await save(change.key.kind.value(value)) }
+        }
+    }
+}
 
 /// Add MCP Server… and Edit…
 struct McpServerSheet: View {

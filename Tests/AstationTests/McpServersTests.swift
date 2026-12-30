@@ -172,6 +172,25 @@ final class McpServersTests: XCTestCase {
 
     // MARK: - The page
 
+    func testCredentialsListsTheKeysOnlyWhileThereAreSome() async {
+        let saving = McpServerSaving(save: { _, _ in }, changeKey: { _, _, _ in }, delete: { _, _ in }, refresh: {})
+        func texts(_ servers: [RemoteMcpServer]) async -> [String] {
+            let page = HostedPage(AccountCredentialsView(groups: [], hosts: [truck], store: ScopedItemStore(read: { _ in [] }, save: { _, _ in }),
+                servers: RemoteMcpServers(revision: "4", servers: servers), serverSaving: saving))
+            defer { page.close() }
+            await page.wait { page.texts.contains("Everywhere") }
+            return page.texts
+        }
+        let shown = await texts([github, playwright, database])
+        for text in ["MCP servers", "Authorization", "GitHub · header", "Key in the address", "GitHub · in the address", "DB_URL", "Database · variable"] {
+            XCTAssertTrue(shown.contains(text), text)
+        }
+        XCTAssertEqual(shown.filter { $0 == "Change Value…" }.count, 3)
+        let none = await texts([playwright])
+        XCTAssertTrue(none.contains("Everywhere"))
+        XCTAssertFalse(none.contains("MCP servers"))
+    }
+
     private func sheet(_ json: String, save: @escaping (RemoteMcpServer) -> Void = { _ in }) async -> HostedPage {
         var form = McpForm()
         (form.tab, form.json) = (.json, json)

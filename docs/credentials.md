@@ -64,6 +64,16 @@ older than ones this Mac already saw, nothing is trusted or changed.
 Agora Console's projects are shared in **Settings › Connections**, and are listed
 above the named values.
 
+## MCP servers
+
+**Settings › Connections** also has your MCP servers: a web address, or a command
+that its host runs. **Add MCP Server…** takes them typed in, or from the JSON that
+a server's own instructions print. A server's keys are saved with it and shown
+only as dots; **Settings › Credentials** lists them under the named values, where
+**Change Value…** replaces one. Agents use a server through Atem and don't see its
+keys. A server you untick stays saved, and agents you start afterwards don't get
+it. Ticking asks nothing; every other change needs Touch ID.
+
 ## Agent tools
 
 **Settings › Agent Tools** is what agents know from their start: the tools on

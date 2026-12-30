@@ -136,7 +136,8 @@ struct CredentialsPane: View {
     var body: some View {
         AccountCredentialsView(groups: groups.groups, hosts: hubManager.pairedHosts,
             connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
-            requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
+            servers: pages.servers, serverSaving: pages.serverSaving, requests: hubManager.agentRequests,
+            sessions: hubManager.sessionAccesses, showConnections: showConnections)
             .groupBoxStyle(CardGroupBoxStyle())
             // The credentials read the list from the Station; the groups are read as this Mac then committed it.
             .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }

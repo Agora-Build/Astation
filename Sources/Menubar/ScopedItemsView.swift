@@ -1,3 +1,4 @@
+import AstationRemote
 import SwiftUI
 
 /// Settings › Credentials: every credential on the account, by scope.
@@ -8,6 +9,8 @@ struct AccountCredentialsView: View {
     /// What the Connections page lists, for the rows above the named values.
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     var requests: AgentRequests?
     var sessions: SessionAccesses?
     var showConnections: () -> Void = {}
@@ -17,7 +20,7 @@ struct AccountCredentialsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Credentials").font(.system(size: 20, weight: .semibold))
                 ScopedItemsView(kind: .credential, groups: groups, hosts: hosts, connections: connections, store: store,
-                    requests: requests, sessions: sessions, showConnections: showConnections)
+                    servers: servers, serverSaving: serverSaving, requests: requests, sessions: sessions, showConnections: showConnections)
             }
             .padding(.horizontal, 24).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -35,6 +38,9 @@ struct ScopedItemsView: View {
     let hosts: [GroupHost]
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
+    /// The MCP servers, whose keys are at the end of the account's list.
+    var servers: RemoteMcpServers?
+    var serverSaving: McpServerSaving?
     /// Agents' requests for a named value or for something new, above the account's list.
     var requests: AgentRequests?
     /// What agents have for one session. Only the account's list of credentials shows it.
@@ -83,6 +89,9 @@ struct ScopedItemsView: View {
                             content: part)
                     }
                 }
+            }
+            if filter == nil, let servers, let serverSaving, servers.servers.contains(where: { !$0.keys.isEmpty }) {
+                McpKeysSection(servers: servers, saving: serverSaving)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
