@@ -31,6 +31,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 base64 = "0.22"
 # Host route proofs and control messages use the reviewed shared core.
 atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "854b3a5bf838e9bf6c960090a5c5da5dddeab5dc" }
+# Agora AccessToken2, the builder the Mac app uses.
+atem-core = { git = "https://github.com/Agora-Build/Atem.git", rev = "854b3a5bf838e9bf6c960090a5c5da5dddeab5dc" }
 # Astation relay-identity proofs (ECDSA P-256); already in the tree via rustls.
 ring = "0.17"
 zeroize = "1"

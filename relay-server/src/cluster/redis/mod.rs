@@ -8,6 +8,7 @@ pub mod keys;
 pub mod presence;
 pub mod ratelimit;
 pub mod rtc;
+pub mod talk;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use crate::cluster::new_replica_id;
 use crate::cluster::ratelimit::SharedRateLimiter;
 use crate::identity_store::IdentityStore;
 use crate::relay::{HubParts, RelayHub};
+use crate::remote_api::talk::store::TalkStore;
 use crate::rtc_session::RtcSessionStore;
 
 /// Bound on every Redis call, so a slow Redis can't stall a connect.
@@ -160,6 +162,7 @@ impl RedisConn {
 pub struct RedisCluster {
     pub relay: RelayHub,
     pub rtc_sessions: RtcSessionStore,
+    pub talks: Arc<dyn TalkStore>,
     pub health: presence::RedisHealth,
     /// Background tasks, named for the supervisor in `main`.
     tasks: Vec<(&'static str, JoinHandle<()>)>,
@@ -253,7 +256,8 @@ pub async fn connect_cluster_with_keys(
     let presence_task = health.spawn_refresh();
     tracing::info!("Relay replica {} joined the cluster", replica_id);
     Ok(RedisCluster {
-        rtc_sessions: RtcSessionStore::with_backend(Arc::new(rtc::RedisRtcBackend::new(conn))),
+        rtc_sessions: RtcSessionStore::with_backend(Arc::new(rtc::RedisRtcBackend::new(conn.clone()))),
+        talks: Arc::new(talk::RedisTalkStore::new(conn)),
         relay,
         health,
         tasks: vec![

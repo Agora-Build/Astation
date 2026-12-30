@@ -25,25 +25,79 @@ pub enum AiError {
     Unavailable,
 }
 
+/// The UTC day being counted and what each account used in it.
+#[derive(Default)]
+pub struct Daily(Mutex<(i64, HashMap<String, u32>)>);
+
+impl Daily {
+    pub fn admit(&self, account: &str, limit: u32) -> bool {
+        self.admit_on(chrono::Utc::now().timestamp().div_euclid(86_400), account, limit)
+    }
+
+    fn admit_on(&self, day: i64, account: &str, limit: u32) -> bool {
+        let mut used = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 != day {
+            *used = (day, HashMap::new());
+        }
+        let count = used.1.entry(account.to_owned()).or_default();
+        *count += 1;
+        *count <= limit
+    }
+}
+
 pub struct StationAi {
     http: reqwest::Client,
     completions: Url,
     key: String,
     model: String,
     effort: Option<String>,
-    /// The day being counted and each account's answers in it.
-    used: Mutex<(i64, HashMap<String, u32>)>,
+    used: Daily,
+}
+
+/// An answer as it comes.
+pub struct Answering {
+    response: reqwest::Response,
+    read: Vec<u8>,
+}
+
+impl Answering {
+    /// The next event's `choices[0]`, or `None` after the last one.
+    pub async fn next(&mut self) -> Result<Option<Value>, AiError> {
+        loop {
+            if let Some(end) = self.read.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.read.drain(..=end).collect();
+                let event = line.strip_prefix(b"data:").and_then(|event| serde_json::from_slice::<Value>(event).ok());
+                if let Some(choice) = event.and_then(|mut event| event.pointer_mut("/choices/0").map(Value::take)) {
+                    return Ok(Some(choice));
+                }
+                continue;
+            }
+            match self.response.chunk().await.map_err(failed)? {
+                Some(part) => self.read.extend_from_slice(&part),
+                None if self.read.is_empty() => return Ok(None),
+                None => self.read.push(b'\n'),
+            }
+        }
+    }
+}
+
+fn failed(e: reqwest::Error) -> AiError {
+    tracing::warn!("Station AI didn't answer: {}", if e.is_timeout() { "timed out" } else { "no connection" });
+    AiError::Unavailable
+}
+
+pub fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 impl StationAi {
     pub fn from_env() -> Option<Arc<Self>> {
-        let set = |name| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        let (base, key, model) = (set("STATION_AI_BASE_URL"), set("STATION_AI_KEY"), set("STATION_AI_MODEL"));
+        let (base, key, model) = (setting("STATION_AI_BASE_URL"), setting("STATION_AI_KEY"), setting("STATION_AI_MODEL"));
         if base.is_none() && key.is_none() && model.is_none() {
             return None;
         }
         let ai = match (base, key, model) {
-            (Some(base), Some(key), Some(model)) => Self::new(&base, key, model, set("STATION_AI_MODEL_REASONING_EFFORT")),
+            (Some(base), Some(key), Some(model)) => Self::new(&base, key, model, setting("STATION_AI_MODEL_REASONING_EFFORT")),
             _ => Err("STATION_AI_BASE_URL, STATION_AI_KEY and STATION_AI_MODEL go together"),
         };
         match ai {
@@ -74,47 +128,34 @@ impl StationAi {
             .timeout(TIMEOUT)
             .build()
             .map_err(|_| "its HTTP client can't start")?;
-        Ok(Self { http, completions, key, model, effort, used: Mutex::default() })
+        Ok(Self { http, completions, key, model, effort, used: Daily::default() })
     }
 
-    fn admit(&self, account: &str, day: i64) -> bool {
-        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        if used.0 != day {
-            *used = (day, HashMap::new());
+    /// `messages` and whatever else the request says are never logged or kept.
+    pub async fn stream(&self, mut body: Value) -> Result<Answering, AiError> {
+        body["model"] = json!(self.model);
+        // Some addresses answer only this way.
+        body["stream"] = json!(true);
+        if let Some(effort) = &self.effort {
+            body["reasoning_effort"] = json!(effort);
         }
-        let count = used.1.entry(account.to_owned()).or_default();
-        *count += 1;
-        *count <= DAILY_LIMIT
+        let response = self.http.post(self.completions.clone()).bearer_auth(&self.key).json(&body).send().await.map_err(failed)?;
+        if !response.status().is_success() {
+            tracing::warn!("Station AI answered {}", response.status());
+            return Err(AiError::Unavailable);
+        }
+        Ok(Answering { response, read: Vec::new() })
     }
 
     /// `system` says what to do with `text`. Neither is logged or kept.
     pub async fn answer(&self, account: &str, system: &str, text: &str) -> Result<String, AiError> {
-        if !self.admit(account, chrono::Utc::now().timestamp().div_euclid(86_400)) {
+        if !self.used.admit(account, DAILY_LIMIT) {
             return Err(AiError::Limited);
         }
-        let mut body = json!({
-            "model": self.model,
-            // Some addresses answer only this way.
-            "stream": true,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
-        });
-        if let Some(effort) = &self.effort {
-            body["reasoning_effort"] = json!(effort);
-        }
-        let failed = |e: reqwest::Error| {
-            tracing::warn!("Station AI didn't answer: {}", if e.is_timeout() { "timed out" } else { "no connection" });
-            AiError::Unavailable
-        };
-        let response = self.http.post(self.completions.clone()).bearer_auth(&self.key).json(&body).send().await.map_err(failed)?;
-        let status = response.status();
-        let body = response.text().await.map_err(failed)?;
-        if !status.is_success() {
-            tracing::warn!("Station AI answered {status}");
-            return Err(AiError::Unavailable);
-        }
+        let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": text}]);
+        let mut answering = self.stream(json!({"messages": messages})).await?;
         let (mut answer, mut end) = (String::new(), None);
-        for event in body.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data:")?).ok()) {
-            let choice = &event["choices"][0];
+        while let Some(choice) = answering.next().await? {
             answer += choice["delta"]["content"].as_str().unwrap_or_default();
             end = choice["finish_reason"].as_str().map(str::to_owned).or(end);
         }
@@ -191,13 +232,13 @@ pub(crate) mod tests {
     async fn each_account_has_its_own_day() {
         let (ai, asked) = fake(StatusCode::OK, says("Yes.")).await;
         for _ in 0..DAILY_LIMIT {
-            assert!(ai.admit("one", 5));
+            assert!(ai.used.admit_on(5, "one", DAILY_LIMIT));
         }
-        assert!(!ai.admit("one", 5));
-        assert!(ai.admit("two", 5));
-        assert!(ai.admit("one", 6));
+        assert!(!ai.used.admit_on(5, "one", DAILY_LIMIT));
+        assert!(ai.used.admit_on(5, "two", DAILY_LIMIT));
+        assert!(ai.used.admit_on(6, "one", DAILY_LIMIT));
         let today = chrono::Utc::now().timestamp().div_euclid(86_400);
-        *ai.used.lock().unwrap() = (today, HashMap::from([("one".to_owned(), DAILY_LIMIT)]));
+        *ai.used.0.lock().unwrap() = (today, HashMap::from([("one".to_owned(), DAILY_LIMIT)]));
         assert_eq!(ai.answer("one", "", "Shall I?").await, Err(AiError::Limited));
         assert!(asked.lock().unwrap().is_empty());
     }

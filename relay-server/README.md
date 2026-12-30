@@ -428,6 +428,36 @@ day from each replica.
 | 502 | `ai_unavailable` | It couldn't be reached or answered with an error |
 | 503 | `ai_not_set_up` | `STATION_AI_*` isn't set |
 
+### Real-time discussion
+
+`GET /api/remote/v1/talk` is a WebSocket with the account's access token. The
+app talks with Agora's live voice in an RTC channel; the Station starts and
+ends that voice and thinks for it with the AI set with `STATION_AI_*`. It never
+talks to a host: what the voice wants shown, sent or asked goes to the app as a
+`call`. `capabilities` has `"talk": true` when it is set up.
+
+| The app sends | |
+|---|---|
+| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US"}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell` |
+| `{"op":"resume","talk":"…"}` | First, within 30 seconds after losing the socket |
+| `{"op":"context","about":"…"}` | Replaces `about` |
+| `{"op":"tell","text":"[Claude answered] …"}` | News for the voice to tell |
+| `{"op":"result","call":"…","result":{…}}` | Within 15 seconds after its `call` |
+| `{"op":"stop"}` | |
+
+| The Station sends | |
+|---|---|
+| `{"op":"started","talk","app_id","channel","uid","token","agent_uid","minutes"}` | The app joins `channel` with these |
+| `{"op":"resumed"}` | |
+| `{"op":"call","call","tool","arguments"}` | `show_message {"text"}`, `send_message {}` or `ask_agent {"question"}` |
+| `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word), `time_limit` (60 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
+| `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (20 talks a day from each replica), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
+
+Agora asks `POST /api/talk/v1/chat/completions` for each answer, in the OpenAI
+format, with a token that is good for that one talk. The Station neither stores
+nor logs what is said or what `about` tells: it goes to Agora and comes back
+with each request.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
@@ -527,6 +557,7 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `STATION_REGISTRATION_CHALLENGE` | _(unset)_ | Public 1-256 character base64url proof supplied by Portal for a custom Station. `GET /.well-known/agora-build-station` returns the exact plain text with `no-store`. Default relay or unset proof returns 404. This proves origin control, never native membership or activation. |
 | `STATION_AI_BASE_URL`, `STATION_AI_KEY`, `STATION_AI_MODEL` | _(unset)_ | The Station's own AI, which Reply with AI, Explain with AI and Polish in the apps use. Set the three together; unset, the apps say AI isn't set up. The Station posts to `<address>/chat/completions` in the OpenAI format and reads a streamed answer. HTTPS, or HTTP on the same machine. |
 | `STATION_AI_MODEL_REASONING_EFFORT` | _(unset)_ | Sent as `reasoning_effort` when set. The apps wait 30 seconds. |
+| `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE` | _(unset)_ | The Agora project for real-time discussions, with Conversational AI on. Set both together with `STATION_AI_*` and an `https://` `PUBLIC_BASE_URL` that Agora can reach; unset, the apps say it isn't set up. Every replica needs the same values. |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | _(unset)_ | Configure together for APNs; the key is a read-only mounted PKCS#8 `.p8` file. Topic must match the app's signed bundle id. |
 | `FCM_SERVICE_ACCOUNT_FILE` | _(unset)_ | Read-only mounted Firebase service-account JSON for FCM HTTP v1. |
 

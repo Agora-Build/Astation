@@ -256,6 +256,7 @@ struct HubInner {
     ws_limiter: WsConnLimiter,
     push_tokens: std::sync::OnceLock<Arc<dyn crate::push_tokens::PushTokenStore>>,
     push_delivery: std::sync::OnceLock<Arc<crate::push_delivery::PushDelivery>>,
+    talks: std::sync::OnceLock<Arc<crate::remote_api::talk::Talks>>,
     recovery_probes: crate::remote_api::recovery_probe::ProbeBroker,
     remote_channels: crate::remote_api::channels::ChannelBroker,
     owner_channels: owner_channels::OwnerChannels,
@@ -324,6 +325,7 @@ impl RelayHub {
                 ws_limiter: parts.ws_limiter,
                 push_tokens: std::sync::OnceLock::new(),
                 push_delivery: std::sync::OnceLock::new(),
+                talks: std::sync::OnceLock::new(),
                 recovery_probes: crate::remote_api::recovery_probe::ProbeBroker::default(),
                 remote_channels: crate::remote_api::channels::ChannelBroker::default(),
                 owner_channels: owner_channels::OwnerChannels::default(),
@@ -612,6 +614,15 @@ impl RelayHub {
 
     pub(crate) fn configure_push_delivery(&self, delivery: Arc<crate::push_delivery::PushDelivery>) {
         assert!(self.inner.push_delivery.set(delivery).is_ok(), "push delivery already configured");
+    }
+
+    pub(crate) fn configure_talks(&self, talks: Arc<crate::remote_api::talk::Talks>) {
+        assert!(self.inner.talks.set(talks).is_ok(), "talks already configured");
+    }
+
+    /// `None` when real-time discussion isn't set up.
+    pub(crate) fn talks(&self) -> Option<&Arc<crate::remote_api::talk::Talks>> {
+        self.inner.talks.get()
     }
 
     #[cfg(test)]

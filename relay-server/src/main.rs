@@ -537,6 +537,8 @@ fn router(state: AppState) -> Router {
         .route("/api/skills/version", get(knowledge_routes::skills::version_handler))
         // Relay API routes
         .route("/api/pair", post(relay::create_pair_handler))
+        // Agora asks here for each answer in a real-time discussion.
+        .route("/api/talk/v1/chat/completions", post(remote_api::talk::complete))
         .route("/api/pair/:code", get(relay::pair_status_handler).delete(relay::delete_pair_handler))
         .layer(GovernorLayer {
             config: governor_conf_general,
@@ -752,7 +754,7 @@ async fn serve() {
     // Startup order in Redis mode: keys above → Redis connect (bounded
     // retries, then exit 1) → presence (one refresh, so peers are known) →
     // bus subscription + dispatcher → background sweeps below → listener.
-    let (relay, rtc_sessions, cluster_tasks) = match redis_url {
+    let (relay, rtc_sessions, talks, cluster_tasks): (_, _, Arc<dyn remote_api::talk::store::TalkStore>, _) = match redis_url {
         Some(url) => {
             tracing::info!("Connecting to Redis for shared relay state...");
             let auth_timeout = std::time::Duration::from_secs(relay::RELAY_AUTH_TIMEOUT_SECS);
@@ -770,6 +772,7 @@ async fn serve() {
             (
                 cluster.relay,
                 cluster.rtc_sessions,
+                cluster.talks,
                 tasks,
             )
         }
@@ -786,6 +789,7 @@ async fn serve() {
             (
                 relay,
                 RtcSessionStore::new(),
+                Arc::new(remote_api::talk::store::InMemoryTalkStore::default()),
                 Vec::new(),
             )
         }
@@ -876,6 +880,11 @@ async fn serve() {
         std::process::exit(1)
     }));
 
+    let ai = ai::StationAi::from_env();
+    if let Some(talks) = remote_api::talk::Talks::from_env(ai.clone(), talks) {
+        relay.configure_talks(talks);
+    }
+
     let state = AppState {
         recovery,
         relay,
@@ -884,7 +893,7 @@ async fn serve() {
         knowledge,
         identity,
         accounts,
-        ai: ai::StationAi::from_env(),
+        ai,
     };
 
     let shutdown_hub = state.relay.clone();
