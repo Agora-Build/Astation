@@ -135,27 +135,41 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
 
     suspend fun requestControl(row: SessionInfo, attachment: String): Boolean {
         check(requestControlAttachment(row) == attachment && calls.size < 64)
-        val target = Target(row.sessionId, row.processGen)
         val requestedView = view
+        val asked = acquire(row, takeover = false)
+        try {
+            withTimeoutOrNull(10_000) {
+                changes.first { closed || view != requestedView || asked !in calls }
+            }
+            return view == requestedView && controlLease(row) != null
+        } finally {
+            // Keep correlation for a departed view so a late grant can be released.
+            if (view == requestedView) calls.remove(asked)
+            if (!closed) changed()
+        }
+    }
+
+    private fun acquire(row: SessionInfo, takeover: Boolean): String {
         val sent = now()
-        val outgoing = core.acquire(row.sessionId, false, sent.toULong())
-        calls[outgoing.id] = Call("acquire", target, emptyList(), view, sent, null)
+        val outgoing = core.acquire(row.sessionId, takeover, sent.toULong())
+        calls[outgoing.id] = Call("acquire", Target(row.sessionId, row.processGen), emptyList(), view, sent, null)
         try { sendFrame(outgoing.frame) } catch (failure: Exception) {
             disconnect()
             closeTransport()
             throw failure
         }
-        try {
-            withTimeoutOrNull(10_000) {
-                changes.first { closed || view != requestedView || outgoing.id !in calls }
-            }
-            return view == requestedView && controlLease(row) != null
-        } finally {
-            // Keep correlation for a departed view so a late grant can be released.
-            if (view == requestedView) calls.remove(outgoing.id)
-            if (!closed) changed()
-        }
+        return outgoing.id
     }
+
+    /** Asks for control of the open agent, which comes later. */
+    fun takeControl(row: SessionInfo, takeover: Boolean) {
+        if (requestControlAttachment(row) != null && calls.size < 64) runCatching { acquire(row, takeover) }
+    }
+
+    /** Closes the agent's menu, without waiting for the answer: [record] has what came of it. */
+    fun closeMenu(row: SessionInfo): String? =
+        if (controlLease(row) == null || calls.size >= 64) null
+        else runCatching { submitProcessAction(Target(row.sessionId, row.processGen), "interrupt") }.getOrNull()
 
     fun releaseControl(row: SessionInfo, reviewed: String) {
         require(controlLease(row) == reviewed)
@@ -185,7 +199,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         if (previous != null && previous.session == target.session && previous.process == target.process) {
             return lookup(target.session, target.process, previous.id)
         }
-        return submitProcessAction(target, "interrupt", interruptReview = review)
+        return firstAnswer(submitProcessAction(target, "interrupt", interruptReview = review))
     }
 
     suspend fun stopAgent(row: SessionInfo, reviewedLease: String): Map<String, Any?> {
@@ -195,7 +209,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         if (previous != null && (!previous.final || previous.status == "completed")) {
             return lookup(target.session, target.process, previous.id)
         }
-        return submitProcessAction(target, "stop")
+        return firstAnswer(submitProcessAction(target, "stop"))
     }
 
     /** Only while idle: the host rejects a switch during a turn or an open approval (agent-auth §5). */
@@ -224,25 +238,20 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return firstAnswer(record.id)
     }
 
-    private suspend fun submitProcessAction(target: Target, kind: String, interruptReview: String? = null): Map<String, Any?> {
+    private fun submitProcessAction(target: Target, kind: String, interruptReview: String? = null): String {
         check(calls.size < 64)
         val epoch = requireNotNull(lease).epoch
         val payload = JSONObject()
         val body = JSONObject().put("binding", binding(target, epoch)).put("kind", kind).put("payload", payload)
         val record = journal.newRecord(target.session, target.process, MobilePromptJournal.digest(payload)).copy(kind = kind)
         if (interruptReview != null) lastInterrupt = interruptReview to record.id
-        return submitRecorded(target, record, body, epoch)
-    }
-
-    private suspend fun submitRecorded(target: Target, record: MobilePromptJournal.Record, body: JSONObject, epoch: Long?): Map<String, Any?> {
         try { journal.save(record) }
         catch (failure: Exception) { disconnect(); closeTransport(); throw failure }
         changed()
         body.put("request_id", record.id)
         // Once persisted the outcome can be recovered on any new attachment without repeating the input.
-        try { transmit("submit", target, body, listOf(record.id), epoch) }
-        catch (failure: Exception) { return record.result() }
-        return firstAnswer(record.id)
+        runCatching { transmit("submit", target, body, listOf(record.id), epoch) }
+        return record.id
     }
 
     private suspend fun firstAnswer(id: String): Map<String, Any?> {

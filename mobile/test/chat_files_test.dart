@@ -334,6 +334,16 @@ void main() {
     expect(find.text('Another device controls this agent.'), findsOneWidget);
     await tester.tap(find.text('Take Over and Send'));
     expect(gateway.retried, [('request', false), ('request', true)]);
+
+    await show(tester, gateway, [_message(SendingState.menu)]);
+    expect(
+      find.text('Codex has a menu open, so this wasn’t sent.'),
+      findsOneWidget,
+    );
+    expect(find.text(' · Cancel'), findsOneWidget);
+    await tester.tap(find.text('Close Menu and Send'));
+    expect(gateway.retried.last, ('request', false));
+    expect(gateway.retried.length, 3);
     await close(tester, gateway);
   });
 

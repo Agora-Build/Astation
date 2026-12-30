@@ -129,6 +129,14 @@ internal interface MobileChatFileHost {
     /** False when it can't go now. The same request again is safe: the host answers it with the first one's receipt. */
     fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
     fun request(id: String): MobilePromptJournal.Record?
+    /** A menu of the agent takes the keys. */
+    fun menuOpen(target: MobileChatTarget): Boolean
+    /** Whether this phone controls the agent, or null when nobody does. */
+    fun controls(target: MobileChatTarget): Boolean?
+    /** Asks for control, which comes later. */
+    fun takeControl(target: MobileChatTarget, takeover: Boolean)
+    /** Answers the ID of the [request], or null when it can't go now. */
+    fun closeMenu(target: MobileChatTarget): String?
 }
 
 /**
@@ -153,6 +161,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         data object Queued : State
         /** Another device controls this agent. Nothing goes on until the owner takes over. */
         data object Held : State
+        /** The agent has a menu open, which would take the message's keys. */
+        data object Menu : State
         data class Failed(val reason: String) : State
     }
 
@@ -172,9 +182,14 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         var given = false
         var tries = 0
         var takeover = false
+        /** The agent's menu closes before the message goes. */
+        var closing: Closing? = null
         val percent get() = if (total == 0L) 0 else (received * 100 / total).toInt()
     }
     data class Submission(val at: Long, val attachment: String?)
+
+    /** [since]: when the host was first there for it. [request] closes the menu. */
+    class Closing(var since: Long? = null, var request: String? = null)
 
     /** What the host has of a file. */
     data class Received(val file: String, val bytes: Long, val ready: Boolean)
@@ -199,6 +214,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         /** Of UTF-8. The host refuses a longer prompt. */
         const val MAXIMUM_TEXT = 32_768
         val REFUSED = setOf("rejected", "refused", "takeoverRequired")
+        /** The host's words when a menu is in the way. */
+        const val MENU_OPEN = "a menu is open in the agent; close it, then send"
     }
 
     var messages = emptyList<Message>()
@@ -230,11 +247,12 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         return message
     }
 
-    /** Goes on with a message that stopped; [takeover] moves control of the agent here. */
+    /** Goes on with a message that stopped; [takeover] moves control of the agent here. A menu that is in the way is closed. */
     fun retry(id: String, takeover: Boolean, through: MobileChatFileHost?) {
         val message = messages.find { it.id == id } ?: return
         if (message.state == State.Held) message.takeover = takeover
-        else if (message.state !is State.Failed) return
+        else if (message.state != State.Menu && message.state !is State.Failed) return
+        message.closing = if (message.state == State.Menu || message.closing != null) Closing() else null
         message.state = State.Sending
         message.tries = 0
         message.submitted = null
@@ -278,6 +296,11 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             stop(message, "This agent isn’t running any more.")
             return
         }
+        if (message.files.isNotEmpty() && message.text.trimStart().startsWith('/')) {
+            stop(message, "A command can’t have files.")
+            return
+        }
+        if (!closedMenu(message, through)) return
         if (message.files.isEmpty()) { submit(message, through, attachment); return }
         val upload = uploads[through.host]?.takeIf { it.message == message.id }
             ?: Upload(message.id, now()).also { uploads[through.host] = it }
@@ -383,6 +406,26 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         }
     }
 
+    /** Closes the agent's menu, which needs control. True once none is open. */
+    private fun closedMenu(message: Message, through: MobileChatFileHost): Boolean {
+        val closing = message.closing ?: return true
+        val since = closing.since ?: now().also { closing.since = it }
+        val status = closing.request?.let(through::request)?.status
+        // Only an open menu is closed: without one, the same request would stop the agent's work.
+        if (status == "completed" || (closing.request == null && !through.menuOpen(message.target))) {
+            message.closing = null
+            return true
+        }
+        if (status in REFUSED || status == "outcome_unknown" || now() - since >= PATIENCE)
+            stop(message, "The menu didn’t close. Close it in the agent’s terminal.")
+        else if (closing.request == null) when (through.controls(message.target)) {
+            true -> closing.request = through.closeMenu(message.target)
+            false -> if (message.takeover) through.takeControl(message.target, takeover = true) else change(message, State.Held)
+            null -> through.takeControl(message.target, takeover = false)
+        }
+        return false
+    }
+
     private fun submit(message: Message, through: MobileChatFileHost, attachment: String) {
         if (message.submitted != null ||
             !through.submit(message.target, message.request, message.text, message.files.map { it.id }, message.takeover)) return
@@ -398,7 +441,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             val record = through.request(message.request)
             if (record?.status in REFUSED) message.given = false
             when (record?.status) {
-                "rejected" -> refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
+                "rejected" -> if (record.detail == MENU_OPEN) refuse(message, State.Menu) else refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
                 "completed" ->
                     if (record.detail == "delivered while busy" && through.works(message.target)) change(message, State.Queued)
                     else arrived(message.request)
@@ -412,7 +455,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                     if (record.detail == "files_not_ready" && message.tries < MAXIMUM_TRIES) {
                         message.tries++
                         uploads.remove(through.host)
-                    } else {
+                    } else if (record.detail == MENU_OPEN) refuse(message, State.Menu)
+                    else {
                         // Without words from the host there is only a code.
                         refuse(message, record.detail?.takeIf { ' ' in it }?.let(::sentence)
                             ?: if (record.detail == "invalid_request" && message.text.trimStart().firstOrNull() in setOf('/', '!')) "Commands can’t be sent from the chat yet."
@@ -432,15 +476,20 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     private fun sentence(detail: String) = detail.replaceFirstChar(Char::uppercase) + "."
 
     /** Sent again, it is another request. */
-    private fun refuse(message: Message, reason: String) {
+    private fun refuse(message: Message, state: State) {
         message.given = false
         message.request = UUID.randomUUID().toString()
-        stop(message, reason)
+        stop(message, state)
     }
 
-    private fun stop(message: Message, reason: String) {
+    private fun refuse(message: Message, reason: String) = refuse(message, State.Failed(reason))
+
+    private fun stop(message: Message, reason: String) = stop(message, State.Failed(reason))
+
+    private fun stop(message: Message, state: State) {
         uploads.values.removeAll { it.message == message.id }
-        change(message, State.Failed(reason))
+        message.closing = null
+        change(message, state)
     }
 
     private fun change(message: Message, state: State) {
@@ -467,6 +516,7 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
             MobileChatFileSender.State.Sent -> "sent"
             MobileChatFileSender.State.Queued -> "queued"
             MobileChatFileSender.State.Held -> "held"
+            MobileChatFileSender.State.Menu -> "menu"
             is MobileChatFileSender.State.Failed -> "failed"
         },
         "detail" to (message.state as? MobileChatFileSender.State.Failed)?.reason, "canCancel" to message.canCancel,

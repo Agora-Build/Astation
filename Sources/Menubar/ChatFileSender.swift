@@ -71,6 +71,8 @@ final class ChatFileSender: ObservableObject {
             case queued
             /// Another device controls this agent. Nothing goes on until the owner takes over.
             case held(AtemSessionController)
+            /// The agent has a menu open, which would take the message's keys.
+            case menu
             case failed(String)
         }
         let id: String
@@ -97,6 +99,14 @@ final class ChatFileSender: ObservableObject {
         fileprivate var given = false
         fileprivate var tries = 0
         fileprivate var takeover: AtemSessionController?
+        fileprivate struct Closing: Equatable {
+            /// When the host was first there for it.
+            var since: TimeInterval?
+            /// The request that closes the menu.
+            var request: String?
+        }
+        /// The agent's menu closes before the message goes.
+        fileprivate var closing: Closing?
     }
     /// The file on its way to one host. The Station's queue to a host is shared, so there is one at a time.
     private struct Upload {
@@ -160,14 +170,16 @@ final class ChatFileSender: ObservableObject {
         (messages, uploads, reading, discussed) = ([], [:], nil, [:])
     }
 
-    /// Goes on with a message that stopped; `takeover` moves control of the agent here.
+    /// Goes on with a message that stopped; `takeover` moves control of the agent here. A menu that is in the way is closed.
     func retry(_ id: String, takeover: Bool = false, through client: AtemSessionClient?) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         switch messages[index].state {
         case .held(let holder): messages[index].takeover = takeover ? holder : nil
-        case .failed: break
+        case .menu, .failed: break
         default: return
         }
+        let closes = messages[index].state == .menu || messages[index].closing != nil
+        messages[index].closing = closes ? .init() : nil
         messages[index].state = .sending
         messages[index].tries = 0
         messages[index].submitted = nil
@@ -210,6 +222,11 @@ final class ChatFileSender: ObservableObject {
             stop(index, "This agent isn’t running any more.")
             return
         }
+        if !message.files.isEmpty, message.text.first(where: { !$0.isWhitespace }) == "/" {
+            stop(index, "A command can’t have files.")
+            return
+        }
+        guard message.closing == nil || closedMenu(index, client) else { return }
         guard !message.files.isEmpty else { submit(index, client); return }
         if uploads[context.device]?.message != message.id { uploads[context.device] = Upload(message: message.id, heardAt: now()) }
         guard var upload = uploads[context.device], now() >= upload.notBefore else { return }
@@ -326,6 +343,32 @@ final class ChatFileSender: ObservableObject {
         }
     }
 
+    /// Closes the agent's menu, which needs control. True once none is open.
+    private func closedMenu(_ index: Int, _ client: AtemSessionClient) -> Bool {
+        guard let closing = messages[index].closing else { return true }
+        let target = messages[index].target, since = closing.since ?? now()
+        messages[index].closing?.since = since
+        let record = closing.request.flatMap { id in client.journal.snapshot.requests.first { $0.requestId == id } }
+        // Only an open menu is closed: without one, the same request would stop the agent's work.
+        if record?.receipt?.state == .completed || (closing.request == nil && client.chatSnapshot(target)?.status?.menu != true) {
+            messages[index].closing = nil
+            return true
+        }
+        if record?.refusal != nil || record?.receipt?.state.final == true || now() - since >= Self.patience {
+            stop(index, "The menu didn’t close. Close it in the agent’s terminal.")
+        } else if closing.request != nil {
+            return false
+        } else if client.controls(target) {
+            messages[index].closing?.request = client.submit(target, kind: "interrupt")
+        } else if let holder = client.registry[target.session_id]?.controller, messages[index].takeover == nil,
+                  holder.controller_session != client.welcome?.controller_session {
+            change(index, .held(holder))
+        } else {
+            client.acquire(target, takeover: messages[index].takeover != nil)
+        }
+        return false
+    }
+
     private func submit(_ index: Int, _ client: AtemSessionClient) {
         if messages[index].takeover != nil, client.controls(messages[index].target) {
             // Control came here meanwhile. The host refused the last request, so this is a new one.
@@ -350,9 +393,10 @@ final class ChatFileSender: ObservableObject {
             let record = client.journal.snapshot.requests.first { $0.requestId == message.requestID }
             if let receipt = record?.receipt {
                 switch receipt.state {
-                case .rejected: refuse(index, receipt.detail.map(Self.sentence) ?? "The host refused this message.")
+                case .rejected where receipt.detail == Self.menuOpen: refuse(index, .menu)
+                case .rejected: refuse(index, .failed(receipt.detail.map(Self.sentence) ?? "The host refused this message."))
                 case .outcome_unknown where receipt.detail == "write interrupted":
-                    refuse(index, "It isn’t clear whether the agent got this message.")
+                    refuse(index, .failed("It isn’t clear whether the agent got this message."))
                 case .completed where receipt.detail == "delivered while busy"
                     && ["working", "waiting"].contains(client.registry[message.target.session_id]?.activity ?? ""):
                     change(index, .queued)
@@ -367,8 +411,11 @@ final class ChatFileSender: ObservableObject {
                 if refusal.code == "files_not_ready", message.tries < Self.maximumTries {
                     messages[index].tries += 1
                     uploads[context.device] = nil
+                } else if refusal.detail == Self.menuOpen {
+                    refuse(index, .menu)
                 } else {
-                    refuse(index, refusal.detail.map(Self.sentence) ?? (refusal.code == "invalid_request" && Self.isCommand(message.text) ? Self.noCommands : Self.notTaken))
+                    refuse(index, .failed(refusal.detail.map(Self.sentence)
+                        ?? (refusal.code == "invalid_request" && Self.isCommand(message.text) ? Self.noCommands : Self.notTaken)))
                 }
             } else if message.submitted?.attachment != client.welcome?.attachment_gen {
                 messages[index].submitted = .init(at: now(), attachment: client.welcome?.attachment_gen)
@@ -379,6 +426,8 @@ final class ChatFileSender: ObservableObject {
         }
     }
 
+    /// The host's words when a menu is in the way.
+    private static let menuOpen = "a menu is open in the agent; close it, then send"
     private static let notTaken = "The host didn’t take this message. Try again."
     private static let noCommands = "Commands can’t be sent from the chat yet."
 
@@ -388,15 +437,18 @@ final class ChatFileSender: ObservableObject {
     private static func sentence(_ detail: String) -> String { detail.prefix(1).uppercased() + detail.dropFirst() + "." }
 
     /// Sent again, it is another request.
-    private func refuse(_ index: Int, _ reason: String) {
+    private func refuse(_ index: Int, _ state: Message.State) {
         messages[index].given = false
         messages[index].requestID = UUID().uuidString.lowercased()
-        stop(index, reason)
+        stop(index, state)
     }
 
-    private func stop(_ index: Int, _ reason: String) {
+    private func stop(_ index: Int, _ reason: String) { stop(index, .failed(reason)) }
+
+    private func stop(_ index: Int, _ state: Message.State) {
         if let host = uploads.first(where: { $0.value.message == messages[index].id })?.key { uploads[host] = nil }
-        change(index, .failed(reason))
+        messages[index].closing = nil
+        change(index, state)
     }
 
     private func change(_ index: Int, _ state: Message.State) {

@@ -291,6 +291,20 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     override fun request(id: String) = prompts?.record(id)
 
+    override fun menuOpen(target: MobileChatTarget) = chat(target)?.menuOpen == true
+
+    override fun controls(target: MobileChatTarget): Boolean? {
+        val row = sessions[target.session]?.takeIf { runs(target) } ?: return null
+        return if (prompts?.controlLease(row) != null) true
+            else if (row.controllerSession != null && row.controllerSession != welcome?.controllerSession) false else null
+    }
+
+    override fun takeControl(target: MobileChatTarget, takeover: Boolean) {
+        if (runs(target)) prompts?.takeControl(sessions.getValue(target.session), takeover)
+    }
+
+    override fun closeMenu(target: MobileChatTarget) = if (runs(target)) prompts?.closeMenu(sessions.getValue(target.session)) else null
+
     override fun canSend(target: MobileChatTarget) = runs(target) && "chat-v1" in sessions.getValue(target.session).capabilities &&
         prompts?.canSend(target.session, target.process) == true
 

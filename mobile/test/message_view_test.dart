@@ -65,6 +65,28 @@ Future<Future<void> Function()> _show(
 void main() {
   const command = 'grep "welcomed member" ~/.config/atem/runtime.log | tail -3';
 
+  testWidgets('a command of the agent’s own is a small line', (tester) async {
+    final close = await _show(tester, [
+      ChatMessage.fromJson({
+        'id': 'one',
+        'role': 'user',
+        'markdown': '/compact',
+        'createdAt': '2026-12-30T10:24:00.000',
+        'tools': <Object?>[],
+        'discussed': false,
+        'command': true,
+      }),
+      _message('two', MessageRole.assistant, 'Done.'),
+    ]);
+    final line = tester.widget<Text>(find.textContaining('You sent /compact'));
+    expect(
+      line.textSpan!.toPlainText(),
+      startsWith('You sent /compact to Claude · '),
+    );
+    expect(find.text('/compact'), findsNothing, reason: 'it has no bubble');
+    await close();
+  });
+
   testWidgets('an agent\'s steps read as one reply, each tool with a preview', (
     tester,
   ) async {

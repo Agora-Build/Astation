@@ -89,6 +89,8 @@ struct AgentChatStatus: Codable, Equatable {
     var state: String
     var since: AgentChatTimestamp
     var detail: String?
+    /// A menu of the agent takes the keys, so nothing can be sent to it.
+    var menu: Bool?
 
     var isValid: Bool {
         ["ready", "working", "waiting", "unknown"].contains(state)
@@ -120,10 +122,13 @@ struct AgentChatWire: Codable, Equatable {
     var sequence: UInt64?
     var requestId: String?
     var messageId: String?
+    /// The user's message is a command of the agent's own, such as /compact.
+    var command: Bool?
     var text: String?
     var state: String?
     var since: AgentChatTimestamp?
     var detail: String?
+    var menu: Bool?
     var status: AgentChatStatus?
     var role: String?
     var origin: String?
@@ -154,7 +159,7 @@ struct AgentChatWire: Codable, Equatable {
     var wireBytes = 0
 
     enum CodingKeys: String, CodingKey {
-        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, text, state, since, detail
+        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, command, text, state, since, detail, menu
         case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, code, binding, approvalRules
         case page_id, next, turn_id, request_id, page, oldest_retained, truncated, holes, holes_more, after_message_id, reason, unavailable
     }

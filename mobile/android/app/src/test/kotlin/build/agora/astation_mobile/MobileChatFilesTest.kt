@@ -59,6 +59,14 @@ class MobileChatFilesTest {
             return true
         }
         override fun request(id: String) = records[id]
+        var menu = false
+        var control: Boolean? = null
+        /** What the menu's closing asked, with whether it took over. */
+        val closing = mutableListOf<String>()
+        override fun menuOpen(target: MobileChatTarget) = menu
+        override fun controls(target: MobileChatTarget) = control
+        override fun takeControl(target: MobileChatTarget, takeover: Boolean) { closing += if (takeover) "take over" else "control" }
+        override fun closeMenu(target: MobileChatTarget): String { closing += "close"; return "close-${closing.size}" }
 
         fun became(request: String, status: String, detail: String? = null) {
             records[request] = MobilePromptJournal.Record(request, target.session, target.process, "digest", status, detail)
@@ -496,6 +504,94 @@ class MobileChatFilesTest {
             host.sender.advance(host)
             assertEquals(text, failed(reason), host.message.state)
         }
+    }
+
+    /** A message that a menu of the agent stopped. */
+    private fun stopped(): Pair<Host, String> {
+        val host = Host()
+        val id = host.sender.send("Go on", emptyList(), target, host)
+        host.menu = true
+        host.became(host.prompts[0].request, "refused", "a menu is open in the agent; close it, then send")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Menu, host.message.state)
+        assertTrue(host.message.canCancel)
+        return host to id
+    }
+
+    @Test fun aMenuIsClosedBeforeTheMessageGoes() {
+        val (host, id) = stopped()
+        assertEquals("menu", MobileChatFileRows { null }.row(host.message, reached = true)["state"])
+        host.sender.advance(host)
+        assertEquals("only when asked", emptyList<String>(), host.closing)
+        host.sender.retry(id, takeover = false, through = host)
+        assertEquals(listOf("control"), host.closing)
+        host.control = true
+        host.sender.advance(host)
+        host.sender.advance(host)
+        assertEquals("once", listOf("control", "close"), host.closing)
+        assertEquals(1, host.prompts.size)
+        host.menu = false
+        host.sender.advance(host)
+        assertEquals("the host says when it is done", 1, host.prompts.size)
+        host.became("close-2", "completed", "the menu is closed")
+        host.sender.advance(host)
+        assertEquals(2, host.prompts.size)
+        assertNotEquals(host.prompts[0].request, host.prompts[1].request)
+        assertEquals("Go on", host.prompts[1].text)
+    }
+
+    @Test fun withoutAMenuNothingIsPressed() {
+        val (host, id) = stopped()
+        // Somebody closed it in the terminal. The same request would stop the agent's work now.
+        host.menu = false
+        host.sender.retry(id, takeover = false, through = host)
+        assertEquals(emptyList<String>(), host.closing)
+        assertEquals(2, host.prompts.size)
+    }
+
+    @Test fun aMenuThatAnotherDeviceControlsNeedsTheTakeover() {
+        val (host, id) = stopped()
+        host.control = false
+        host.sender.retry(id, takeover = false, through = host)
+        assertEquals(MobileChatFileSender.State.Held, host.message.state)
+        host.sender.retry(id, takeover = true, through = host)
+        assertEquals(listOf("take over"), host.closing)
+        host.control = true
+        host.sender.advance(host)
+        assertEquals(listOf("take over", "close"), host.closing)
+    }
+
+    @Test fun aMenuThatStaysOpenSaysSo() {
+        val reason = failed("The menu didn’t close. Close it in the agent’s terminal.")
+        for (status in listOf("rejected", "refused", "outcome_unknown", null)) {
+            val (host, id) = stopped()
+            host.control = true
+            host.sender.retry(id, takeover = false, through = host)
+            if (status == null) host.time += 20_000 else host.became("close-1", status, "the menu didn't close; use the terminal")
+            host.sender.advance(host)
+            assertEquals("$status", reason, host.message.state)
+            assertEquals(1, host.prompts.size)
+        }
+    }
+
+    @Test fun aMessageThatWaitedWhenTheMenuOpenedSaysTheSame() {
+        val host = Host()
+        host.sender.send("Go on", emptyList(), target, host)
+        host.became(host.prompts[0].request, "rejected", "a menu is open in the agent; close it, then send")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Menu, host.message.state)
+        assertNotEquals(host.prompts[0].request, host.message.request)
+    }
+
+    @Test fun aCommandTakesNoFiles() {
+        val host = Host()
+        host.sender.send(" /compact", listOf(file("a.bin", 10)), target, host)
+        assertEquals(failed("A command can’t have files."), host.message.state)
+        assertTrue(host.asked.isEmpty())
+        host.sender.send("/compact", emptyList(), target, host)
+        host.became(host.prompts[0].request, "completed", "sent as a command")
+        host.sender.advance(host)
+        assertEquals("only the first one waits", 1, host.sender.messages.size)
     }
 
     @Test fun anotherAccountStartsWithNothing() {

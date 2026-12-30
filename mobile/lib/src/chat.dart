@@ -775,6 +775,7 @@ class _ConversationPaneState extends State<ConversationPane> {
         key: ValueKey(('sending', message.requestId)),
         controller: widget.controller,
         target: widget.target,
+        provider: _agent?.provider ?? '',
         message: message,
       ),
   ];
@@ -1915,6 +1916,7 @@ class MessageView extends StatelessWidget {
   Widget _sent(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (message.command) _command(context),
       for (final note in message.notes) _NoteLine(note, message.createdAt),
       if (message.tools.isNotEmpty)
         Padding(
@@ -1925,9 +1927,43 @@ class MessageView extends StatelessWidget {
             below: _toolsBelow,
           ),
         ),
-      if (!_wordless(message) || message.notes.isEmpty && message.tools.isEmpty)
+      if (!message.command &&
+          (!_wordless(message) ||
+              message.notes.isEmpty && message.tools.isEmpty))
         _bubble(context),
     ],
+  );
+
+  /// A command of the agent's own is no message to it.
+  Widget _command(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
+    child: Text.rich(
+      TextSpan(
+        text: 'You sent ',
+        children: [
+          TextSpan(
+            text: message.markdown,
+            style: const TextStyle(
+              fontFamily: 'PlexMono',
+              color: AppColors.ink,
+            ),
+          ),
+          TextSpan(
+            text:
+                ' to ${provider.isEmpty ? 'the agent' : providerName(provider)}'
+                ' · ${_time(context, message.createdAt)}',
+          ),
+        ],
+      ),
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontSize: 12.5,
+        height: 1.4,
+        color: AppColors.muted,
+      ),
+    ),
   );
 
   Widget _bubble(BuildContext context) {
@@ -2103,10 +2139,12 @@ class _SendingMessage extends StatelessWidget {
     super.key,
     required this.controller,
     required this.target,
+    required this.provider,
     required this.message,
   });
   final WorkspaceController controller;
   final AgentTarget target;
+  final String provider;
   final SendingMessage message;
 
   @override
@@ -2123,6 +2161,7 @@ class _SendingMessage extends StatelessWidget {
         message: message,
         part: controller.sendingPart(message),
         host: host,
+        agent: provider.isEmpty ? 'The agent' : providerName(provider),
         arrived: _time(context, controller.arrivedAt(message)),
         onCancel: () => controller.cancelFiles(target, message),
         onRetry: ({required takeover}) =>

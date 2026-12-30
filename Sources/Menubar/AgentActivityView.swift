@@ -136,6 +136,7 @@ struct AgentChatTimeline: View {
             let joins = messages.indices.map { TerminalJoin(messages, at: $0) }
             ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
                 AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host,
+                    agent: client.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "the agent",
                     discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, spots: spots).equatable()
                     .padding(.top, join.above ? -Self.spacing : 0)
             }
@@ -390,14 +391,32 @@ private struct AgentActivityMessageView: View, Equatable {
     let join: TerminalJoin
     let narrow: Bool
     let host: String
+    let agent: String
     let discussed: Bool
     let spots: ChatSpots
 
     static func == (a: Self, b: Self) -> Bool {
-        a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host && a.discussed == b.discussed
+        a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host && a.agent == b.agent
+            && a.discussed == b.discussed
     }
 
     var body: some View {
+        if message.command == true { command } else { content }
+    }
+
+    /// A command of the agent's own is no message to it.
+    private var command: some View {
+        (Text("You sent ") + Text(message.written).font(.callout.monospaced()).foregroundColor(.primary)
+            + Text(" to " + agent + (message.createdAt?.date.map { " · " + ActivityListView.when($0) } ?? "")))
+            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .lineLimit(3).help(message.written).textSelection(.enabled)
+            .spot(ChatSpot(message: message.rowID), in: spots)
+            .padding(.horizontal, 60)
+            .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let framed = message.framed, own = message.role == "user"
         let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).map { ChatFileItem($0) }
         VStack(spacing: 9) {

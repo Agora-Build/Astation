@@ -3601,6 +3601,115 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.prompts[1].binding?.lease_epoch, 5)
     }
 
+    /// The host refuses the last prompt because the agent has a menu open.
+    private func refuseForMenu(_ host: FileHost) throws {
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts.last?.id; refusal.code = "busy"; refusal.detail = "a menu is open in the agent; close it, then send"
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+    }
+
+    private func status(_ host: FileHost, _ sequence: UInt64, menu: Bool?) throws {
+        let f = host.fixture
+        if sequence == 0 { _ = f.client.readChat(f.target); try f.chat("opened", sequence: 0) }
+        let opened = try XCTUnwrap(f.chats.last(where: { $0.op == "open" }))
+        var data: [String: Any] = ["v": 1, "op": "status", "conversationId": opened.conversationId, "agentId": sessionID,
+            "generation": processID, "sequence": sequence + 1, "state": "ready", "since": 1_760_500_000_000]
+        data["menu"] = menu
+        guard case .agentChat(let chat) = try AstationMessage.decodePacket(JSONSerialization.data(withJSONObject: ["type": "agentChat", "data": data]))
+        else { return XCTFail("chat") }
+        f.client.receiveChat(chat, from: f.route)
+        XCTAssertEqual(f.client.chatSnapshot(f.target)?.status?.menu, menu)
+    }
+
+    func testAMenuIsClosedBeforeTheMessageGoes() throws {
+        let host = try FileHost(), f = host.fixture
+        try status(host, 0, menu: true)
+        let id = host.sender.send("Go on", files: [], to: f.target, through: f.client)
+        try refuseForMenu(host)
+        XCTAssertEqual(host.sender.messages.first?.state, .menu)
+        XCTAssertEqual(host.sender.messages.first?.canCancel, true)
+        XCTAssertEqual(host.prompts.count, 1, "only when asked")
+
+        host.sender.retry(id, through: f.client)
+        let acquire = try XCTUnwrap(f.sent.last)
+        XCTAssertEqual([acquire.op, acquire.takeover.map(String.init)], ["acquire", "false"])
+        try f.lease(replyTo: acquire.id)
+        f.client.tick(); f.client.tick()
+        XCTAssertEqual(host.prompts.map(\.kind), ["prompt", "interrupt"])
+        try status(host, 1, menu: nil)
+        f.client.tick()
+        XCTAssertEqual(host.prompts.count, 2, "the host says when it is done")
+        try closed(host)
+        XCTAssertEqual(host.prompts.map(\.kind), ["prompt", "interrupt", "prompt"])
+        XCTAssertNotEqual(host.prompts[2].request_id, host.prompts[0].request_id)
+        XCTAssertEqual(host.prompts[2].payload?["text"]?.string, "Go on")
+    }
+
+    private func closed(_ host: FileHost, _ state: AtemReceiptState = .completed, detail: String = "the menu is closed") throws {
+        var reply = AtemSessionMessage(op: "receipt")
+        reply.request_id = host.prompts.last?.request_id; reply.target = host.fixture.target; reply.kind = "interrupt"
+        reply.state = state; reply.detail = detail; reply.updated_at = 100
+        try host.fixture.receive(reply)
+        host.fixture.client.tick()
+    }
+
+    func testWithoutAMenuNothingIsPressed() throws {
+        let host = try FileHost(), f = host.fixture
+        try status(host, 0, menu: true)
+        let id = host.sender.send("Go on", files: [], to: f.target, through: f.client)
+        try refuseForMenu(host)
+        // Somebody closed it in the terminal. The same request would stop the agent's work now.
+        try status(host, 1, menu: nil)
+        host.sender.retry(id, through: f.client)
+        XCTAssertEqual(host.prompts.map(\.kind), ["prompt", "prompt"])
+        XCTAssertFalse(f.sent.contains { $0.op == "acquire" })
+    }
+
+    func testAMenuOfAnotherDevicesAgentNeedsTheTakeover() throws {
+        let host = try FileHost(), f = host.fixture
+        let holder = AtemSessionController(controller_session: "99999999-9999-4999-8999-999999999999", lease_epoch: 4)
+        try status(host, 0, menu: true)
+        let id = host.sender.send("Go on", files: [], to: f.target, through: f.client)
+        try refuseForMenu(host)
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(controller: holder)])
+        host.sender.retry(id, through: f.client)
+        XCTAssertEqual(host.sender.messages.first?.state, .held(holder))
+        XCTAssertFalse(f.sent.contains { $0.op == "acquire" })
+        host.sender.retry(id, takeover: true, through: f.client)
+        XCTAssertEqual(f.sent.last?.op, "acquire")
+        XCTAssertEqual(f.sent.last?.takeover, true)
+    }
+
+    func testAMenuThatStaysOpenSaysSo() throws {
+        for refused in [true, false] {
+            let host = try FileHost(), f = host.fixture
+            try status(host, 0, menu: true)
+            try f.takeControl()
+            let id = host.sender.send("Go on", files: [], to: f.target, through: f.client)
+            try refuseForMenu(host)
+            host.sender.retry(id, through: f.client)
+            XCTAssertEqual(host.prompts.last?.kind, "interrupt")
+            if refused { try closed(host, .rejected, detail: "the menu didn't close; use the terminal") } else {
+                f.time += 20
+                f.client.tick()
+            }
+            XCTAssertEqual(host.sender.messages.first?.state, .failed("The menu didn’t close. Close it in the agent’s terminal."))
+            XCTAssertEqual(host.prompts.count, 2)
+        }
+    }
+
+    func testACommandTakesNoFiles() throws {
+        let host = try FileHost(), f = host.fixture
+        host.sender.send(" /compact", files: [try file("a.bin", 10)], to: f.target, through: f.client)
+        XCTAssertEqual(host.sender.messages.first?.state, .failed("A command can’t have files."))
+        XCTAssertTrue(host.asked.isEmpty)
+        host.sender.send("/compact", files: [], to: f.target, through: f.client)
+        try f.receipt(XCTUnwrap(host.prompts.first?.request_id), state: .completed, detail: "sent as a command")
+        f.client.tick()
+        XCTAssertEqual(host.sender.messages.count, 1, "only the first one waits")
+    }
+
     func testFilesTheHostLetGoAreSentAgainWithTheSameRequest() throws {
         let host = try FileHost(), file = try file("a.bin", 10)
         host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
@@ -3855,6 +3964,25 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertEqual(texts, ["No messages yet."])
         XCTAssertEqual(prompt.text, "Look at this\nLook at this")
         XCTAssertEqual(box.drafts.map(\.name), ["a.bin"])
+    }
+
+    func testACommandIsALineAndAMenuCanBeClosed() throws {
+        let f = host.fixture
+        var command = own("m1", text: "/compact", files: [], history: true)
+        command["command"] = true
+        try event("message", command); try endPage()
+        let time = ActivityListView.when(Date(timeIntervalSince1970: 1_760_500_000))
+        XCTAssertEqual(texts, ["You sent /compact to Claude · " + time])
+
+        try event("status", ["state": "ready", "since": 1_760_500_000_000, "menu": true])
+        host.sender.send("Go on", files: [], to: f.target, through: f.client)
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts.last?.id; refusal.code = "busy"; refusal.detail = "a menu is open in the agent; close it, then send"
+        try f.receive(refusal); f.client.tick(); settle()
+        XCTAssertEqual(texts.suffix(5), ["Go on", "Claude has a menu open, so this wasn’t sent. · ", "Close Menu and Send", " · ", "Cancel"])
+        try press("Close Menu and Send")
+        XCTAssertEqual(f.sent.last?.op, "acquire")
+        XCTAssertEqual(texts.last, "Cancel")
     }
 
     func testAMessageTheHostMayHaveOffersNoCancel() throws {

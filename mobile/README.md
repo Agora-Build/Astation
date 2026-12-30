@@ -414,6 +414,10 @@ A quick swipe up or down in the message box goes through the owner's last 10
 messages of the chat. `/history` lists them, of this chat or of all, and
 `/links` the chat's links. Every other command goes to the agent, and two
 slashes send it one of its own with these names: `//links` arrives as `/links`.
+A command the agent took is a small line in the chat, not a bubble, and has no
+files. An open menu of the agent, as after `/config`, would take a message's keys:
+the message then waits with "Close Menu and Send", and the menu is closed only
+while the host still says it is open, so that nothing stops the agent's work.
 `earlier.dart` keeps up to 500 messages and 500 links a chat in one file each,
 only on the phone and out of its backups; of more, the least recently used go.
 What is typed in each chat's box and not sent is in one more file, `drafts`,

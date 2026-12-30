@@ -240,7 +240,8 @@ struct WaitingMessages: View {
             return WaitingRow(id: message.id, text: message.text, discussed: message.discussed, files: message.files.map { ChatFileItem($0) }, state: message.state,
                 canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
-        WaitingRows(rows: rows, host: host, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client).equatable()
+        let agent = client?.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "The agent"
+        WaitingRows(rows: rows, host: host, agent: agent, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client).equatable()
     }
 }
 
@@ -259,6 +260,7 @@ private struct WaitingRow: Identifiable, Equatable {
 private struct WaitingRows: View, Equatable {
     let rows: [WaitingRow]
     let host: String
+    let agent: String
     let narrow: Bool
     let isAway: Bool
     /// The chat has no messages.
@@ -267,7 +269,7 @@ private struct WaitingRows: View, Equatable {
     let client: AtemSessionClient?
 
     static func == (a: Self, b: Self) -> Bool {
-        a.rows == b.rows && a.host == b.host && a.narrow == b.narrow && a.isAway == b.isAway && a.isEmpty == b.isEmpty
+        a.rows == b.rows && a.host == b.host && a.agent == b.agent && a.narrow == b.narrow && a.isAway == b.isAway && a.isEmpty == b.isEmpty
             && a.box === b.box && a.client === b.client
     }
 
@@ -314,12 +316,14 @@ private struct WaitingRows: View, Equatable {
             Text((row.discussed ? ChatFileItem.discussed : ChatFileItem.place(row.files, host: host) ?? "Sent") + (row.time.map { " · " + ActivityListView.when($0) } ?? ""))
         case .held:
             line("Another device controls this agent.", row, [.takeOver, .cancel])
+        case .menu:
+            line("\(agent) has a menu open, so this wasn’t sent.", row, [.closeMenu, .cancel])
         case .failed(let reason):
             line(reason, row, row.canCancel ? [.again, .cancel] : [.again]).foregroundStyle(.red)
         }
     }
 
-    private enum Choice: String { case again = "Try Again", takeOver = "Take Over and Send", cancel = "Cancel" }
+    private enum Choice: String { case again = "Try Again", takeOver = "Take Over and Send", closeMenu = "Close Menu and Send", cancel = "Cancel" }
 
     private func line(_ text: String, _ row: WaitingRow, _ choices: [Choice]) -> some View {
         let buttons = HStack(spacing: 0) {
@@ -337,7 +341,7 @@ private struct WaitingRows: View, Equatable {
 
     private func choose(_ choice: Choice, _ id: String) {
         switch choice {
-        case .again: box.sender.retry(id, through: client)
+        case .again, .closeMenu: box.sender.retry(id, through: client)
         case .takeOver: box.sender.retry(id, takeover: true, through: client)
         case .cancel: box.cancel(id, through: client)
         }

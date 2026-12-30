@@ -61,6 +61,7 @@ final class AgentTalkChat: RemoteTalkChat {
             switch waiting.state {
             case .sending: return .sending
             case .held: return .failed("Another device controls this agent.")
+            case .menu: return .failed("The agent has a menu open.")
             case .failed(let reason): return .failed(reason)
             case .sent, .queued: return .delivered
             }

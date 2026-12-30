@@ -54,6 +54,10 @@ class MobileAgentTalkChatTest {
         override fun activity(target: MobileChatTarget) = activity
         override fun chat(target: MobileChatTarget) = chat
         override fun approvals(target: MobileChatTarget) = approvals
+        override fun menuOpen(target: MobileChatTarget) = chat.menuOpen
+        override fun controls(target: MobileChatTarget): Boolean? = null
+        override fun takeControl(target: MobileChatTarget, takeover: Boolean) {}
+        override fun closeMenu(target: MobileChatTarget): String? = null
 
         fun became(status: String, detail: String? = null) {
             val request = sender.messages.first().request
