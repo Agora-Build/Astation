@@ -162,12 +162,12 @@ void main() {
     final gateway = await open(tester);
     await add(tester, gateway, [_picked(_file('a'))]);
     await tester.enterText(composer, 'See the log.');
-    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.tap(find.byTooltip('Back to chats'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Relay reliability').last);
     await tester.pumpAndSettle();
     expect(find.text('a.log'), findsNothing);
-    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.tap(find.byTooltip('Back to chats'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Astation mobile').last);
     await tester.pumpAndSettle();

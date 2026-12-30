@@ -101,7 +101,7 @@ class Rewriter extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// As switched on in the "Conversation" sheet.
+  /// As switched on in the chat's details.
   bool get polishes => _controller.earlier.shows(AiAction.polish);
   bool get translates => _controller.earlier.shows(AiAction.translate);
 

@@ -213,7 +213,7 @@ The button says 设置 on a Chinese phone.
     await tester.tap(find.byTooltip('Listen').last);
     await tester.pumpAndSettle();
     expect(player, findsOneWidget);
-    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.tap(find.byTooltip('Back to chats'));
     await tester.pumpAndSettle();
     expect(phone.silenced, 2);
     final said = phone.said.length;

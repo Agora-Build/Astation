@@ -104,7 +104,7 @@ void main() {
     );
     await tester.longPress(find.text('Astation mobile').first);
     await tester.pumpAndSettle();
-    expect(find.text('Switch conversation'), findsOneWidget);
+    expect(find.text('Switch chat'), findsOneWidget);
     expect(find.text('Show all agents'), findsOneWidget);
     await tester.tap(find.text('Relay reliability'));
     await tester.pumpAndSettle();
@@ -266,7 +266,7 @@ void main() {
       tester.getRect(find.byKey(const ValueKey('discussion'))).bottom,
       lessThanOrEqualTo(bottom - 34),
     );
-    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.tap(find.byTooltip('Back to chats'));
     await tester.pumpAndSettle();
     expect(tester.getRect(find.byType(NavigationBar)).bottom, bottom);
     expect(
@@ -1292,7 +1292,7 @@ void main() {
       find.bySemanticsLabel(RegExp('CPU 12 %, Memory 43 %, Disk 94 %')),
       findsOneWidget,
     );
-    await tester.tap(find.byTooltip('Conversation details'));
+    await tester.tap(find.byTooltip('Chat details'));
     await tester.pumpAndSettle();
     expect(
       find.text('CPU 12 % · Memory 43 % · Disk 94 %', findRichText: true),

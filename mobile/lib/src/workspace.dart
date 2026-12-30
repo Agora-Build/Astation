@@ -311,10 +311,10 @@ class _ChatsHomeState extends State<ChatsHome> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Your conversations will appear here.'),
+                    const Text('Your chats will appear here.'),
                     const SizedBox(height: 8),
                     const Text(
-                      'Find an agent to start a conversation.',
+                      'Find an agent to start a chat.',
                       style: TextStyle(color: AppColors.muted, fontSize: 12),
                     ),
                     const SizedBox(height: 16),

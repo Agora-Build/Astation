@@ -401,8 +401,9 @@ sent.
 
 ## Polish and Translate
 
-Both stand above the box while words are in it, except for a command, and send
-the text in the box to the Station's AI. Translate asks for the language once,
+The chat's details switch each of them on or off for all chats: Polish is on and
+Translate off at first. What is on stands above the box while words are in it,
+except for a command, and sends the text in the box to the Station's AI. Translate asks for the language once,
 and again when held; it is kept for all chats until the owner signs out. ↶ and ↷
 go through the latest five texts, and the owner's own words come first
 (`TextSteps` in `rewrite.dart`). They are in memory only, until the message is

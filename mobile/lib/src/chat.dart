@@ -157,7 +157,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 IconButton(
-                  tooltip: 'Back to conversations',
+                  tooltip: 'Back to chats',
                   onPressed: controller.closeConversation,
                   icon: const Icon(Icons.chevron_left),
                 ),
@@ -266,7 +266,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: 'Back to conversations',
+                    tooltip: 'Back to chats',
                     onPressed: controller.closeConversation,
                     icon: const Icon(Icons.chevron_left),
                   ),
@@ -332,7 +332,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       ),
                     ),
                   IconButton(
-                    tooltip: 'Conversation details',
+                    tooltip: 'Chat details',
                     onPressed: live == null
                         ? null
                         : () => showAgentDetails(context, controller, agent),
@@ -457,7 +457,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                               const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 40),
                                 child: Text(
-                                  'Start a conversation with this agent.',
+                                  'Start a chat with this agent.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: AppColors.muted),
                                 ),
@@ -1657,7 +1657,7 @@ class EmptyConversation extends StatelessWidget {
             ),
             SizedBox(height: 24),
             Text(
-              'Your next conversation',
+              'Your next chat',
               textAlign: TextAlign.center,
               style: TextStyle(fontFamily: 'PlexSerif', fontSize: 28),
             ),
@@ -3384,7 +3384,7 @@ Future<void> showConversationSwitcher(
               const Padding(
                 padding: EdgeInsets.fromLTRB(22, 22, 22, 14),
                 child: Text(
-                  'Switch conversation',
+                  'Switch chat',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
                 ),
               ),
@@ -3525,11 +3525,13 @@ Future<void> showAgentDetails(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              agent.chatAvailable ? 'Conversation' : 'Agent access',
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 20),
+            if (!agent.chatAvailable) ...[
+              const Text(
+                'Agent access',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 20),
+            ],
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: ProviderSymbol(provider: agent.provider),
@@ -3553,7 +3555,7 @@ Future<void> showAgentDetails(
               },
             ),
             const Text(
-              'Touch and hold to switch conversations',
+              'Touch and hold to switch chats',
               style: TextStyle(fontSize: 10, color: AppColors.muted),
             ),
             if (!agent.chatAvailable)

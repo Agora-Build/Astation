@@ -40,7 +40,7 @@ void main() {
       null;
 
   Future<void> flip(WidgetTester tester, String name) async {
-    await tester.tap(find.byTooltip('Conversation details'));
+    await tester.tap(find.byTooltip('Chat details'));
     await tester.pumpAndSettle();
     final row = find.widgetWithText(ListTile, name).last;
     await tester.ensureVisible(row);
