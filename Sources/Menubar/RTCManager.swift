@@ -44,6 +44,7 @@ class RTCManager {
     private(set) var audioProcessingMessage: String?
     private var engine: OpaquePointer?
     private(set) var appId: String?
+    private(set) var geoFence = RTCGeoFence.noFence
     private var _isMicMuted: Bool = false
     private var _isScreenSharing: Bool = false
     private var screenCapture: ScreenShareCapture?
@@ -71,6 +72,12 @@ class RTCManager {
     /// Called when a remote user leaves the channel.
     var onUserLeft: ((_ uid: UInt32) -> Void)?
     var onTokenRenewalNeeded: (() -> Void)?
+
+    /// Called with what a user sends over the channel's data stream.
+    var onStreamMessage: ((_ uid: UInt32, _ data: Data) -> Void)?
+
+    /// The app has one engine at a time: whoever has it meanwhile gives it back now.
+    var willInitialize: (() -> Void)?
 
     var isMicMuted: Bool { return _isMicMuted }
     var isScreenSharing: Bool { return _isScreenSharing }
@@ -112,18 +119,9 @@ class RTCManager {
 
     /// Initialize the RTC engine with the given App ID.
     /// Must be called before joinChannel / leaveChannel / etc.
-    func initialize(appId: String, geoFence: RTCGeoFence = .noFence) throws {
-        stopScreenShare()
-        // Tear down previous engine if any
-        if engine != nil {
-            microphonePublisher.setConnected(false)
-            audioWork.sync { astation_rtc_destroy(engine); engine = nil }
-        }
-
-        self.appId = nil
-        _isInChannel = false
-        _currentChannel = nil
-        _currentUid = 0
+    func initialize(appId: String, geoFence: RTCGeoFence = .noFence, aiVoice: Bool = false) throws {
+        willInitialize?()
+        shutDown()
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
 
@@ -139,6 +137,7 @@ class RTCManager {
             config.enable_audio = 1
             config.enable_video = 0
             config.custom_audio = 1
+            config.ai_voice = aiVoice ? 1 : 0
 
             var callbacks = AStationRtcCallbacks()
             callbacks.on_audio_frame = { data, samples, channels, sampleRate, ctx in
@@ -198,6 +197,12 @@ class RTCManager {
                 let mgr = Unmanaged<RTCManager>.fromOpaque(ctx).takeUnretainedValue()
                 DispatchQueue.main.async { mgr.onTokenRenewalNeeded?() }
             }
+            callbacks.on_stream_message = { uid, _, data, length, ctx in
+                guard let ctx, let data else { return }
+                let mgr = Unmanaged<RTCManager>.fromOpaque(ctx).takeUnretainedValue()
+                let copy = Data(bytes: data, count: length)
+                DispatchQueue.main.async { mgr.onStreamMessage?(uid, copy) }
+            }
 
             return astation_rtc_create(config, callbacks, ctx)
         }
@@ -207,9 +212,23 @@ class RTCManager {
         }
         audioWork.sync { engine = created }
         self.appId = appId
+        self.geoFence = geoFence
         _ = astation_rtc_mute_mic(created, _isMicMuted ? 1 : 0)
         applyNoiseReduction()
         Log.info("[RTCManager] Engine initialized with appId=\(appId) geoFence=\(geoFence.title)")
+    }
+
+    /// Takes the engine down. No callback comes after it.
+    func shutDown() {
+        stopScreenShare()
+        if engine != nil {
+            microphonePublisher.setConnected(false)
+            audioWork.sync { astation_rtc_destroy(engine); engine = nil }
+        }
+        appId = nil
+        _isInChannel = false
+        _currentChannel = nil
+        _currentUid = 0
     }
 
     // MARK: - Channel
