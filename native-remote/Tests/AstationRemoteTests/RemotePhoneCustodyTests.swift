@@ -555,6 +555,18 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertTrue(other.isEmpty)
     }
 
+    func testAHostSaysWhichAgentToolsItReadAndLacks() {
+        let custody = subject()
+        custody.credReported(cred(), host: "host-a")
+        let before = revision(custody)
+        XCTAssertTrue(custody.hostTools.isEmpty, "nothing said, nothing shown")
+        var report = cred()
+        report.tools = HostTools(version: 3, missing: ["dialf"])
+        custody.credReported(report, host: "host-a")
+        XCTAssertEqual(custody.hostTools as NSDictionary, ["host-a": ["version": 3, "missing": ["dialf"]] as [String: Any]])
+        XCTAssertGreaterThan(revision(custody), before, "the page reads again")
+    }
+
     func testAHostsChannelReportsItsLockAndTakesTheStatement() async throws {
         let custody = subject()
         async let done: Void = custody.unlockHost("host-a", reason: "Unlock Studio.")

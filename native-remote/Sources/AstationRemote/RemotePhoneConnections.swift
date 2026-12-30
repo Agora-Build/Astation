@@ -58,8 +58,8 @@ public struct RemotePhoneConnectionPage: Sendable {
         return ["connections": [try Self.json(saved.connection)], "revision": saved.revision ?? ""]
     }
 
-    private static func json(_ connection: RemoteAccountConnection) throws -> [String: Any] {
-        try JSONSerialization.jsonObject(with: JSONEncoder().encode(connection)) as? [String: Any] ?? [:]
+    static func json(_ value: some Encodable) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]
     }
 
     /// `saveAccountConnections`: the page's `connections` and `names` as one commit, based on the read at
@@ -70,7 +70,7 @@ public struct RemotePhoneConnectionPage: Sendable {
         try await store.save(connections, names: names, revision: revision.isEmpty ? nil : revision, key: key)
     }
 
-    private static func decode<T: Decodable>(_ value: Any?) -> T? {
+    static func decode<T: Decodable>(_ value: Any?) -> T? {
         guard let value, JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
