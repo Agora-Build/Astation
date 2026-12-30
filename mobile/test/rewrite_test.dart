@@ -322,6 +322,13 @@ void main() {
     kept.show(AiAction.translate, true);
     await kept.mayTalkAbout('');
     expect(shown(await earlier('a')), [false, true]);
+    // Switched before the saved ones are read.
+    final early = Earlier(() async => folder.path)
+      ..open('a')
+      ..show(AiAction.translate, false);
+    await early.mayTalkAbout('');
+    expect(shown(early), [false, false]);
+    expect(shown(await earlier('a')), [false, false]);
     await kept.clear();
     expect(kept.translateTo, isNull);
     expect(shown(kept), [true, false]);

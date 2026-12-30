@@ -121,6 +121,9 @@ class Earlier extends ChangeNotifier {
   /// What the owner wants above the message box, in every chat.
   final _rewrites = {AiAction.polish};
 
+  /// Switched since the start: newer than what was saved.
+  final _switched = <AiAction>{};
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -171,9 +174,10 @@ class Earlier extends ChangeNotifier {
         _translateTo ??= tag;
       }
       if (await _saved(_shown) case final List names when owner == _owner) {
-        _rewrites
-          ..clear()
-          ..addAll(AiAction.values.where((it) => names.contains(it.name)));
+        for (final it in AiAction.values) {
+          if (_switched.contains(it)) continue;
+          names.contains(it.name) ? _rewrites.add(it) : _rewrites.remove(it);
+        }
         notifyListeners();
       }
       if (await _saved(_drafts) case final Map drafts when owner == _owner) {
@@ -199,6 +203,7 @@ class Earlier extends ChangeNotifier {
     _rewrites
       ..clear()
       ..add(AiAction.polish);
+    _switched.clear();
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -242,6 +247,7 @@ class Earlier extends ChangeNotifier {
   bool shows(AiAction rewrite) => _rewrites.contains(rewrite);
   void show(AiAction rewrite, bool on) {
     on ? _rewrites.add(rewrite) : _rewrites.remove(rewrite);
+    _switched.add(rewrite);
     _keep(_shown, () => [for (final shown in _rewrites) shown.name]);
     notifyListeners();
   }
