@@ -293,6 +293,11 @@ final class ChatFileSender: ObservableObject {
     }
 
     private func submit(_ index: Int, _ client: AtemSessionClient) {
+        if messages[index].takeover != nil, client.controls(messages[index].target) {
+            // Control came here meanwhile. The host refused the last request, so this is a new one.
+            messages[index].takeover = nil
+            messages[index].requestID = UUID().uuidString.lowercased()
+        }
         let message = messages[index]
         guard message.submitted == nil,
               client.submit(message.target, kind: "prompt", text: message.text, files: message.files.map(\.id),

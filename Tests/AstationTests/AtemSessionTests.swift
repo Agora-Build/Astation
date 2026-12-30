@@ -3394,6 +3394,24 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.prompts[1].expected_controller, holder)
     }
 
+    func testTakingOverWhenControlCameHereMeanwhile() throws {
+        let host = try FileHost()
+        let id = host.sender.send("text", files: [try file("a.bin", 10)], to: host.fixture.target, through: host.fixture.client)
+        try host.answer()
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts[0].id; refusal.code = "lease_held"
+        refusal.controller = AtemSessionController(controller_session: "99999999-9999-4999-8999-999999999999", lease_epoch: 4)
+        try host.fixture.receive(refusal)
+        host.fixture.client.tick()
+        try host.fixture.takeControl(epoch: 5)
+        host.sender.retry(id, takeover: true, through: host.fixture.client)
+        try host.answer()
+        XCTAssertEqual(host.prompts.count, 2)
+        XCTAssertNotEqual(host.prompts[1].request_id, host.prompts[0].request_id)
+        XCTAssertNil(host.prompts[1].takeover)
+        XCTAssertEqual(host.prompts[1].binding?.lease_epoch, 5)
+    }
+
     func testFilesTheHostLetGoAreSentAgainWithTheSameRequest() throws {
         let host = try FileHost(), file = try file("a.bin", 10)
         host.sender.send("text", files: [file], to: host.fixture.target, through: host.fixture.client)
