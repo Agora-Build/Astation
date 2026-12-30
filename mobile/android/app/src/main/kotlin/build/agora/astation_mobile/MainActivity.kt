@@ -1614,16 +1614,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val genesis = deviceListGenesis ?: return null
         val device = localDeviceID
         val previous = recentChats
-        val next = previous.mapNotNull { chat ->
-            val workspace = agentWorkspaces[chat.target.host]?.takeIf { it.online }
-            when {
-                hostDirectory[chat.target.host] != chat.target.trust -> null
-                workspace != null -> workspace.recentChat(chat.target)
-                else -> chat
-            }
-        }.let { rows ->
-            if (opened == null) rows else (listOf(opened) + rows.filter { it.target != opened.target }).take(MobileRecentChat.limit)
-        }
+        val online = agentWorkspaces.values.filter { it.online && hostDirectory[it.host] == it.trust }.associate { it.host to it.recentChats }
+        val next = listOfNotNull(opened).andNew(MobileRecentChat.current(previous.filter { hostDirectory[it.target.host] == it.target.trust }, online))
         if (next == previous) return null
         val change = ++recentChatsChange
         recentChats = next
@@ -1642,7 +1634,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             if (chat.target == opened?.target) null
                             else if (old[chat.target] == chat) byTarget[chat.target] else chat
                         }
-                        val merged = (listOfNotNull(opened) + kept).take(MobileRecentChat.limit)
+                        val merged = listOfNotNull(opened).andNew(kept).andNew(next.filter { it.target !in old })
                         identity.saveRecentChats(active.config.station, genesis, merged)
                         if (change == recentChatsChange) recentChats = merged
                     }

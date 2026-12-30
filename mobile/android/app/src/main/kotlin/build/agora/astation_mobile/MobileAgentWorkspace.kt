@@ -54,8 +54,18 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
             require(name.isNotEmpty() && name.toByteArray().size <= 256 && provider.toByteArray().size <= 128)
             return MobileRecentChat(MobileChatTarget.read(row), name, provider, MobileDeviceEnrollment.number(row, "activitySince"))
         }
+
+        /** What Chats shows until a host is connected: the chats that [online] hosts have now, and those saved of the others. */
+        fun current(saved: List<MobileRecentChat>, online: Map<String, List<MobileRecentChat>>): List<MobileRecentChat> {
+            val now = online.values.flatten()
+            val kept = saved.mapNotNull { chat -> if (chat.target.host in online) now.firstOrNull { it.target == chat.target } else chat }
+            return kept.andNew(now.sortedByDescending { it.activitySince })
+        }
     }
 }
+
+/** These chats, then those of [more] that aren't among them. */
+internal fun List<MobileRecentChat>.andNew(more: List<MobileRecentChat>) = (this + more).distinctBy { it.target }.take(MobileRecentChat.limit)
 
 /** How many hosts this phone keeps connected at once. */
 internal object MobileAgentLimit {
@@ -483,6 +493,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return MobileRecentChat(target, row.cwdLabel.ifEmpty { row.sessionId }, row.provider,
             MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since"))
     }
+
+    val recentChats get() = sessions.values.mapNotNull { recentChat(MobileChatTarget(host, trust, it.sessionId, it.processGen)) }
 
     val openedConversation get() = chat?.let { recentChat(MobileChatTarget(host, trust, it.session, it.process)) }
 

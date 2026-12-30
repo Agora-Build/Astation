@@ -85,6 +85,24 @@ final class PhoneChatFilesTests: XCTestCase {
     return url
   }
 
+  @MainActor func testEveryChatOfAConnectedHostIsThereAtTheNextLaunch() {
+    func chat(_ host: String, _ session: String, _ since: UInt64 = 1, name: String? = nil) -> PhoneRecentChat {
+      PhoneRecentChat(target: AtemSessionTarget(account_id: "account", atem_device_id: host, host_trust_gen: 1, session_id: session,
+        process_gen: "p"), name: name ?? session, provider: "claude", activitySince: since)
+    }
+    let saved = [chat("truck", "opened"), chat("truck", "ended"), chat("genie", "away")]
+    let now = PhoneRecentChats.current(saved, online: ["truck": [chat("truck", "older", 5), chat("truck", "opened", 7, name: "renamed"),
+      chat("truck", "newer", 9)]])
+    XCTAssertEqual(now.map(\.name), ["renamed", "away", "newer", "older"])
+    XCTAssertEqual(now.first?.activitySince, 7)
+    XCTAssertEqual(PhoneRecentChats.current(now, online: [:]), now, "the hosts are away again")
+    XCTAssertEqual(PhoneRecentChats.current(saved, online: ["truck": []]).map(\.name), ["away"])
+
+    let full = (0..<30).map { chat("genie", "g\($0)") }
+    XCTAssertEqual(PhoneRecentChats.current(full, online: ["truck": (0..<4).map { chat("truck", "t\($0)", $0) }]).map(\.name),
+      full.map(\.name) + ["t3", "t2"])
+  }
+
   func testAPickedFileIsCopiedOrMoved() throws {
     let photo = try file("a.bin")
     _ = try Copies.take(photo, name: "a.bin", moving: false)

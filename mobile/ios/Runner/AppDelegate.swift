@@ -334,14 +334,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // Not only while active: the chats would leave the list during Face ID.
           if UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable,
              let store = try? chatStore(login: login, owner: owner, log: membership, device: localDeviceID) {
-            let current = store.entries.compactMap { chat -> PhoneRecentChat? in
-              let target = chat.target
-              guard target.account_id == membership.accountId(),
-                    membership.host(hostId: target.atem_device_id)?.hostTrustGen == target.host_trust_gen else { return nil }
-              if let open = live.first(where: { $0.online && $0.host.atem_device_id == target.atem_device_id }) {
-                return open.recentChat(target)
-              }
-              return chat
+            let online = Dictionary(live.filter(\.online).map { ($0.host.atem_device_id, $0.recentChats) }) { first, _ in first }
+            let current = PhoneRecentChats.current(store.entries, online: online).filter { chat in
+              chat.target.account_id == membership.accountId() &&
+                membership.host(hostId: chat.target.atem_device_id)?.hostTrustGen == chat.target.host_trust_gen
             }
             savedChats = current.map { $0.presentation(owner: owner) }
             do { try store.save(current) } catch { recentChatStore = nil }

@@ -30,6 +30,7 @@ struct PhoneRecentChat: Codable, Equatable {
 
 @MainActor
 final class PhoneRecentChats {
+  private static let limit = 32
   let scope: String
   private let store: RemoteRecoveryStore
   private(set) var entries: [PhoneRecentChat] = []
@@ -44,7 +45,7 @@ final class PhoneRecentChats {
     guard let data = try store.read(), !data.isEmpty else { return }
     guard data.count <= 131072 else { throw RemoteRecoveryError.invalidCheckpoint }
     let rows = try JSONDecoder().decode([PhoneRecentChat].self, from: data)
-    guard rows.count <= 32, Set(rows.map(\.target)).count == rows.count,
+    guard rows.count <= Self.limit, Set(rows.map(\.target)).count == rows.count,
           rows.allSatisfy({ $0.target.valid && !$0.name.isEmpty && $0.name.utf8.count <= 256 &&
             $0.provider.utf8.count <= 128 && $0.activitySince <= AtemSessionWire.maximumCounter }) else {
       throw RemoteRecoveryError.invalidCheckpoint
@@ -53,7 +54,17 @@ final class PhoneRecentChats {
   }
 
   func remember(_ chat: PhoneRecentChat) throws {
-    try save(Array(([chat] + entries.filter { $0.target != chat.target }).prefix(32)))
+    try save(Array(([chat] + entries.filter { $0.target != chat.target }).prefix(Self.limit)))
+  }
+
+  /// What Chats shows until a host is connected: the chats that `online` hosts have now, and those saved of the others.
+  static func current(_ saved: [PhoneRecentChat], online: [String: [PhoneRecentChat]]) -> [PhoneRecentChat] {
+    let now = Dictionary(online.values.joined().map { ($0.target, $0) }) { first, _ in first }
+    let kept = saved.compactMap { online[$0.target.atem_device_id] == nil ? $0 : now[$0.target] }
+    let known = Set(kept.map(\.target))
+    let new = now.values.filter { !known.contains($0.target) }
+      .sorted { ($1.activitySince, $0.target.session_id) < ($0.activitySince, $1.target.session_id) }
+    return Array((kept + new).prefix(limit))
   }
 
   func save(_ next: [PhoneRecentChat]) throws {
@@ -643,6 +654,11 @@ final class PhoneAgentWorkspace {
           welcome?.features.contains("chat.history_end") == true else { return nil }
     return PhoneRecentChat(target: target, name: row.cwd_label.isEmpty ? row.session_id : row.cwd_label,
       provider: row.provider, activitySince: row.activity_since)
+  }
+
+  var recentChats: [PhoneRecentChat] {
+    guard let client = sessionClient else { return [] }
+    return client.registry.values.compactMap { client.target(sessionId: $0.session_id, process: $0.process_gen).flatMap(recentChat) }
   }
 
   var openedConversation: PhoneRecentChat? { selected.flatMap(recentChat) }
