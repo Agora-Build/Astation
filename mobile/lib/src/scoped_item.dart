@@ -566,9 +566,10 @@ class ScopePick {
   static const inScope = 'It’s already in this scope.';
   static const badName =
       "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit.";
-  static const reservedName = 'atem.names';
-  static const nameReserved =
-      'Atem keeps its list of names under that name. Pick another.';
+
+  /// Where Atem keeps the list of names, and the agent tools.
+  static const reservedNames = {'atem.names', 'atem.tools'};
+  static const nameReserved = 'Atem uses that name itself. Pick another.';
   static const badValue = 'Enter a value with no NUL character.';
   static const valueShown =
       'This value has several lines, so it is shown while you edit it.';
@@ -710,7 +711,7 @@ class ScopePick {
         );
       }
       if (!_name.hasMatch(named)) return const ScopedEdit.refused(badName);
-      if (named.toLowerCase() == reservedName) {
+      if (reservedNames.contains(named.toLowerCase())) {
         return const ScopedEdit.refused(nameReserved);
       }
       if (valueRefusal(value) case final refusal?) {

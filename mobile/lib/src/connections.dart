@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_sheet.dart';
 import 'account_connection.dart';
 import 'account_group.dart';
 import 'account_widgets.dart';
@@ -249,6 +250,10 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           if (!_current)
             const Text('Go back and open Connections again.', style: mutedText)
           else ...[
+            if (item == null) ...[
+              const Text(ConnectionRules.lead, style: mutedText),
+              if (_problem != null) const SizedBox(height: 14),
+            ],
             if (_problem != null && _lost)
               StartOver(
                 controller: controller,
@@ -279,7 +284,6 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   );
 
   List<Widget> _list(_Loaded loaded, Map<String, String> hosts) => [
-    const Text(ConnectionRules.lead, style: mutedText),
     if (loaded.connections.isEmpty) ...[
       const SizedBox(height: 14),
       const Text(ConnectionRules.empty, style: mutedText),
@@ -465,9 +469,8 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   hosts,
                 );
                 _sheet(
-                  _AccessSheet(
+                  AccessSheet(
                     access: access,
-                    item: item,
                     onSave: (places) => save(
                       access.reason,
                       (row) => row.copyWith(places: places),
@@ -578,63 +581,6 @@ class _PickSheetState extends State<_PickSheet> with SheetSaving {
             key: const ValueKey('pick-note'),
             style: const TextStyle(color: AppColors.amber, fontSize: 13),
           ),
-        ],
-      ],
-    );
-  }
-}
-
-class _AccessSheet extends StatefulWidget {
-  const _AccessSheet({
-    required this.access,
-    required this.item,
-    required this.onSave,
-  });
-  final ConnectionAccess access;
-  final ConnectionItem item;
-  final Future<String?> Function(List<ConnectionPlace>) onSave;
-
-  @override
-  State<_AccessSheet> createState() => _AccessSheetState();
-}
-
-class _AccessSheetState extends State<_AccessSheet> with SheetSaving {
-  late final ticked = widget.access.ticked(widget.item);
-
-  @override
-  Widget build(BuildContext context) {
-    final access = widget.access;
-    final everywhere = ticked.contains(ConnectionPlace.global);
-    return AccountSheet(
-      title: access.title,
-      text: ConnectionAccess.text,
-      problem: problem,
-      button: 'Save with $deviceCheck',
-      onSave: saving
-          ? null
-          : () => run(
-              () async =>
-                  access.refusal(ticked) ??
-                  await widget.onSave(access.places(ticked)),
-            ),
-      children: [
-        const SizedBox(height: 6),
-        for (final part in access.parts) ...[
-          if (part.title.isNotEmpty) SectionLabel(part.title),
-          for (final row in part.rows)
-            SheetTick(
-              key: ValueKey('access-${row.place.scope}-${row.place.id ?? ''}'),
-              title: row.title,
-              sub: row.detail,
-              value: ticked.contains(row.place),
-              // Every host covers the rest.
-              onChanged: everywhere && row.place != ConnectionPlace.global
-                  ? null
-                  : (on) => setState(
-                      () =>
-                          on ? ticked.add(row.place) : ticked.remove(row.place),
-                    ),
-            ),
         ],
       ],
     );

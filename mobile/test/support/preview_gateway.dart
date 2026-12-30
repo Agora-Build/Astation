@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
+import 'package:astation_mobile/src/agent_tool.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/host_lock.dart';
+import 'package:astation_mobile/src/mcp_server.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
@@ -371,6 +373,137 @@ class PreviewGateway implements AstationGateway {
     ];
     this.connections = [...connections];
     connectionNames = names.toJson();
+  }
+
+  /// What agents are told, as last saved, and each save's list.
+  AgentTools tools = const AgentTools(revision: '0');
+  final toolSaves = <List<AgentTool>>[];
+
+  /// What the next save of the tools or of a server fails with.
+  GatewayFailure? toolFailure, serverFailure;
+
+  @override
+  Future<AgentTools> agentTools(String context, String account) async {
+    _readable();
+    return tools;
+  }
+
+  @override
+  Future<void> saveAgentTools(
+    String context,
+    String account,
+    List<AgentTool> entries,
+    String revision,
+  ) async {
+    toolSaves.add(entries);
+    if (toolFailure case final failure?) throw failure;
+    _newest(revision, tools.revision);
+    tools = AgentTools(
+      revision: '${toolSaves.length}',
+      version: tools.version + 1,
+      entries: entries,
+      hosts: tools.hosts,
+    );
+  }
+
+  /// The MCP servers, as last saved, and each change as it is sent. They have
+  /// one revision with the connections.
+  List<McpServer> servers = [];
+  final serverChanges = <(String, Map<String, Object?>)>[];
+
+  /// What a read of the servers fails with, and what pasted JSON holds.
+  String? serverReadFailure;
+  PastedServers pasted = (servers: const [], refusal: null);
+  final pastedTexts = <String>[];
+
+  static void _newest(String revision, String newest) {
+    if (revision == newest) return;
+    throw const GatewayFailure(GatewayFailure.stale, 'It changed.');
+  }
+
+  void _changeServers(
+    String change,
+    Map<String, Object?> sent,
+    String revision,
+    List<McpServer> Function() next,
+  ) {
+    serverChanges.add((change, sent));
+    if (serverFailure case final failure?) throw failure;
+    _newest(revision, '$connectionRevision');
+    connectionRevision++;
+    servers = next();
+  }
+
+  @override
+  Future<McpServers> mcpServers(String context, String account) async {
+    if (serverReadFailure case final failure?) {
+      throw GatewayFailure('preview', failure);
+    }
+    _readable();
+    return (servers: [...servers], revision: '$connectionRevision');
+  }
+
+  @override
+  Future<void> saveMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision, {
+    List<McpKeyEdit>? keys,
+  }) async => _changeServers('save', server.toJson(keys), revision, () {
+    final saved = McpServer(
+      ref: 'MCP:${server.name}',
+      name: server.name,
+      on: server.on,
+      places: server.places,
+      url: server.url,
+      command: server.command,
+      args: server.args,
+      keys: [
+        ...?keys?.map((edit) => edit.key),
+        if (keys == null) ...server.keys,
+      ],
+    );
+    return [
+      for (final row in servers) row.ref == server.ref ? saved : row,
+      if (server.ref == null) saved,
+    ];
+  });
+
+  @override
+  Future<void> changeMcpKey(
+    String context,
+    String account,
+    McpServer server,
+    McpKeyEdit key,
+    String revision,
+  ) async => _changeServers(
+    'key',
+    {'ref': server.ref, ...key.toJson()},
+    revision,
+    () => servers,
+  );
+
+  @override
+  Future<void> deleteMcpServer(
+    String context,
+    String account,
+    McpServer server,
+    String revision,
+  ) async => _changeServers(
+    'delete',
+    {'ref': server.ref},
+    revision,
+    () => [
+      for (final row in servers)
+        if (row.ref != server.ref) row,
+    ],
+  );
+
+  @override
+  Future<PastedServers> readMcpSettings(String text) async {
+    pastedTexts.add(text);
+    return pasted;
   }
 
   /// The account's credentials, facts and vaults, as last saved.
