@@ -154,13 +154,14 @@ public final class RemoteTalk: ObservableObject {
         case .started(let started):
             state = .on
             (startedAt, lastWords) = (now(), now())
-            voice.join(started)
             clock = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     self?.tick()
                 }
             }
+            // It may fail at once, which ends this and the clock.
+            voice.join(started)
         case .resumed: break
         case .call(let id, let tool): carryOut(tool, for: id)
         case .ended(let reason): end(Self.ending(reason))
