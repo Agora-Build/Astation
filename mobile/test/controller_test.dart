@@ -556,6 +556,16 @@ void main() {
         'Bash: echo hi',
       );
       expect(
+        latestLine([
+          message(
+            '',
+            role: MessageRole.user,
+            tools: const [ToolActivity(title: 'Command', detail: 'echo hi')],
+          ),
+        ]),
+        'Command: echo hi',
+      );
+      expect(
         latestLine([message('2*3 and snake_case_name')]),
         '2*3 and snake_case_name',
       );

@@ -1779,16 +1779,9 @@ class MessageView extends StatelessWidget {
     if (role == MessageRole.user) return _sent(context);
     final words = !_wordless(message);
     final next = this.next?.role == role ? this.next : null;
-    final toolsAbove =
-        !words && previous?.role == role && previous!.tools.isNotEmpty;
-    final toolsBelow =
-        message.tools.isNotEmpty &&
-        next != null &&
-        _wordless(next) &&
-        next.tools.isNotEmpty;
     return Padding(
       padding: EdgeInsets.only(
-        bottom: toolsBelow
+        bottom: _toolsBelow
             ? 0
             : next != null
             ? 14
@@ -1813,24 +1806,9 @@ class MessageView extends StatelessWidget {
             ),
           if (words) _markdown(context, controller, message.markdown),
           if (message.tools.isNotEmpty)
-            Container(
-              margin: EdgeInsets.only(top: words ? 10 : 0),
-              padding: EdgeInsets.fromLTRB(
-                12,
-                toolsAbove ? 0 : 5,
-                8,
-                toolsBelow ? 0 : 5,
-              ),
-              decoration: BoxDecoration(
-                color: AppColors.paper,
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(toolsAbove ? 0 : 14),
-                  bottom: Radius.circular(toolsBelow ? 0 : 14),
-                ),
-              ),
-              child: Column(
-                children: [for (final tool in message.tools) _ToolRow(tool)],
-              ),
+            Padding(
+              padding: EdgeInsets.only(top: words ? 10 : 0),
+              child: _tools(),
             ),
           // A step on the way to the answer needs no buttons: holding its words
           // copies them.
@@ -1847,6 +1825,34 @@ class MessageView extends StatelessWidget {
                   : _actions(context),
             ),
         ],
+      ),
+    );
+  }
+
+  bool get _toolsAbove =>
+      _wordless(message) &&
+      previous?.role == message.role &&
+      previous!.tools.isNotEmpty;
+
+  bool get _toolsBelow =>
+      message.tools.isNotEmpty &&
+      next?.role == message.role &&
+      _wordless(next!) &&
+      next!.tools.isNotEmpty;
+
+  Widget _tools() {
+    final above = _toolsAbove, below = _toolsBelow;
+    return Container(
+      padding: EdgeInsets.fromLTRB(12, above ? 0 : 5, 8, below ? 0 : 5),
+      decoration: BoxDecoration(
+        color: AppColors.paper,
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(above ? 0 : 14),
+          bottom: Radius.circular(below ? 0 : 14),
+        ),
+      ),
+      child: Column(
+        children: [for (final tool in message.tools) _ToolRow(tool)],
       ),
     );
   }
@@ -1885,13 +1891,23 @@ class MessageView extends StatelessWidget {
     );
   }
 
-  /// Claude Code's own notes as lines, then what the owner or another agent
-  /// sent this one.
+  /// Claude Code's own notes as lines, what was run in its terminal, then what
+  /// the owner or another agent sent this one.
   Widget _sent(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       for (final note in message.notes) _NoteLine(note, message.createdAt),
-      if (message.notes.isEmpty || !_wordless(message)) _bubble(context),
+      if (message.tools.isNotEmpty)
+        Padding(
+          padding: EdgeInsets.only(bottom: _toolsBelow ? 0 : 22),
+          child: _Terminal(
+            message.tools,
+            above: _toolsAbove,
+            below: _toolsBelow,
+          ),
+        ),
+      if (!_wordless(message) || message.notes.isEmpty && message.tools.isEmpty)
+        _bubble(context),
     ],
   );
 
@@ -2895,6 +2911,124 @@ class _ToolRowState extends State<_ToolRow> {
       ),
     );
   }
+}
+
+/// What somebody ran in the agent's terminal, as a terminal shows it: the
+/// command, then what it printed. Claude Code writes the two as messages of
+/// their own, so the one [above] and the one [below] share its card.
+class _Terminal extends StatelessWidget {
+  const _Terminal(this.lines, {required this.above, required this.below});
+  final List<ToolActivity> lines;
+  final bool above, below;
+
+  static const _text = TextStyle(
+    fontFamily: 'PlexMono',
+    fontSize: 12.5,
+    height: 1.5,
+    color: Color(0xFFF1F3EC),
+  );
+  static const _prompt = Color(0xFFA3C585);
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: EdgeInsets.fromLTRB(14, above ? 0 : 12, 14, below ? 6 : 13),
+    decoration: BoxDecoration(
+      color: AppColors.ink,
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(above ? 0 : 14),
+        bottom: Radius.circular(below ? 0 : 14),
+      ),
+    ),
+    child: SelectionArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
+        children: [
+          for (final line in lines)
+            if (line.title == 'Command')
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // The arrow itself, not its square, starts the line.
+                  Transform.translate(
+                    offset: const Offset(-6, 0),
+                    child: const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 19,
+                      color: _prompt,
+                      semanticLabel: 'Command',
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      line.detail,
+                      style: _text.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              )
+            else
+              _Printed(
+                line.detail,
+                style: _text.copyWith(
+                  color: line.title == 'Errors'
+                      ? const Color(0xFFF2A79D)
+                      : const Color(0xFFBCC5B6),
+                ),
+                button: _prompt,
+              ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// What a command printed. Much of it starts folded.
+class _Printed extends StatefulWidget {
+  const _Printed(this.text, {required this.style, required this.button});
+  final String text;
+  final TextStyle style;
+  final Color button;
+
+  @override
+  State<_Printed> createState() => _PrintedState();
+}
+
+class _PrintedState extends State<_Printed> {
+  bool open = false;
+
+  /// How it starts, or null when folding away the rest would be more in the
+  /// way than the text.
+  late final _start = () {
+    final lines = widget.text.split('\n');
+    if (lines.length <= 9 && widget.text.length <= 600) return null;
+    final start = lines.take(6).join('\n');
+    return start.length > 400 ? '${start.substring(0, 400)}…' : start;
+  }();
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(open ? widget.text : _start ?? widget.text, style: widget.style),
+      if (_start != null)
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: widget.button,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(44, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontFamily: 'PlexSans',
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          onPressed: () => setState(() => open = !open),
+          child: Text(open ? 'Show less' : 'Show all'),
+        ),
+    ],
+  );
 }
 
 /// A long message starts folded, so the reply after it is near.

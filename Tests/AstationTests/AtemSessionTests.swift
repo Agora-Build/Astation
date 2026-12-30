@@ -2790,6 +2790,26 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(try sent([note], role: "assistant").parts, [note])
     }
 
+    func testACommandFromTheTerminalIsAToolAndNotTheOwnersMessage() throws {
+        func sent(_ parts: [String], role: String = "user") throws -> AgentChatWire {
+            let data: [String: Any] = ["v": 1, "op": "message", "conversationId": "c", "agentId": "a", "messageId": "m", "role": role,
+                "parts": parts.enumerated().map { ["id": "p\($0.offset)", "kind": "text", "markdown": $0.element] }]
+            return try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        func rows(_ parts: [String], role: String = "user") throws -> [String] {
+            try sent(parts, role: role).shown.parts.map { [$0.kind, $0.name, $0.summary ?? $0.markdown].compactMap { $0 }.joined(separator: " ") }
+        }
+        let command = "<bash-input> bash ~/x/check.sh</bash-input>"
+        XCTAssertEqual(try rows([command]), ["tool Command bash ~/x/check.sh"])
+        XCTAssertEqual(try rows(["<bash-stdout>Started.</bash-stdout><bash-stderr>no disk</bash-stderr>"]), ["tool Output Started.", "tool Errors no disk"])
+        XCTAssertEqual(try rows(["<bash-stdout></bash-stdout><bash-stderr></bash-stderr>"]), [])
+        XCTAssertEqual(try rows(["<bash-stdout>line", "\u{2026} (truncated)"]), ["tool Output line\n\n\u{2026} (truncated)"])
+        XCTAssertEqual(try rows([command + "\nIs it done?"]), ["tool Command bash ~/x/check.sh", "text Is it done?"])
+        XCTAssertEqual(try rows(["What is <bash-input>ls</bash-input>?"]), ["text What is <bash-input>ls</bash-input>?"])
+        XCTAssertEqual(try rows([command], role: "assistant"), ["text " + command])
+        XCTAssertEqual(try sent([command]).written, "", "it isn't offered as an earlier message")
+    }
+
     func testOverlappingAndRepeatedMiddleHistoryPreservesTheNewestSnapshot() throws {
         let f = SessionFixture(); try f.ready()
         try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
@@ -3878,6 +3898,18 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertFalse(texts.contains(ChatFileItem.size(picture.size)), "it shows as a picture")
         try FileManager.default.removeItem(at: ChatPictures.folder)
         XCTAssertNotNil(ChatPictures.image(ChatFileItem(picture)))
+    }
+
+    func testALongOutputOfACommandOpensOnAClick() throws {
+        let printed = (1...12).map { "check-\($0).log" }.joined(separator: "\n")
+        for (id, text) in [("m1", "<bash-input>ls</bash-input>"), ("m2", "<bash-stdout>\(printed)</bash-stdout><bash-stderr>no disk</bash-stderr>"),
+                           ("m3", "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>")] {
+            try event("message", own(id, text: text, files: [], history: true))
+        }
+        try endPage()
+        XCTAssertEqual(texts, ["Command", "ls", (1...6).map { "check-\($0).log" }.joined(separator: "\n"), "Show all", "no disk"])
+        try press("Show all")
+        XCTAssertEqual(texts, ["Command", "ls", printed, "Show less", "no disk"])
     }
 
     /// Nothing shows the reader's buttons under a note.

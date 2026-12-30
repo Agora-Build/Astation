@@ -2634,14 +2634,15 @@ String latestLine(List<ChatMessage> messages) {
     final user = message.role == MessageRole.user;
     final framed = user ? FramedPrompt.parse(message.markdown) : null;
     var text = plainLine(framed?.text ?? message.markdown);
-    if (text.isEmpty && message.tools.isNotEmpty) {
+    final written = text.isNotEmpty;
+    if (!written && message.tools.isNotEmpty) {
       final tool = message.tools.last;
       text = plainLine(
         tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
       );
     }
     if (text.isEmpty) continue;
-    if (user) {
+    if (user && written) {
       final from = switch (framed?.isTask) {
         true => 'Task',
         false => 'Message',

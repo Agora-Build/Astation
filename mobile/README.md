@@ -270,7 +270,8 @@ and choose a running agent to read its chat. The chat opens at the latest reply
 and follows new output. Scroll up to read older messages; they load by themselves
 and what you are reading stays in place. **Retry** shows only when loading fails.
 Scroll to the bottom to follow replies again. A thin line shows when one of
-Claude Code's background commands or agents finished. Tap a web address to open it
+Claude Code's background commands or agents finished. A command run with `!` in
+its terminal shows as in a terminal, with its output. Tap a web address to open it
 in the browser. Reading leaves the current controller in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. To hand control
 to another device while keeping the chat open, tap **Conversation details → Release control**.

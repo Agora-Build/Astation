@@ -169,6 +169,44 @@ void main() {
     );
   });
 
+  testWidgets(
+    'a command from the terminal shows as one, not as the owner\'s message',
+    (tester) async {
+      ChatMessage sent(String id, String text) =>
+          _message(id, MessageRole.user, text).withoutNotes!;
+      final close = await _show(tester, [
+        sent('i', '<bash-input> bash ~/x/check.sh</bash-input>'),
+        sent(
+          'o',
+          '<bash-stdout>Started.\nIt takes 4 minutes.</bash-stdout>'
+              '<bash-stderr>no disk</bash-stderr>',
+        ),
+        _message('a', MessageRole.assistant, 'I will wait.'),
+        sent('l', '<bash-stdout>${'line\n' * 11}the end</bash-stdout>'),
+      ]);
+      expect(find.textContaining('bash-'), findsNothing);
+      // Only the agent's answer is a message.
+      expect(find.byType(MarkdownBody), findsOneWidget);
+      expect(find.bySemanticsLabel('Command'), findsOneWidget);
+      expect(find.text('bash ~/x/check.sh'), findsOneWidget);
+      expect(find.text('Started.\nIt takes 4 minutes.'), findsOneWidget);
+      expect(find.text('no disk'), findsOneWidget);
+      // One card, though they are two messages.
+      final cards = find.byType(SelectionArea);
+      expect(
+        tester.getTopLeft(cards.at(1)).dy -
+            tester.getBottomLeft(cards.first).dy,
+        lessThan(8),
+      );
+
+      expect(find.textContaining('the end'), findsNothing);
+      await tester.tap(find.text('Show all'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('the end'), findsOneWidget);
+      await close();
+    },
+  );
+
   testWidgets('a long message starts folded', (tester) async {
     final long = '${'word ' * 400}end of it';
     final close = await _show(tester, [

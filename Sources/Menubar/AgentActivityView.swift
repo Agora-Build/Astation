@@ -32,6 +32,7 @@ struct AgentChatTimeline: View {
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
     @State private var spots = ChatSpots()
+    private static let spacing: CGFloat = 9
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
          host: String = "the host", recall: ChatRecall? = nil) {
@@ -45,7 +46,7 @@ struct AgentChatTimeline: View {
         let _ = connect(spots)
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: Self.spacing) {
                 if let client {
                     chat(client, snapshot, messages)
                 } else {
@@ -132,8 +133,10 @@ struct AgentChatTimeline: View {
                 ProgressView("Loading messages...")
             }
             OlderMessages(client: client, target: target, snapshot: snapshot)
-            ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
-                AgentActivityMessageView(message: message, foot: foot, narrow: narrow, host: host, spots: spots).equatable()
+            let joins = messages.indices.map { TerminalJoin(messages, at: $0) }
+            ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
+                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host, spots: spots).equatable()
+                    .padding(.top, join.above ? -Self.spacing : 0)
             }
             // The first page shows as a whole, and may have one of these.
             if snapshot.loaded || snapshot.closed {
@@ -302,11 +305,17 @@ extension AgentChatWire {
         return FramedTask.parse(parts.compactMap(\.markdown).joined())
     }
 
-    /// The parts somebody sent, and a line for each note Claude Code put among them.
+    /// The parts somebody sent, and a line for each note Claude Code put among them. What was run in its terminal is a tool.
     var shown: (parts: [AgentChatPart], notes: [PromptNote]) {
         guard role == "user" else { return (parts ?? [], []) }
-        var notes: [PromptNote] = []
-        let parts = (parts ?? []).compactMap { part -> AgentChatPart? in
+        var notes: [PromptNote] = [], sent = parts ?? []
+        // Atem says in a part of its own that it cut a text short.
+        let text = sent.compactMap(\.markdown).joined(separator: "\n\n"), (ran, rest) = TerminalText.split(text)
+        if rest != text {
+            sent = ran.enumerated().map { AgentChatPart(id: "terminal-\($0.offset)", kind: "tool", name: $0.element.kind.rawValue, summary: $0.element.text) }
+                + [AgentChatPart(id: "rest", kind: "text", markdown: rest.trimmingCharacters(in: .whitespacesAndNewlines))] + sent.filter { $0.kind != "text" }
+        }
+        let parts = sent.compactMap { part -> AgentChatPart? in
             guard part.kind == "text", let markdown = part.markdown else { return part }
             let split = PromptNote.split(markdown)
             notes += split.notes
@@ -344,11 +353,18 @@ extension AgentChatWire {
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
         if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.map(\.name).joined(separator: "\n"), fromAgent: false) }
-        let tools = (parts ?? []).map { [$0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n") }
+        let tools = shown.parts.map { [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n") }
         return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
     }
 
     fileprivate var rowID: String { messageId ?? "" }
+
+    /// Only what was run in the agent's terminal, or what that printed.
+    fileprivate var isTerminal: Bool {
+        guard role == "user", parts?.contains(where: { $0.markdown?.contains("<bash-") == true }) == true else { return false }
+        let shown = shown
+        return shown.notes.isEmpty && files?.isEmpty != false && !shown.parts.isEmpty && shown.parts.allSatisfy { $0.kind == "tool" }
+    }
 
     fileprivate var isShown: Bool {
         let shown = shown
@@ -389,14 +405,26 @@ extension View {
     }
 }
 
+/// Claude Code writes a command and what it printed as messages of their own. They share one card.
+private struct TerminalJoin: Equatable {
+    var above = false, below = false
+
+    init(_ messages: [AgentChatWire], at index: Int) {
+        guard messages[index].isTerminal else { return }
+        above = index > 0 && messages[index - 1].isTerminal
+        below = index + 1 < messages.count && messages[index + 1].isTerminal
+    }
+}
+
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
     let foot: MessageFoot
+    let join: TerminalJoin
     let narrow: Bool
     let host: String
     let spots: ChatSpots
 
-    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.narrow == b.narrow && a.host == b.host }
+    static func == (a: Self, b: Self) -> Bool { a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host }
 
     var body: some View {
         let framed = message.framed, own = message.role == "user"
@@ -405,7 +433,14 @@ private struct AgentActivityMessageView: View, Equatable {
             ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
                 note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
             }
-            if framed != nil || !parts.isEmpty || !files.isEmpty { bubble(framed, parts, files, own: own) }
+            let ran = own ? parts.filter { $0.kind == "tool" } : [], sent = own ? parts.filter { $0.kind != "tool" } : parts
+            if !ran.isEmpty {
+                TerminalCard(lines: ran, join: join)
+                    .spot(ChatSpot(message: message.rowID), in: spots)
+                    .padding(.trailing, narrow ? 40 : 90)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if framed != nil || !sent.isEmpty || !files.isEmpty { bubble(framed, sent, files, own: own) }
         }
     }
 
@@ -465,6 +500,63 @@ private struct AgentActivityMessageView: View, Equatable {
             if let note = part.note { Text(note).font(.caption) }
             if let reason = part.reason {
                 Text(reason.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// What somebody ran in the agent's terminal, as a terminal shows it: the command, then what it printed.
+private struct TerminalCard: View {
+    let lines: [AgentChatPart]
+    let join: TerminalJoin
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: join.above ? 0 : 12, bottomLeadingRadius: join.below ? 0 : 12,
+            bottomTrailingRadius: join.below ? 0 : 12, topTrailingRadius: join.above ? 0 : 12)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(lines, id: \.id) { line in
+                let text = line.summary ?? ""
+                switch line.name.flatMap(TerminalText.Kind.init) {
+                case .command, nil:
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(WindowLook.terminalPrompt)
+                            .accessibilityLabel("Command")
+                        Text(text).fontWeight(.semibold).foregroundStyle(WindowLook.terminalText)
+                    }
+                case .output: Printed(text: text).foregroundStyle(WindowLook.terminalOutput)
+                case .errors: Printed(text: text).foregroundStyle(WindowLook.terminalErrors)
+                }
+            }
+        }
+        .font(.callout.monospaced())
+        .textSelection(.enabled)
+        // As wide as a terminal, so the cards that belong together are one.
+        .frame(maxWidth: 640, alignment: .leading)
+        .padding(EdgeInsets(top: join.above ? 0 : 10, leading: 14, bottom: join.below ? 6 : 11, trailing: 14))
+        .background(WindowLook.terminal, in: shape)
+    }
+
+    /// Much output starts folded, so the reply after it is near.
+    private struct Printed: View {
+        let text: String
+        @State private var open = false
+
+        /// Folding away only a little would be more in the way than the text.
+        private var start: String? {
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            guard lines.count > 9 || text.count > 600 else { return nil }
+            let start = lines.prefix(6).joined(separator: "\n")
+            return start.count > 400 ? start.prefix(400) + "…" : start
+        }
+
+        var body: some View {
+            let start = start
+            VStack(alignment: .leading, spacing: 5) {
+                Text(open ? text : start ?? text)
+                if start != nil {
+                    Button(open ? "Show less" : "Show all") { open.toggle() }
+                        .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(WindowLook.terminalPrompt)
+                }
             }
         }
     }

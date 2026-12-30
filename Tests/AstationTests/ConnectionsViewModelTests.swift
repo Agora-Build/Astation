@@ -105,6 +105,11 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(known.lastMessage, "The build passes on main")
         XCTAssertTrue(known.isWaiting)
 
+        for (preview, line) in [("<bash-input>swift build</bash-input>", "Command: swift build"), ("<bash-stdout>Built in 9 s", "Output: Built in 9 s"),
+                                ("<bash-stdout></bash-stdout><bash-stderr></bash-stderr>", nil)] {
+            XCTAssertEqual(try agent(["last_message": ["preview": preview]]).lastMessage, line)
+        }
+
         let bare = try agent([:])
         XCTAssertEqual(bare.detail, "Claude Code", "no model is reported")
         XCTAssertNil(bare.groupID)

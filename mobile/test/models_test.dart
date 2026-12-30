@@ -1134,6 +1134,7 @@ void main() {
     shown([
       '<task-notification>\n${'<summary>\n' * 25000}',
       '<system-reminder\n' * 15000,
+      '<bash-stdout>\n' * 15000,
     ]);
     expect(DateTime.now().difference(started).inSeconds, lessThan(2));
     expect(shown([done], role: 'assistant'), [done]);
@@ -1155,6 +1156,32 @@ void main() {
     ]);
     expect(noted.last.notes.single.outcome, NoteOutcome.news);
     expect(noted.last.notes.single.summary, 'Background command "Wait" ended');
+
+    List<List<String>> tools(List<String> sent) => [
+      for (final message in read(sent))
+        [for (final tool in message.tools) '${tool.title}: ${tool.detail}'],
+    ];
+    const command = "<bash-input> echo '&lt;' && ls</bash-input>";
+    const ran = [
+      command,
+      '<bash-stdout>Started.\n&lt;system-reminder&gt; &amp;lt;\n</bash-stdout>'
+          '<bash-stderr>\nno disk\n</bash-stderr>',
+      '<bash-stdout></bash-stdout><bash-stderr></bash-stderr>',
+      '<bash-stdout>cut short\n\n… (truncated)',
+      '$command\nIs it done?',
+      'What is <bash-input>ls</bash-input>?',
+      'Why?\n<bash-stdout>x</bash-stdout>',
+    ];
+    expect(tools(ran), [
+      ["Command: echo '&lt;' && ls"],
+      ['Output: Started.\n<system-reminder> &lt;', 'Errors: no disk'],
+      ['Output: cut short\n\n… (truncated)'],
+      ["Command: echo '&lt;' && ls"],
+      <String>[],
+      <String>[],
+    ]);
+    expect(shown(ran), ['', '', '', 'Is it done?', ran[5], ran[6]]);
+    expect(shown([command], role: 'assistant'), [command]);
   });
   group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset

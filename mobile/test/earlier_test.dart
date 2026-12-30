@@ -132,6 +132,7 @@ void main() {
         _message(6, _framed('task', 'service:chisel', 'a mark')),
         _message(7, _framed('message', 'member:phone', 'a note')),
         _message(8, 'continue'),
+        _message(9, '<bash-input>ls</bash-input>').withoutNotes!,
       ]);
       expect(texts(earlier, _chat), ['continue', 'check the build', 'fix it']);
       expect(texts(earlier, _target('two')), isEmpty);

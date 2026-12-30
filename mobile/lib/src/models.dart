@@ -624,6 +624,12 @@ class ChatMessage {
     multiLine: true,
   );
 
+  // What somebody ran in Claude Code's terminal with `!`, and what it printed.
+  // The Mac's twin is `TerminalText.split`.
+  static final _terminal = RegExp(
+    r'\s*<bash-(input|stdout|stderr)>([\s\S]*?)(?:</bash-\1>|(?![\s\S]))',
+  );
+
   static String? _field(String note, String name) {
     final start = note.indexOf('<$name>');
     final end = start < 0 ? -1 : note.indexOf('</$name>', start);
@@ -645,12 +651,36 @@ class ChatMessage {
     });
   }
 
-  /// The words its sender wrote and a line for each note that has one, or null
-  /// when that leaves nothing.
+  /// The words its sender wrote, a line for each note that has one and a tool
+  /// for a command it begins with, or null when that leaves nothing.
   ChatMessage? get withoutNotes {
-    if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
-    final words = markdown.replaceAll(_notes, '').trim();
-    final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
+    if (role != MessageRole.user) return this;
+    final tools = [...this.tools];
+    var start = 0;
+    while (true) {
+      final part = _terminal.matchAsPrefix(markdown, start);
+      if (part == null) break;
+      start = part.end;
+      var detail = part[2]!.trim();
+      if (detail.isEmpty) continue;
+      // Claude Code escapes what a command printed, not the command.
+      if (part[1] != 'input') {
+        detail = detail
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&');
+      }
+      final title = switch (part[1]) {
+        'input' => 'Command',
+        'stdout' => 'Output',
+        _ => 'Errors',
+      };
+      tools.add(ToolActivity(title: title, detail: detail));
+    }
+    final sent = markdown.substring(start);
+    if (start == 0 && !_notes.hasMatch(sent)) return this;
+    final words = sent.replaceAll(_notes, '').trim();
+    final notes = _notes.allMatches(sent).map(_note).nonNulls.toList();
     if (words.isEmpty && tools.isEmpty && notes.isEmpty && files.isEmpty) {
       return null;
     }
