@@ -87,7 +87,7 @@ final class ChatFileSender: ObservableObject {
             var at: TimeInterval
             var attachment: String?
         }
-        fileprivate var requestID: String
+        fileprivate(set) var requestID: String
         fileprivate var submitted: Submission?
         fileprivate var tries = 0
         fileprivate var takeover: AtemSessionController?

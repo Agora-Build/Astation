@@ -477,6 +477,48 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(client.context, renewed)
     }
 
+    /// A message with files goes out later, maybe when the owner is elsewhere. It mustn't leave this Mac in control then.
+    func testOnlyTheChatInFrontKeepsControl() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        f.hub.openStationHost(host)
+        let client = try XCTUnwrap(f.hub.sessionClient(for: id)), context = try XCTUnwrap(client.context)
+        let process = "22222222-2222-4222-8222-222222222222", runtime = "11111111-1111-4111-8111-111111111111"
+        var welcome = AtemSessionMessage(op: "welcome")
+        (welcome.revision, welcome.features, welcome.client_kind, welcome.permissions) = (9, AtemSessionWire.features.sorted(), "native", ["view", "control"])
+        (welcome.account_id, welcome.atem_device_id, welcome.host_trust_gen, welcome.runtime_gen) = (context.account, host, 1, runtime)
+        welcome.controller_session = "44444444-4444-4444-8444-444444444444"
+        welcome.attachment_gen = "33333333-3333-4333-8333-333333333333"
+        (welcome.authorization_ms_left, welcome.server_time) = (60_000, 1_760_500_000_000)
+        client.channelWelcomed(welcome, from: context.route)
+        var list = AtemSessionMessage(op: "sessions")
+        (list.runtime_gen, list.runtime_epoch, list.seq) = (runtime, 1, 1)
+        list.sessions = try ["ses-aaaaaaaaaaaa", "ses-bbbbbbbbbbbb"].map { session in
+            try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+                "session_id": session, "process_gen": process, "provider": "codex", "cwd_label": "Astation", "state": "running", "activity": "ready",
+                "activity_since": 1, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1] as [String: Any]))
+        }
+        client.receive(list, from: context.route)
+        let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        let open = try XCTUnwrap(client.target(sessionId: agents[0].id, process: process))
+        let other = try XCTUnwrap(client.target(sessionId: agents[1].id, process: process))
+        var front = true
+        controller.appIsActive = { front }
+
+        XCTAssertFalse(client.keepsControl(open), "its page isn't open")
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(controller.session?.target, open)
+        XCTAssertTrue(client.keepsControl(open))
+        XCTAssertFalse(client.keepsControl(other))
+        front = false
+        XCTAssertFalse(client.keepsControl(open), "the owner is in another app")
+        front = true
+        controller.open(clientId: id, agent: agents[1])
+        XCTAssertFalse(client.keepsControl(open))
+        XCTAssertTrue(client.keepsControl(other))
+        controller.close()
+        XCTAssertFalse(client.keepsControl(other))
+    }
+
     func testAMovedListOrTheHostsOwnConnectionClosesItsStationSession() async throws {
         let (f, box, membership) = try hub()
         f.hub.openStationHost(host)

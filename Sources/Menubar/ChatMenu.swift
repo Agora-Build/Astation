@@ -36,11 +36,11 @@ enum ChatAction {
     }
 
     /// The menu's items, in the blocks its lines separate.
-    static func menu(words: Bool, link: Bool, reply: Bool, explain: Bool) -> [[ChatAction]] {
-        let ai: [ChatAction] = (reply ? [.reply] : []) + (explain ? [.explain] : [])
+    static func menu(words: Bool, link: Bool, reply: Bool, explain: Bool, listen: Bool = true) -> [[ChatAction]] {
+        let ai: [ChatAction] = (reply ? [.reply] : []) + (explain ? [.explain] : []), player: [ChatAction] = listen ? [.listen] : []
         let blocks: [[ChatAction]] = link ? [[.openLink, .copyLink], [.copyMessage, .share], ai]
-            : words ? [[.copy, .copyMessage, .share], [.listen], ai, [.lookUp]]
-            : [[.copyMessage, .share], [.listen], ai]
+            : words ? [[.copy, .copyMessage, .share], player, ai, [.lookUp]]
+            : [[.copyMessage, .share], player, ai]
         return blocks.filter { !$0.isEmpty }
     }
 }
@@ -141,7 +141,8 @@ final class ChatMenuView: NSView {
         guard let (spot, frame) = spot(at: point), let offers = spots.offers(spot) else { return nil }
         let link = link(at: point), words = link == nil ? selection(in: frame)?.words : nil
         let menu = NSMenu()
-        for block in ChatAction.menu(words: words != nil, link: link != nil, reply: offers.reply, explain: offers.explain) {
+        // A note has no place for the reader's buttons.
+        for block in ChatAction.menu(words: words != nil, link: link != nil, reply: offers.reply, explain: offers.explain, listen: spot.note == nil) {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for action in block {
                 menu.addItem(Item(action, words: words) { [weak self] in

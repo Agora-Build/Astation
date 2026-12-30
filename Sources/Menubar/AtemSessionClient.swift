@@ -777,7 +777,9 @@ final class AtemSessionClient {
                 if message.code == "busy", operation.message.op == "submit" {
                     status = "Atem refused this request as busy. It will not be resent automatically."
                 } else if message.code == "lease_held" {
-                    status = "Another controller holds this session. Confirm Take over and send to continue."
+                    // A message with files says so itself.
+                    status = operation.message.payload?["files"] != nil ? Self.viewing
+                        : "Another controller holds this session. Confirm Take over and send to continue."
                 }
                 if message.code == "stale_target", operation.message.kind == "approval",
                    let id = operation.message.payload?["approval_id"]?.string {

@@ -8,14 +8,18 @@ final class MessageBoxTests: XCTestCase {
         @Published var text = ""
         @Published var sending = false
         var sent: [String] = []
+        var pasted: [ChatFileSource] = []
     }
     private struct Page: View {
         @ObservedObject var model: Model
         var body: some View {
             VStack(spacing: 0) {
                 ScrollView { Text("Chat").frame(maxWidth: .infinity) }
-                MessageBox(placeholder: "Message", text: $model.text) { model.sent.append(model.text) }
-                    .disabled(model.sending).padding()
+                MessageBox(placeholder: "Message", text: $model.text, send: { model.sent.append(model.text) }) { board in
+                    model.pasted = ChatFileSource.read(board)
+                    return !model.pasted.isEmpty
+                }
+                .disabled(model.sending).padding()
             }
         }
     }
@@ -107,5 +111,36 @@ final class MessageBoxTests: XCTestCase {
         try press("\r", 36, .shift)
         XCTAssertEqual(model.text, "a\nb")
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0))
+    }
+
+    func testPasteTakesFilesAndPicturesButKeepsText() throws {
+        let model = Model(), (editor, press) = try open(model), box = try XCTUnwrap(editor as? MessageTextView)
+        let paste = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        try press("a", 0, [])
+        let board = NSPasteboard.withUniqueName(), picture = Data([0x89, 0x50])
+        defer { board.releaseGlobally() }
+        box.board = board
+        func copy(_ fill: () -> Void) { board.clearContents(); fill() }
+
+        copy { board.writeObjects(["/tmp/a.txt", "/tmp/b.png"].map { NSURL(fileURLWithPath: $0) }) }
+        // Finder adds the names as text.
+        board.setString("a.txt", forType: .string)
+        XCTAssertTrue(box.validateUserInterfaceItem(paste))
+        box.paste(nil)
+        XCTAssertEqual(model.pasted.count, 2)
+        copy { board.setData(picture, forType: .png); board.setData(picture, forType: .tiff) }
+        XCTAssertTrue(box.validateUserInterfaceItem(paste))
+        box.paste(nil)
+        XCTAssertEqual(model.pasted.count, 1)
+        XCTAssertEqual(model.text, "a")
+
+        copy { board.setString("From a table", forType: .string); board.setData(picture, forType: .tiff) }
+        XCTAssertFalse(ChatFileSource.isOn(board))
+        XCTAssertTrue(ChatFileSource.read(board).isEmpty, "a web page and Excel copy a picture of the text too")
+        copy { board.writeObjects([NSURL(string: "https://example.org/a.png")!]) }
+        XCTAssertFalse(ChatFileSource.isOn(board), "a web address is text")
+        box.pasteFiles = nil
+        copy { board.setData(picture, forType: .png) }
+        XCTAssertTrue(ChatFileSource.isOn(board))
     }
 }

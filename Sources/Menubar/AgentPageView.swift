@@ -36,7 +36,7 @@ struct AgentPageView: View {
     private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
 
     private var hostName: String {
-        guard let client = hub.client(withId: opened.clientID) else { return "Host" }
+        guard let client = hub.client(withId: opened.clientID) else { return terminal.chat.map { hub.name(of: $0.atem_device_id) } ?? "Host" }
         return HostDisplayName.read(client.displayName) ?? client.label
     }
 
@@ -59,12 +59,20 @@ struct AgentPageView: View {
                                 taskField
                             }
                         } else if let session = terminal.session {
-                            AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0)
+                            AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
+                                files: terminal.files, host: hostName)
                         } else {
-                            Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
-                                .foregroundStyle(.secondary)
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 9) {
+                                    Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
+                                        .foregroundStyle(.secondary)
+                                    if let chat = terminal.chat {
+                                        WaitingMessages(terminal.files, client: nil, target: chat, host: hostName, narrow: beside > 0)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 22)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            }
                         }
                         if tab == .chat {
                             let approvals = approvals
@@ -76,7 +84,7 @@ struct AgentPageView: View {
                                 .padding(.bottom, 10)
                             }
                             Divider()
-                            composer
+                            ChatComposer(terminal: terminal, help: help, files: terminal.files)
                         }
                     }
                     .padding(.trailing, beside)
@@ -87,6 +95,7 @@ struct AgentPageView: View {
         .overlay(alignment: .trailing) {
             if let explanation { ExplainPanel(help: help, explanation: explanation).id(explanation.id) }
         }
+        .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.editable) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
@@ -152,16 +161,29 @@ struct AgentPageView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
     }
+}
 
-    private var composer: some View {
+private struct ChatComposer: View {
+    @ObservedObject var terminal: AgentTerminalController
+    @ObservedObject var help: ChatHelp
+    @ObservedObject var files: ChatFileBox
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            ChatFileTray(box: files)
             HStack(alignment: .bottom, spacing: 8) {
-                MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send)
+                ChatFileMenu(box: files) { [weak terminal] in terminal?.terminalView?.window }
                     .disabled(!terminal.composer.editable)
-                    .accessibilityLabel("Message")
+                MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send) { board in
+                    let pasted = ChatFileSource.read(board)
+                    files.add(pasted)
+                    return !pasted.isEmpty
+                }
+                .disabled(!terminal.composer.editable)
+                .accessibilityLabel("Message")
                 Button(terminal.composer.title, action: terminal.send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!terminal.composer.canSend)
+                    .disabled(!terminal.composer.canSend || files.reading > 0)
             }
             if let note = help.note {
                 Text(note).font(.caption).foregroundStyle(.red)

@@ -1,0 +1,270 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import XCTest
+@testable import Menubar
+
+@MainActor
+final class ChatFileBoxTests: XCTestCase {
+    private final class Prompt { var text = "" }
+    private var folder: URL!
+    private var kept: (copies: URL, pictures: URL)!
+    private let prompt = Prompt()
+    private lazy var box = ChatFileBox(prompt: Binding { [prompt] in prompt.text } set: { [prompt] in prompt.text = $0 }, sender: ChatFileSender())
+    private let target = AtemSessionTarget(account_id: "account-a", atem_device_id: "host-a", host_trust_gen: 1,
+        session_id: "ses-aaaaaaaaaaaa", process_gen: "22222222-2222-4222-8222-222222222222")
+    private let offline = AtemSessionClient(context: { nil }, send: { _, _ in false }, openChannel: { _ in })
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        kept = (ChatFileSource.folder, ChatPictures.folder)
+        (ChatFileSource.folder, ChatPictures.folder) = (folder.appendingPathComponent("copies"), folder.appendingPathComponent("pictures"))
+    }
+
+    override func tearDown() async throws {
+        (ChatFileSource.folder, ChatPictures.folder) = kept
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    private func file(_ name: String, _ data: Data = Data("text".utf8)) throws -> ChatFileSource {
+        let url = folder.appendingPathComponent(name)
+        try data.write(to: url)
+        return ChatFileSource(url)
+    }
+
+    private func png(_ type: NSBitmapImageRep.FileType = .png) throws -> Data {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 20, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        return try XCTUnwrap(bitmap.representation(using: type, properties: [:]))
+    }
+
+    private var copies: [String] { (try? FileManager.default.contentsOfDirectory(atPath: ChatFileSource.folder.path)) ?? [] }
+
+    private func settle(_ done: () -> Bool) async throws {
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(done())
+    }
+
+    func testFilesKeepTheirOrderAndTheRestSaysWhyNot() async throws {
+        let slow = ChatFileSource { try await Task.sleep(for: .milliseconds(80)); return .init(url: self.folder.appendingPathComponent("slow.txt")) }
+        _ = try file("slow.txt")
+        let big = folder.appendingPathComponent("database-backup.tar")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: nil))
+        try FileHandle(forWritingTo: big).truncate(atOffset: 52_428_801)
+        box.add([slow, ChatFileSource(big)])
+        box.add([try file("b.txt"), ChatFileSource(folder.appendingPathComponent("gone.txt")), ChatFileSource(folder)])
+        XCTAssertEqual(box.reading, 5)
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["slow.txt", "b.txt"])
+        XCTAssertEqual(box.notes, ["database-backup.tar is too big. A file can have up to 50 MB.", "gone.txt can’t be read.",
+            "\(folder.lastPathComponent) is a folder. Compress it first, then add the file."])
+
+        box.add(try (1...10).map { try file("\($0).txt") })
+        XCTAssertEqual(box.notes, [])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["slow.txt", "b.txt"] + (1...8).map { "\($0).txt" })
+        XCTAssertEqual(box.notes, ["A message can have up to 10 files."])
+        box.remove(box.drafts[1].id)
+        XCTAssertEqual(box.drafts.count, 9)
+        XCTAssertEqual(box.notes, [])
+    }
+
+    /// 64 by 32 pixels, to be shown turned to 32 by 64.
+    private let heic = Data(base64Encoded: """
+        AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAABhm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYA\
+        AAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAADnBpdG0AAAAAAAEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOZpcHJwAAAAxWlw\
+        Y28AAAATY29scm5jbHgAAgACAAaAAAAADGNsbGkAywBAAAAAFGlzcGUAAAAAAAAAQAAAACAAAAAJaXJvdAMAAAAQcGl4aQAAAAADCAgIAAAAcWh2Y0MBA3AA\
+        AACwAAAAAAAe8AD8/fj4AAALA6AAAQAXQAEMAf//A3AAAAMAsAAAAwAAAwAecCShAAEAI0IBAQNwAAADALAAAAMAAAMAHqAUIEHBjCOIe5FlU3AgIGAIogAB\
+        AAlEAcBiiyEBTJAAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAboAAAAxAAAAAW1kYXQAAAAAAAAAQQAAAC0oAa+i\
+        3u/uv/0Tb/Anpble9LSYWYSdg0H7PV2MbZZE6y5a1qa38f2AESfDZuA=
+        """)!
+
+    func testAHEICPictureGoesAsJPEG() async throws {
+        // Some apps name one JPEG.
+        box.add([try file("IMG_0412.HEIC", heic), try file("photo.jpeg", heic), try file("shot.png", try png())])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["IMG_0412.jpg", "photo.jpeg", "shot.png"])
+        XCTAssertEqual(box.drafts.map(\.mediaType), ["image/jpeg", "image/jpeg", "image/png"])
+        XCTAssertEqual(box.drafts.map(\.isCopy), [true, true, false])
+        for draft in box.drafts.prefix(2) {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(draft.url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, "public.jpeg")
+        }
+        let small = try XCTUnwrap(ChatPictures.image(ChatFileItem(box.drafts[0])))
+        XCTAssertEqual(small.size, NSSize(width: 32, height: 64), "it stands as it was taken")
+    }
+
+    func testAPastedPictureIsAScreenshotsPNG() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setData(try png(.tiff), forType: .tiff)
+        box.add(ChatFileSource.read(board))
+        try await settle { box.reading == 0 }
+        let draft = try XCTUnwrap(box.drafts.first)
+        XCTAssertNotNil(draft.name.wholeMatch(of: #/Screenshot \d{4}-\d\d-\d\d at \d{1,2}\.\d\d\.\d\d (AM|PM)\.png/#), draft.name)
+        XCTAssertEqual(draft.mediaType, "image/png")
+        XCTAssertEqual(try Data(contentsOf: draft.url).prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
+        XCTAssertEqual(copies.count, 1)
+        box.remove(draft.id)
+        XCTAssertEqual(copies, [], "its copy goes with it")
+    }
+
+    func testAPhotoFromTheChooserIsCopied() async throws {
+        let provider = NSItemProvider(), data = try png()
+        provider.suggestedName = "IMG_0001"
+        let source = folder.appendingPathComponent("IMG_0001.png")
+        try data.write(to: source)
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { done in done(source, false, nil); return nil }
+        let failing = NSItemProvider()
+        failing.suggestedName = "IMG_0002"
+        failing.registerFileRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { done in
+            done(nil, false, CocoaError(.fileReadUnknown)); return nil
+        }
+        box.add([ChatFileSource(photo: provider), ChatFileSource(photo: failing), try file("after.txt")])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["IMG_0001.png", "after.txt"])
+        XCTAssertEqual(box.drafts.map(\.isCopy), [true, false])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(box.drafts.first).url), data)
+        XCTAssertEqual(box.notes, ["IMG_0002 can’t be read."])
+    }
+
+    func testAClosedChatLetsGoOfItsFiles() async throws {
+        let copy = folder.appendingPathComponent("late.txt")
+        let late = ChatFileSource {
+            try await Task.sleep(for: .milliseconds(50))
+            try Data("late".utf8).write(to: copy)
+            return .init(url: copy, isCopy: true)
+        }
+        box.add([try file("a.heic", heic)])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(copies.count, 1)
+        box.add([late, late])
+        box.reset()
+        XCTAssertEqual(copies, [])
+        XCTAssertEqual(box.reading, 0)
+        box.add([try file("next.txt")])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["next.txt"], "nothing waits for the last chat's")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(box.drafts.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+
+        try FileManager.default.createDirectory(at: ChatFileSource.folder, withIntermediateDirectories: true)
+        try Data().write(to: ChatFileSource.folder.appendingPathComponent("left"))
+        ChatFileSource.removeLeftovers()
+        XCTAssertEqual(copies, [])
+    }
+
+    func testCancelGivesTextAndFilesBack() async throws {
+        box.add(try (1...3).map { try file("\($0).txt") })
+        try await settle { box.reading == 0 }
+        prompt.text = "Look at these"
+        box.send(to: target, through: offline)
+        XCTAssertEqual(prompt.text, "")
+        XCTAssertEqual(box.drafts, [])
+        let id = try XCTUnwrap(box.sender.messages(for: target).first?.id)
+        prompt.text = "And one more"
+        box.add([try file("4.txt")])
+        try await settle { box.reading == 0 }
+        box.cancel(id, through: nil)
+        XCTAssertEqual(prompt.text, "Look at these\nAnd one more")
+        XCTAssertEqual(box.drafts.map(\.name), ["1.txt", "2.txt", "3.txt", "4.txt"])
+        XCTAssertTrue(box.sender.messages.isEmpty)
+
+        prompt.text = String(repeating: "a", count: 32_769)
+        box.send(to: target, through: offline)
+        XCTAssertEqual(box.notes, ["This message is too long."])
+        XCTAssertEqual(box.drafts.count, 4)
+        prompt.text = ""
+        box.send(to: target, through: offline)
+        box.add(try (5...12).map { try file("\($0).txt") })
+        try await settle { box.reading == 0 }
+        box.cancel(try XCTUnwrap(box.sender.messages.first?.id), through: nil)
+        XCTAssertEqual(box.drafts.map(\.name), (1...10).map { "\($0).txt" })
+        XCTAssertEqual(box.notes, [ChatFileBox.tooMany])
+        XCTAssertEqual(prompt.text, "")
+    }
+
+    // MARK: - Drag
+
+    /// Another app keeps its promise only in a real drag.
+    private final class Promise: NSFilePromiseReceiver {
+        let data: Data?
+        init(_ data: Data?) { self.data = data; super.init() }
+        required init?(pasteboardPropertyList: Any, ofType: NSPasteboard.PasteboardType) { nil }
+        override var fileNames: [String] { ["Beach.png"] }
+        override func receivePromisedFiles(atDestination folder: URL, options: [AnyHashable: Any] = [:], operationQueue: OperationQueue,
+                                           reader: @escaping (URL, Error?) -> Void) {
+            operationQueue.addOperation { [data] in
+                let url = folder.appendingPathComponent("Beach.png")
+                try? data?.write(to: url)
+                reader(url, data == nil ? CocoaError(.fileWriteUnknown) : nil)
+            }
+        }
+    }
+
+    func testAnotherAppWritesThePictureOneDrags() async throws {
+        let data = try png()
+        box.add([ChatFileSource(promise: Promise(data)), try file("after.txt"), ChatFileSource(promise: Promise(nil))])
+        try await settle { box.reading == 0 }
+        XCTAssertEqual(box.drafts.map(\.name), ["Beach.png", "after.txt"])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(box.drafts.first).url), data)
+        XCTAssertEqual(box.notes, ["Beach.png can’t be read."])
+        XCTAssertEqual(copies.count, 1, "only the picture is left in the folder")
+    }
+
+    private final class Drag: NSObject, NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        init(_ board: NSPasteboard) { draggingPasteboard = board }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        var draggingFormation = NSDraggingFormation.default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    }
+
+    private final class Names: NSObject, NSFilePromiseProviderDelegate {
+        func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String { "Beach.png" }
+        func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {}
+    }
+
+    func testFilesDropOnTheChat() async throws {
+        let view = ChatDropView(), board = NSPasteboard.withUniqueName(), drag = Drag(board)
+        defer { board.releaseGlobally() }
+        var targeted: [Bool] = []
+        view.targeted = { targeted.append($0) }
+        view.add = { [box] in box.add($0) }
+        _ = try file("notes.txt")
+        board.clearContents()
+        board.writeObjects([folder.appendingPathComponent("notes.txt") as NSURL])
+        XCTAssertEqual(view.draggingEntered(drag), [], "the message box is off")
+        XCTAssertFalse(view.performDragOperation(drag))
+        view.isOn = true
+        targeted = []
+        XCTAssertEqual(view.draggingEntered(drag), .copy)
+        view.draggingExited(drag)
+        XCTAssertEqual(targeted, [true, false])
+        XCTAssertTrue(view.performDragOperation(drag))
+        try await settle { box.reading == 0 && !box.drafts.isEmpty }
+
+        board.clearContents()
+        board.writeObjects([NSFilePromiseProvider(fileType: UTType.png.identifier, delegate: Names())])
+        XCTAssertEqual(view.draggingEntered(drag), .copy)
+        XCTAssertFalse(ChatFileSource.isOn(board), "nobody keeps a promise that is pasted")
+        board.clearContents()
+        board.setString("Words from the chat", forType: .string)
+        XCTAssertEqual(view.draggingEntered(drag), [], "text is for the box below")
+    }
+}

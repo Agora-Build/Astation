@@ -7,13 +7,15 @@ struct MessageBox: View {
     let placeholder: String
     @Binding var text: String
     let send: () -> Void
+    /// Takes the files or the picture one pastes, where a message can have some.
+    var pasteFiles: ((NSPasteboard) -> Bool)?
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var window
     @State private var focused = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
-        MessageEditor(text: $text, focused: $focused, send: send)
+        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
@@ -41,6 +43,7 @@ private struct MessageEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     let send: () -> Void
+    let pasteFiles: ((NSPasteboard) -> Bool)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -73,6 +76,7 @@ private struct MessageEditor: NSViewRepresentable {
         context.coordinator.box = self
         guard let editor = scroll.documentView as? MessageTextView else { return }
         editor.focusChanged = { focused = $0 }
+        editor.pasteFiles = pasteFiles
         if editor.string != text {
             editor.inputContext?.discardMarkedText()
             editor.string = text
@@ -125,8 +129,21 @@ private struct MessageEditor: NSViewRepresentable {
     }
 }
 
-private final class MessageTextView: NSTextView {
+final class MessageTextView: NSTextView {
     var focusChanged: ((Bool) -> Void)?
+    var pasteFiles: ((NSPasteboard) -> Bool)?
+    var board = NSPasteboard.general
+
+    override func paste(_ sender: Any?) {
+        if isEditable, pasteFiles?(board) == true { return }
+        super.paste(sender)
+    }
+
+    /// Without this, Paste is off while there is only a picture to paste.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        super.validateUserInterfaceItem(item)
+            || item.action == #selector(paste(_:)) && isEditable && pasteFiles != nil && ChatFileSource.isOn(board)
+    }
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }

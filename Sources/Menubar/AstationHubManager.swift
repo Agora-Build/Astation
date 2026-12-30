@@ -1448,6 +1448,8 @@ class AstationHubManager: ObservableObject {
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     /// The files of chat messages on their way to the hosts.
     let chatFiles = ChatFileSender()
+    /// The chat that is open in front of the owner.
+    var chatInFront: (() -> AtemSessionTarget?)?
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
     private let injectedStationHostChannels: StationHostChannels?
@@ -2682,6 +2684,7 @@ class AstationHubManager: ObservableObject {
                 MainActor.assumeIsolated { self?.closeR9Channel(context) }
             })
         client.onDiagnostic = { Log.warn($0) }
+        client.keepsControl = { [weak self] in self?.chatInFront?() == $0 }
         nativeSessionClients[id] = client
         client.onChange = { [weak self, weak client] in
             guard let self, let client else { return }

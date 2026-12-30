@@ -47,6 +47,16 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) lazy var help = ChatHelp(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 }) {
         [hubManager] in try await hubManager.askAI($0)
     }
+    /// The files in the Chat tab's message box.
+    private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
+        sender: hubManager.chatFiles)
+    /// The open chat, also while its host is away.
+    private(set) var chat: AtemSessionTarget?
+    /// The open chat while the owner is in this app. A message that goes out later mustn't leave this Mac in control.
+    private var chatInFront: AtemSessionTarget? {
+        isOpen && appIsActive() && terminalView?.window?.isMiniaturized != true ? session?.target : nil
+    }
+    var appIsActive = { NSApp.isActive }
     /// The Tasks tab's field, and why its last task wasn't sent.
     @Published var task = ""
     @Published private(set) var taskFailure: String?
@@ -116,6 +126,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
             self.terminal.sessionStateChanged()
             self.refresh()
         }
+        hubManager.chatInFront = { [weak self] in self?.chatInFront }
         terminal.onChange = { [weak self] in self?.refresh() }
         hubManager.terminalMessageHandler = { [weak self] message, source in self?.terminal.receive(message, from: source) }
         hubManager.terminalConnectionsDidChange = { [weak self] in
@@ -131,6 +142,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
         sessions.releaseAll()
         terminal.close()
         help.reset()
+        files.reset()
+        chat = nil
         promptDraft = nil
         prompt = ""
         (task, taskFailure) = ("", nil)
@@ -215,6 +228,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
         guard isOpen else { return }
         isOpen = false
         help.reset()
+        files.reset()
+        chat = nil
         opened = nil
         terminal.close()
         terminal.render = nil
@@ -228,6 +243,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// Only a real change reaches SwiftUI: this runs on every terminal and session event.
     private func publish(session: OpenSession?, composer: Composer, canStop: Bool) {
+        chat = session?.target ?? chat
         if self.session != session { self.session = session }
         if self.composer != composer { self.composer = composer }
         if self.canStop != canStop { self.canStop = canStop }
@@ -400,8 +416,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
             }
             return
         }
+        guard files.reading == 0, let target = promptTarget else { return }
+        if !files.drafts.isEmpty {
+            if composer.canSend { files.send(to: target, through: sessions) }
+            return
+        }
         let text = prompt
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let target = promptTarget else { return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let draft = PromptDraft(target: target, requestID: UUID().uuidString.lowercased(), text: text)
         promptDraft = draft
         if sessions.submit(target, kind: "prompt", text: text, requestID: draft.requestID) == nil { promptDraft = nil }
@@ -426,6 +447,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let index = sessionPicker.indexOfSelectedItem
         if displayedSessions.indices.contains(index) {
             sessions.releaseAll()
+            files.reset()
+            chat = nil
             promptDraft = nil
             prompt = ""
             terminal.select(displayedSessions[index])

@@ -3386,6 +3386,7 @@ final class ChatFileSenderTests: XCTestCase {
         try host.fixture.receive(refusal)
         host.fixture.client.tick()
         XCTAssertEqual(host.sender.messages.first?.state, .held(holder))
+        XCTAssertEqual(host.fixture.client.status, AtemSessionClient.viewing, "The message says it itself")
         host.sender.retry(id, takeover: true, through: host.fixture.client)
         try host.answer()
         XCTAssertEqual(host.prompts.count, 2)
@@ -3406,5 +3407,232 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertEqual(host.prompts.count, 2)
         XCTAssertEqual(host.prompts[1].request_id, host.prompts[0].request_id)
         XCTAssertEqual(host.stored[file.id]?.count, 10)
+    }
+}
+
+/// Files in the chat, as the view shows them.
+@MainActor
+final class ChatFilesViewTests: XCTestCase {
+    private final class Prompt { var text = "" }
+    private final class Hub: ObservableObject {}
+    private struct Page: View {
+        @ObservedObject var hub: Hub
+        let client: AtemSessionClient, target: AtemSessionTarget, help: ChatHelp, box: ChatFileBox
+        var body: some View { AgentChatTimeline(client: client, target: target, help: help, files: box, host: "Genie") }
+    }
+    private var folder: URL!
+    private var pictures: URL!
+    private let prompt = Prompt()
+    private let help = ChatHelp(prompt: .constant("")) { _ in throw CancellationError() }
+    private var host: FileHost!
+    private var box: ChatFileBox!
+    private var window: NSWindow!
+    private var sequence: UInt64 = 0
+    private static let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        pictures = ChatPictures.folder
+        ChatPictures.folder = folder.appendingPathComponent("pictures")
+
+        _ = NSApplication.shared
+        // Only then a view tells what it shows.
+        NSApp.accessibilitySetValue(true, forAttribute: Self.enhanced)
+        host = try FileHost()
+        box = ChatFileBox(prompt: Binding { [prompt] in prompt.text } set: { [prompt] in prompt.text = $0 }, sender: host.sender)
+        let f = host.fixture, hub = Hub()
+        f.client.onChange = { hub.objectWillChange.send() }
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, help: help, box: box))
+        window.orderBack(nil)
+        settle { !f.chats.isEmpty }
+        try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
+    }
+
+    override func tearDown() async throws {
+        window.close()
+        NSApp.accessibilitySetValue(false, forAttribute: Self.enhanced)
+        ChatPictures.folder = pictures
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    private func settle(_ done: (() -> Bool)? = nil) {
+        for _ in 0..<(done == nil ? 6 : 200) where done?() != true { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    private func event(_ op: String, _ fields: [String: Any]) throws {
+        let f = host.fixture
+        var data: [String: Any] = ["v": 1, "op": op, "conversationId": try XCTUnwrap(f.client.chatSnapshot(f.target)?.chat_id),
+            "agentId": sessionID, "generation": processID, "sequence": sequence]
+        fields.forEach { data[$0.key] = $0.value }
+        sequence += 1
+        guard case .agentChat(let chat) = try AstationMessage.decodePacket(JSONSerialization.data(withJSONObject: ["type": "agentChat", "data": data]))
+        else { return XCTFail("chat") }
+        f.client.receiveChat(chat, from: f.route)
+    }
+
+    private func endPage() throws {
+        try event("history_end", ["page": ["selector": "newest", "count": Int(sequence) - 1, "content_bytes": 100, "wire_bytes": 1000, "end": true,
+            "coverage": "complete", "truncated": false, "holes": [], "oldest_retained": NSNull()]])
+        settle()
+    }
+
+    private func own(_ id: String, text: String?, files: [[String: Any]], request: String? = nil, history: Bool = false) -> [String: Any] {
+        var fields: [String: Any] = ["messageId": id, "role": "user", "turnId": "turn-1", "createdAt": 1_760_500_000_000, "history": history,
+            "parts": text.map { [["id": "p1", "kind": "text", "markdown": $0]] } ?? [], "files": files]
+        fields["requestId"] = request
+        return fields
+    }
+
+    private func wire(_ file: ChatFileDraft, removed: Bool? = nil) -> [String: Any] {
+        var fields: [String: Any] = ["file_id": file.id, "name": file.name, "size": file.size, "media_type": file.mediaType]
+        fields["removed"] = removed
+        return fields
+    }
+
+    private func file(_ name: String, _ size: Int) throws -> ChatFileDraft {
+        let url = folder.appendingPathComponent(name)
+        try Data(count: size).write(to: url)
+        return try ChatFileDraft(url)
+    }
+
+    private struct Element { let text: String; let node: NSObject }
+
+    /// What the view shows, row by row. SwiftUI's elements have the methods without the protocol.
+    private var elements: [Element] {
+        func ask(_ object: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func read(_ object: NSObject) -> [Element] {
+            let text = [ask(object, "accessibilityLabel"), ask(object, "accessibilityValue")].compactMap { $0 as? String }.first { !$0.isEmpty }
+            return (text.map { [Element(text: $0, node: object)] } ?? [])
+                + (ask(object, "accessibilityChildren") as? [NSObject] ?? []).flatMap(read)
+        }
+        return window.contentView.map(read) ?? []
+    }
+    private var texts: [String] { elements.map(\.text) }
+
+    private func press(_ name: String) throws {
+        let button = try XCTUnwrap(elements.first { $0.text == name }, name).node
+        _ = button.perform(NSSelectorFromString("accessibilityPerformPress"))
+        settle()
+    }
+
+    func testTheWaitingMessageGivesWayToTheChatsOwn() throws {
+        let f = host.fixture, files = ["a.bin", "b.txt", "300 KB", "0 bytes"]
+        prompt.text = "Look at this"
+        host.sender.send("Look at this", files: [try file("a.bin", 300_000), try file("b.txt", 0)], to: f.target, through: f.client)
+        settle()
+        XCTAssertEqual(texts, ["Loading messages..."], "the page may have it already")
+        try endPage()
+        XCTAssertEqual(texts, ["Look at this"] + files + ["Sending to Genie · 0% · ", "Cancel"])
+        let changes = f.client.changes
+        try host.answer(2); settle()
+        XCTAssertEqual(texts.dropLast().last, "Sending to Genie · 32% · ")
+        XCTAssertEqual(f.client.changes, changes, "progress doesn't draw the list")
+        try host.answer(); settle()
+        XCTAssertEqual(texts.last, "Sending to Genie · 100%", "the host may have it, so it can't be taken back")
+
+        let request = try XCTUnwrap(host.prompts.first?.request_id), time = Date(timeIntervalSince1970: 1_760_500_000)
+        try f.receipt(request, state: .accepted, time: 1_760_500_000_000); f.client.tick(); settle()
+        let arrived = ["Look at this"] + files + ["Files on Genie · " + ActivityListView.when(time)]
+        XCTAssertEqual(texts, arrived)
+        XCTAssertEqual(host.sender.messages.count, 1)
+        try event("message", own("m1", text: "Look at this", files: host.sender.messages[0].files.map { wire($0) }, request: request)); settle()
+        XCTAssertEqual(texts, arrived, "once, as before")
+        XCTAssertEqual(host.sender.messages.count, 0)
+    }
+
+    func testAMessageStillWaitingHereIsHiddenOnceTheChatHasIt() throws {
+        let f = host.fixture, sender = ChatFileSender(), box = ChatFileBox(prompt: .constant(""), sender: sender), hub = Hub()
+        f.client.onChange = { hub.objectWillChange.send() }
+        window.contentView = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, help: help, box: box))
+        let request = sender.send("Look at this", files: [try file("b.txt", 0)], to: f.target, through: nil)
+        sender.send("And this", files: [try file("c.txt", 0)], to: f.target, through: nil)
+        try event("message", own("m1", text: "Look at this", files: [], request: request, history: true)); try endPage()
+        XCTAssertEqual(texts.filter { $0 == "Look at this" }.count, 1)
+        XCTAssertTrue(texts.contains("And this"))
+    }
+
+    func testAwayStoppedAndHeldMessagesSayWhatOneCanDo() throws {
+        let f = host.fixture, source = f.source
+        try endPage()
+        prompt.text = "Look at this"
+        host.sender.send("Look at this", files: [try file("a.bin", 10)], to: f.target, through: f.client)
+        f.source = nil; f.client.connectionChanged(); settle()
+        XCTAssertEqual(texts.suffix(2), ["Waiting for Genie · ", "Cancel"])
+
+        f.source = source
+        try host.reconnect(); sequence = 0
+        try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]]); try endPage()
+        try host.answer(1, refusing: "no_space"); settle()
+        XCTAssertEqual(texts.suffix(4), ["The host has no room for these files. · ", "Try Again", " · ", "Cancel"])
+        try press("Try Again")
+        XCTAssertEqual(host.sender.messages.first?.state, .sending)
+        try host.answer()
+
+        let holder = AtemSessionController(controller_session: "99999999-9999-4999-8999-999999999999", lease_epoch: 4)
+        var refusal = AtemSessionMessage(op: "error")
+        refusal.re = host.prompts.last?.id; refusal.code = "lease_held"; refusal.controller = holder
+        try f.receive(refusal); f.client.tick(); settle()
+        XCTAssertEqual(texts.suffix(4), ["Another device controls this agent. · ", "Take Over and Send", " · ", "Cancel"])
+        try press("Take Over and Send")
+        XCTAssertEqual(host.prompts.last?.expected_controller, holder)
+        refusal.re = host.prompts.last?.id
+        try f.receive(refusal); f.client.tick(); settle()
+        try press("Cancel")
+        XCTAssertEqual(texts, ["No messages yet."])
+        XCTAssertEqual(prompt.text, "Look at this\nLook at this")
+        XCTAssertEqual(box.drafts.map(\.name), ["a.bin"])
+    }
+
+    func testAMessageOfFilesAloneShowsAndIsKnownByTheirNames() throws {
+        try event("message", own("m1", text: nil, files: [wire(try file("shot.png", 1_200_000)), wire(try file("sign-in.log", 84_000), removed: true)],
+            history: true))
+        try event("message", own("m2", text: nil, files: [], history: true))
+        try endPage()
+        let time = ActivityListView.when(Date(timeIntervalSince1970: 1_760_500_000))
+        XCTAssertEqual(texts, ["shot.png", "sign-in.log", "1.2 MB", "No longer on Genie", "File on Genie · " + time])
+
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let area = try XCTUnwrap(window.contentView.map(views)?.compactMap { $0 as? ChatMenuView }.first)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: area.convert(NSPoint(x: area.bounds.maxX - 60, y: 24), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(area.menu(for: click))
+        XCTAssertEqual(menu.items.first?.title, "Copy Message")
+        // The words every item of the menu gets.
+        let explain = try XCTUnwrap(menu.items.first { $0.title == "Explain with AI" })
+        _ = explain.target?.perform(explain.action, with: explain)
+        XCTAssertEqual(help.explanation?.message, ChatWords(id: "m1", text: "shot.png\nsign-in.log", fromAgent: false))
+    }
+
+    func testASentPictureShowsAndIsReadOnce() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 800, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let url = folder.appendingPathComponent("shot.png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        let picture = try ChatFileDraft(url)
+        ChatPictures.keep(picture)
+        try event("message", own("m1", text: nil, files: [wire(picture)], history: true)); try endPage()
+        XCTAssertEqual(texts.first, "shot.png")
+        XCTAssertFalse(texts.contains(ChatFileItem.size(picture.size)), "it shows as a picture")
+        try FileManager.default.removeItem(at: ChatPictures.folder)
+        XCTAssertNotNil(ChatPictures.image(ChatFileItem(picture)))
+    }
+
+    /// Nothing shows the reader's buttons under a note.
+    func testANoteOffersNoListen() throws {
+        try event("message", own("m1", text: "<task-notification>\n<status>completed</status>\n<summary>CI is done</summary>\n</task-notification>", files: [],
+            history: true))
+        try endPage()
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let all = try XCTUnwrap(window.contentView.map(views)), area = try XCTUnwrap(all.compactMap { $0 as? ChatMenuView }.first)
+        let note = try XCTUnwrap(all.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("CI is done") })
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: note.convert(NSPoint(x: 10, y: 8), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        XCTAssertEqual(area.menu(for: click)?.items.map(\.title), ["Copy Message", "Share…", "", "Explain with AI"])
     }
 }
