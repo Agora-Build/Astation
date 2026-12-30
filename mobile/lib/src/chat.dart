@@ -66,9 +66,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 
-  late final _draft = TextEditingController(
-    text: widget.controller.draft(widget.target),
-  );
+  final _draft = TextEditingController();
   final _typing = FocusNode();
   final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
@@ -81,7 +79,10 @@ class _ConversationPaneState extends State<ConversationPane> {
   void initState() {
     super.initState();
     _voice.addListener(_spoke);
-    widget.controller.earlier.read(widget.target);
+    // What was typed when the app last ran shows once it is read.
+    widget.controller.earlier.read(widget.target).then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -549,7 +550,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   final walk? => WalkLine(
                                     walk,
                                     onBack: () =>
-                                        controller.endWalk(agent.target, walk),
+                                        controller.endWalk(agent.target),
                                   ),
                                   null => const SizedBox.shrink(),
                                 };

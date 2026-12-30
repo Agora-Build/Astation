@@ -1,8 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/earlier.dart';
 import 'package:astation_mobile/src/chat.dart';
+import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
@@ -255,6 +258,362 @@ void main() {
     });
   });
 
+  group('what is typed', () {
+    late Directory folder;
+    setUp(
+      () async => folder = await Directory.systemTemp.createTemp('earlier'),
+    );
+    tearDown(() => folder.delete(recursive: true));
+
+    Earlier store() => Earlier(() async => folder.path)..open('account');
+
+    const codex = PreviewGateway.codex, claude = PreviewGateway.claude;
+
+    /// The app as it starts on this folder; [before] sets what it starts with.
+    Future<(_Station, WorkspaceController)> launch([
+      void Function(_Station)? before,
+    ]) async {
+      final gateway = _Station()..folder = Future.value(folder.path);
+      before?.call(gateway);
+      final controller = WorkspaceController(gateway);
+      addTearDown(() async {
+        controller.dispose();
+        await gateway.dispose();
+        await controller.earlier.read();
+      });
+      await controller.start();
+      await controller.earlier.read();
+      return (gateway, controller);
+    }
+
+    /// What another launch would find.
+    Future<String> kept(WorkspaceController controller) async {
+      controller.earlier.saveTyped();
+      await controller.earlier.read();
+      final (_, again) = await launch();
+      return again.draft(codex);
+    }
+
+    test('is back after a restart, what was typed since wins', () async {
+      final earlier = store()
+        ..type(_chat, 'half a thou')
+        ..type(_target('two'), 'more')
+        ..type(_target('three'), 'less')
+        ..saveTyped();
+      await earlier.read();
+
+      final again = store()
+        ..type(_target('two'), 'newer')
+        ..type(_target('three'), '');
+      expect(again.typed(_chat), '');
+      await again.read();
+      expect(again.typed(_chat), 'half a thou');
+      expect(again.typed(_target('two')), 'newer');
+      expect(again.typed(_target('three')), '');
+      again.dispose();
+      await again.read();
+
+      final last = store();
+      await last.read();
+      expect(last.typed(_chat), 'half a thou');
+      expect(last.typed(_target('two')), 'newer');
+      expect(last.typed(_target('three')), '');
+      final file = await folder
+          .list(recursive: true)
+          .where((entry) => entry is File)
+          .single;
+      final rows = jsonDecode(await (file as File).readAsString()) as Map;
+      expect(rows.values, unorderedEquals(['half a thou', 'newer']));
+    });
+
+    test('a file that can’t be read counts as empty', () async {
+      final earlier = store()
+        ..type(_chat, 'one')
+        ..saveTyped();
+      await earlier.read();
+      final file = await folder
+          .list(recursive: true)
+          .where((entry) => entry is File)
+          .single;
+      await (file as File).writeAsString('{"');
+      final again = store();
+      await again.read();
+      expect(again.typed(_chat), '');
+      again
+        ..type(_chat, 'two')
+        ..saveTyped();
+      await again.read();
+      final last = store();
+      await last.read();
+      expect(last.typed(_chat), 'two');
+    });
+
+    testWidgets('is written half a second after the last change', (
+      tester,
+    ) async {
+      final earlier = store();
+      await _io(tester);
+      bool written() =>
+          folder.listSync(recursive: true).any((entry) => entry is File);
+      earlier.type(_chat, 'a');
+      await tester.pump(const Duration(milliseconds: 400));
+      earlier.type(_chat, 'ab');
+      await tester.pump(const Duration(milliseconds: 499));
+      await _io(tester);
+      expect(written(), isFalse);
+      await tester.pump(const Duration(milliseconds: 1));
+      await _io(tester, written);
+      expect(written(), isTrue);
+      await _io(tester);
+    });
+
+    test('goes with the account', () async {
+      final earlier = store()
+        ..type(_chat, 'mine')
+        ..saveTyped();
+      await earlier.read();
+      earlier
+        ..type(_chat, 'mine too')
+        ..open('somebody else')
+        ..saveTyped();
+      expect(earlier.typed(_chat), '');
+      await earlier.read();
+      expect(await folder.list(recursive: true).length, 1);
+      earlier.open('account');
+      await earlier.read();
+      expect(earlier.typed(_chat), '');
+
+      earlier
+        ..type(_chat, 'mine')
+        ..saveTyped();
+      await earlier.read();
+      earlier.type(_chat, 'mine too');
+      final cleared = earlier.clear();
+      earlier.saveTyped();
+      expect(earlier.typed(_chat), '');
+      await cleared;
+      await earlier.read();
+      expect(await folder.list().isEmpty, isTrue);
+    });
+
+    test('another account while the file is read sees none of it', () async {
+      for (var turns = 0; turns < 40; turns++) {
+        final earlier = store()
+          ..type(_chat, 'mine')
+          ..saveTyped();
+        await earlier.read();
+        final other = store();
+        for (var i = 0; i < turns; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        other.open('somebody else');
+        await other.read();
+        expect(other.typed(_chat), '', reason: '$turns');
+      }
+    });
+
+    test('is written at once when the app leaves the front', () async {
+      final (_, controller) = await launch();
+      controller.saveDraft(codex, 'half a thou');
+      await controller.setForeground(false);
+      await controller.earlier.read();
+      final (_, again) = await launch();
+      expect(again.draft(codex), 'half a thou');
+      expect(again.draft(claude), '');
+    });
+
+    test('goes once it is sent, or emptied', () async {
+      final (gateway, controller) = await launch();
+      await controller.selectConversation(codex);
+      final sends = <Future<void> Function()>[
+        () => controller.send(codex),
+        () => controller.sendTask(codex),
+        () async {
+          gateway.picks = [
+            (
+              file: const ChatFile(
+                id: 'a',
+                name: 'a.txt',
+                size: 1,
+                mediaType: 'text/plain',
+              ),
+              refusal: null,
+            ),
+          ];
+          await controller.addFiles(codex, FileSource.files);
+          await controller.send(codex);
+        },
+      ];
+      gateway
+        ..canSendTask = true
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      for (final (index, send) in sends.indexed) {
+        controller.saveDraft(codex, 'message $index');
+        expect(await kept(controller), 'message $index');
+        await send();
+        expect(controller.draft(codex), '', reason: '$index');
+        // At once: closed now, it must not come back as unsent.
+        await controller.earlier.read();
+        final (_, again) = await launch();
+        expect(again.draft(codex), '', reason: '$index');
+      }
+      controller.saveDraft(codex, 'half a thou');
+      expect(await kept(controller), 'half a thou');
+      controller.saveDraft(codex, '');
+      expect(await kept(controller), '');
+    });
+
+    test('stays until a connected host no longer lists the session', () async {
+      final (_, first) = await launch();
+      first.saveDraft(codex, 'half a thou');
+      expect(await kept(first), 'half a thou');
+
+      const saved = [RecentChat(codex, 'Astation mobile', 'Codex', 0)];
+      // The chat was in the list of agents, among the opened, or on screen.
+      for (final known in ['listed', 'opened', 'on screen']) {
+        first.saveDraft(codex, '');
+        first.saveDraft(codex, known);
+        expect(await kept(first), known);
+        final (gateway, controller) = await launch((gateway) {
+          gateway
+            ..signedIn = false
+            ..savedChats = known == 'opened' ? saved : const [];
+        });
+        Future<void> show(void Function() change) async {
+          change();
+          gateway.emit();
+          await Future<void>.delayed(Duration.zero);
+          controller.earlier.saveTyped();
+          await controller.earlier.read();
+        }
+
+        // As it starts: not signed in, not enrolled, no host connected.
+        await show(() {});
+        await show(() {
+          gateway
+            ..signedIn = true
+            ..access = DeviceAccess.notEnrolled
+            ..drop();
+        });
+        await show(() => gateway.access = DeviceAccess.control);
+        expect(controller.draft(codex), known);
+        if (known != 'opened') {
+          await show(gateway.back);
+          if (known == 'on screen') {
+            await controller.selectConversation(codex);
+            await show(gateway.drop);
+            expect(controller.selected, codex);
+          }
+          expect(controller.draft(codex), known);
+        }
+        if (known == 'listed') {
+          // A list that can’t be opened tells nothing.
+          await show(() {
+            gateway
+              ..access = DeviceAccess.unavailable
+              ..codexEnded = true;
+          });
+          expect(controller.draft(codex), known);
+          await show(() {
+            gateway
+              ..access = DeviceAccess.control
+              ..codexEnded = false;
+          });
+        }
+        await show(() {
+          gateway
+            ..codexEnded = true
+            ..back();
+        });
+        expect(controller.draft(codex), '', reason: known);
+        final (_, again) = await launch();
+        expect(again.draft(codex), '', reason: known);
+      }
+    });
+
+    test('stays when the session’s agent was started again', () async {
+      final (gateway, controller) = await launch();
+      controller.saveDraft(codex, 'half a thou');
+      final before = AgentTarget(
+        account: codex.account,
+        host: codex.host,
+        trustGeneration: codex.trustGeneration,
+        session: codex.session,
+        processGeneration: 'before',
+      );
+      gateway
+        ..savedChats = [RecentChat(before, 'Astation mobile', 'Codex', 0)]
+        ..emit()
+        ..savedChats = const []
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.snapshot!.savedChats, isEmpty);
+      expect(controller.draft(codex), 'half a thou');
+    });
+
+    test('of a walk the owner’s own text is kept', () async {
+      final (_, controller) = await launch();
+      controller.saveDraft(codex, 'message');
+      await controller.send(codex);
+      controller
+        ..saveDraft(codex, 'half a thou')
+        ..walkBy(codex, older: true);
+      expect(controller.draft(codex), 'message');
+      expect(await kept(controller), 'half a thou');
+      // As the box tells it.
+      controller.saveDraft(codex, 'message');
+      expect(await kept(controller), 'half a thou');
+      controller.saveDraft(codex, 'message, again');
+      expect(await kept(controller), 'message, again');
+    });
+
+    testWidgets('stands in the box again, the cursor at its end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final composer = find.byKey(const ValueKey('message-composer'));
+      TextEditingValue box() =>
+          tester.widget<TextField>(composer).controller!.value;
+      // Read before the chat opens, after it, and after something was typed.
+      for (final (index, typed) in [null, null, 'newer'].indexed) {
+        final gateway = _Station();
+        await tester.runAsync(() async {
+          final earlier = Earlier(() async => folder.path)
+            ..open(codex.account)
+            ..type(codex, 'half a thou')
+            ..saveTyped();
+          await earlier.read();
+        });
+        final read = Completer<String>();
+        gateway.folder = read.future;
+        await tester.pumpWidget(
+          AstationApp(key: ValueKey(index), gateway: gateway),
+        );
+        if (index == 0) read.complete(folder.path);
+        await _io(tester);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Astation mobile').last);
+        await tester.tap(find.text('Astation mobile').last);
+        await tester.pumpAndSettle();
+        if (index > 0) {
+          expect(box().text, '');
+          if (typed != null) await tester.enterText(composer, typed);
+          read.complete(folder.path);
+        }
+        final text = typed ?? 'half a thou';
+        await _io(tester, typed == null ? () => box().text == text : null);
+        expect(box().text, text);
+        expect(box().selection, TextSelection.collapsed(offset: text.length));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await gateway.dispose();
+        await _io(tester);
+      }
+    });
+  });
+
   group('the box', () {
     final composer = find.byKey(const ValueKey('message-composer'));
     final send = find.byKey(const ValueKey('send-message'));
@@ -436,8 +795,20 @@ void main() {
   });
 }
 
+/// Lets the files be read and written, [until] it shows.
+Future<void> _io(WidgetTester tester, [bool Function()? until]) async {
+  for (var i = 0; i < 400; i++) {
+    if (until?.call() ?? i == 60) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+}
+
 class _Station extends PreviewGateway {
   _Station() : super(signedIn: true);
+  Future<String?> folder = Future.value();
   final prompts = <String>[];
   final opened = <Uri>[];
 
@@ -461,4 +832,7 @@ class _Station extends PreviewGateway {
 
   @override
   Future<void> openExternal(Uri uri) async => opened.add(uri);
+
+  @override
+  Future<String?> earlierFolder() => folder;
 }

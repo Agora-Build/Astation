@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -80,10 +81,7 @@ final _after = RegExp(r"[.,;:!?'*_~]$");
 
 /// Going through one's last messages in the box.
 class EarlierWalk {
-  EarlierWalk(this.typed, this.messages);
-
-  /// What stood in the box before.
-  final String typed;
+  EarlierWalk(this.messages);
 
   /// Newest first.
   final List<Kept> messages;
@@ -91,7 +89,8 @@ class EarlierWalk {
   String get text => ChatCommand.asTyped(messages[at].text);
 }
 
-/// The owner's messages and the links of every chat, kept only on this phone.
+/// The owner's messages, the links and what is typed in the box of every chat,
+/// kept only on this phone.
 class Earlier extends ChangeNotifier {
   Earlier(this._folder);
 
@@ -108,6 +107,10 @@ class Earlier extends ChangeNotifier {
   Future<void> _ready = Future.value();
   final _chats = <String, _Chat>{};
 
+  /// By the name of the chat's file. Empty where the box was emptied.
+  final _typed = <String, String>{};
+  Timer? _typing;
+
   @override
   void notifyListeners() {
     if (!_disposed) super.notifyListeners();
@@ -115,6 +118,7 @@ class Earlier extends ChangeNotifier {
 
   @override
   void dispose() {
+    saveTyped();
     _disposed = true;
     super.dispose();
   }
@@ -131,8 +135,7 @@ class Earlier extends ChangeNotifier {
   void open(String owner) {
     if (owner == _owner) return;
     _owner = owner;
-    _chats.clear();
-    _account = null;
+    _forget();
     _ready = _ready.then((_) => _open(owner));
     notifyListeners();
   }
@@ -146,14 +149,29 @@ class Earlier extends ChangeNotifier {
         if (other.path != own.path) await other.delete(recursive: true);
       }
       _account = await own.create();
+      final typed = File('${own.path}/$_drafts');
+      if (!await typed.exists()) return;
+      final saved = jsonDecode(await typed.readAsString());
+      if (saved is! Map || owner != _owner) return;
+      for (final MapEntry(:key, :value) in saved.entries) {
+        // What was typed meanwhile is newer.
+        if (value is String) _typed.putIfAbsent('$key', () => value);
+      }
     } on Exception catch (_) {}
+  }
+
+  void _forget() {
+    _account = null;
+    _chats.clear();
+    _typed.clear();
+    _typing?.cancel();
+    _typing = null;
   }
 
   /// Signing out leaves nothing behind.
   Future<void> clear() {
     _owner = null;
-    _account = null;
-    _chats.clear();
+    _forget();
     notifyListeners();
     return _ready = _ready.then((_) async {
       try {
@@ -164,6 +182,43 @@ class Earlier extends ChangeNotifier {
         }
       } on Exception catch (_) {}
     });
+  }
+
+  static const _drafts = 'drafts';
+
+  /// What the owner typed in the chat's box and didn't send.
+  String typed(AgentTarget target) => _typed[_key(target)] ?? '';
+
+  /// It is written half a second after the last change.
+  void type(AgentTarget target, String text) {
+    final key = _key(target);
+    if (_typed[key] == text) return;
+    _typed[key] = text;
+    _typing?.cancel();
+    _typing = Timer(const Duration(milliseconds: 500), saveTyped);
+  }
+
+  /// Writes it now, if anything changed.
+  void saveTyped() {
+    if (_typing == null) return;
+    _typing!.cancel();
+    _typing = null;
+    _ready = _ready.then((_) async {
+      final account = _account;
+      if (account == null) return;
+      try {
+        await _write('${account.path}/$_drafts', {
+          for (final MapEntry(:key, :value) in _typed.entries)
+            if (value.trim().isNotEmpty) key: value,
+        });
+      } on Exception catch (_) {}
+    });
+  }
+
+  static Future<void> _write(String path, Object content) async {
+    final next = File('$path.new');
+    await next.writeAsString(jsonEncode(content), flush: true);
+    await next.rename(path);
   }
 
   /// Takes what is new in a chat as it stands now.
@@ -255,9 +310,7 @@ class Earlier extends ChangeNotifier {
     if (!chat.changed || file == null) return;
     chat.changed = false;
     try {
-      final next = File('${file.path}.new');
-      await next.writeAsString(jsonEncode(chat.toSave()), flush: true);
-      await next.rename(file.path);
+      await _write(file.path, chat.toSave());
     } on Exception catch (_) {
       chat.changed = true;
     }

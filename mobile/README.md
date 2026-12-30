@@ -398,8 +398,12 @@ messages of the chat. `/history` lists them, of this chat or of all, and
 slashes send it one of its own with these names: `//links` arrives as `/links`.
 `earlier.dart` keeps up to 500 messages and 500 links a chat in one file each,
 only on the phone and out of its backups; of more, the least recently used go.
-Signing out, or in with another account, deletes them. `earlier_box.dart` shows
-them, and asks the agent's host for older ones as the list nears its end.
+What is typed in each chat's box and not sent is in one more file, `drafts`,
+written half a second after the last change and when the app leaves the front, so
+it is back after the app was closed or crashed. Chosen files aren't kept there.
+Signing out, or in with another account, deletes them all. `earlier_box.dart`
+shows the messages and links, and asks the agent's host for older messages as
+the list nears its end.
 
 ## Toolchain and dependencies
 

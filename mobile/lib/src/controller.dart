@@ -129,7 +129,6 @@ class WorkspaceController extends ChangeNotifier {
   int _watchGeneration = 0;
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
-  final Map<AgentTarget, String> _drafts = {};
   final Map<AgentTarget, List<ChatFile>> _files = {};
   final Map<AgentTarget, List<String>> _fileNotes = {};
   final Map<String, ValueNotifier<double>> _sendingParts = {};
@@ -239,9 +238,22 @@ class WorkspaceController extends ChangeNotifier {
     return hosted.isNotEmpty ? hosted : seen;
   }
 
-  String draft(AgentTarget target) => _drafts[target] ?? '';
+  /// What stands in [target]'s box.
+  String draft(AgentTarget target) => snapshot?.account?.id == target.account
+      ? _walks[target]?.text ?? earlier.typed(target)
+      : '';
   void saveDraft(AgentTarget target, String text) {
-    _drafts[target] = text;
+    if (_walks[target]?.text == text) return;
+    _walks.remove(target);
+    earlier.type(target, text);
+  }
+
+  /// What was in it is on its way.
+  void _emptyBox(AgentTarget target) {
+    _walks.remove(target);
+    earlier
+      ..type(target, '')
+      ..saveTyped();
   }
 
   /// Puts [text] in the box in place of what is there.
@@ -252,11 +264,9 @@ class WorkspaceController extends ChangeNotifier {
 
   final _walks = <AgentTarget, EarlierWalk>{};
 
-  /// Set while the box holds one of the chat's last messages, unchanged.
-  EarlierWalk? walk(AgentTarget target) {
-    final walk = _walks[target];
-    return walk != null && draft(target) == walk.text ? walk : null;
-  }
+  /// Set while the box holds one of the chat's last messages, unchanged. What
+  /// the owner was writing is kept meanwhile.
+  EarlierWalk? walk(AgentTarget target) => _walks[target];
 
   /// Puts the owner's next [older] or newer message of this chat in the box,
   /// and after the newest what they were writing.
@@ -264,21 +274,18 @@ class WorkspaceController extends ChangeNotifier {
     var walk = this.walk(target);
     if (walk == null) {
       if (!older) return;
-      walk = EarlierWalk(
-        draft(target),
-        earlier.messages(target).take(10).toList(),
-      );
+      walk = EarlierWalk(earlier.messages(target).take(10).toList());
     }
     if (older && walk.at + 1 == walk.messages.length) return;
     walk.at += older ? 1 : -1;
-    if (walk.at < 0) return endWalk(target, walk);
+    if (walk.at < 0) return endWalk(target);
     _walks[target] = walk;
-    fillBox(target, walk.text);
+    notifyListeners();
   }
 
-  void endWalk(AgentTarget target, EarlierWalk walk) {
+  void endWalk(AgentTarget target) {
     _walks.remove(target);
-    fillBox(target, walk.typed);
+    notifyListeners();
   }
 
   static const maximumFiles = 10;
@@ -615,7 +622,6 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       voice.cancel();
-      _drafts.clear();
       _walks.clear();
       _clearFiles();
       _clearTaskChoices();
@@ -698,7 +704,22 @@ class WorkspaceController extends ChangeNotifier {
     bool ended(AgentTarget target) =>
         !next.enrolled ||
         (!targets.contains(target) && !awaitingRegistry(target));
-    _drafts.removeWhere((target, _) => ended(target));
+    // The sessions a host no longer lists. Others may only be away.
+    for (final old in {
+      ?target,
+      for (final chat in previous?.savedChats ?? const <RecentChat>[])
+        chat.target,
+      for (final agent in previous?.agents ?? const <AgentSummary>[])
+        agent.target,
+    }) {
+      if (next.enrolled &&
+          online.contains(old.host) &&
+          !targets.any(
+            (now) => now.host == old.host && now.session == old.session,
+          )) {
+        earlier.type(old, '');
+      }
+    }
     _walks.removeWhere((target, _) => ended(target));
     _files.removeWhere((target, files) {
       if (!ended(target)) return false;
@@ -808,7 +829,6 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
-    _drafts.clear();
     _walks.clear();
     _clearFiles();
     _clearTaskChoices();
@@ -1646,7 +1666,7 @@ class WorkspaceController extends ChangeNotifier {
       if (files.isNotEmpty) {
         _files.remove(target);
         _fileNotes.remove(target);
-        if (draft(target).trim() == typed) _drafts.remove(target);
+        if (draft(target).trim() == typed) _emptyBox(target);
       }
       return result;
     });
@@ -1661,7 +1681,7 @@ class WorkspaceController extends ChangeNotifier {
         ].contains(result.status)) {
       earlier.sent(target, agent(target)?.name, text, now());
       if (draft(target).trim() == typed) {
-        _drafts.remove(target);
+        _emptyBox(target);
         notifyListeners();
       }
     }
@@ -1714,7 +1734,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final id = await _sendTask(target, text, taskDeadline(target));
     if (id != null && draft(target).trim() == text) {
-      _drafts.remove(target);
+      _emptyBox(target);
       notifyListeners();
     }
     return id;
@@ -2330,6 +2350,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!value) {
       readAloud.stop();
       voice.done();
+      earlier.saveTyped();
     }
     if (value) _keysWait = 0;
     _owesReconnect = value;
