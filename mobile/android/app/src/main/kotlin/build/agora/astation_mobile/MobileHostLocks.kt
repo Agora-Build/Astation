@@ -94,6 +94,12 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
         }
     }
 
+    /** Which saved agent tools each host read last, by the row's version, and the programs of theirs it lacks. A host that
+     * said neither isn't there. */
+    fun tools(): Map<String, Any> = creds.mapNotNull { (host, cred) ->
+        cred.tools?.let { host to mapOf("version" to it.version.toLong(), "missing" to it.missing) }
+    }.toMap()
+
     /** The `cred` of a welcome (null: the host sent none, so nothing says whether it is locked) or of `cred_changed`. */
     fun heard(host: String, cred: CredState?) {
         if (cred == null) creds.remove(host) else creds[host] = cred

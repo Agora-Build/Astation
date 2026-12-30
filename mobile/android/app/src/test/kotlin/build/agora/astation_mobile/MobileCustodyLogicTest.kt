@@ -65,7 +65,7 @@ class MobileCustodyLogicTest {
 
     @Test fun theChannelAWaitingUnlockOpensHearsNothingElse() {
         fun heard(event: MobileCustody.ChannelEvent) = MobileUnlockOnlyChannel.heard(event)
-        val cred = CredState(LockState.Locked, 1uL, CredCause.MANAGER, "dev-phone", 1uL, emptyList())
+        val cred = CredState(LockState.Locked, 1uL, CredCause.MANAGER, "dev-phone", 1uL, emptyList(), null)
         val ready = heard(MobileCustody.ChannelEvent.Ready("Studio", listOf("host.unlock", "host.keys", "host.creds"), cred))
             as MobileCustody.ChannelEvent.Ready
         assertEquals(Triple("Studio", listOf("host.unlock"), null), Triple(ready.name, ready.features, ready.cred))

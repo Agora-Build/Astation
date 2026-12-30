@@ -4,6 +4,8 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredAgentTools
+import uniffi.atem_client_ffi.CredBuiltInTool
 import uniffi.atem_client_ffi.CredChange
 import uniffi.atem_client_ffi.CredCheckedDirectory
 import uniffi.atem_client_ffi.CredCommitInput
@@ -15,6 +17,7 @@ import uniffi.atem_client_ffi.CredDeletedRow
 import uniffi.atem_client_ffi.CredDevice
 import uniffi.atem_client_ffi.CredDirectory
 import uniffi.atem_client_ffi.CredDirectoryPin
+import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredFloor
 import uniffi.atem_client_ffi.CredGrant
 import uniffi.atem_client_ffi.CredGrantToSign
@@ -27,18 +30,27 @@ import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredManifest
 import uniffi.atem_client_ffi.CredManifestEntry
 import uniffi.atem_client_ffi.CredManifestPin
+import uniffi.atem_client_ffi.CredMcpAddress
+import uniffi.atem_client_ffi.CredMcpCode
+import uniffi.atem_client_ffi.CredMcpRefusal
+import uniffi.atem_client_ffi.CredPasted
 import uniffi.atem_client_ffi.CredRefKind
 import uniffi.atem_client_ffi.CredReference
 import uniffi.atem_client_ffi.CredRow
 import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredScopeKind
 import uniffi.atem_client_ffi.CredSealedGrant
+import uniffi.atem_client_ffi.CredShownTool
 import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.CredStatement
 import uniffi.atem_client_ffi.CredStatementKind
 import uniffi.atem_client_ffi.CredStatementRequestInterface
 import uniffi.atem_client_ffi.CredStoredRow
 import uniffi.atem_client_ffi.CredTextBinding
+import uniffi.atem_client_ffi.CredToolsCode
+import uniffi.atem_client_ffi.CredToolsEntry
+import uniffi.atem_client_ffi.CredToolsKind
+import uniffi.atem_client_ffi.CredToolsRefusal
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberInfo
@@ -53,8 +65,9 @@ import uniffi.atem_client_ffi.SigningPurpose
  * fields of, a sealed text one it remembers the key and content of, and a signature the statement's digest twice. Its
  * commit builder follows the core's shape only as far as the custodian depends on it: versions and counters rise, a
  * touched scope gets a manifest at the directory's counter, a row to delete or take sessions from must be listed, a
- * commit is routine when it only puts a connection's new secret over its committed row or removes sessions, and a new
- * index key asks for every scope with every row, and writes them under new names.
+ * commit is routine when it only puts a connection's new secret or an MCP server's tick over its committed row, saves
+ * agent tools with no new words, or removes sessions, and a new index key asks for every scope with every row, and
+ * writes them under new names.
  */
 internal class CredentialStandIn(private val account: String = "acct-1") : MobileCredentialCore() {
     var frozen = false
@@ -74,6 +87,11 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     /** What a custodian's `listView` answers for the list it was given. */
     fun view(): CredListView = entries[(reading ?: entries.size) - 1].view
 
+    /** A newer app wrote the agent tools: this core can't read their row. */
+    var newerTools = false
+    /** What the core reads of each pasted text. */
+    val pasted = mutableMapOf<String, CredPasted>()
+
     /** A commit whose new index key has more rows than this is refused `too_large`. */
     var mostRows = Int.MAX_VALUE
 
@@ -84,6 +102,12 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     companion object {
         const val NAMES = MobileCredentialCustodian.NAMES_REFERENCE
+        const val TOOLS = MobileCredentialCustodian.TOOLS_REFERENCE
+
+        val builtIn = listOf(CredBuiltInTool("review", CredToolsKind.RULE, "Review on a web page", null, "Make an HTML page.", true),
+            CredBuiltInTool("files", CredToolsKind.TOOL, "Show files", null, "Show files with atem.", true),
+            CredBuiltInTool("memory", CredToolsKind.TOOL, "Memory", null, null, true),
+            CredBuiltInTool("dialf", CredToolsKind.TOOL, "dialf", "dialf", "Make calls with dialf.", false))
 
         fun member(device: String, kind: String = "native", roles: List<String> = listOf("manage"),
             status: MemberStatusKind = MemberStatusKind.ACTIVE, alg: KeyAlg = KeyAlg.P256) =
@@ -138,14 +162,61 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun reference(reference: String) = CredReference(when {
         reference == NAMES -> CredRefKind.NAMES
+        reference == TOOLS -> CredRefKind.TOOLS
         ':' in reference -> CredRefKind.CONNECTION
         else -> CredRefKind.VALUE
     }, null, reference.lowercase())
 
     override fun openName(scopeKey: ByteArray, binding: CredTextBinding, text: String) = text
 
-    override fun openValue(scopeKey: ByteArray, binding: CredTextBinding, reference: String, scope: CredScope, text: String) =
-        open(scopeKey, binding.kid, text)
+    override fun openValue(scopeKey: ByteArray, binding: CredTextBinding, reference: String, scope: CredScope, text: String): CredContent {
+        if (reference == TOOLS && newerTools) refuse("malformed")
+        return open(scopeKey, binding.kid, text)
+    }
+
+    override fun toolsBuiltIn() = builtIn
+
+    /** The rules, then the tools, each with the built-in ones that [tools] leaves out at its end. */
+    override fun toolsEffective(tools: CredAgentTools): List<CredShownTool> {
+        fun shown(kind: CredToolsKind, entries: List<CredToolsEntry>) = entries.map { entry ->
+            val known = builtIn.firstOrNull { it.id == entry.id }
+            CredShownTool(entry.id, kind, known != null, known != null && entry.text != null, entry.on, entry.scopes,
+                known?.name ?: entry.name.orEmpty(), known?.command ?: entry.command, entry.text ?: known?.text)
+        } + builtIn.filter { known -> known.kind == kind && entries.none { it.id == known.id } }.map {
+            CredShownTool(it.id, kind, true, false, it.on, listOf(MobileCredentialScope.global), it.name, it.command, it.text)
+        }
+        return shown(CredToolsKind.RULE, tools.rules) + shown(CredToolsKind.TOOL, tools.tools)
+    }
+
+    /** The core's rules as far as the store's cases go. */
+    override fun toolsCheck(tools: CredAgentTools): CredToolsRefusal? =
+        listOf(CredToolsKind.TOOL to tools.tools, CredToolsKind.RULE to tools.rules).firstNotNullOfOrNull { (kind, entries) ->
+            entries.withIndex().firstNotNullOfOrNull { (index, entry) ->
+                val code = if (entry.scopes.isEmpty()) CredToolsCode.SCOPES else if (entry.command?.contains('/') == true) CredToolsCode.COMMAND
+                    else if (entries.count { it.id == entry.id } > 1) CredToolsCode.ID_TWICE else null
+                code?.let { CredToolsRefusal(it, kind, index.toUInt()) }
+            }
+        }
+
+    /** The core's rules as far as the store's cases go. */
+    override fun mcpCheck(name: String, publicFields: List<CredField>, secretFields: List<CredField>): CredMcpRefusal? {
+        val members = (publicFields + secretFields).associate { it.name to it.value }
+        return when {
+            !Regex("[A-Za-z0-9]([A-Za-z0-9 _-]*[A-Za-z0-9])?").matches(name) -> CredMcpRefusal(CredMcpCode.NAME, null, null)
+            "command" in members && "headers" in members -> CredMcpRefusal(CredMcpCode.MEMBER, "headers", null)
+            members["headers"]?.contains(" a header") == true -> CredMcpRefusal(CredMcpCode.HEADERS, "headers", "not a header")
+            else -> null
+        }
+    }
+
+    override fun mcpAgentName(name: String) = name.lowercase().replace(Regex("[ _-]"), "_")
+
+    override fun mcpSplitAddress(address: String): CredMcpAddress {
+        if (!address.startsWith("https://")) return CredMcpAddress(null, null, CredMcpRefusal(CredMcpCode.URL, "url", null))
+        return CredMcpAddress(address.substringBefore('?'), address.substringAfter('?', "").ifEmpty { null }, null)
+    }
+
+    override fun mcpReadPasted(text: String) = pasted.getValue(text)
 
     override fun statementParse(kind: CredStatementKind, statement: ByteArray): CredStatement {
         val parsed = statements[statementHash(statement)] ?: refuse("malformed")
@@ -385,8 +456,10 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         val name = nameHmac(input.index.key, scopeHmac, change.reference)
                         val old = into.entries[name]
                         val was = into.stored[name]?.let { open(into.key.key, into.key.kid, it.valueC1) as? CredContent.Connection }
-                        if (old == null || was == null || was.publicFields != (change.content as? CredContent.Connection)?.publicFields)
-                            routine = false
+                        val now = change.content as? CredContent.Connection
+                        fun known(row: CredContent.Connection?) = if (MobileMcpServer.name(change.reference) == null) row?.publicFields
+                            else row?.let { (it.publicFields + it.secretFields).filter { field -> field.name != "off" }.toSet() }
+                        if (old == null || was == null || known(was) != known(now)) routine = false
                         put(scopeHmac, into, change.reference, change.content, (old?.version ?: 0uL) + 1uL)
                     }
                     is CredChange.Delete -> {
@@ -420,6 +493,17 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         put(scopeHmac, into, NAMES, CredContent.Names(change.list), (old?.version ?: 0uL) + 1uL)
                         routine = false
                     }
+                    is CredChange.Tools -> {
+                        val (scopeHmac, into) = given(CredScope(CredScopeKind.GLOBAL, null))
+                        val name = nameHmac(input.index.key, scopeHmac, TOOLS)
+                        val old = into.entries[name]
+                        val stored = into.stored[name]?.let { open(into.key.key, into.key.kid, it.valueC1) as CredContent.Tools }?.tools
+                        if (old != null && stored == null) refuse("malformed", "the committed agent tools weren't given")
+                        fun words(tools: CredAgentTools?) = (tools?.tools.orEmpty() + tools?.rules.orEmpty())
+                            .filter { it.name != null || it.text != null }.map { listOf(it.id, it.name, it.command, it.text) }
+                        if (!words(stored).containsAll(words(change.tools))) routine = false
+                        put(scopeHmac, into, TOOLS, CredContent.Tools(change.tools), (old?.version ?: 0uL) + 1uL)
+                    }
                     is CredChange.RemoveSessions -> {
                         val (scopeHmac, from) = given(change.scope)
                         val name = nameHmac(input.index.key, scopeHmac, change.reference)
@@ -430,7 +514,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         val (left, next) = when (content) {
                             is CredContent.Value -> kept(content.sessions).let { it to content.copy(sessions = it) }
                             is CredContent.Connection -> kept(content.sessions).let { it to content.copy(sessions = it) }
-                            is CredContent.Names -> refuse("malformed")
+                            is CredContent.Names, is CredContent.Tools -> refuse("malformed")
                         }
                         if (left.isEmpty()) {
                             from.entries.remove(name)

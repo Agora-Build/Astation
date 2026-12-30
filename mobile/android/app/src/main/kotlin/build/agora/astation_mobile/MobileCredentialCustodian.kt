@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredAgentTools
+import uniffi.atem_client_ffi.CredBuiltInTool
 import uniffi.atem_client_ffi.CredChange
 import uniffi.atem_client_ffi.CredCheckedDirectory
 import uniffi.atem_client_ffi.CredCommit
@@ -15,6 +17,7 @@ import uniffi.atem_client_ffi.CredConfirmation
 import uniffi.atem_client_ffi.CredContent
 import uniffi.atem_client_ffi.CredDevice
 import uniffi.atem_client_ffi.CredDirectory
+import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredFloor
 import uniffi.atem_client_ffi.CredGrantToSign
 import uniffi.atem_client_ffi.CredGrantType
@@ -25,7 +28,10 @@ import uniffi.atem_client_ffi.CredKeyToGrant
 import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredManifest
 import uniffi.atem_client_ffi.CredManifestPin
+import uniffi.atem_client_ffi.CredMcpAddress
+import uniffi.atem_client_ffi.CredMcpRefusal
 import uniffi.atem_client_ffi.CredNamesList
+import uniffi.atem_client_ffi.CredPasted
 import uniffi.atem_client_ffi.CredRefKind
 import uniffi.atem_client_ffi.CredReference
 import uniffi.atem_client_ffi.CredRow
@@ -33,6 +39,7 @@ import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredScopeKind
 import uniffi.atem_client_ffi.CredScopeState
 import uniffi.atem_client_ffi.CredSealedGrant
+import uniffi.atem_client_ffi.CredShownTool
 import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.CredStatement
 import uniffi.atem_client_ffi.CredStatementKind
@@ -40,6 +47,7 @@ import uniffi.atem_client_ffi.CredStatementRequest
 import uniffi.atem_client_ffi.CredStatementRequestInterface
 import uniffi.atem_client_ffi.CredStoredRow
 import uniffi.atem_client_ffi.CredTextBinding
+import uniffi.atem_client_ffi.CredToolsRefusal
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberInfo
@@ -56,6 +64,10 @@ import uniffi.atem_client_ffi.credKeyToGrantIndex
 import uniffi.atem_client_ffi.credKeyToGrantScope
 import uniffi.atem_client_ffi.credKeyValid
 import uniffi.atem_client_ffi.credKeysCalledFor
+import uniffi.atem_client_ffi.credMcpAgentName
+import uniffi.atem_client_ffi.credMcpCheck
+import uniffi.atem_client_ffi.credMcpReadPasted
+import uniffi.atem_client_ffi.credMcpSplitAddress
 import uniffi.atem_client_ffi.credNameHmac
 import uniffi.atem_client_ffi.credOpenName
 import uniffi.atem_client_ffi.credOpenValue
@@ -65,6 +77,9 @@ import uniffi.atem_client_ffi.credStatementEncode
 import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
 import uniffi.atem_client_ffi.credTakeoverCounter
+import uniffi.atem_client_ffi.credToolsBuiltIn
+import uniffi.atem_client_ffi.credToolsCheck
+import uniffi.atem_client_ffi.credToolsEffective
 import uniffi.atem_client_ffi.displayNameCheck
 import uniffi.atem_client_ffi.repoKeyOfRemote
 import uniffi.atem_client_ffi.signedObjectInfo
@@ -122,6 +137,18 @@ internal open class MobileCredentialCore {
     open fun keyValid(value: String): Boolean = credKeyValid(value)
     /** [input] in the core's canonical display form. Null when it can't be a display name. */
     open fun displayName(input: String): String? = displayNameCheck(input).displayName
+
+    // Agent tools and MCP servers.
+    open fun toolsBuiltIn(): List<CredBuiltInTool> = credToolsBuiltIn()
+    /** What the owner sees of [tools]: each built-in one and their own, in order. */
+    open fun toolsEffective(tools: CredAgentTools): List<CredShownTool> = credToolsEffective(tools)
+    open fun toolsCheck(tools: CredAgentTools): CredToolsRefusal? = credToolsCheck(tools)
+    open fun mcpCheck(name: String, publicFields: List<CredField>, secretFields: List<CredField>): CredMcpRefusal? =
+        credMcpCheck(name, publicFields, secretFields)
+    /** What agents see a server's [name] as: two that are one there can't both be saved. */
+    open fun mcpAgentName(name: String): String = credMcpAgentName(name)
+    open fun mcpSplitAddress(address: String): CredMcpAddress = credMcpSplitAddress(address)
+    open fun mcpReadPasted(text: String): CredPasted = credMcpReadPasted(text)
 
     // The device list.
     open fun length(log: MembershipLog): Int = log.entries().size
@@ -209,6 +236,7 @@ internal sealed class MobileCredentialChange {
     data object NewIndexKey : MobileCredentialChange()
     /** The list of names, written in the same commit as the rows it describes. */
     data class Names(val list: CredNamesList) : MobileCredentialChange()
+    data class Tools(val tools: CredAgentTools) : MobileCredentialChange()
     /** Session ids taken from a `sessions` row; the row goes when none is left. */
     data class RemoveSessions(val scope: CredScope, val reference: String, val sessions: List<String>) : MobileCredentialChange()
 }
@@ -235,7 +263,7 @@ internal class MobileCredentialOverview(val status: Status, val directoryCounter
     /** [reference] is a named value's name or a connection's `Service:name`, as it was written. */
     data class Row(val reference: String, val version: ULong, val nameHmac: String, val lastFetch: LastFetch?)
 
-    /** [rows] is every row but the list of names. A host scope's row the list doesn't name is a `sessions` row. */
+    /** [rows] is every row but the list of names and the agent tools. A host scope's row the list doesn't name is a `sessions` row. */
     data class Scope(val scope: CredScope, val scopeHmac: String, val kid: String, val rows: List<Row>)
 
     /**
@@ -312,8 +340,8 @@ internal class MobileCredentialCustodian(
                 for (row in storedRows(loaded, mine, pin.scopeHmac, manifest.manifest.entries.map { it.nameHmac })) {
                     val reference = ask { openName(record.key.key, binding(row.row), row.name) }
                     val kind = try { core.reference(reference).kind } catch (_: AtemException) { null }
-                    if (scope.kind == CredScopeKind.GLOBAL && kind == CredRefKind.NAMES) {
-                        names = namesList(row, record.key)
+                    if (scope.kind == CredScopeKind.GLOBAL && (kind == CredRefKind.NAMES || kind == CredRefKind.TOOLS)) {
+                        if (kind == CredRefKind.NAMES) names = namesList(row, record.key)
                         continue
                     }
                     val last = fetches.filter { it.scopeHmac == pin.scopeHmac && it.nameHmac == row.row.nameHmac }.maxByOrNull { it.lastAt }
@@ -354,9 +382,45 @@ internal class MobileCredentialCustodian(
         names(loaded)
     }
 
-    /** One credential's content, opened with this manager's scope key after the core checks its row. */
-    suspend fun content(scope: CredScope, reference: String): CredContent = turn.withLock {
+    /** Global's `atem.tools` row as it was read. */
+    class ToolsRead(
+        /** With no entries while there is no row. Null for a row that this app's core can't read. */
+        val tools: CredAgentTools?,
+        /** The row's version, 0 while there is none. */
+        val version: ULong,
+        /** The directory's counter, null while there is none, for the save made from this read. */
+        val counter: ULong?)
+
+    suspend fun toolsRead(): ToolsRead = turn.withLock {
         val loaded = load()
+        loaded.base.waiting?.let { throw it }
+        val (row, key) = globalRow(TOOLS_REFERENCE, loaded)
+            ?: return@withLock ToolsRead(CredAgentTools(emptyList(), emptyList()), 0uL, loaded.base.directoryCounter)
+        val tools = ask {
+            try {
+                openValue(key.key, binding(row.row), TOOLS_REFERENCE, MobileCredentialScope.global, row.value) as? CredContent.Tools
+            } catch (refusal: AtemException.Credential) {
+                // A newer app wrote it.
+                if (refusal.code != "malformed") throw refusal
+                null
+            }
+        }
+        ToolsRead(tools?.tools, row.row.version, loaded.base.directoryCounter)
+    }
+
+    /** One credential's content, opened with this manager's scope key after the core checks its row. */
+    suspend fun content(scope: CredScope, reference: String): CredContent = contents(listOf(scope to reference)).single()
+
+    /** The contents of several rows, in one read of the Station's state. */
+    suspend fun contents(rows: List<Pair<CredScope, String>>): List<CredContent> {
+        if (rows.isEmpty()) return emptyList()
+        return turn.withLock {
+            val loaded = load()
+            rows.map { (scope, reference) -> content(scope, reference, loaded) }
+        }
+    }
+
+    private suspend fun content(scope: CredScope, reference: String, loaded: Loaded): CredContent {
         val mine = loaded.base as? Base.Mine
         val index = loaded.keystore.index
         if (mine == null || index == null) throw loaded.base.waiting ?: MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
@@ -368,7 +432,7 @@ internal class MobileCredentialCustodian(
         val row = if (manifest.manifest.entries.none { it.nameHmac == nameHmac }) null
             else storedRows(loaded, mine, scopeHmac, listOf(nameHmac)).firstOrNull()
         if (row == null) throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
-        ask { openValue(record.key.key, binding(row.row), reference, scope, row.value) }
+        return ask { openValue(record.key.key, binding(row.row), reference, scope, row.value) }
     }
 
     /**
@@ -447,13 +511,20 @@ internal class MobileCredentialCustodian(
             write(changes, loaded, routineOnly)
         }
 
+    /** The agent tools as one commit. [counter] is the directory's that the change was made from. */
+    suspend fun apply(tools: CredAgentTools, counter: ULong?) = turn.withLock {
+        val loaded = load()
+        if (counter != loaded.base.directoryCounter) throw MobileCredentialStaleRevision()
+        write(listOf(MobileCredentialChange.Tools(tools)), loaded)
+    }
+
     /** [followed]: how many of the device list's entries the credentials have followed once this commit is on the Station. */
     private suspend fun write(changes: List<MobileCredentialChange>, loaded: Loaded, routineOnly: Boolean = false, followed: Int? = null) {
         val draft = build(changes, loaded)
         val requests = draft.commit.signRequests()
         var grants = emptyList<GrantDraft>()
         val signatures = when (draft.commit.confirmation()) {
-            // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
+            // Only a secret, ended sessions or a tick: no key is made, so no grant.
             CredConfirmation.ROUTINE -> signing.signRoutine(requests)
             CredConfirmation.FRESH -> {
                 if (routineOnly) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
@@ -720,15 +791,15 @@ internal class MobileCredentialCustodian(
     }
 
     /**
-     * The list without the deleted scopes: a named value left with no scope goes, a connection stays with none, and a
-     * default goes with its credential or group.
+     * The list without the deleted scopes: a named value or an MCP server left with no scope goes, a service's connection
+     * stays with none, and a default goes with its credential or group.
      */
     fun removing(deleted: List<CredScope>, list: CredNamesList): CredNamesList {
         fun key(reference: String) = try { core.reference(reference).key } catch (_: AtemException) { reference }
         val entries = list.entries.mapNotNull { entry ->
             val scopes = entry.scopes.filter { it !in deleted }
-            // A `:` makes a reference a connection's.
-            if (scopes.size == entry.scopes.size || scopes.isNotEmpty() || ':' in entry.reference) entry.copy(scopes = scopes) else null
+            if (scopes.size == entry.scopes.size || scopes.isNotEmpty() || MobileCredentialStore.isServiceConnection(entry.reference))
+                entry.copy(scopes = scopes) else null
         }
         val kept = entries.map { key(it.reference) }.toSet()
         val groups = deleted.filter { it.kind == CredScopeKind.GROUP }.mapNotNull { it.id }.toSet()
@@ -929,16 +1000,18 @@ internal class MobileCredentialCustodian(
         return rows
     }
 
-    private suspend fun names(loaded: Loaded): CredNamesList {
-        val none = CredNamesList(emptyList(), emptyList())
-        val mine = loaded.base as? Base.Mine ?: return none
-        val index = loaded.keystore.index ?: return none
+    private suspend fun names(loaded: Loaded): CredNamesList =
+        globalRow(NAMES_REFERENCE, loaded)?.let { (row, key) -> namesList(row, key) } ?: CredNamesList(emptyList(), emptyList())
+
+    /** Global's row of one of Atem's own lists, with global's key. Null when there is none yet. */
+    private suspend fun globalRow(reference: String, loaded: Loaded): Pair<StoredRow, MobileCredentialKey>? {
+        val mine = loaded.base as? Base.Mine ?: return null
+        val index = loaded.keystore.index ?: return null
         val scopeHmac = ask { scopeHmac(index.key, MobileCredentialScope.global) }
-        val nameHmac = ask { nameHmac(index.key, scopeHmac, NAMES_REFERENCE) }
-        val record = loaded.keystore.scopes[scopeHmac] ?: return none
-        if (mine.manifests[scopeHmac]?.manifest?.entries?.any { it.nameHmac == nameHmac } != true) return none
-        val row = storedRows(loaded, mine, scopeHmac, listOf(nameHmac)).firstOrNull() ?: return none
-        return namesList(row, record.key)
+        val nameHmac = ask { nameHmac(index.key, scopeHmac, reference) }
+        val record = loaded.keystore.scopes[scopeHmac] ?: return null
+        if (mine.manifests[scopeHmac]?.manifest?.entries?.any { it.nameHmac == nameHmac } != true) return null
+        return storedRows(loaded, mine, scopeHmac, listOf(nameHmac)).firstOrNull()?.let { it to record.key }
     }
 
     private fun namesList(row: StoredRow, key: MobileCredentialKey): CredNamesList {
@@ -1073,14 +1146,16 @@ internal class MobileCredentialCustodian(
                     // The committed row lets the core see that only a connection's secret changed.
                     listed(scopeHmac, change.reference)?.let { states[scopeHmac]?.add(it) }
                     asked += CredChange.Put(change.scope, change.reference, change.content)
-                    lines += "Save ${change.reference} in ${plainName(change.scope)}."
+                    lines += if (MobileMcpServer.name(change.reference) == null) "Save ${change.reference} in ${plainName(change.scope)}."
+                        else "Save ${MobileMcpServer.label(change.reference)} for ${placeName(change.scope)}."
                     needsList = true
                 }
                 is MobileCredentialChange.Delete -> {
                     val scopeHmac = held(change.scope)
                     states.getOrPut(scopeHmac) { mutableSetOf() }
                     asked += CredChange.Delete(change.scope, change.reference)
-                    lines += "Delete ${change.reference} from ${plainName(change.scope)}."
+                    lines += if (MobileMcpServer.name(change.reference) == null) "Delete ${change.reference} from ${plainName(change.scope)}."
+                        else "Delete ${MobileMcpServer.label(change.reference)} from ${placeName(change.scope)}."
                     needsList = true
                 }
                 is MobileCredentialChange.DeleteScope -> {
@@ -1110,6 +1185,13 @@ internal class MobileCredentialCustodian(
                     asked += CredChange.Names(change.list)
                     lines += "Update the list of names."
                     needsList = true
+                }
+                is MobileCredentialChange.Tools -> {
+                    val scopeHmac = target(MobileCredentialScope.global)
+                    // The core compares them with the committed ones.
+                    listed(scopeHmac, TOOLS_REFERENCE)?.let { states[scopeHmac]?.add(it) }
+                    asked += CredChange.Tools(change.tools)
+                    lines += "Save the agent tools."
                 }
                 is MobileCredentialChange.RemoveSessions -> {
                     val scopeHmac = held(change.scope)
@@ -1191,6 +1273,9 @@ internal class MobileCredentialCustodian(
 
     private fun plainName(scope: CredScope) = MobileCredentialScope.plainName(scope, name)
 
+    /** The same where a page says who can use something: "every host" for Global. */
+    private fun placeName(scope: CredScope) = if (scope.kind == CredScopeKind.GLOBAL) "every host" else plainName(scope)
+
     // The keystore
 
     private fun keystore() = storage.keystore(account, genesis, signer)
@@ -1199,6 +1284,7 @@ internal class MobileCredentialCustodian(
 
     companion object {
         const val NAMES_REFERENCE = "atem.names"
+        const val TOOLS_REFERENCE = "atem.tools"
         const val MAX_COMMIT_ATTEMPTS = 3
 
         fun secureRandom(count: Int): ByteArray = ByteArray(count).also(SecureRandom()::nextBytes)
