@@ -67,7 +67,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   late final _draft = TextEditingController(
     text: widget.controller.draft(widget.target),
   );
-  final _box = ScrollController();
+  final _typing = FocusNode();
   VoiceInput get _voice => widget.controller.voice;
 
   @override
@@ -80,16 +80,18 @@ class _ConversationPaneState extends State<ConversationPane> {
   void dispose() {
     _voice.removeListener(_spoke);
     _draft.dispose();
-    _box.dispose();
+    _typing.dispose();
     super.dispose();
   }
 
   void _spoke() {
     setState(() {});
-    if (_voice.listeningIn != widget.target) return;
     // The newest words show, also in a full box.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_box.hasClients) _box.jumpTo(_box.position.maxScrollExtent);
+      if (!mounted || _voice.written?.$1 != _draft.text) return;
+      _typing.context
+          ?.findAncestorStateOfType<EditableTextState>()
+          ?.bringIntoView(_draft.selection.extent);
     });
   }
 
@@ -198,7 +200,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (_draft.text != draft) {
       _draft.value = TextEditingValue(
         text: draft,
-        selection: TextSelection.collapsed(offset: draft.length),
+        selection: TextSelection.collapsed(
+          offset: switch (_voice.written) {
+            (final text, final cursor) when text == draft => cursor,
+            _ => draft.length,
+          },
+        ),
       );
     }
     return Material(
@@ -504,7 +511,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         _MessageBox(
                           fieldKey: const ValueKey('message-composer'),
                           controller: _draft,
-                          scroll: _box,
+                          focusNode: _typing,
                           listening: _voice.listeningIn == agent.target
                               ? ListeningRow(_voice)
                               : null,
@@ -614,14 +621,14 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _speak(AgentTarget target) async {
-    FocusManager.instance.primaryFocus?.unfocus();
+    final cursor = _draft.selection;
     if (!await _voice.hasModel()) {
       if (!mounted || await showSpeechModelSheet(context, _voice) != true) {
         return;
       }
     }
     if (!mounted || widget.controller.selected != target) return;
-    await _voice.start(target, onProblem: _problem);
+    await _voice.start(target, cursor: cursor, onProblem: _problem);
   }
 
   Future<void> _polish(AgentTarget target, SpokenOffer offer) async {
@@ -802,7 +809,7 @@ class _MessageBox extends StatelessWidget {
     this.leading,
     this.canPasteFiles,
     this.onPasteFiles,
-    this.scroll,
+    this.focusNode,
     this.listening,
   });
   final Key fieldKey;
@@ -819,7 +826,7 @@ class _MessageBox extends StatelessWidget {
 
   /// [written]: the box has words in it.
   final List<Widget> Function(bool written) buttons;
-  final ScrollController? scroll;
+  final FocusNode? focusNode;
 
   /// Stands under the words in place of all buttons.
   final Widget? listening;
@@ -840,7 +847,8 @@ class _MessageBox extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (listening == null) ?leading,
-            Expanded(child: _field()),
+            // Stays the same one, with its cursor, when the buttons go.
+            Expanded(key: const ValueKey('field'), child: _field()),
             if (listening == null)
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: controller,
@@ -865,10 +873,12 @@ class _MessageBox extends StatelessWidget {
     child: TextField(
       key: fieldKey,
       controller: controller,
-      scrollController: scroll,
+      focusNode: focusNode,
       onChanged: onChanged,
       enabled: enabled,
+      // The keyboard goes, the cursor stays, and both are back afterwards.
       readOnly: listening != null,
+      showCursor: true,
       minLines: 1,
       maxLines: 6,
       maxLength: maxLength,

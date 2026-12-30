@@ -423,7 +423,7 @@ class WorkspaceController extends ChangeNotifier {
     question: question,
   );
 
-  /// "Polish": spoken words without "um" and repeats.
+  /// "Polish": spoken words as the message they were meant to be.
   Future<({String? text, String? problem})> polish(String words) =>
       _askStation(AiAsk(AiAction.polish, words, language: _language));
 

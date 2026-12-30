@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show TextRange;
 
 import 'package:flutter/foundation.dart';
 
@@ -36,7 +37,7 @@ abstract interface class Recording {
 enum SpokenOffer { polish, polishing, showOriginal }
 
 /// Voice input: what the owner says lands in the box of one chat, sentence by
-/// sentence, after what is in it. Nothing is sent by itself.
+/// sentence, where the cursor is. Nothing is sent by itself.
 class VoiceInput extends ChangeNotifier {
   VoiceInput(this._controller);
   final WorkspaceController _controller;
@@ -50,10 +51,14 @@ class VoiceInput extends ChangeNotifier {
   /// The owner is done, and the last words are still to come.
   bool finishing = false;
 
-  // The chat of the words spoken last, and what was in its box before.
-  AgentTarget? _target;
-  String _before = '';
+  // The chat with spoken words in its box, and the one before this recording.
+  AgentTarget? _target, _targetBefore;
+  // The words go between what stood before and after the cursor.
+  String _box = '', _before = '', _after = '';
   String _words = '';
+
+  /// The box as voice input left it, and its cursor, right after the words.
+  (String, int)? written;
   String? _original, _polished;
   bool _polishing = false;
 
@@ -68,16 +73,21 @@ class VoiceInput extends ChangeNotifier {
 
   Future<void> start(
     AgentTarget target, {
+    required TextRange cursor,
     required ValueChanged<String> onProblem,
   }) async {
     // The owner may have left the app while the speech model came.
     if (listeningIn != null || !_controller.foreground) return;
     final run = ++_run;
     _controller.readAloud.stop();
-    listeningIn = _target = target;
-    _before = _controller.draft(target);
+    listeningIn = target;
+    _targetBefore = _target;
+    _box = _controller.draft(target);
+    final known = cursor.isValid && cursor.end <= _box.length;
+    _before = known ? _box.substring(0, cursor.start) : _box;
+    // What is selected makes way for the words.
+    _after = known ? _box.substring(cursor.end) : '';
     _words = '';
-    _original = _polished = null;
     _polishing = false;
     since = DateTime.now();
     notifyListeners();
@@ -106,9 +116,11 @@ class VoiceInput extends ChangeNotifier {
     recording.sentences.listen(
       (sentence) {
         if (run != _run || !_something.hasMatch(sentence)) return;
+        _target = target;
         _words = _joined(_words, sentence.trim());
         _waitForWords();
-        _controller.saveDraft(target, _joined(_before, _words));
+        final upToCursor = _joined(_before, _fitting);
+        _write(target, _joined(upToCursor, _after), upToCursor.length);
         notifyListeners();
       },
       onError: (_) {
@@ -134,8 +146,8 @@ class VoiceInput extends ChangeNotifier {
     if (target == null) return;
     _run++;
     unawaited(_recording?.cancel());
-    _controller.saveDraft(target, _before);
-    _target = null;
+    _write(target, _box, _box.length - _after.length);
+    _target = _targetBefore;
     _over();
   }
 
@@ -154,14 +166,17 @@ class VoiceInput extends ChangeNotifier {
     _quiet = Timer(const Duration(minutes: 1), done);
   }
 
-  /// What the button above [target]'s box does now, null without one. Once
-  /// the box is empty, or the words in front were changed, it is gone.
+  void _write(AgentTarget target, String text, int cursor) {
+    written = (text, cursor);
+    _controller.saveDraft(target, text);
+  }
+
+  /// What the button above [target]'s box does now, null without one. It
+  /// stays until the box is empty.
   SpokenOffer? offer(AgentTarget target) {
     if (target != _target || listeningIn != null) return null;
     final draft = _controller.draft(target);
-    if (draft.trim().isEmpty ||
-        !draft.startsWith(_before) ||
-        draft.length == _before.length) {
+    if (draft.trim().isEmpty) {
       _target = null;
       return null;
     }
@@ -175,17 +190,15 @@ class VoiceInput extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Lets the Station's AI take out "um" and repeats. It gets the words, and
-  /// nothing that was in the box before them. Answers why it didn't.
+  /// Lets the Station's AI write what is in the box as a clear message.
+  /// Answers why it didn't.
   Future<String?> polish(AgentTarget target) async {
     if (offer(target) != SpokenOffer.polish) return null;
     final run = _run, original = _controller.draft(target);
     if (original != _original) {
       _polishing = true;
       notifyListeners();
-      final (:text, :problem) = await _controller.polish(
-        original.substring(_before.length).trim(),
-      );
+      final (:text, :problem) = await _controller.polish(original.trim());
       // The owner spoke again meanwhile, or signed out.
       if (run != _run) return null;
       _polishing = false;
@@ -199,7 +212,7 @@ class VoiceInput extends ChangeNotifier {
         return problem;
       }
       _original = original;
-      _polished = _joined(_before, text.trim());
+      _polished = text.trim();
     }
     _controller.saveDraft(target, _polished!);
     notifyListeners();
@@ -207,11 +220,29 @@ class VoiceInput extends ChangeNotifier {
   }
 
   static final _something = RegExp(r'[\p{L}\p{N}]', unicode: true);
-  static final _latinEnd = RegExp(r'[!-~]$');
+  static final _latinEnd = RegExp(r'[!-~](?<![(\[{/@#])$');
+  static final _sentenceEnd = RegExp(r'(^|[.!?:。！？：\n])[^\S\n]*$');
+  static final _closing = RegExp(r'^[.,;:!?)\]}，。；：！？、）】」』]');
+  static final _lineGoesOn = RegExp(r'^[^\S\n]*\S');
+
+  /// The words without their last full stop when they stand inside a sentence.
+  String get _fitting {
+    final inside =
+        _lineGoesOn.hasMatch(_after) &&
+        (_closing.hasMatch(_after.trimLeft()) ||
+            !_sentenceEnd.hasMatch(_before));
+    return inside ? _words.replaceFirst(RegExp(r'[.。]$'), '') : _words;
+  }
 
   /// Chinese has no space between sentences.
-  static String _joined(String before, String next) =>
-      '$before${_latinEnd.hasMatch(before) ? ' ' : ''}$next';
+  static String _joined(String before, String next) {
+    final space =
+        next.trimLeft().length == next.length &&
+        next.isNotEmpty &&
+        !_closing.hasMatch(next) &&
+        _latinEnd.hasMatch(before);
+    return '$before${space ? ' ' : ''}$next';
+  }
 
   @override
   void dispose() {

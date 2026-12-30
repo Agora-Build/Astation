@@ -28,6 +28,19 @@ void main() {
   String written(WidgetTester tester) =>
       tester.widget<TextField>(composer).controller!.text;
 
+  TextEditingValue box(WidgetTester tester) =>
+      tester.widget<TextField>(composer).controller!.value;
+
+  /// Puts the cursor before [after], or selects [selected].
+  void point(WidgetTester tester, {String? before, String? selected}) {
+    final controller = tester.widget<TextField>(composer).controller!;
+    final at = controller.text.indexOf(before ?? selected!);
+    controller.selection = TextSelection(
+      baseOffset: at,
+      extentOffset: at + (selected?.length ?? 0),
+    );
+  }
+
   // While it listens a clock ticks, so nothing settles.
   Future<void> pump(WidgetTester tester) async {
     for (var i = 0; i < 4; i++) {
@@ -110,6 +123,104 @@ void main() {
     expect(done, findsNothing);
     expect(tester.widget<TextField>(composer).readOnly, isFalse);
     expect(gateway.commandCount, 0);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the words go where the cursor is, and it stays after them', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await tester.enterText(composer, 'Please check  on Wraith.');
+    point(tester, before: ' on Wraith');
+    expect(tester.testTextInput.isVisible, isTrue);
+    var recording = await listen(tester, gateway);
+    expect(tester.testTextInput.isVisible, isFalse);
+    recording.say('the sign-up screen.');
+    await pump(tester);
+    // Inside a sentence the words end none.
+    expect(written(tester), 'Please check the sign-up screen on Wraith.');
+    expect(
+      box(tester).selection.baseOffset,
+      'Please check the sign-up screen'.length,
+    );
+    await tester.tap(done);
+    recording.end();
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(
+      box(tester).selection.baseOffset,
+      'Please check the sign-up screen'.length,
+    );
+
+    // Speaking on goes on there.
+    recording = await listen(tester, gateway);
+    recording
+      ..say('and the menu.')
+      ..end();
+    await tester.pumpAndSettle();
+    expect(
+      written(tester),
+      'Please check the sign-up screen and the menu on Wraith.',
+    );
+    await close(tester, gateway);
+  });
+
+  testWidgets('the words take the place of what is selected', (tester) async {
+    final gateway = await open(tester);
+    await tester.enterText(composer, 'Run it on Truck, then tell me.');
+    point(tester, selected: 'Truck');
+    var recording = await listen(tester, gateway);
+    recording.say('Genie.');
+    await pump(tester);
+    expect(written(tester), 'Run it on Genie, then tell me.');
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(written(tester), 'Run it on Truck, then tell me.');
+    expect(box(tester).selection.baseOffset, 'Run it on Truck'.length);
+
+    // A sentence of its own keeps its full stop, and Chinese has no spaces.
+    for (final (text, before, said, result) in [
+      ('One.\nThree.', '\n', 'Two.', 'One. Two.\nThree.'),
+      ('One. Three.', 'Three', 'Two.', 'One. Two. Three.'),
+      ('把放在右边。', '放在', '这个按钮。', '把这个按钮放在右边。'),
+      ('see (here)', 'here', 'the log', 'see (the log here)'),
+      ('', '', 'Only this.', 'Only this.'),
+    ]) {
+      await tester.enterText(composer, text);
+      point(tester, before: before);
+      recording = await listen(tester, gateway);
+      recording
+        ..say(said)
+        ..end();
+      await tester.pumpAndSettle();
+      expect(written(tester), result);
+    }
+    await close(tester, gateway);
+  });
+
+  testWidgets('new words in a long text stay in sight', (tester) async {
+    final gateway = await open(tester);
+    await tester.enterText(
+      composer,
+      [for (var i = 0; i < 40; i++) 'Line $i.'].join('\n'),
+    );
+    await tester.pumpAndSettle();
+    final scroll = tester
+        .state<ScrollableState>(
+          find.descendant(of: composer, matching: find.byType(Scrollable)),
+        )
+        .position;
+    expect(scroll.pixels, closeTo(scroll.maxScrollExtent, 1));
+    FocusManager.instance.primaryFocus!.unfocus();
+    await tester.pump();
+    point(tester, before: '\nLine 5.');
+    final recording = await listen(tester, gateway);
+    recording.say('Here.');
+    await pump(tester);
+    expect(written(tester), contains('Line 4. Here.\nLine 5.'));
+    expect(scroll.pixels, lessThan(scroll.maxScrollExtent / 4));
+    recording.end();
+    await tester.pumpAndSettle();
     await close(tester, gateway);
   });
 
@@ -279,7 +390,7 @@ void main() {
     await close(tester, gateway);
   });
 
-  testWidgets('Polish tidies only the spoken words, and gives them back', (
+  testWidgets('Polish works on the whole box, and gives the words back', (
     tester,
   ) async {
     final gateway = await open(tester);
@@ -291,10 +402,10 @@ void main() {
     expect(find.text('Polishing…'), findsOneWidget);
     expect(gateway.asked.single.toJson(), {
       'action': 'polish',
-      'message': 'Um, check, check the log.',
+      'message': 'First. Um, check, check the log.',
       'language': 'en-US',
     });
-    gateway.answer.complete('Check the log.');
+    gateway.answer.complete('First. Check the log.');
     await tester.pumpAndSettle();
     expect(written(tester), 'First. Check the log.');
 
@@ -307,8 +418,15 @@ void main() {
     expect(gateway.asked, hasLength(1));
 
     // Changed words are new ones to polish; an empty box is over with them.
-    await tester.enterText(composer, 'First. Check the log now.');
+    await tester.enterText(composer, 'Check the log now.');
     await tester.pump();
+    expect(find.text('Polish'), findsOneWidget);
+    final again = await listen(tester, gateway);
+    again.say('Never mind.');
+    await pump(tester);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(written(tester), 'Check the log now.');
     expect(find.text('Polish'), findsOneWidget);
     await tester.enterText(composer, '');
     await tester.pump();
