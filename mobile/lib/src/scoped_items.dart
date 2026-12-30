@@ -8,6 +8,7 @@ import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'mcp_servers.dart';
 import 'models.dart';
 import 'note.dart';
 import 'scoped_item.dart';
@@ -131,6 +132,11 @@ class _CredentialsPageState extends State<CredentialsPage> {
               hosts: hosts,
               title: _title,
               onConnection: widget.onConnection,
+            ),
+            McpKeys(
+              controller: controller,
+              reviewed: widget.reviewed,
+              title: _title,
             ),
           ],
         ],

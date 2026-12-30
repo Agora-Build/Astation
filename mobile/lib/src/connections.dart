@@ -10,6 +10,7 @@ import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'mcp_servers.dart';
 import 'models.dart';
 import 'note.dart';
 import 'start_over.dart';
@@ -54,6 +55,7 @@ class ConnectionsPage extends StatefulWidget {
 
 class _ConnectionsPageState extends State<ConnectionsPage> {
   final _title = GlobalKey();
+  final _servers = GlobalKey<McpServersPartState>();
   _Loaded? _loaded;
 
   /// The item whose page shows; null for the list.
@@ -114,6 +116,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     } else if (_left && _current) {
       _left = false;
       unawaited(_load());
+      unawaited(_servers.currentState?.load());
     }
   }
 
@@ -139,6 +142,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         );
         _problem = null;
       });
+      _servers.currentState?.follow(answer.revision);
     } catch (error) {
       if (!_current || read != _reads) return;
       final failure = error is GatewayFailure ? error : null;
@@ -277,6 +281,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
               ..._list(loaded, hosts)
             else
               ..._item(connection!, item, loaded, hosts),
+            if (item == null)
+              McpServersPart(
+                key: _servers,
+                controller: controller,
+                reviewed: widget.reviewed,
+                title: _title,
+                onSaved: _load,
+              ),
           ],
         ],
       );
