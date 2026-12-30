@@ -533,6 +533,13 @@ enum SendingState {
   /// The host has it, and the chat will show it.
   sent,
 
+  /// The host keeps it until the agent can take it. Another device may have
+  /// sent it.
+  kept,
+
+  /// Its text and files belong in the message box again.
+  back,
+
   /// The agent was working when it got it, and reads it at its next step.
   queued,
 
@@ -555,6 +562,8 @@ class SendingMessage {
     this.sent = 0,
     this.total = 0,
     this.detail,
+    this.reason,
+    this.anyway = false,
     this.canCancel = false,
     this.discussed = false,
   });
@@ -570,10 +579,18 @@ class SendingMessage {
   final int total;
   final SendingState state;
 
-  /// Why it failed.
+  /// Why it failed, or is back.
   final String? detail;
 
-  /// False once the host may have it.
+  /// Why the host keeps it: `task`, `typing`, `approval`, `question`, `menu`
+  /// or `agent`.
+  final String? reason;
+
+  /// It can go in spite of the text typed in the terminal, with those before
+  /// it.
+  final bool anyway;
+
+  /// False once the host may have it, unless it is kept there.
   final bool canCancel;
 
   factory SendingMessage.fromJson(Map<String, Object?> json) => SendingMessage(
@@ -584,10 +601,16 @@ class SendingMessage {
     total: _integer(json, 'total'),
     state: _enum(json, 'state', SendingState.values),
     detail: json['detail'] as String?,
+    reason: json['reason'] as String?,
+    anyway: json['anyway'] == true,
     canCancel: _bool(json, 'canCancel'),
     discussed: _bool(json, 'discussed'),
   );
 }
+
+/// What Send Anyway did with the text typed in the terminal: it is in the
+/// input again, or a key there brings it back, or nothing went.
+enum AnywayResult { done, setAside, notPossible }
 
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});

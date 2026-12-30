@@ -134,6 +134,20 @@ void main() {
         .single;
     expect(chat.sending.single.state, SendingState.waiting);
     expect(chat.sending.single.files.single.sizeLabel, '84 KB');
+    expect(
+      (chat.sending.single.reason, chat.sending.single.anyway),
+      (null, false),
+    );
+    final kept = SendingMessage.fromJson({
+      ...waiting.single,
+      'state': 'kept',
+      'reason': 'typing',
+      'anyway': true,
+    });
+    expect(
+      (kept.state, kept.reason, kept.anyway),
+      (SendingState.kept, 'typing', true),
+    );
     for (final refused in [
       away(),
       away(sending: waiting, trust: 2),

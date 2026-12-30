@@ -74,12 +74,24 @@ final class ChatFileSender: ObservableObject {
             /// The agent has a menu open, which would take the message's keys.
             case menu
             case failed(String)
+            /// Its text and files belong in the message box again, with why unless the owner asked for it.
+            case back(String?)
         }
         let id: String
         let target: AtemSessionTarget
         let text: String
         /// A real-time discussion sent it.
         let discussed: Bool
+        /// Another device sent it. It is here only while the owner takes it back.
+        fileprivate(set) var isAnothers = false
+        /// The host keeps it until the agent can take it.
+        fileprivate(set) var isKept = false
+        /// The owner takes it back, and the host hasn't answered yet.
+        fileprivate(set) var isAskedBack = false
+        /// The chat in which the host was asked.
+        fileprivate var askedIn: String?
+        /// It has files that this device doesn't have.
+        fileprivate var lacksFiles = false
         fileprivate(set) var files: [ChatFileDraft]
         fileprivate(set) var state = State.sending
         /// The bytes the host has of all files.
@@ -170,6 +182,62 @@ final class ChatFileSender: ObservableObject {
         (messages, uploads, reading, discussed) = ([], [:], nil, [:])
     }
 
+    /// Takes back a message that waits on the host, whoever sent it. It is `back` once the host says so: the agent may
+    /// have it already.
+    func askBack(_ request: String, through client: AtemSessionClient?) {
+        if !messages.contains(where: { $0.requestID == request }), let (target, kept) = client?.keptMessage(request), kept.text != nil {
+            adopt(kept, target)
+            messages[messages.count - 1].isAnothers = true
+        }
+        guard let index = messages.firstIndex(where: { $0.requestID == request }), messages[index].isKept, !messages[index].isAskedBack else { return }
+        messages[index].isAskedBack = true
+        onChange?()
+        if let client { advance(client) }
+    }
+
+    /// The host's answer. Without the message it is on its way to the agent, or its sender has it.
+    func answered(askedBack request: String?, cancelled: Bool) {
+        guard let index = messages.firstIndex(where: { $0.requestID == request }), messages[index].isAskedBack else { return }
+        if cancelled { giveBack(index) }
+        else if messages[index].isAnothers { remove(index) }
+        else { (messages[index].isAskedBack, messages[index].askedIn) = (false, nil); onChange?() }
+    }
+
+    /// The host has a message that isn't here.
+    private func adopt(_ kept: AgentChatKept, _ target: AtemSessionTarget) {
+        var message = Message(id: kept.requestId, target: target, text: kept.text ?? "", discussed: false, files: [], requestID: kept.requestId)
+        (message.state, message.given, message.isKept, message.lacksFiles) = (.sent, true, true, !kept.files.isEmpty)
+        messages.append(message)
+    }
+
+    /// One more message waits on the host. One of this device's that isn't here is from before the app started again.
+    func keeps(_ kept: AgentChatKept, of target: AtemSessionTarget, isOwn: Bool) {
+        if let index = messages.firstIndex(where: { $0.requestID == kept.requestId }) {
+            guard !messages[index].isKept else { return }
+            messages[index].isKept = true
+        } else {
+            guard isOwn else { return }
+            adopt(kept, target)
+            messages[messages.count - 1].submitted = .init(at: now())
+        }
+        onChange?()
+    }
+
+    /// Of an agent's messages only these wait on the host.
+    func keeps(only requests: [String], of target: AtemSessionTarget) {
+        for index in messages.indices where messages[index].target == target && messages[index].isKept != requests.contains(messages[index].requestID) {
+            messages[index].isKept.toggle()
+            onChange?()
+        }
+    }
+
+    /// The host knows nothing any more of what an agent that is gone was sent.
+    func forgotten(_ target: AtemSessionTarget) {
+        for index in messages.indices where messages[index].target == target && messages[index].given {
+            refuse(index, .failed(Self.unclear))
+        }
+    }
+
     /// Goes on with a message that stopped; `takeover` moves control of the agent here. A menu that is in the way is closed.
     func retry(_ id: String, takeover: Bool = false, through client: AtemSessionClient?) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
@@ -190,9 +258,12 @@ final class ChatFileSender: ObservableObject {
     /// The chat shows the message, so it no longer waits here.
     func arrived(request: String) {
         guard let index = messages.firstIndex(where: { $0.requestID == request }) else { return }
-        let message = messages.remove(at: index)
-        message.files.forEach { $0.removeCopy() }
-        if message.discussed { discussed[message.id] = request }
+        if messages[index].discussed { discussed[messages[index].id] = request }
+        remove(index)
+    }
+
+    private func remove(_ index: Int) {
+        messages.remove(at: index).files.forEach { $0.removeCopy() }
         onChange?()
     }
 
@@ -205,6 +276,13 @@ final class ChatFileSender: ObservableObject {
     func advance(_ client: AtemSessionClient) {
         guard let context = client.context, client.hasRegistrySnapshot else { return }
         follow(client, context)
+        for index in messages.indices where messages[index].isAskedBack && messages[index].target.atem_device_id == context.device
+            && messages[index].target.account_id == context.account {
+            // Asked again in another chat: the answer may have been lost with the last one.
+            guard let chat = client.openChat(messages[index].target), chat != messages[index].askedIn,
+                  client.askChat("cancel", messages[index].target, request: messages[index].requestID) else { continue }
+            messages[index].askedIn = chat
+        }
         // One without files doesn't wait for another one's files.
         for hasFiles in [false, true] {
             if let index = messages.firstIndex(where: {
@@ -394,9 +472,14 @@ final class ChatFileSender: ObservableObject {
             if let receipt = record?.receipt {
                 switch receipt.state {
                 case .rejected where receipt.detail == Self.menuOpen: refuse(index, .menu)
+                case .rejected where receipt.detail == "cancelled":
+                    // Whoever took it back has its text.
+                    if message.isAskedBack { giveBack(index) } else { remove(index) }
+                case .rejected where message.state == .sent && !Self.isCommand(message.text):
+                    giveBack(index, receipt.detail.map(Self.sentence) ?? "The host couldn’t give this message to the agent.")
                 case .rejected: refuse(index, .failed(receipt.detail.map(Self.sentence) ?? "The host refused this message."))
                 case .outcome_unknown where receipt.detail == "write interrupted":
-                    refuse(index, .failed("It isn’t clear whether the agent got this message."))
+                    refuse(index, .failed(Self.unclear))
                 case .completed where receipt.detail == "delivered while busy"
                     && ["working", "waiting"].contains(client.registry[message.target.session_id]?.activity ?? ""):
                     change(index, .queued)
@@ -428,11 +511,12 @@ final class ChatFileSender: ObservableObject {
 
     /// The host's words when a menu is in the way.
     private static let menuOpen = "a menu is open in the agent; close it, then send"
+    private static let unclear = "It isn’t clear whether the agent got this message."
     private static let notTaken = "The host didn’t take this message. Try again."
     private static let noCommands = "Commands can’t be sent from the chat yet."
 
     /// Of these the host gives only the code.
-    private static func isCommand(_ text: String) -> Bool { ["/", "!"].contains(text.first { !$0.isWhitespace }) }
+    static func isCommand(_ text: String) -> Bool { ["/", "!"].contains(text.first { !$0.isWhitespace }) }
 
     private static func sentence(_ detail: String) -> String { detail.prefix(1).uppercased() + detail.dropFirst() + "." }
 
@@ -441,6 +525,12 @@ final class ChatFileSender: ObservableObject {
         messages[index].given = false
         messages[index].requestID = UUID().uuidString.lowercased()
         stop(index, state)
+    }
+
+    private func giveBack(_ index: Int, _ why: String? = nil) {
+        (messages[index].isKept, messages[index].isAskedBack, messages[index].isAnothers) = (false, false, false)
+        let notes = [why, messages[index].lacksFiles ? "This message had files. Add them again." : nil].compactMap { $0 }
+        refuse(index, .back(notes.isEmpty ? nil : notes.joined(separator: " ")))
     }
 
     private func stop(_ index: Int, _ reason: String) { stop(index, .failed(reason)) }

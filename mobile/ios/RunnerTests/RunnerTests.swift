@@ -378,7 +378,7 @@ final class PhoneChatFilesTests: XCTestCase {
     let chat = try XCTUnwrap(sender.messages.waitingChats(owner: "owner") { _ in false }.first)
     XCTAssertEqual((chat["target"] as? [String: Any])?["account"] as? String, "owner")
     let row = try XCTUnwrap((chat["sending"] as? [[String: Any]])?.first)
-    XCTAssertEqual(Set(row.keys), ["requestId", "text", "files", "sent", "total", "state", "canCancel"])
+    XCTAssertEqual(Set(row.keys), ["requestId", "text", "files", "sent", "total", "state", "canCancel", "discussed"])
     XCTAssertEqual([row["requestId"], row["text"], row["state"]] as? [String], [id, "text", "waiting"])
     XCTAssertEqual(sender.messages[0].presentation(reached: true)["state"] as? String, "sending")
     let shown = try XCTUnwrap((row["files"] as? [[String: Any]])?.first)
@@ -387,6 +387,77 @@ final class PhoneChatFilesTests: XCTestCase {
     let other = AgentChatFile(file_id: "other", name: "other.png", size: 1, media_type: "image/png", removed: true).presentation
     XCTAssertNil(other["picture"], "from another device")
     XCTAssertEqual(other["removed"] as? Bool, true)
+  }
+
+  func testFlutterGetsWhatWaitsOnTheHost() throws {
+    let target = AtemSessionTarget(account_id: "account", atem_device_id: "genie", host_trust_gen: 1, session_id: "ses-aaaaaaaaaaaa",
+      process_gen: "22222222-2222-4222-8222-222222222222")
+    let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "genie", connectionId: "one"), account: "account",
+      device: "genie", pairingSession: "pairing")
+    let sender = ChatFileSender()
+    var chats: [AgentChatWire] = [], prompts: [AtemSessionMessage] = []
+    let client = AtemSessionClient(context: { context }, send: { message, _ in
+      if message.op == "submit" { prompts.append(message) }
+      return true
+    }, files: sender, sendChat: { message, _ in chats.append(message); return true }, openChannel: { _ in })
+    client.start()
+    var welcome = AtemSessionMessage(op: "welcome")
+    (welcome.revision, welcome.features, welcome.client_kind, welcome.permissions) = (9, AtemSessionWire.features.sorted(), "native", ["view", "control"])
+    (welcome.account_id, welcome.atem_device_id, welcome.host_trust_gen) = ("account", "genie", 1)
+    welcome.runtime_gen = "11111111-1111-4111-8111-111111111111"
+    welcome.controller_session = "44444444-4444-4444-8444-444444444444"
+    welcome.attachment_gen = "33333333-3333-4333-8333-333333333333"
+    (welcome.authorization_ms_left, welcome.server_time) = (60_000, 1_760_500_000_000)
+    client.channelWelcomed(welcome, from: context.route)
+    var list = AtemSessionMessage(op: "sessions")
+    (list.runtime_gen, list.runtime_epoch, list.seq) = (welcome.runtime_gen, 1, 1)
+    list.sessions = [try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+      "session_id": target.session_id, "process_gen": target.process_gen, "provider": "codex", "cwd_label": "Astation", "state": "running",
+      "activity": "ready", "activity_since": 1, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1] as [String: Any]))]
+    client.receive(list, from: context.route)
+    _ = client.readChat(target)
+    let chat = try XCTUnwrap(chats.last { $0.op == "open" }?.conversationId)
+    var sequence = 0
+    func event(_ op: String, _ fields: [String: Any]) throws {
+      let data: [String: Any] = ["v": 1, "op": op, "conversationId": chat, "agentId": target.session_id, "generation": target.process_gen, "sequence": sequence]
+      sequence += 1
+      client.receiveChat(try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data.merging(fields) { $1 })),
+        from: context.route)
+    }
+    func rows() throws -> [[String: Any]] { client.sending(sender.messages, in: target, try XCTUnwrap(client.chatSnapshot(target))) }
+
+    try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
+    let id = sender.send("Go on", files: [], to: target, through: client)
+    XCTAssertEqual(prompts.map(\.deliver), ["queue"])
+    let request = try XCTUnwrap(prompts.first?.request_id), another = "99999999-9999-4999-8999-999999999999"
+    try event("waiting", ["requestId": request, "text": "Go on", "at": 1])
+    try event("waiting", ["requestId": another, "text": "And this", "files": [["file_id": another, "name": "a.txt", "size": 10, "media_type": "text/plain"]],
+      "at": 1])
+    try event("status", ["state": "ready", "since": 1_760_500_000_000, "waiting": ["n": 2, "reason": "typing", "anyway": true] as [String: Any]])
+    var shown = try rows()
+    XCTAssertEqual(shown.map { $0["requestId"] as? String }, [id, another])
+    XCTAssertEqual(shown.map { $0["text"] as? String }, ["Go on", "And this"])
+    XCTAssertEqual(shown.map { $0["state"] as? String }, ["kept", "kept"])
+    XCTAssertEqual(shown.map { $0["reason"] as? String }, ["typing", "typing"])
+    XCTAssertEqual(shown.map { $0["canCancel"] as? Bool }, [true, true])
+    XCTAssertEqual(shown.map { $0["anyway"] as? Bool }, [false, true])
+    XCTAssertEqual(((shown[1]["files"] as? [[String: Any]])?.first)?["name"] as? String, "a.txt")
+
+    var outcome: AtemSessionClient.Anyway?
+    client.sendAnyway(target) { outcome = $0 }
+    XCTAssertEqual(try rows().map { $0["anyway"] as? Bool }, [false, false], "asked once")
+    try event("send_anyway_result", ["outcome": "done", "draft": "set_aside"])
+    XCTAssertEqual(outcome, .setAside)
+
+    sender.askBack(another, through: client)
+    XCTAssertEqual(chats.last?.requestId, another)
+    shown = try rows()
+    XCTAssertEqual(shown.map { $0["canCancel"] as? Bool }, [true, false])
+    try event("waiting_gone", ["requestId": another, "outcome": "cancelled"])
+    try event("cancel_result", ["requestId": another, "outcome": "cancelled"])
+    // What the owner takes back comes as a row of its own, and Flutter collects it.
+    let back = try XCTUnwrap(rows().last)
+    XCTAssertEqual([back["requestId"], back["state"], back["detail"]] as? [String], [another, "back", "This message had files. Add them again."])
   }
 
   func testAMessageThatIsTooLongIsNotTaken() {

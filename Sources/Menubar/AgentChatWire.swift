@@ -86,16 +86,32 @@ struct AgentChatPart: Codable, Equatable {
 }
 
 struct AgentChatStatus: Codable, Equatable {
+    /// Messages wait on the host, and why (session-v1 §J).
+    struct Waiting: Codable, Equatable {
+        let n: UInt64
+        let reason: String
+        /// The text typed in the terminal can be set aside for them.
+        var anyway: Bool?
+    }
     var state: String
     var since: AgentChatTimestamp
     var detail: String?
-    /// A menu of the agent takes the keys, so nothing can be sent to it.
+    /// A menu of the agent takes the keys.
     var menu: Bool?
+    var waiting: Waiting?
 
     var isValid: Bool {
         ["ready", "working", "waiting", "unknown"].contains(state)
-            && since.date != nil && (detail?.utf8.count ?? 0) <= 4096
+            && since.date != nil && (detail?.utf8.count ?? 0) <= 4096 && (waiting?.reason.utf8.count ?? 0) <= 128
     }
+}
+
+/// A message the host keeps until the agent can take it.
+struct AgentChatKept: Codable, Equatable {
+    let requestId: String
+    /// Nil until the host has told it.
+    var text: String?
+    var files: [AgentChatFile] = []
 }
 
 /// A file that came with a user's message. Its content stays on the host; `removed` once it is gone there too.
@@ -114,6 +130,25 @@ struct AgentChatFile: Codable, Equatable {
 }
 
 struct AgentChatWire: Codable, Equatable {
+    /// `opened` lists the requests that wait; `status` says how many and why.
+    enum Waiting: Codable, Equatable {
+        case requests([String])
+        case status(AgentChatStatus.Waiting)
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let requests = try? value.decode([String].self) { self = .requests(requests) }
+            else { self = .status(try value.decode(AgentChatStatus.Waiting.self)) }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .requests(let requests): try value.encode(requests)
+            case .status(let status): try value.encode(status)
+            }
+        }
+    }
     var v = 1
     var op: String
     var conversationId: String
@@ -129,6 +164,7 @@ struct AgentChatWire: Codable, Equatable {
     var since: AgentChatTimestamp?
     var detail: String?
     var menu: Bool?
+    var waiting: Waiting?
     var status: AgentChatStatus?
     var role: String?
     var origin: String?
@@ -140,6 +176,8 @@ struct AgentChatWire: Codable, Equatable {
     var history: Bool?
     var before: String?
     var outcome: String?
+    /// Where Send Anyway left the text typed in the terminal: `back` in it, or `set_aside`.
+    var draft: String?
     var code: String?
     var binding: AtemSessionBinding?
     var approvalRules: [AtemApprovalRule]?
@@ -159,8 +197,8 @@ struct AgentChatWire: Codable, Equatable {
     var wireBytes = 0
 
     enum CodingKeys: String, CodingKey {
-        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, command, text, state, since, detail, menu
-        case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, code, binding, approvalRules
+        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, command, text, state, since, detail, menu, waiting
+        case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, draft, code, binding, approvalRules
         case page_id, next, turn_id, request_id, page, oldest_retained, truncated, holes, holes_more, after_message_id, reason, unavailable
     }
 }

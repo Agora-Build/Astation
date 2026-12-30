@@ -12,7 +12,22 @@ import org.json.JSONObject
 internal class MobileAgentChat(val session: String, val process: String, private val binding: JSONObject,
     private val send: (String) -> Unit, private val now: () -> Long, private val files: MobileChatFileRows,
     /** The owner's message of this request shows. */
-    private val arrived: (request: String) -> Unit) {
+    private val arrived: (request: String) -> Unit, private val waits: Waits? = null) {
+    /** A message the host keeps until the agent can take it. [text] is null until the host has told it. */
+    class Kept(val request: String, val text: String? = null, val files: List<Map<String, Any?>> = emptyList())
+    /** Why messages wait. [anyway]: the text typed in the terminal can be set aside for them. */
+    data class Why(val reason: String, val anyway: Boolean)
+    /** Hears what the chat is told of the messages that wait on the host (session-v1 §J). */
+    interface Waits {
+        /** One more waits. */
+        fun keeps(message: Kept)
+        /** Only these wait. [unsent]: the receipt of another one says why it didn't go. */
+        fun keepsOnly(requests: List<String>, unsent: Boolean)
+        /** The answer to a cancel. */
+        fun answered(request: String, cancelled: Boolean)
+        fun sentAnyway(outcome: String)
+    }
+
     var conversation = UUID.randomUUID().toString()
         private set
     var sequence = -1L
@@ -37,6 +52,8 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var reopens = 0
 
     companion object {
+        /** More than a host keeps for an agent. */
+        private const val MOST_WAITING = 64
         private val dates = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         private val seconds = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXX", Locale.US)
         fun date(value: Long): String = synchronized(dates) { dates.format(Date(value)) }
@@ -57,6 +74,11 @@ internal class MobileAgentChat(val session: String, val process: String, private
     /** The agent has a menu open, which takes the keys. */
     var menuOpen = false
         private set
+    /** The messages that wait on the host, in their order, and why. */
+    var waiting = emptyList<Kept>()
+        private set
+    var why: Why? = null
+        private set
     /** Its newest page is here, and it is still followed. */
     val isWhole get() = loaded && notice == null
 
@@ -65,6 +87,12 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private fun emit(data: JSONObject) = send(JSONObject().put("type", "agentChat").put("data", data).toString())
     fun open() { emit(packet("open")); deadline = now() + 10_000 }
     fun close() = emit(packet("close"))
+    /** Whether the host has it open. */
+    val isOpen get() = sequence >= 0 && notice == null
+    /** Asks for a message back that waits on the host. */
+    fun cancel(request: String) = emit(packet("cancel").put("requestId", request))
+    /** What waits goes in spite of the text typed in the terminal. */
+    fun sendAnyway() = emit(packet("send_anyway"))
     /** What stands above the oldest message: `none`, `available`, `loading` or `failed`. */
     val earlier get() = when {
         !loaded || ended || truncated || notice != null || order.isEmpty() || messages.size >= 500 -> "none"
@@ -109,6 +137,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
         if (++reopens > 2) { finishWithNotice(); return }
         conversation = UUID.randomUUID().toString()
         messages.clear(); order.clear(); endPage(failed = false)
+        waiting = emptyList(); why = null
         sequence = -1; total = 0; loaded = false; ended = false; truncated = false
         next = null; open()
     }
@@ -128,7 +157,8 @@ internal class MobileAgentChat(val session: String, val process: String, private
                 if (data.has("page_id")) {
                     if (data.opt("page_id") != page) return false
                     endPage(failed = true)
-                } else if (data.opt("code") == "busy" && sequence == -1L) {
+                } else if (data.has("requestId")) waits?.answered(data.getString("requestId"), cancelled = false)
+                else if (data.opt("code") == "busy" && sequence == -1L) {
                     if (retryOpenAt == null) retryOpenAt = now() + 1_000
                 } else finishWithNotice()
                 return true
@@ -206,14 +236,47 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     }
                     loaded = true; ended = complete; endPage(failed = false)
                 }
-                "error" -> if (pageID != null) endPage(failed = true) else finishWithNotice()
-                "opened" -> { retryOpenAt = null; menuOpen = data.optJSONObject("status")?.opt("menu") == true }
-                "status" -> menuOpen = data.opt("menu") == true
+                "error" -> if (pageID != null) endPage(failed = true)
+                    else if (data.has("requestId")) waits?.answered(data.getString("requestId"), cancelled = false)
+                    else finishWithNotice()
+                "opened" -> {
+                    retryOpenAt = null
+                    data.optJSONObject("status")?.let(::status)
+                    val requests = data.optJSONArray("waiting")
+                    require((requests?.length() ?: 0) <= MOST_WAITING)
+                    waiting = (0 until (requests?.length() ?: 0)).map { Kept(requests!!.getString(it)) }
+                    waits?.keepsOnly(waiting.map { it.request }, unsent = false)
+                }
+                "status" -> status(data)
+                "waiting" -> {
+                    val request = data.getString("requestId")
+                    val text = data.getString("text")
+                    require(MobileHostPairing.uuid(request) && text.toByteArray().size <= 131_072)
+                    val kept = Kept(request, text, presentFiles(data.optJSONArray("files")))
+                    waiting = if (waiting.any { it.request == request }) waiting.map { if (it.request == request) kept else it } else waiting + kept
+                    require(waiting.size <= MOST_WAITING)
+                    waits?.keeps(kept)
+                }
+                "waiting_gone" -> {
+                    waiting = waiting.filterNot { it.request == data.opt("requestId") }
+                    waits?.keepsOnly(waiting.map { it.request }, unsent = data.opt("outcome") != "given")
+                }
+                "cancel_result" -> waits?.answered(data.getString("requestId"), cancelled = data.opt("outcome") == "cancelled")
+                "send_anyway_result" -> waits?.sentAnyway(when {
+                    data.opt("draft") == "set_aside" -> "setAside"
+                    data.opt("outcome") == "done" || waiting.isEmpty() -> "done"
+                    else -> "notPossible"
+                })
                 "coverage", "rules", "complete", "heartbeat" -> Unit
                 else -> finishWithNotice()
             }
         } catch (_: Exception) { finishWithNotice() }
         return true
+    }
+
+    private fun status(data: JSONObject) {
+        menuOpen = data.opt("menu") == true
+        why = data.optJSONObject("waiting")?.let { Why(it.getString("reason"), it.opt("anyway") == true) }
     }
 
     private fun trimMessages() {

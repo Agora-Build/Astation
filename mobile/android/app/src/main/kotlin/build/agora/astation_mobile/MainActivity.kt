@@ -882,6 +882,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "cancelFiles" -> {
                 val id = call.argument<String>("requestId").orEmpty()
                 val message = fileSender.cancel(id, fileHost(id))
+                if (message == null) {
+                    // It waits on its host, which says whether it still has it. Then it comes back by itself.
+                    val request = fileSender.messages.find { it.id == id }?.request ?: id
+                    fileSender.askBack(request, agentWorkspaces.values.find { it.kept(request) != null })
+                }
                 message?.files?.associateByTo(pickedFiles) { it.id }
                 result.success(message?.let { mapOf("text" to it.text, "files" to it.files.map(fileRows::row)) })
             }
@@ -1033,7 +1038,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(null)
             }
             "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-            "setModel" -> accountScope.launch {
+            "setModel", "sendAnyway" -> accountScope.launch {
                 try {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     val workspace = agentWorkspace(target)
@@ -1059,6 +1064,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    } else if (call.method == "sendAnyway") {
+                        workspace.sendAnyway(target)
                     } else if (call.method == "setModel") {
                         check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
                         workspace.setModel(target, requireNotNull(call.argument<String>("model")))

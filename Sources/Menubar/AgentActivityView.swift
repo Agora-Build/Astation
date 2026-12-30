@@ -12,10 +12,11 @@ struct AgentChatView: View {
     let files: ChatFileBox
     let host: String
     let recall: ChatRecall
+    let openTerminal: () -> Void
 
     var body: some View {
         AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, host: host,
-            recall: recall)
+            recall: recall, openTerminal: openTerminal)
     }
 }
 
@@ -29,15 +30,16 @@ struct AgentChatTimeline: View {
     private let files: ChatFileBox?
     private let host: String
     private let recall: ChatRecall?
+    private let openTerminal: () -> Void
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
     @State private var spots = ChatSpots()
     private static let spacing: CGFloat = 9
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
-         host: String = "the host", recall: ChatRecall? = nil) {
+         host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
         (self.client, self.target, changes, self.narrow, self.files, self.host) = (client, target, client?.changes ?? 0, narrow, files, host)
-        self.recall = recall
+        (self.recall, self.openTerminal) = (recall, openTerminal)
         (self.help, reader) = (help, help.reader)
     }
 
@@ -76,8 +78,10 @@ struct AgentChatTimeline: View {
     }
 
     @ViewBuilder
-    private func waiting(_ shown: Set<String>?) -> some View {
-        if let files { WaitingMessages(files, client: client, target: target, host: host, narrow: narrow, shown: shown) }
+    private func waiting(_ shown: Set<String>?, _ snapshot: AtemSessionChat.Snapshot? = nil) -> some View {
+        if let files {
+            WaitingMessages(files, client: client, target: target, host: host, narrow: narrow, shown: shown, snapshot: snapshot, openTerminal: openTerminal)
+        }
     }
 
     /// The agent still writes its newest message.
@@ -142,7 +146,7 @@ struct AgentChatTimeline: View {
             }
             // The first page shows as a whole, and may have one of these.
             if snapshot.loaded || snapshot.closed {
-                waiting(snapshot.loaded && snapshot.messages.isEmpty ? nil : Set(messages.compactMap(\.requestId)))
+                waiting(snapshot.loaded && snapshot.messages.isEmpty ? nil : Set(messages.compactMap(\.requestId)), snapshot)
             }
             if let detail = snapshot.status?.detail {
                 Text(detail).font(.caption).foregroundStyle(.secondary)

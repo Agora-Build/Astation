@@ -163,11 +163,20 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> dropFiles(List<String> ids) async => droppedFiles.addAll(ids);
 
+  /// The kept messages the host was asked for, and the chats that sent anyway.
+  final askedBack = <String>[];
+  final sentAnyway = <AgentTarget>[];
+  AnywayResult? anyway;
+
   @override
   Future<({String text, List<ChatFile> files})?> cancelFiles(
     String requestId,
   ) async {
     final message = sending.singleWhere((row) => row.requestId == requestId);
+    if (message.state == SendingState.kept) {
+      askedBack.add(requestId);
+      return null;
+    }
     if (!message.canCancel) return null;
     sending = [...sending]..remove(message);
     emit();
@@ -1667,6 +1676,12 @@ class PreviewGateway implements AstationGateway {
     AgentTarget target,
     String attachment,
   ) async => false;
+  @override
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target) async {
+    sentAnyway.add(target);
+    return anyway;
+  }
+
   @override
   Future<void> releaseControl(
     String context,

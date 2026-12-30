@@ -15,7 +15,14 @@ import uniffi.atem_client_ffi.WelcomeInfo
 internal class MobileAgentPrompts(private val journal: MobilePromptJournal, private val host: WelcomeInfo,
     private val core: ClientConnection, private val sendFrame: (ByteArray) -> Unit,
     private val active: () -> Boolean, private val now: () -> Long,
-    private val closeTransport: () -> Unit, private val changed: () -> Unit) {
+    private val closeTransport: () -> Unit, private val changed: () -> Unit,
+    /** The host knows nothing any more of what this session was sent. */
+    private val forgotten: (session: String, process: String) -> Unit = { _, _ -> }) {
+    companion object {
+        /** The host keeps a message while the agent can't take it. A command goes at once or not at all. */
+        fun delivery(features: List<String>, text: String) = "queue".takeIf { "chat.queue" in features && !text.startsWith("/") }
+    }
+
     private data class Target(val session: String, val process: String)
     private data class Call(val op: String, val target: Target, val ids: List<String>, val view: Long, val sent: Long, val epoch: Long?)
     private data class Lease(val epoch: Long, val expires: Long, val renewAt: Long)
@@ -102,7 +109,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         }
         val binding = runCatching { binding(target, held?.epoch) }.getOrNull() ?: return false
         val body = JSONObject().put("binding", binding).put("kind", "prompt").put("payload", payload).put("request_id", id)
-            .put("deliver", "force_send") // A working agent gets it at once too.
+        delivery(host.features, text)?.let { body.put("deliver", it) }
         if (held == null) body.put("acquire", true)
         if (held == null && previous?.status == "takeoverRequired") body.put("takeover", true).put("expected_controller",
             JSONObject().put("controller_session", previous.controller).put("lease_epoch", previous.epoch))
@@ -305,7 +312,11 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         transmit("receipt_query", t, JSONObject().put("binding", read).put("request_ids", JSONArray(wanted)), wanted)
     }
 
-    fun tick(sessions: Set<String>) {
+    /** Asks for the receipts at the next [tick]. */
+    fun askSoon() { nextPoll = 0 }
+
+    /** [waiting]: the requests of messages that this phone still has. */
+    fun tick(sessions: Set<String>, waiting: Set<String> = emptySet()) {
         if (closed || !active()) return
         val time = now()
         calls.entries.removeAll { time - it.value.sent >= 10_000 }
@@ -319,8 +330,8 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         }
         if (time < nextPoll) return
         nextPoll = time + 5_000
-        // Receipts can outlive the process. Query against the saved target while its session exists.
-        val batches = journal.unresolved().filter { it.session in sessions && calls.values.none { c -> c.op == "submit" && it.id in c.ids } }
+        // Receipts outlive the process, and for 7 days the session: a message that waited may not have gone.
+        val batches = journal.unresolved().filter { (it.session in sessions || it.id in waiting) && calls.values.none { c -> c.op == "submit" && it.id in c.ids } }
             .groupBy { Target(it.session, it.process) }.flatMap { (target, rows) -> rows.map { it.id }.chunked(64).map { target to it } }
         if (batches.isEmpty()) return
         val count = minOf(4, batches.size)
@@ -351,6 +362,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                             detail = refusal(record, code, data), controller = controller, epoch = holder?.let { MobileDeviceEnrollment.number(it, "lease_epoch") }))
                     }
                 }
+                if (call.op == "receipt_query" && code in setOf("unknown_session", "session_closed", "stale_target")) forgotten(call.target.session, call.target.process)
                 val approvalCall = call.ids.isNotEmpty() && call.ids.all { journal[it]?.kind in setOf("approval", "approval_rule_revoke") }
                 if (!approvalCall && call.target == selection && call.view == view &&
                     (call.op == "renew" || code in setOf("stale_lease", "forbidden", "unknown_session", "session_closed", "stale_target"))) lease = null

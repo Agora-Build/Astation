@@ -111,6 +111,15 @@ reconnect queries its original request ID. Inspect the agent before manually
 trying again when the outcome is unknown. Closing the window releases control
 while Astation continues receipt recovery.
 
+A message goes out also when the agent can't take it yet: the host keeps up to
+20 for an agent and gives them later, in order. Every device's chat shows them
+as **Waits on** the host, with why: an Atem task, text typed in the terminal, an
+approval, a question or a menu. **Cancel** puts the text back in the message box
+of the device where you press it. **Send Anyway** shows when the host can set the
+typed text aside, and sends all that wait; Astation then says which key brings
+the text back if it isn't back by itself. The agent's `/` commands never wait. A
+message the host couldn't give comes back to the box with the host's reason.
+
 **Written to terminal** confirms a PTY write; it does not mean the agent has
 accepted a prompt or finished a response. Watch its live output for those states.
 If an acknowledgment is lost or times out, the outcome is unknown. Astation

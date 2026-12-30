@@ -58,6 +58,9 @@ class MobileAgentTalkChatTest {
         override fun controls(target: MobileChatTarget): Boolean? = null
         override fun takeControl(target: MobileChatTarget, takeover: Boolean) {}
         override fun closeMenu(target: MobileChatTarget): String? = null
+        override fun kept(request: String) = null
+        override fun openChat(target: MobileChatTarget) = null
+        override fun askBack(target: MobileChatTarget, request: String) = false
 
         fun became(status: String, detail: String? = null) {
             val request = sender.messages.first().request

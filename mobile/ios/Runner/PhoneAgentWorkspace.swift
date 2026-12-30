@@ -233,6 +233,7 @@ final class PhoneAgentWorkspace {
     finishControlRequest()
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
+    sessionClient?.endAnyways()
     sessionClient = nil
     hostWork?.onChange = nil
     hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
@@ -819,6 +820,22 @@ final class PhoneAgentWorkspace {
     if current { changed() }
   }
 
+  /// What became of the text typed in the terminal, nil without an answer.
+  func sendAnyway(_ input: [String: Any]) async throws -> String? {
+    guard let client = sessionClient else { throw RemoteChannelError.staleLink }
+    let target = try checkedTarget(input)
+    return await withCheckedContinuation { answer in
+      client.sendAnyway(target) { outcome in
+        switch outcome {
+        case .done: answer.resume(returning: "done")
+        case .setAside: answer.resume(returning: "setAside")
+        case .notPossible: answer.resume(returning: "notPossible")
+        case nil: answer.resume(returning: nil)
+        }
+      }
+    }
+  }
+
   func releaseControl(_ input: [String: Any], lease: String) throws {
     let target = try checkedTarget(input)
     guard let client = sessionClient, controlLease(target, client: client) == lease,
@@ -1011,7 +1028,7 @@ final class PhoneAgentWorkspace {
     var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages, "canRetryChat": failed,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
       "earlier": !hasEarlier ? "none" : reply?.pending == true ? "loading" : reply?.error != nil ? "failed" : "available"]
-    result["sending"] = files.messages.filter { $0.target == selected }.map { $0.presentation(reached: true) }
+    result["sending"] = client.sending(files.messages, in: selected, snapshot)
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)

@@ -64,11 +64,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
     lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
     @MainActor private(set) lazy var talk = makeTalk()
     private var accountChange: AnyCancellable?
+    private var messagesBack: AnyCancellable?
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
             if chat.map(EarlierMessages.ChatID.init) != whiteboard.chat { whiteboard.close() }
             recall.show(chat)
+            if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
         }
     }
@@ -138,6 +140,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
         recall.willOpen = { [weak self] in
             self?.help.closeExplanation()
             MainActor.assumeIsolated { self?.talk.hide() }
+        }
+        messagesBack = hubManager.chatFiles.$messages.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, let chat else { return }
+            files.takeBack(for: chat, through: sessions)
         }
         accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.closeTalk()

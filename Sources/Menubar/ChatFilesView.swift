@@ -217,7 +217,35 @@ final class ChatDropView: NSView {
 
 // MARK: - On the way
 
-/// The messages that the chat doesn't show yet. It watches the sender by itself, and the progress of a file
+extension AgentChatStatus.Waiting {
+    /// Why messages wait: "Waits on Genie: an Atem task is running".
+    func why(agent: String) -> String {
+        switch reason {
+        case "task": return "an Atem task is running"
+        case "typing": return "text is typed in the terminal"
+        case "approval": return "an approval comes first"
+        case "question": return "a question in the terminal comes first"
+        case "menu": return "\(agent) has a menu open"
+        default: return "\(agent) isn’t ready yet"
+        }
+    }
+}
+
+extension AtemSessionClient.Anyway {
+    /// What the owner has to know of the text typed in the terminal.
+    func note(provider: String) -> String? {
+        switch self {
+        case .done: return nil
+        case .notPossible: return "The text in the terminal couldn’t be set aside, so your message still waits."
+        case .setAside:
+            let key = ["claude": "Ctrl+S", "codex": "↑"][provider]
+            return "The text typed in the terminal is set aside." + (key.map { " Press \($0) there to bring it back." } ?? "")
+        }
+    }
+}
+
+/// The messages that the chat doesn't show yet: those that wait on the host, whichever device sent them, then this Mac's
+/// own on their way. It watches the sender by itself, and the progress of a file
 /// reaches only its line: neither draws or lays out the whole chat again.
 struct WaitingMessages: View {
     @ObservedObject private var sender: ChatFileSender
@@ -229,21 +257,53 @@ struct WaitingMessages: View {
     /// The requests whose messages the chat shows, nil when it shows none.
     private let shown: Set<String>?
     private let isAway: Bool
+    /// The owner may control the host's agents.
+    private let controls: Bool
+    private let isSendingAnyway: Bool
+    /// What waits on the host, and why.
+    private let kept: [AgentChatKept]
+    private let waiting: AgentChatStatus.Waiting?
+    private let openTerminal: () -> Void
 
-    init(_ box: ChatFileBox, client: AtemSessionClient?, target: AtemSessionTarget, host: String, narrow: Bool = false, shown: Set<String>? = []) {
+    init(_ box: ChatFileBox, client: AtemSessionClient?, target: AtemSessionTarget, host: String, narrow: Bool = false, shown: Set<String>? = [],
+         snapshot: AtemSessionChat.Snapshot? = nil, openTerminal: @escaping () -> Void = {}) {
         (self.box, sender, self.client, self.target, self.host, self.narrow, self.shown) = (box, box.sender, client, target, host, narrow, shown)
         isAway = client?.hasRegistrySnapshot != true
+        (controls, isSendingAnyway) = (client?.canReviewApprovals == true, client?.isSendingAnyway(target) == true)
+        (kept, waiting, self.openTerminal) = (snapshot?.waiting ?? [], snapshot?.status?.waiting, openTerminal)
+    }
+
+    private func keptRows(_ own: [ChatFileSender.Message], agent: String) -> [WaitingRow] {
+        let kept = kept.filter { $0.text != nil && shown?.contains($0.requestId) != true }
+        return kept.map { message in
+            let here = own.first { $0.requestID == message.requestId }
+            var row = WaitingRow(id: here?.id ?? message.requestId, text: message.text ?? "", discussed: false,
+                files: message.files.map { ChatFileItem($0) }, state: .sent, canCancel: controls && here?.isAskedBack != true, time: nil)
+            row.request = message.requestId
+            row.why = waiting?.why(agent: agent)
+            // It sends all that wait, so it stands under the last.
+            if message.requestId == kept.last?.requestId {
+                row.offersTerminal = waiting?.reason == "typing"
+                row.offersAnyway = controls && waiting?.anyway == true && !isSendingAnyway
+            }
+            return row
+        }
     }
 
     var body: some View {
-        let rows = sender.messages(for: target).filter { shown?.contains($0.requestID) != true }.map { message in
+        let agent = client?.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "The agent"
+        let own = sender.messages(for: target), waiting = keptRows(own, agent: agent), onHost = Set(waiting.map(\.request))
+        let rows = waiting + own.filter {
+            if case .back = $0.state { return false }
+            return !$0.isAnothers && shown?.contains($0.requestID) != true && !onHost.contains($0.requestID)
+        }.map { message in
             let time = message.state != .sent ? nil
                 : client?.journal.snapshot.requests.first { $0.requestId == message.requestID }?.receipt?.updated_at
             return WaitingRow(id: message.id, text: message.text, discussed: message.discussed, files: message.files.map { ChatFileItem($0) }, state: message.state,
-                canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+                canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) }, request: message.isKept ? message.requestID : nil)
         }
-        let agent = client?.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "The agent"
-        WaitingRows(rows: rows, host: host, agent: agent, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client).equatable()
+        WaitingRows(rows: rows, host: host, agent: agent, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client,
+            target: target, openTerminal: openTerminal).equatable()
     }
 }
 
@@ -257,6 +317,11 @@ private struct WaitingRow: Identifiable, Equatable {
     let canCancel: Bool
     /// When the host took it.
     let time: Date?
+    /// Its request, while it waits on the host.
+    var request: String?
+    var why: String?
+    var offersTerminal = false
+    var offersAnyway = false
 }
 
 private struct WaitingRows: View, Equatable {
@@ -269,10 +334,12 @@ private struct WaitingRows: View, Equatable {
     let isEmpty: Bool
     let box: ChatFileBox
     let client: AtemSessionClient?
+    let target: AtemSessionTarget
+    let openTerminal: () -> Void
 
     static func == (a: Self, b: Self) -> Bool {
         a.rows == b.rows && a.host == b.host && a.agent == b.agent && a.narrow == b.narrow && a.isAway == b.isAway && a.isEmpty == b.isEmpty
-            && a.box === b.box && a.client === b.client
+            && a.box === b.box && a.client === b.client && a.target == b.target
     }
 
     var body: some View {
@@ -312,6 +379,9 @@ private struct WaitingRows: View, Equatable {
                     ProgressPart(sender: box.sender, id: row.id) { line("Sending to \(host) · \(Int($0 * 100))%", row, choices) }
                 }
             }
+        case .sent where row.request != nil:
+            line("Waits on \(host)" + (row.why.map { ": " + $0 } ?? ""), row,
+                (row.offersAnyway ? [.anyway] : []) + (row.offersTerminal ? [.terminal] : []) + (row.canCancel ? [.cancel] : []))
         case .queued:
             Text("Sent. The agent reads it at its next step.")
         case .sent:
@@ -322,16 +392,20 @@ private struct WaitingRows: View, Equatable {
             line("\(agent) has a menu open, so this wasn’t sent.", row, [.closeMenu, .cancel])
         case .failed(let reason):
             line(reason, row, row.canCancel ? [.again, .cancel] : [.again]).foregroundStyle(.red)
+        case .back: EmptyView()
         }
     }
 
-    private enum Choice: String { case again = "Try Again", takeOver = "Take Over and Send", closeMenu = "Close Menu and Send", cancel = "Cancel" }
+    private enum Choice: String {
+        case again = "Try Again", takeOver = "Take Over and Send", closeMenu = "Close Menu and Send", anyway = "Send Anyway", terminal = "Open Terminal",
+             cancel = "Cancel"
+    }
 
     private func line(_ text: String, _ row: WaitingRow, _ choices: [Choice]) -> some View {
         let buttons = HStack(spacing: 0) {
             ForEach(choices, id: \.self) { choice in
                 if choice != choices.first { Text(" · ") }
-                Button { choose(choice, row.id) } label: { Text(choice.rawValue).underline() }.buttonStyle(.plain)
+                Button { choose(choice, row) } label: { Text(choice.rawValue).underline() }.buttonStyle(.plain)
             }
         }
         .foregroundStyle(Color.secondary).fixedSize()
@@ -341,11 +415,14 @@ private struct WaitingRows: View, Equatable {
         }
     }
 
-    private func choose(_ choice: Choice, _ id: String) {
+    private func choose(_ choice: Choice, _ row: WaitingRow) {
         switch choice {
-        case .again, .closeMenu: box.sender.retry(id, through: client)
-        case .takeOver: box.sender.retry(id, takeover: true, through: client)
-        case .cancel: box.cancel(id, through: client)
+        case .again, .closeMenu: box.sender.retry(row.id, through: client)
+        case .takeOver: box.sender.retry(row.id, takeover: true, through: client)
+        case .terminal: openTerminal()
+        case .anyway: box.sendAnyway(to: target, through: client)
+        case .cancel:
+            if let request = row.request { box.sender.askBack(request, through: client) } else { box.cancel(row.id, through: client) }
         }
     }
 }

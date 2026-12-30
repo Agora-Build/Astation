@@ -74,10 +74,28 @@ final class ChatFileBox: NSObject, ObservableObject {
     /// Puts a message that isn't on the host yet back in the box, before what is in it by now.
     func cancel(_ id: String, through client: AtemSessionClient?) {
         guard let message = sender.cancel(id, through: client) else { return }
+        if case .back(let why?) = message.state { put(message, why) } else { put(message, nil) }
+    }
+
+    /// Everything that waits for the open chat's agent goes in spite of the text typed in its terminal.
+    func sendAnyway(to target: AtemSessionTarget, through client: AtemSessionClient?) {
+        let provider = client?.registry[target.session_id]?.provider ?? ""
+        client?.sendAnyway(target) { [weak self, chat] outcome in
+            if let self, self.chat == chat, let note = outcome?.note(provider: provider) { notes = [note] }
+        }
+    }
+
+    /// The same with those of the open chat that the host gave back.
+    func takeBack(for target: AtemSessionTarget?, through client: AtemSessionClient?) {
+        guard let target else { return }
+        for message in sender.messages(for: target) { if case .back = message.state { cancel(message.id, through: client) } }
+    }
+
+    private func put(_ message: ChatFileSender.Message, _ why: String?) {
         let files = message.files + drafts
         files.dropFirst(ChatFileDraft.maximumFiles).forEach { $0.removeCopy() }
         drafts = Array(files.prefix(ChatFileDraft.maximumFiles))
-        notes = files.count > drafts.count ? [Self.tooMany] : []
+        notes = [why, files.count > drafts.count ? Self.tooMany : nil].compactMap { $0 }
         prompt.wrappedValue = [ChatCommand.typed(message.text), prompt.wrappedValue].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

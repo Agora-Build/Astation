@@ -61,7 +61,7 @@ struct AgentPageView: View {
                             }
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
-                                files: terminal.files, host: hostName, recall: recall)
+                                files: terminal.files, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
                         } else {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 9) {

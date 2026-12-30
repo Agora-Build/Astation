@@ -433,6 +433,18 @@ phone is locked: the iPhone has the `audio` background mode for it, and Android
 asked, and else when the owner returns. A locked phone can't read its keys, so
 it opens no connection, and saves what it sent once it is unlocked.
 
+## Messages that wait
+
+A message goes out also when the agent can't take it yet: the host keeps up to
+20 for an agent and gives them later, in order. Every device's chat shows them
+as "Waits on" the host, with why. Cancel asks the host to let one go, and only
+its answer puts the text in this phone's box: the agent may have it already. The
+files come back with it on the phone that sent them. "Send Anyway" shows when
+the host can set the text typed in the terminal aside, and sends all that wait.
+What the host couldn't give comes back to the box by itself with the reason, also
+from another chat. `ChatFileSender` holds these rules for the iPhone and the Mac,
+and `MobileChatFiles.kt` is its Kotlin twin. Commands never wait.
+
 ## Earlier messages and links
 
 A quick swipe up or down in the message box goes through the owner's last 10
@@ -440,8 +452,8 @@ messages of the chat. `/history` lists them, of this chat or of all, and
 `/links` the chat's links. Every other command goes to the agent, and two
 slashes send it one of its own with these names: `//links` arrives as `/links`.
 A command the agent took is a small line in the chat, not a bubble, and has no
-files. An open menu of the agent, as after `/config`, would take a message's keys:
-the message then waits with "Close Menu and Send", and the menu is closed only
+files. An open menu of the agent, as after `/config`, would take a command's keys:
+the command then waits with "Close Menu and Send", and the menu is closed only
 while the host still says it is open, so that nothing stops the agent's work.
 `earlier.dart` keeps up to 500 messages and 500 links a chat in one file each,
 only on the phone and out of its backups; of more, the least recently used go.

@@ -1775,7 +1775,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-         "setModel", "sendTask", "removeTask":
+         "setModel", "sendTask", "removeTask", "sendAnyway":
       guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
             let agents = connection(target["host"]),
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
@@ -1795,6 +1795,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.interrupt(target, review: review))
           } else if call.method == "requestControl", let attachment = args["attachment"] as? String {
             reply(try await agents.requestControl(target, attachment: attachment))
+          } else if call.method == "sendAnyway" {
+            reply(try await agents.sendAnyway(target))
           } else if call.method == "releaseControl", let lease = args["lease"] as? String {
             try agents.releaseControl(target, lease: lease)
             reply(nil)
@@ -1887,7 +1889,14 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       dropFiles(args["ids"] as? [String] ?? [])
       reply(nil)
     case "cancelFiles":
-      guard let id = args["requestId"] as? String, let message = fileSender.cancel(id, through: fileClient(id)) else { reply(nil); return }
+      guard let id = args["requestId"] as? String else { reply(nil); return }
+      guard let message = fileSender.cancel(id, through: fileClient(id)) else {
+        // It waits on its host, which says whether it still has it. Then it comes back by itself.
+        let request = fileSender.messages.first { $0.id == id }?.requestID ?? id
+        fileSender.askBack(request, through: agents.lazy.compactMap(\.sessionClient).first { $0.keptMessage(request) != nil })
+        showFiles()
+        reply(nil); return
+      }
       for file in message.files { pickedFiles[file.id] = file }
       showFiles()
       reply(["text": message.text, "files": message.files.map(\.presentation)])

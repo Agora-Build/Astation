@@ -121,6 +121,8 @@ final class AtemSessionClient {
     /// Whether a message sent with files may leave this device in control: only while its chat is in front.
     var keepsControl: (AtemSessionTarget) -> Bool = { _ in true }
     private var pending: [String: Pending] = [:]
+    /// Who waits to hear what became of Send Anyway.
+    private var anyways: [AtemSessionTarget: (since: TimeInterval, done: (Anyway?) -> Void)] = [:]
     private var leases: [String: Lease] = [:]
     private var highestLeaseEpoch: [String: UInt64] = [:]
     private var revokedLeaseEpoch: [String: UInt64] = [:]
@@ -275,6 +277,7 @@ final class AtemSessionClient {
         awaitingChannelAuthorization = false
         retriedAfterVerification = false
         chat.reset(sendClose: false)
+        endAnyways()
         approvalRules = [:]
         regrantedAfterRevoke = []
         welcome = nil
@@ -458,7 +461,8 @@ final class AtemSessionClient {
         message.request_id = requestID
         message.kind = kind
         message.payload = payload
-        if kind == "prompt" { message.deliver = "force_send" }
+        // A command goes at once or not at all.
+        if kind == "prompt", features.contains("chat.queue"), !(text ?? "").hasPrefix("/") { message.deliver = "queue" }
         if held == nil {
             message.acquire = true
             if let takeover { message.takeover = true; message.expected_controller = takeover }
@@ -566,8 +570,61 @@ final class AtemSessionClient {
         }
         guard chat.receive(event) else { return }
         if event.op == "message", event.role == "user", let request = event.requestId { files?.arrived(request: request) }
+        if let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen) { followWaiting(event, target) }
         if !chat.fillsPage(event) { changed() }
     }
+
+    // MARK: - Messages that wait (session-v1 §J)
+
+    private func followWaiting(_ event: AgentChatWire, _ target: AtemSessionTarget) {
+        switch event.op {
+        case "opened": files?.keeps(only: chat.waiting(target).map(\.requestId), of: target)
+        case "waiting":
+            guard let kept = chat.waiting(target).first(where: { $0.requestId == event.requestId }) else { return }
+            files?.keeps(kept, of: target, isOwn: journal.snapshot.requests.contains { $0.requestId == kept.requestId && $0.isAPI != true })
+        case "waiting_gone":
+            files?.keeps(only: chat.waiting(target).map(\.requestId), of: target)
+            // The receipt says why. This connection isn't told of what went out on another one.
+            if event.outcome != "given" { queryUnresolvedReceipts() }
+        case "cancel_result", "error": files?.answered(askedBack: event.requestId, cancelled: event.outcome == "cancelled")
+        case "send_anyway_result":
+            finishAnyway(target, event.draft == "set_aside" ? .setAside
+                : event.outcome == "done" || chat.waiting(target).isEmpty ? .done : .notPossible)
+        default: break
+        }
+    }
+
+    /// A message that waits on the host, in a chat that is open.
+    func keptMessage(_ request: String) -> (AtemSessionTarget, AgentChatKept)? {
+        for descriptor in registry.values {
+            if let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen),
+               let kept = chat.waiting(target).first(where: { $0.requestId == request }) { return (target, kept) }
+        }
+        return nil
+    }
+
+    func openChat(_ target: AtemSessionTarget) -> String? { chat.openID(target) }
+
+    func askChat(_ op: String, _ target: AtemSessionTarget, request: String? = nil) -> Bool {
+        welcome?.permissions?.contains("control") == true && chat.ask(op, target, request: request)
+    }
+
+    /// What became of the text typed in the terminal, and of the messages that waited for it.
+    enum Anyway { case done, setAside, notPossible }
+
+    /// Send Anyway: everything that waits goes in spite of the text typed in the terminal. Nil when no answer came.
+    func sendAnyway(_ target: AtemSessionTarget, done: @escaping (Anyway?) -> Void) {
+        guard anyways[target] == nil, askChat("send_anyway", target) else { done(nil); return }
+        anyways[target] = (now(), done)
+        changed()
+    }
+
+    func isSendingAnyway(_ target: AtemSessionTarget) -> Bool { anyways[target] != nil }
+
+    private func finishAnyway(_ target: AtemSessionTarget, _ outcome: Anyway?) { anyways.removeValue(forKey: target)?.done(outcome) }
+
+    /// The connection is gone, and its answers with it.
+    func endAnyways() { anyways.keys.forEach { finishAnyway($0, nil) } }
 
     func chatSnapshot(_ target: AtemSessionTarget) -> AtemSessionChat.Snapshot? {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen),
@@ -629,7 +686,7 @@ final class AtemSessionClient {
         do {
             try message.validate()
             let record = AtemSessionRequestRecord(requestId: message.request_id!, target: target, kind: kind,
-                digest: try payload.digest(), approvalID: approvalID)
+                digest: try payload.digest(), approvalID: approvalID, isAPI: owner == "native" ? nil : true)
             if let previous = journal.snapshot.requests.first(where: { $0.requestId == record.requestId }) {
                 guard previous.target == record.target, previous.kind == record.kind,
                       previous.digest == record.digest, previous.approvalID == record.approvalID else { return nil }
@@ -762,7 +819,10 @@ final class AtemSessionClient {
                 // A receipt can outlive its process. Its lookup cannot invalidate a different live target.
                 if operation.message.op == "receipt_query", let queried = operation.message.binding?.target,
                    ["unknown_session", "session_closed", "stale_target"].contains(message.code ?? ""),
-                   target(sessionId: queried.session_id, process: queried.process_gen) != queried { return }
+                   target(sessionId: queried.session_id, process: queried.process_gen) != queried {
+                    if registry[queried.session_id] == nil { files?.forgotten(queried) }
+                    return
+                }
                 if operation.message.op == "submit", let requestID = operation.message.request_id,
                    let index = journal.snapshot.requests.firstIndex(where: { $0.requestId == requestID }) {
                     let refusal = AtemSessionRefusal(code: message.code ?? "invalid_request", controller: message.controller,
@@ -824,6 +884,7 @@ final class AtemSessionClient {
             }
         }
         files?.advance(self)
+        for (target, asked) in anyways where time - asked.since >= 15 { finishAnyway(target, nil); changed() }
         // The files' sender has its own patience.
         let timedOut = pending.filter { time - $0.value.sent >= ($0.value.message.op.hasPrefix("file_") ? 60 : 15) }
         for (id, operation) in timedOut {
@@ -1074,8 +1135,9 @@ final class AtemSessionClient {
                 && $0.target.host_trust_gen == trust && $0.receipt?.state.final != true && $0.refusal?.code != "lease_held"
         }
         for (target, records) in Dictionary(grouping: unresolved, by: \.target) {
-            // Atem can return receipts for earlier processes of any session still in its registry.
-            if hasRegistrySnapshot && registry[target.session_id] == nil { continue }
+            // Atem answers for sessions out of its registry too. Only a message that still waits here needs that.
+            if hasRegistrySnapshot, registry[target.session_id] == nil,
+               files?.messages.contains(where: { message in records.contains { $0.requestId == message.requestID } }) != true { continue }
             if pending.values.contains(where: { $0.message.op == "receipt_query" && $0.message.binding?.target == target }) { continue }
             for offset in stride(from: 0, to: records.count, by: 64) {
                 var message = AtemSessionMessage(op: "receipt_query")
@@ -1120,6 +1182,7 @@ final class AtemSessionClient {
         approvals = [:]
         leases = [:]
         pending = [:]
+        endAnyways()
         status = text
     }
     private func failUnsupportedVersion() {

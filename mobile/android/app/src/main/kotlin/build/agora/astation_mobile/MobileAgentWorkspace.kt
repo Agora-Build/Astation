@@ -4,6 +4,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -163,7 +164,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 welcome = info
                 this.device = device
                 listener.creds(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.cred))
-                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, ::changed)
+                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, ::changed) { session, process ->
+                    if (session !in kept) files.forgotten(MobileChatTarget(host, trust, session, process))
+                }
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
@@ -185,7 +188,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                         while (true) {
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
-                            prompts?.tick(sessions.keys)
+                            prompts?.tick(sessions.keys, files.messages.filter { it.target.host == host }.map { it.request }.toSet())
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
@@ -207,6 +210,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 val waiting = hostExchanges.values.toList()
                 hostExchanges.clear()
                 for (read in waiting) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
+                anyway?.complete(null)
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
@@ -304,6 +308,45 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     }
 
     override fun closeMenu(target: MobileChatTarget) = if (runs(target)) prompts?.closeMenu(sessions.getValue(target.session)) else null
+
+    override fun kept(request: String) = followedChat?.let { target ->
+        chat?.waiting?.find { it.request == request }?.let { target to it }
+    }
+
+    override fun openChat(target: MobileChatTarget) = chat(target)?.takeIf { it.isOpen }?.conversation
+
+    override fun askBack(target: MobileChatTarget, request: String) =
+        access == "control" && openChat(target) != null && runCatching { requireNotNull(chat).cancel(request) }.isSuccess
+
+    private var anyway: CompletableDeferred<String?>? = null
+
+    /** What waits for the open agent goes in spite of the text typed in its terminal. What became of that text, or null
+     * without an answer. */
+    suspend fun sendAnyway(input: Map<*, *>): String? {
+        val target = target(input)
+        check(access == "control" && openChat(target) != null && anyway == null)
+        val answer = CompletableDeferred<String?>().also { anyway = it }
+        try {
+            requireNotNull(chat).sendAnyway()
+            changed()
+            return withTimeoutOrNull(15_000) { answer.await() }
+        } finally {
+            anyway = null
+            changed()
+        }
+    }
+
+    /** What the open chat of [target] says of the messages that wait. */
+    private fun waits(target: MobileChatTarget) = object : MobileAgentChat.Waits {
+        override fun keeps(message: MobileAgentChat.Kept) = files.keeps(message, target, isOwn = prompts?.record(message.request) != null)
+        override fun keepsOnly(requests: List<String>, unsent: Boolean) {
+            files.keepsOnly(requests, target)
+            // This connection isn't told of what went out on another one.
+            if (unsent) prompts?.askSoon()
+        }
+        override fun answered(request: String, cancelled: Boolean) = files.answeredBack(request, cancelled)
+        override fun sentAnyway(outcome: String) { anyway?.complete(outcome) }
+    }
 
     override fun canSend(target: MobileChatTarget) = runs(target) && "chat-v1" in sessions.getValue(target.session).capabilities &&
         prompts?.canSend(target.session, target.process) == true
@@ -565,7 +608,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
             val active = MobileAgentChat(item.sessionId, item.processGen, binding,
                 { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
-                fileRows, files::arrived)
+                fileRows, files::arrived, waits(MobileChatTarget(host, trust, item.sessionId, item.processGen)))
             chat = active
             active.open()
             prompts?.select(item.sessionId, item.processGen)
@@ -643,7 +686,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val active = requireNotNull(chat)
         val row = sessions.getValue(target.session)
         return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true, files::isDiscussed) +
-            ("sending" to files.messages.filter { it.target == target }.map { fileRows.row(it, reached = true) }) +
+            ("sending" to fileRows.sending(files.messages.filter { it.target == target }, active, access == "control", anyway != null)) +
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +

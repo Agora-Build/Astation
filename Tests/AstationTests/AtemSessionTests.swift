@@ -202,7 +202,7 @@ final class LocalControlAPISessionTests: XCTestCase {
             "request_id": UUID().uuidString.lowercased(), "kind": "prompt", "text": "one test prompt"]
         XCTAssertEqual(try post(api, "sessions/submit", input).status, .accepted)
         XCTAssertEqual(f.sent.last?.acquire, true)
-        XCTAssertEqual(f.sent.last?.deliver, "force_send", "a working agent gets it at once")
+        XCTAssertEqual(f.sent.last?.deliver, "queue", "the host keeps it while the agent can't take it")
         XCTAssertNil(f.sent.last?.binding?.lease_epoch)
         XCTAssertEqual(try post(api, "sessions/submit", input).status, .accepted)
         XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 1)
@@ -3436,12 +3436,12 @@ final class ChatFileSenderTests: XCTestCase {
         host.sender.send("And stop the server", files: [], to: host.fixture.target, through: host.fixture.client)
         XCTAssertEqual(host.prompts.map { $0.payload?["text"]?.string }, ["And stop the server"])
         XCTAssertNil(host.prompts.first?.payload?["files"])
-        XCTAssertEqual(host.prompts.first?.deliver, "force_send")
+        XCTAssertEqual(host.prompts.first?.deliver, "queue")
         try host.answer()
         XCTAssertEqual(host.stored[file.id], try Data(contentsOf: file.url), "the upload went on")
         XCTAssertEqual(host.asked.filter { $0.op == "file_open" }.count, 1)
         XCTAssertEqual(host.prompts.count, 2)
-        XCTAssertEqual(host.prompts.last?.deliver, "force_send")
+        XCTAssertEqual(host.prompts.last?.deliver, "queue")
     }
 
     func testWhatAWorkingAgentGotWaitsUntilTheChatShowsIt() throws {
@@ -3502,6 +3502,48 @@ final class ChatFileSenderTests: XCTestCase {
             try f.receive(refusal); f.client.tick()
             XCTAssertEqual(host.sender.messages.last?.state, .failed(shown), "\(text), \(code)")
             _ = host.sender.cancel(id, through: f.client)
+        }
+    }
+
+    func testOnlyAMessageMayWaitOnTheHost() throws {
+        let host = try FileHost(), f = host.fixture
+        for text in ["/compact", "!ls", "Go on"] {
+            let id = host.sender.send(text, files: [], to: f.target, through: f.client)
+            var refusal = AtemSessionMessage(op: "error")
+            refusal.re = host.prompts.last?.id; refusal.code = "busy"
+            try f.receive(refusal); f.client.tick()
+            _ = host.sender.cancel(id, through: f.client)
+        }
+        XCTAssertEqual(host.prompts.map(\.deliver), [nil, "queue", "queue"], "the host refuses the second by itself")
+
+        let old = SessionFixture()
+        try old.handshake(features: AtemSessionWire.features.subtracting(["chat.queue"]).sorted()); try old.snapshot()
+        XCTAssertNotNil(old.client.submit(old.target, kind: "prompt", text: "Go on"))
+        XCTAssertNil(old.sent.last?.deliver)
+    }
+
+    func testAnAgentThatIsGoneAnswersForWhatWaited() throws {
+        for known in [true, false] {
+            let host = try FileHost(), f = host.fixture
+            host.sender.send("Go on", files: [], to: f.target, through: f.client)
+            let request = try XCTUnwrap(host.prompts.first?.request_id)
+            try f.receipt(request, state: .accepted); f.client.tick()
+            try f.snapshot(sequence: 2, descriptors: [])
+            f.time = 5; f.client.tick()
+            let query = try XCTUnwrap(f.sent.last { $0.op == "receipt_query" })
+            XCTAssertEqual(query.binding?.target, f.target)
+            XCTAssertEqual(query.request_ids, [request])
+            var reply = AtemSessionMessage(op: known ? "receipts" : "error")
+            reply.re = query.id
+            if known {
+                reply.receipts = [AtemSessionReceipt(request_id: request, target: f.target, kind: "prompt", state: .rejected,
+                    detail: "the session ended; not sent", updated_at: 101)]
+            } else { reply.code = "unknown_session" }
+            try f.receive(reply); f.client.tick()
+            XCTAssertEqual(host.sender.messages.first?.state, known ? .back("The session ended; not sent.")
+                : .failed("It isn’t clear whether the agent got this message."))
+            f.time = 10; f.client.tick()
+            XCTAssertEqual(f.sent.filter { $0.op == "receipt_query" }.count, 1)
         }
     }
 
@@ -3773,7 +3815,8 @@ final class ChatFilesViewTests: XCTestCase {
     private struct Page: View {
         @ObservedObject var hub: Hub
         let client: AtemSessionClient, target: AtemSessionTarget, help: ChatHelp, box: ChatFileBox
-        var body: some View { AgentChatTimeline(client: client, target: target, help: help, files: box, host: "Genie") }
+        var openTerminal: () -> Void = {}
+        var body: some View { AgentChatTimeline(client: client, target: target, help: help, files: box, host: "Genie", openTerminal: openTerminal) }
     }
     private var folder: URL!
     private var pictures: URL!
@@ -3783,6 +3826,7 @@ final class ChatFilesViewTests: XCTestCase {
     private var box: ChatFileBox!
     private var window: NSWindow!
     private var sequence: UInt64 = 0
+    private var terminals = 0
     private static let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
 
     override func setUp() async throws {
@@ -3800,7 +3844,8 @@ final class ChatFilesViewTests: XCTestCase {
         f.client.onChange = { hub.objectWillChange.send() }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0
-        window.contentView = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, help: help, box: box))
+        window.contentView = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, help: help, box: box,
+            openTerminal: { [weak self] in self?.terminals += 1 }))
         window.orderBack(nil)
         settle { !f.chats.isEmpty }
         try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
@@ -3921,6 +3966,226 @@ final class ChatFilesViewTests: XCTestCase {
         prompt.text = " \n"
         XCTAssertNil(box.send(to: f.target, through: f.client))
         XCTAssertEqual(prompt.text, " \n")
+    }
+
+    // MARK: - Messages that wait on the host
+
+    private func waits(_ request: String, _ text: String, files: [[String: Any]] = [], reason: String = "task", anyway: Bool? = nil, n: Int = 1) throws {
+        var fields: [String: Any] = ["requestId": request, "text": text, "at": 1_760_500_000_000]
+        if !files.isEmpty { fields["files"] = files }
+        try event("waiting", fields)
+        try status(reason, anyway: anyway, n: n)
+    }
+
+    private func status(_ reason: String?, anyway: Bool? = nil, n: Int = 1) throws {
+        var fields: [String: Any] = ["state": "ready", "since": 1_760_500_000_000]
+        if let reason {
+            var waiting: [String: Any] = ["n": n, "reason": reason]
+            waiting["anyway"] = anyway
+            fields["waiting"] = waiting
+        }
+        try event("status", fields); settle()
+    }
+
+    /// Sends a message that the host accepts and then keeps.
+    @discardableResult private func keep(_ text: String, files: [ChatFileDraft] = [], reason: String = "task", anyway: Bool? = nil) throws -> String {
+        let f = host.fixture
+        host.sender.send(text, files: files, to: f.target, through: f.client)
+        try host.answer()
+        let request = try XCTUnwrap(host.prompts.last?.request_id)
+        try f.receipt(request, state: .accepted); f.client.tick()
+        try waits(request, text, files: files.map { wire($0) }, reason: reason, anyway: anyway)
+        return request
+    }
+
+    private var asked: [AgentChatWire] { host.fixture.chats.filter { ["cancel", "send_anyway"].contains($0.op) } }
+    private let another = "99999999-9999-4999-8999-999999999999"
+
+    func testAMessageThatWaitsOnTheHostSaysWhy() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Also the linter")
+        XCTAssertEqual(texts.suffix(3), ["Also the linter", "Waits on Genie: an Atem task is running · ", "Cancel"])
+        for (reason, why) in [("approval", "an approval comes first"), ("question", "a question in the terminal comes first"),
+                              ("menu", "Claude has a menu open"), ("agent", "Claude isn’t ready yet"), ("something new", "Claude isn’t ready yet")] {
+            try status(reason)
+            XCTAssertEqual(texts.suffix(3), ["Also the linter", "Waits on Genie: \(why) · ", "Cancel"])
+        }
+        try status("typing")
+        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Terminal", " · ", "Cancel"])
+        try waits(another, "And the tests", reason: "typing", anyway: true, n: 2)
+        XCTAssertEqual(texts.suffix(10), ["Also the linter", "Waits on Genie: text is typed in the terminal · ", "Cancel", "And the tests",
+            "Waits on Genie: text is typed in the terminal · ", "Send Anyway", " · ", "Open Terminal", " · ", "Cancel"], "what sends them all stands once")
+        try press("Open Terminal")
+        XCTAssertEqual(terminals, 1)
+
+        // The first one goes to the working agent.
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(activity: "working")])
+        try event("waiting_gone", ["requestId": request, "outcome": "given"]); try status("task")
+        try f.receipt(request, state: .completed, detail: "delivered while busy", time: 101); f.client.tick(); settle()
+        XCTAssertEqual(texts.suffix(5), ["And the tests", "Waits on Genie: an Atem task is running · ", "Cancel", "Also the linter",
+            "Sent. The agent reads it at its next step."])
+        try event("message", own("m1", text: "Also the linter", files: [], request: request)); settle()
+        XCTAssertEqual(texts.filter { $0 == "Also the linter" }.count, 1)
+        try event("waiting_gone", ["requestId": another, "outcome": "given"]); try status(nil)
+        XCTAssertFalse(texts.contains("And the tests"))
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        XCTAssertEqual(prompt.text, "")
+    }
+
+    func testAMessageThatWaitsComesBackWhereOneCancels() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Look at this", files: [try file("a.bin", 10)])
+        XCTAssertEqual(texts.suffix(5), ["Look at this", "a.bin", "10 bytes", "Waits on Genie: an Atem task is running · ", "Cancel"])
+        try press("Cancel")
+        XCTAssertEqual(asked.map(\.op), ["cancel"])
+        XCTAssertEqual(asked.last?.requestId, request)
+        XCTAssertEqual(asked.last?.binding?.target, f.target)
+        XCTAssertEqual(texts.last, "Waits on Genie: an Atem task is running", "asked once")
+        XCTAssertEqual(prompt.text, "")
+        try event("waiting_gone", ["requestId": request, "outcome": "cancelled"])
+        try event("cancel_result", ["requestId": request, "outcome": "cancelled"]); try status(nil)
+        box.takeBack(for: f.target, through: f.client); settle()
+        XCTAssertEqual(texts, ["No messages yet."])
+        XCTAssertEqual(prompt.text, "Look at this")
+        XCTAssertEqual(box.drafts.map(\.name), ["a.bin"])
+        XCTAssertEqual(box.notes, [])
+
+        // Another device's: its files aren't here.
+        try waits(another, "And this", files: [wire(try file("b.txt", 4))])
+        try press("Cancel")
+        try event("waiting_gone", ["requestId": another, "outcome": "cancelled"])
+        try event("cancel_result", ["requestId": another, "outcome": "cancelled"])
+        box.takeBack(for: f.target, through: f.client)
+        XCTAssertEqual(prompt.text, "And this\nLook at this")
+        XCTAssertEqual(box.notes, ["This message had files. Add them again."])
+
+        // The agent has it already.
+        try waits(another, "Too late")
+        try press("Cancel")
+        try event("waiting_gone", ["requestId": another, "outcome": "given"])
+        try event("cancel_result", ["requestId": another, "outcome": "given"]); try status(nil)
+        box.takeBack(for: f.target, through: f.client)
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        XCTAssertEqual(prompt.text, "And this\nLook at this")
+    }
+
+    func testWhatAnotherDeviceTookBackIsGone() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Go on")
+        f.time = 1
+        try event("waiting_gone", ["requestId": request, "outcome": "cancelled"])
+        let query = try XCTUnwrap(f.sent.last { $0.op == "receipt_query" }, "the receipt says why, and at once")
+        var reply = AtemSessionMessage(op: "receipts")
+        reply.re = query.id
+        reply.receipts = [AtemSessionReceipt(request_id: request, target: f.target, kind: "prompt", state: .rejected, detail: "cancelled", updated_at: 101)]
+        try f.receive(reply); f.client.tick(); try status(nil)
+        XCTAssertTrue(host.sender.messages.isEmpty)
+        XCTAssertEqual(texts, ["No messages yet."])
+        XCTAssertEqual(prompt.text, "")
+    }
+
+    func testWhatTheHostCouldNotGiveComesBackWithItsWords() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Go on")
+        try event("waiting_gone", ["requestId": request, "outcome": "not_sent"])
+        try f.receipt(request, state: .rejected, detail: "could not write to the terminal", time: 101); f.client.tick()
+        XCTAssertEqual(host.sender.messages.first?.state, .back("Could not write to the terminal."))
+        settle()
+        XCTAssertFalse(texts.contains("Go on"), "it is on its way into the box")
+        box.takeBack(for: f.target, through: f.client)
+        XCTAssertEqual(prompt.text, "Go on")
+        XCTAssertEqual(box.notes, ["Could not write to the terminal."])
+    }
+
+    func testALostAnswerIsAskedForAgain() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Go on")
+        try press("Cancel")
+        f.client.tick(); f.client.tick()
+        XCTAssertEqual(asked.count, 1)
+        try host.reconnect(); sequence = 0
+        XCTAssertEqual(asked.count, 1, "the chat isn't open yet")
+        try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000], "waiting": [request]]); try endPage()
+        f.client.tick(); f.client.tick()
+        XCTAssertEqual(asked.count, 2)
+        var refusal: [String: Any] = ["requestId": request, "code": "forbidden"]
+        try event("error", refusal)
+        XCTAssertNil(f.client.chatSnapshot(f.target)?.error, "the chat goes on")
+        try waits(request, "Go on")
+        XCTAssertEqual(texts.suffix(3), ["Go on", "Waits on Genie: an Atem task is running · ", "Cancel"], "one can ask again")
+        try press("Cancel")
+        XCTAssertEqual(asked.count, 3)
+        refusal = ["requestId": request, "outcome": "cancelled"]
+        try event("cancel_result", refusal)
+        XCTAssertEqual(host.sender.messages.first?.state, .back(nil))
+    }
+
+    func testAMessageFromBeforeTheAppStartedAgainIsStillThisMacs() throws {
+        try endPage()
+        let request = try keep("Go on", files: [try file("a.bin", 10)])
+        let again = SessionFixture(disk: host.fixture.disk), sender = ChatFileSender()
+        again.files = sender
+        try again.ready()
+        let id = try XCTUnwrap(again.client.chatSnapshot(again.target)?.chat_id)
+        func event(_ op: String, _ sequence: Int, _ fields: [String: Any]) throws {
+            let data: [String: Any] = ["v": 1, "op": op, "conversationId": id, "agentId": sessionID, "generation": processID, "sequence": sequence]
+            guard case .agentChat(let chat) = try AstationMessage.decodePacket(JSONSerialization.data(withJSONObject: ["type": "agentChat",
+                "data": data.merging(fields) { $1 }])) else { return XCTFail("chat") }
+            again.client.receiveChat(chat, from: again.route)
+        }
+        try event("opened", 0, ["status": ["state": "ready", "since": 1_760_500_000_000], "waiting": [request, another]])
+        for (index, waiting) in [request, another].enumerated() {
+            try event("waiting", index + 1, ["requestId": waiting, "text": "Go on", "files": [["file_id": another, "name": "a.bin", "size": 10,
+                "media_type": "application/octet-stream"]], "at": 1_760_500_000_000])
+        }
+        XCTAssertEqual(sender.messages.map(\.requestID), [request], "the other one is another device's")
+        try event("waiting_gone", 3, ["requestId": request, "outcome": "not_sent"])
+        try again.receipt(request, state: .rejected, detail: "not sent", time: 101); again.client.tick()
+        XCTAssertEqual(sender.messages.first?.state, .back("Not sent. This message had files. Add them again."))
+    }
+
+    func testSendAnywaySaysWhereTheTypedTextWent() throws {
+        let f = host.fixture
+        try endPage()
+        let request = try keep("Go on", reason: "typing", anyway: true)
+        try press("Send Anyway")
+        XCTAssertEqual(asked.map(\.op), ["send_anyway"])
+        XCTAssertEqual(asked.last?.binding?.target, f.target)
+        XCTAssertNil(asked.last?.requestId)
+        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Terminal", " · ", "Cancel"], "asked once")
+        try event("send_anyway_result", ["outcome": "not_possible"]); settle()
+        XCTAssertEqual(box.notes, ["The text in the terminal couldn’t be set aside, so your message still waits."])
+        XCTAssertTrue(texts.contains("Send Anyway"))
+
+        try press("Send Anyway")
+        XCTAssertFalse(texts.contains("Send Anyway"))
+        f.time = 16; f.client.tick(); settle()
+        XCTAssertTrue(texts.contains("Send Anyway"), "no answer came")
+        box.reset()
+        for (provider, note) in [("claude", " Press Ctrl+S there to bring it back."), ("codex", " Press ↑ there to bring it back."), ("other", "")] {
+            XCTAssertEqual(AtemSessionClient.Anyway.setAside.note(provider: provider), "The text typed in the terminal is set aside." + note)
+        }
+        try press("Send Anyway")
+        try event("waiting_gone", ["requestId": request, "outcome": "given"])
+        try event("send_anyway_result", ["outcome": "done", "draft": "back"]); try status(nil)
+        XCTAssertEqual(box.notes, [], "it is where it was")
+        try waits(another, "And this", reason: "typing", anyway: true)
+        try press("Send Anyway")
+        try event("send_anyway_result", ["outcome": "done", "draft": "set_aside"])
+        XCTAssertEqual(box.notes, ["The text typed in the terminal is set aside. Press Ctrl+S there to bring it back."])
+    }
+
+    func testTheHostAwaySaysNothingOfWhatWaits() throws {
+        let f = host.fixture
+        try endPage()
+        try keep("Go on", reason: "typing", anyway: true)
+        f.source = nil; f.client.connectionChanged(); settle()
+        XCTAssertEqual(texts.suffix(2), ["Go on", "Waits on Genie"])
     }
 
     func testAMessageStillWaitingHereIsHiddenOnceTheChatHasIt() throws {

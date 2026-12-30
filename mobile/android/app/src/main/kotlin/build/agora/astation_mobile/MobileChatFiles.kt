@@ -137,6 +137,12 @@ internal interface MobileChatFileHost {
     fun takeControl(target: MobileChatTarget, takeover: Boolean)
     /** Answers the ID of the [request], or null when it can't go now. */
     fun closeMenu(target: MobileChatTarget): String?
+    /** A message that waits on the host, in the chat that is open. */
+    fun kept(request: String): Pair<MobileChatTarget, MobileAgentChat.Kept>?
+    /** The chat's ID while the host has it open. */
+    fun openChat(target: MobileChatTarget): String?
+    /** Asks for a message back that waits on the host. False when it can't go now. */
+    fun askBack(target: MobileChatTarget, request: String): Boolean
 }
 
 /**
@@ -164,6 +170,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         /** The agent has a menu open, which would take the message's keys. */
         data object Menu : State
         data class Failed(val reason: String) : State
+        /** Its text and files belong in the message box again, with why unless the owner asked for it. */
+        data class Back(val why: String?) : State
     }
 
     /** Only the sender changes one. */
@@ -184,6 +192,15 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         var takeover = false
         /** The agent's menu closes before the message goes. */
         var closing: Closing? = null
+        /** The host keeps it until the agent can take it. */
+        var isKept = false
+        /** The owner takes it back, and the host hasn't answered yet. [askedIn] is the chat in which it was asked. */
+        var isAskedBack = false
+        var askedIn: String? = null
+        /** Another device sent it. It is here only while the owner takes it back. */
+        var isAnothers = false
+        /** It has files that this phone doesn't have. */
+        var lacksFiles = false
         val percent get() = if (total == 0L) 0 else (received * 100 / total).toInt()
     }
     data class Submission(val at: Long, val attachment: String?)
@@ -213,9 +230,11 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         const val MAXIMUM_TRIES = 5
         /** Of UTF-8. The host refuses a longer prompt. */
         const val MAXIMUM_TEXT = 32_768
+        val COMMANDS = setOf('/', '!')
         val REFUSED = setOf("rejected", "refused", "takeoverRequired")
         /** The host's words when a menu is in the way. */
         const val MENU_OPEN = "a menu is open in the agent; close it, then send"
+        const val UNCLEAR = "It isn’t clear whether the agent got this message."
     }
 
     var messages = emptyList<Message>()
@@ -247,6 +266,55 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         return message
     }
 
+    /** Takes back a message that waits on the host, whoever sent it. It is [State.Back] once the host says so: the agent may
+     * have it already. */
+    fun askBack(request: String, through: MobileChatFileHost?) {
+        if (messages.none { it.request == request }) through?.kept(request)?.takeIf { it.second.text != null }
+            ?.let { (target, kept) -> adopt(kept, target).isAnothers = true }
+        val message = messages.find { it.request == request }?.takeIf { it.isKept && !it.isAskedBack } ?: return
+        message.isAskedBack = true
+        changed()
+        through?.let(::advance)
+    }
+
+    /** The host's answer. Without the message it is on its way to the agent, or its sender has it. */
+    fun answeredBack(request: String, cancelled: Boolean) {
+        val message = messages.find { it.request == request }?.takeIf { it.isAskedBack } ?: return
+        if (cancelled) giveBack(message)
+        else if (message.isAnothers) remove(message)
+        else { message.isAskedBack = false; message.askedIn = null; changed() }
+    }
+
+    /** The host has a message that isn't here. */
+    private fun adopt(kept: MobileAgentChat.Kept, target: MobileChatTarget): Message {
+        val message = Message(kept.request, target, kept.text.orEmpty(), emptyList(), discussed = false)
+        message.state = State.Sent
+        message.given = true
+        message.isKept = true
+        message.lacksFiles = kept.files.isNotEmpty()
+        messages = messages + message
+        return message
+    }
+
+    /** One more message waits on the host. One of this phone's that isn't here is from before the app started again. */
+    fun keeps(kept: MobileAgentChat.Kept, target: MobileChatTarget, isOwn: Boolean) {
+        val message = messages.find { it.request == kept.request }
+        if (message != null) message.isKept = true
+        else if (isOwn) adopt(kept, target).submitted = Submission(now(), null)
+        else return
+        changed()
+    }
+
+    /** Of an agent's messages only these wait on the host. */
+    fun keepsOnly(requests: List<String>, target: MobileChatTarget) {
+        val other = messages.filter { it.target == target && it.isKept != (it.request in requests) }
+        other.forEach { it.isKept = !it.isKept }
+        if (other.isNotEmpty()) changed()
+    }
+
+    /** The host knows nothing any more of what an agent that is gone was sent. */
+    fun forgotten(target: MobileChatTarget) = messages.filter { it.target == target && it.given }.forEach { refuse(it, UNCLEAR) }
+
     /** Goes on with a message that stopped; [takeover] moves control of the agent here. A menu that is in the way is closed. */
     fun retry(id: String, takeover: Boolean, through: MobileChatFileHost?) {
         val message = messages.find { it.id == id } ?: return
@@ -263,9 +331,13 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     /** The chat shows the message, so it no longer waits here. */
     fun arrived(request: String) {
         val message = messages.find { it.request == request } ?: return
+        if (message.discussed) discussed = discussed + (message.id to request)
+        remove(message)
+    }
+
+    private fun remove(message: Message) {
         messages = messages - message
         message.files.forEach { it.file.delete() }
-        if (message.discussed) discussed = discussed + (message.id to request)
         changed()
     }
 
@@ -284,6 +356,11 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     fun advance(through: MobileChatFileHost) {
         val attachment = through.attachment ?: return
         follow(through, attachment)
+        for (message in messages.filter { it.isAskedBack && it.target.host == through.host }) {
+            // Asked again in another chat: the answer may have been lost with the last one.
+            val chat = through.openChat(message.target)?.takeIf { it != message.askedIn } ?: continue
+            if (through.askBack(message.target, message.request)) message.askedIn = chat
+        }
         // One without files doesn't wait for another one's files.
         for (hasFiles in listOf(false, true))
             messages.find { it.state == State.Sending && it.files.isNotEmpty() == hasFiles && it.target.host == through.host }
@@ -441,12 +518,19 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             val record = through.request(message.request)
             if (record?.status in REFUSED) message.given = false
             when (record?.status) {
-                "rejected" -> if (record.detail == MENU_OPEN) refuse(message, State.Menu) else refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
+                "rejected" -> when {
+                    record.detail == MENU_OPEN -> refuse(message, State.Menu)
+                    // Whoever took it back has its text.
+                    record.detail == "cancelled" -> if (message.isAskedBack) giveBack(message) else remove(message)
+                    message.state == State.Sent && message.text.trimStart().firstOrNull() !in COMMANDS ->
+                        giveBack(message, record.detail?.let(::sentence) ?: "The host couldn’t give this message to the agent.")
+                    else -> refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
+                }
                 "completed" ->
                     if (record.detail == "delivered while busy" && through.works(message.target)) change(message, State.Queued)
                     else arrived(message.request)
                 "outcome_unknown" ->
-                    if (record.detail == "write interrupted") refuse(message, "It isn’t clear whether the agent got this message.")
+                    if (record.detail == "write interrupted") refuse(message, UNCLEAR)
                     else arrived(message.request)
                 "accepted", "executing" -> change(message, State.Sent)
                 "takeoverRequired" -> change(message, State.Held)
@@ -459,7 +543,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                     else {
                         // Without words from the host there is only a code.
                         refuse(message, record.detail?.takeIf { ' ' in it }?.let(::sentence)
-                            ?: if (record.detail == "invalid_request" && message.text.trimStart().firstOrNull() in setOf('/', '!')) "Commands can’t be sent from the chat yet."
+                            ?: if (record.detail == "invalid_request" && message.text.trimStart().firstOrNull() in COMMANDS) "Commands can’t be sent from the chat yet."
                             else "The host didn’t take this message. Try again.")
                     }
                 }
@@ -483,6 +567,14 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
     }
 
     private fun refuse(message: Message, reason: String) = refuse(message, State.Failed(reason))
+
+    private fun giveBack(message: Message, why: String? = null) {
+        message.isKept = false
+        message.isAskedBack = false
+        message.isAnothers = false
+        val notes = listOfNotNull(why, "This message had files. Add them again.".takeIf { message.lacksFiles })
+        refuse(message, State.Back(notes.joinToString(" ").ifEmpty { null }))
+    }
 
     private fun stop(message: Message, reason: String) = stop(message, State.Failed(reason))
 
@@ -513,19 +605,39 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
         "sent" to message.received, "total" to message.total,
         "state" to when (message.state) {
             MobileChatFileSender.State.Sending -> if (reached) "sending" else "waiting"
-            MobileChatFileSender.State.Sent -> "sent"
+            MobileChatFileSender.State.Sent -> if (message.isKept) "kept" else "sent"
             MobileChatFileSender.State.Queued -> "queued"
             MobileChatFileSender.State.Held -> "held"
             MobileChatFileSender.State.Menu -> "menu"
             is MobileChatFileSender.State.Failed -> "failed"
+            is MobileChatFileSender.State.Back -> "back"
         },
-        "detail" to (message.state as? MobileChatFileSender.State.Failed)?.reason, "canCancel" to message.canCancel,
+        "detail" to when (val state = message.state) {
+            is MobileChatFileSender.State.Failed -> state.reason
+            is MobileChatFileSender.State.Back -> state.why
+            else -> null
+        }, "canCancel" to message.canCancel,
         "discussed" to message.discussed)
+
+    /** The messages the open chat doesn't show yet: those that wait on the host, whichever device sent them, then this
+     * phone's own on their way. [controls] agents on this host; [anyway]: the host sets the typed text aside right now. */
+    fun sending(own: List<MobileChatFileSender.Message>, chat: MobileAgentChat, controls: Boolean, anyway: Boolean): List<Map<String, Any?>> {
+        val shown = chat.said.mapNotNull { it.request }.toSet()
+        val kept = chat.waiting.filter { it.text != null && it.request !in shown }.take(32)
+        val requests = kept.map { it.request }
+        return kept.map { message ->
+            val here = own.find { it.request == message.request }
+            mapOf("requestId" to (here?.id ?: message.request), "text" to message.text, "files" to message.files, "sent" to 0L, "total" to 0L,
+                "state" to "kept", "reason" to chat.why?.reason, "canCancel" to (controls && here?.isAskedBack != true), "discussed" to false,
+                // It sends all that wait, so it stands under the last.
+                "anyway" to (message === kept.last() && controls && chat.why?.anyway == true && !anyway))
+        } + own.filter { !it.isAnothers && it.request !in requests }.map { row(it, reached = true) }
+    }
 
     /** Chats that aren't followed now, for the messages that wait in them. [trusts] has the listed hosts. */
     fun waitingChats(messages: List<MobileChatFileSender.Message>, followed: Set<MobileChatTarget>, trusts: Map<String, Long>,
         owner: String, reached: (host: String) -> Boolean): List<Map<String, Any?>> =
-        messages.filter { it.target !in followed && trusts[it.target.host] == it.target.trust }.groupBy { it.target }
+        messages.filter { !it.isAnothers && it.target !in followed && trusts[it.target.host] == it.target.trust }.groupBy { it.target }
             .entries.take(32).map { (target, waiting) ->
                 mapOf("target" to target.presentation(owner), "messages" to emptyList<Any>(), "loading" to true, "earlier" to "none",
                     "canRetryChat" to false, "sending" to waiting.map { row(it, reached(target.host)) })

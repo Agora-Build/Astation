@@ -125,7 +125,10 @@ the UUID and poll receipts for accepted/executing/completed/rejected or
 outcome_unknown. An identical POST returns the existing identity; changing
 its target/kind/payload returns 409. Only an explicit takeover following a
 definitive lease_held refusal resends that same UUID. A definitive busy means
-refused; a deliberate new attempt needs a new UUID. Uncertain outcomes require
+refused; a deliberate new attempt needs a new UUID. A prompt stays accepted
+while the host keeps it for an agent that can't take it yet; a person can still
+cancel it in a chat, and the receipt is then rejected with detail `cancelled`.
+Uncertain outcomes require
 checking the agent, without replaying the prompt or approval.
 
 A completed prompt may include result with turn/user IDs, up to 32 reply IDs,

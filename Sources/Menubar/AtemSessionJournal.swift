@@ -7,6 +7,8 @@ struct AtemSessionRequestRecord: Codable, Equatable {
     let kind: String
     let digest: String
     var approvalID: String?
+    /// Sent through the local control API, whose client has the text.
+    var isAPI: Bool?
     var receipt: AtemSessionReceipt?
     var refusal: AtemSessionRefusal?
 

@@ -831,6 +831,42 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.prompt, "half a thought\nand more")
     }
 
+    func testAMessageTheHostGivesBackWaitsForItsOwnChat() async throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        controller.open(clientId: id, agent: agents[0])
+        defer { controller.close() }
+        let target = try XCTUnwrap(controller.session?.target)
+        func give(back text: String) throws {
+            let id = f.hub.chatFiles.send(text, files: [], to: target, through: client)
+            for state in [AtemReceiptState.accepted, .rejected] {
+                var receipt = AtemSessionMessage(op: "receipt")
+                (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (
+                    f.hub.chatFiles.messages.first { $0.id == id }?.requestID, target, "prompt", state, 100)
+                if state == .rejected { receipt.detail = "the session ended; not sent" }
+                client.receive(receipt, from: try XCTUnwrap(client.context).route)
+                client.tick()
+            }
+        }
+        func settle(_ met: () -> Bool) async throws {
+            for _ in 0..<200 where !met() { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        controller.prompt = "typed since"
+        try give(back: "Go on")
+        try await settle { f.hub.chatFiles.messages.isEmpty }
+        XCTAssertEqual(controller.prompt, "Go on\ntyped since")
+        XCTAssertEqual(controller.files.notes, ["The session ended; not sent."])
+
+        controller.prompt = ""
+        controller.open(clientId: id, agent: agents[1])
+        try give(back: "For the first one")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(controller.prompt, "")
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(controller.prompt, "For the first one")
+        XCTAssertTrue(f.hub.chatFiles.messages.isEmpty)
+    }
+
     func testTheMenuOverTheChatTakesClicks() throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
         _ = try welcomed(f)

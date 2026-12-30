@@ -609,6 +609,10 @@ abstract class AstationGateway {
     String attachment,
   );
   Future<void> releaseControl(String context, AgentTarget target, String lease);
+
+  /// Every message that waits goes in spite of the text typed in the terminal.
+  /// Null when the host didn't answer.
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target);
   Future<CommandResult> stopAgent(
     String context,
     AgentTarget target,
@@ -1778,6 +1782,15 @@ class NativeGateway implements AstationGateway {
         'attachment': attachment,
       }) ==
       true;
+  @override
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target) async =>
+      switch (await _invoke<String>('sendAnyway', {
+        'context': context,
+        'target': target.toJson(),
+      })) {
+        final result? => AnywayResult.values.byName(result),
+        null => null,
+      };
   @override
   Future<void> releaseControl(
     String context,

@@ -779,13 +779,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     for (final message
         in widget.controller.conversation(widget.target)?.sending ??
             const <SendingMessage>[])
-      _SendingMessage(
-        key: ValueKey(('sending', message.requestId)),
-        controller: widget.controller,
-        target: widget.target,
-        provider: _agent?.provider ?? '',
-        message: message,
-      ),
+      if (message.state != SendingState.back)
+        _SendingMessage(
+          key: ValueKey(('sending', message.requestId)),
+          controller: widget.controller,
+          target: widget.target,
+          provider: _agent?.provider ?? '',
+          message: message,
+        ),
   ];
 
   Future<void> _chooseModel(
@@ -2162,7 +2163,8 @@ class _SendingMessage extends StatelessWidget {
       // The line's buttons reach below it.
       space:
           message.state == SendingState.sent ||
-              message.state == SendingState.queued
+              message.state == SendingState.queued ||
+              message.state == SendingState.kept && !message.canCancel
           ? 22
           : 4,
       foot: SendingLine(
@@ -2174,6 +2176,7 @@ class _SendingMessage extends StatelessWidget {
         onCancel: () => controller.cancelFiles(target, message),
         onRetry: ({required takeover}) =>
             controller.retryFiles(message, takeover: takeover),
+        onAnyway: () => controller.sendAnyway(target),
       ),
       child: _bubbleBody(
         context,

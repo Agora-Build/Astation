@@ -472,15 +472,31 @@ class WorkspaceController extends ChangeNotifier {
               for (final message in chat.sending)
                 if (message.text.isNotEmpty &&
                     message.state != SendingState.sent &&
+                    message.state != SendingState.kept &&
                     message.state != SendingState.queued)
                   ChatCommand.asTyped(message.text),
             ]
             case final waiting when waiting.isNotEmpty)
           chat.target: waiting.join('\n'),
     };
+    for (final chat in next.conversations) {
+      for (final message in chat.sending) {
+        if (message.state == SendingState.back &&
+            _comingBack.add(message.requestId)) {
+          cancelFiles(
+            chat.target,
+            message,
+          ).whenComplete(() => _comingBack.remove(message.requestId)).ignore();
+        }
+      }
+    }
   }
 
-  /// Puts a message back into the box, before what is there by now.
+  /// The messages on their way back into their box.
+  final _comingBack = <String>{};
+
+  /// Puts a message back into the box, before what is there by now. One that
+  /// the host keeps comes once the host has let it go.
   Future<void> cancelFiles(AgentTarget target, SendingMessage message) async {
     try {
       final back = await gateway.cancelFiles(message.requestId);
@@ -495,7 +511,11 @@ class WorkspaceController extends ChangeNotifier {
           draft(target),
         ].where((text) => text.isNotEmpty).join('\n'),
       );
-      _putFiles(target, [...back.files, ...files(target)]);
+      _putFiles(
+        target,
+        [...back.files, ...files(target)],
+        [if (message.state == SendingState.back) ?message.detail],
+      );
     } catch (failure) {
       if (_disposed) return;
       error = _message(failure);
@@ -514,6 +534,29 @@ class WorkspaceController extends ChangeNotifier {
       error = _message(failure);
       notifyListeners();
     }
+  }
+
+  /// What waits for [target] goes in spite of the text typed in its terminal.
+  Future<void> sendAnyway(AgentTarget target) async {
+    AnywayResult? result;
+    try {
+      result = await gateway.sendAnyway(snapshot!.context, target);
+    } catch (failure) {
+      if (!_disposed) error = _message(failure);
+    }
+    final note = switch (result) {
+      AnywayResult.setAside =>
+        'The text typed in the terminal is set aside.${switch (agent(target)?.provider.toLowerCase()) {
+          'claude' => ' Press Ctrl+S there to bring it back.',
+          'codex' => ' Press ↑ there to bring it back.',
+          _ => '',
+        }}',
+      AnywayResult.notPossible => 'The text in the terminal couldn’t be set aside, so your message still waits.',
+      AnywayResult.done || null => null,
+    };
+    if (_disposed) return;
+    if (note != null) _fileNotes[target] = [note];
+    notifyListeners();
   }
 
   /// The message the Station's AI is drafting an answer to.
