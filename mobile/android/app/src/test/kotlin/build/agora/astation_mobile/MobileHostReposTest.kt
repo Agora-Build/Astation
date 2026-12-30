@@ -40,6 +40,13 @@ class MobileHostReposTest {
         assertEquals("its newest answer counts", "github.com/Agora-Build/Atem", repos.names[atem])
     }
 
+    @Test fun anAgentsRepoIsItsFoldersOnItsHost() {
+        repos.keep(truck, page(listOf("github.com/Agora-Build/Atem", vox)))
+        assertEquals("github.com/Agora-Build/Atem", repos.repo("atem", truck))
+        assertNull("another folder", repos.repo("scratch", truck))
+        assertNull("another host", repos.repo("atem", genie))
+    }
+
     @Test fun aHostIsAskedUntilItAnsweredOnce() {
         assertEquals(1, ask(truck, { page(listOf(atem)) }))
         assertEquals("not at its next connection", 0, ask(truck, { page(emptyList()) }))

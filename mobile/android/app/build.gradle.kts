@@ -66,6 +66,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("io.agora.rtc:voice-rtc-basic:4.6.4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     // Keep Flutter's integration_test runtime aligned with the device-test runner.

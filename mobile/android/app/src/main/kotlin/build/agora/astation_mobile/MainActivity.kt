@@ -101,6 +101,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private val readAloud = MobileReadAloud(this)
+    private val discussion = MobileDiscussion(accountScope)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -192,6 +193,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { fileEvents = sink }
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
+        EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
         accountScope.launch {
@@ -348,6 +350,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             retireVerifierCheck()
             deviceRoundJob?.cancel()
             deviceRoundHead = null
+            discussion.end()
             disconnectAgents()
             hostTasks.clear()
             hostNeeds.clear()
@@ -416,6 +419,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         if (foreground && managerAccess == "enrolled" && deviceListGenesis != null) updateRecentChats()
         updateManagerRequestPolling()
+        discussion.refresh()
         revision++
         events?.success(snapshot())
         if (changed) refreshHosts()
@@ -858,6 +862,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "speak" -> readAloud.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language").orEmpty(),
                 call.argument<Double>("speed")?.toFloat() ?: 1f, result)
             "stopSpeaking" -> { readAloud.stop(); result.success(null) }
+            "talkRepo" -> result.success(call.argument<String>("host")?.let { host ->
+                call.argument<String>("folder")?.let { hostRepos.repo(it, host) }
+            })
+            "offersTalk" -> offersTalk(result)
+            "startTalk" -> startTalk(call, result)
+            "endTalk" -> { discussion.end(); result.success(null) }
+            "muteTalk" -> { discussion.setMuted(call.argument<Boolean>("muted") == true); result.success(null) }
+            "sendTalkCard" -> { discussion.sendCard(); result.success(null) }
+            "editTalkCard" -> { discussion.edit(call.argument<String>("text")); result.success(null) }
+            "dropTalkCard" -> { discussion.dropCard(); result.success(null) }
             "folder" -> when (val name = call.argument<String>("name")) {
                 "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
                 else -> result.error("unavailable", null, null)
@@ -1052,6 +1066,37 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
+    }
+
+    private fun offersTalk(result: MethodChannel.Result) {
+        val context = contextId
+        val active = account
+        accountScope.launch {
+            try {
+                val owner = active?.subject ?: throw MobileLoginFailure("sign_in_required")
+                result.success(active.offersTalk(owner) { contextId == context && account === active })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { result.error("talk_refused", MobileTalk.problem(MobileTalkSocket.code(error)), null) }
+        }
+    }
+
+    private fun startTalk(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            require(call.argument<String>("context") == contextId && foreground)
+            val active = requireNotNull(account)
+            val owner = requireNotNull(active.subject)
+            val target = requireNotNull(call.argument<Map<*, *>>("target"))
+            val about = requireNotNull(call.argument<Map<String, String?>>("about"))
+            val workspace = requireNotNull(agentWorkspace(target))
+            val agent = workspace.target(target)
+            require(workspace.canSend(agent))
+            val names = MobileTalkContext(about["agent"].orEmpty(), about["chat"].orEmpty(), about["repo"], about["host"].orEmpty(),
+                status = "", messages = emptyList())
+            discussion.start(requireNotNull(call.argument<Int>("id")), target,
+                MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }, MobileAgoraVoice(this),
+                MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
+            result.success(null)
+        } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
     }
 
     private suspend fun pickFiles(call: MethodCall, result: MethodChannel.Result) {
@@ -3177,7 +3222,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
-        if (credential == null) { integrationReview = null; managerKeysAsked = false }
+        // The device credential screen stops this activity too.
+        if (credential == null) { integrationReview = null; managerKeysAsked = false; discussion.appLeft() }
         retireVerifierCheck()
         deviceRoundJob?.cancel()
         deviceRoundHead = null
@@ -3258,6 +3304,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         events = null
         fileEvents = null
+        discussion.end()
         readAloud.close()
         account?.dispose(); account = null
         accountScope.cancel()

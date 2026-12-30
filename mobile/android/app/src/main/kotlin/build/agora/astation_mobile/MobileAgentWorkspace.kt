@@ -88,7 +88,7 @@ internal object MobileAgentLimit {
 internal class MobileAgentWorkspace(val owner: String, override val host: String, val trust: Long, private val tasks: MobileHostTasks,
     private val needs: MobileAgentNeeds, private val repos: MobileHostRepos,
     private val files: MobileChatFileSender, private val fileRows: MobileChatFileRows,
-    private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileChatFileHost {
+    private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileTalkHost {
     /** What the rest of the app hears of this host. */
     interface Listener {
         fun changed()
@@ -291,12 +291,21 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     override fun request(id: String) = prompts?.record(id)
 
+    override fun canSend(target: MobileChatTarget) = runs(target) && "chat-v1" in sessions.getValue(target.session).capabilities &&
+        prompts?.canSend(target.session, target.process) == true
+
+    override fun activity(target: MobileChatTarget) = if (runs(target)) sessions.getValue(target.session).activity else null
+
+    override fun chat(target: MobileChatTarget) = chat?.takeIf { followedChat == target }
+
+    override fun approvals(target: MobileChatTarget) =
+        if (runs(target)) reviews?.waiting(target.session, target.process).orEmpty() else emptySet()
+
     /** Sends a message, once the host has its files. It goes on by itself, also when the chat is left. */
     fun send(input: Map<*, *>, text: String, picked: List<MobileChatFile>) {
-        val row = checkTarget(input)
-        require("chat-v1" in row.capabilities && prompts?.canSend(row.sessionId, row.processGen) == true)
-        require(text.isNotBlank() || picked.isNotEmpty())
-        files.send(text, picked, MobileChatTarget(host, trust, row.sessionId, row.processGen), this)
+        val target = target(input)
+        require(canSend(target) && (text.isNotBlank() || picked.isNotEmpty()))
+        files.send(text, picked, target, this)
     }
 
     /** A message to the session that said what it needs. */
@@ -526,6 +535,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return row
     }
 
+    /** [input], as the pages name an agent, once it is known to run here. */
+    fun target(input: Map<*, *>) = checkTarget(input).let { MobileChatTarget(host, trust, it.sessionId, it.processGen) }
+
     fun watch(input: Map<*, *>, earlier: Boolean) {
         val item = checkTarget(input)
         require("chat-v1" in item.capabilities && welcome?.features?.contains("chat.history_end") == true)
@@ -616,7 +628,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val target = followedChat ?: return emptyList()
         val active = requireNotNull(chat)
         val row = sessions.getValue(target.session)
-        return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true) +
+        return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true, files::isDiscussed) +
             ("sending" to files.messages.filter { it.target == target }.map { fileRows.row(it, reached = true) }) +
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +

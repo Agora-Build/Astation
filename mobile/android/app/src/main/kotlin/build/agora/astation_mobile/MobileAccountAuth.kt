@@ -17,6 +17,8 @@ import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AuthClaims
 import uniffi.atem_client_ffi.canonicalJson
@@ -544,6 +546,23 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     suspend fun askAI(owner: String, ask: JSONObject, current: () -> Boolean): String =
         MobileMessageAI.read(stationJSON(owner, "/api/remote/v1/message-ai", ask, current, readTimeout = 30_000,
             checkStatus = MobileMessageAI::check))
+
+    /** Whether the Station has the voice AI of a real-time discussion. */
+    suspend fun offersTalk(owner: String, current: () -> Boolean): Boolean {
+        val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current) { status, _ ->
+            if (status !in 200..299) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
+        }
+        return MobileTalkSocket.offered(reply)
+    }
+
+    suspend fun talkLine(owner: String, listener: WebSocketListener): WebSocket {
+        val epoch = generation
+        fun check() { checked(epoch); if (subject != owner) throw MobileLoginFailure("changed") }
+        check()
+        val token = accessToken()
+        check()
+        return MobileTalkSocket.open(config.station, token, listener)
+    }
 
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
         val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current)

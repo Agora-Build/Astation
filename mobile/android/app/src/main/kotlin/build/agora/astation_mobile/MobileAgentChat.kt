@@ -13,8 +13,10 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private val send: (String) -> Unit, private val now: () -> Long, private val files: MobileChatFileRows,
     /** The owner's message of this request shows. */
     private val arrived: (request: String) -> Unit) {
-    private var conversation = UUID.randomUUID().toString()
-    private var sequence = -1L
+    var conversation = UUID.randomUUID().toString()
+        private set
+    var sequence = -1L
+        private set
     private var loaded = false
     private var ended = false
     private var truncated = false
@@ -25,7 +27,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var before: String? = null
     private val pageRows = linkedMapOf<String, Row>()
     private val order = mutableListOf<String>()
-    private data class Row(val value: Map<String, Any>, val bytes: Int, val predecessor: String?, val sequence: Long)
+    private data class Row(val value: Map<String, Any>, val said: Said, val bytes: Int, val predecessor: String?, val sequence: Long)
     private val messages = mutableMapOf<String, Row>()
     private var total = 0
     private var received = 0
@@ -36,8 +38,25 @@ internal class MobileAgentChat(val session: String, val process: String, private
 
     companion object {
         private val dates = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        private val seconds = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXX", Locale.US)
         fun date(value: Long): String = synchronized(dates) { dates.format(Date(value)) }
+        /** A date as [androidDate] takes it, without the parts of a second. */
+        private fun time(date: String): Long {
+            val zone = date.drop(19).dropWhile { it == '.' || it.isDigit() }.replace(":", "")
+            return synchronized(seconds) { requireNotNull(seconds.parse(date.take(19) + zone)).time }
+        }
     }
+
+    /** A message as a discussion reads it. */
+    class Said(val request: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
+        val files: List<String>) {
+        /** What somebody wrote, without the framing and the notes. */
+        val written by lazy { MobileChatText.written(byUser = !fromAgent, text) }
+    }
+    val said get() = order.mapNotNull { messages[it]?.said }
+    /** Its newest page is here, and it is still followed. */
+    val isWhole get() = loaded && notice == null
+
     private fun packet(op: String) = JSONObject().put("v", 1).put("op", op).put("agentId", session)
         .put("conversationId", conversation).put("binding", binding)
     private fun emit(data: JSONObject) = send(JSONObject().put("type", "agentChat").put("data", data).toString())
@@ -130,7 +149,8 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     val old = messages[id]
                     val recovered = data.has("after_message_id")
                     val predecessor = if (recovered) data.opt("after_message_id") as? String else old?.predecessor
-                    val row = Row(presentMessage(id, data), size, predecessor, sequence)
+                    val (value, said) = presentMessage(id, data)
+                    val row = Row(value, said, size, predecessor, sequence)
                     if (pageID != null) {
                         pageRows[id] = row
                         return true
@@ -232,31 +252,36 @@ internal class MobileAgentChat(val session: String, val process: String, private
         }
     }
 
-    private fun presentMessage(id: String, data: JSONObject): Map<String, Any> {
+    private fun presentMessage(id: String, data: JSONObject): Pair<Map<String, Any>, Said> {
         val role = data.getString("role")
         require(role == "user" || role == "assistant")
-        val created = when (val value = data.get("createdAt")) {
-            is Number -> date(value.toLong())
-            is String -> value.also { require(androidDate.matches(it)) }
+        val (created, at) = when (val value = data.get("createdAt")) {
+            is Number -> date(value.toLong()) to value.toLong()
+            is String -> { require(androidDate.matches(value)); value to time(value) }
             else -> throw IllegalArgumentException("invalid chat date")
         }
         val parts = data.getJSONArray("parts")
         require(parts.length() <= 2048)
         val text = mutableListOf<String>()
         val tools = mutableListOf<Map<String, String>>()
+        val used = mutableListOf<MobileTalkContext.Tool>()
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
-            when (part.getString("kind")) {
+            when (val kind = part.getString("kind")) {
                 "text" -> text.add(part.getString("markdown"))
-                "tool", "approval" -> if (tools.size < 64) tools.add(mapOf(
-                    "title" to ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096),
-                    "detail" to part.getString("summary").take(4096)))
+                "tool", "approval" -> if (tools.size < 64) {
+                    val title = ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096)
+                    val detail = part.getString("summary").take(4096)
+                    tools.add(mapOf("title" to title, "detail" to detail))
+                    if (kind == "tool" && role == "assistant") used.add(MobileTalkContext.Tool(title, detail))
+                }
             }
         }
         val markdown = text.joinToString("\n\n")
         require(markdown.toByteArray().size <= 262144)
-        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools,
-            "files" to presentFiles(data.optJSONArray("files")))
+        val files = presentFiles(data.optJSONArray("files"))
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "files" to files) to
+            Said(data.opt("requestId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
     }
 
     private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {
@@ -271,8 +296,9 @@ internal class MobileAgentChat(val session: String, val process: String, private
         }
     }
 
-    fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,
-        "messages" to order.mapNotNull { messages[it]?.value }, "loading" to (!loaded && notice == null),
+    /** [discussed]: a discussion sent the message of this request. */
+    fun snapshot(target: Map<String, Any>, history: Boolean, discussed: (request: String?) -> Boolean) = mapOf("target" to target,
+        "messages" to order.mapNotNull { messages[it] }.map { it.value + ("discussed" to discussed(it.said.request)) }, "loading" to (!loaded && notice == null),
         "earlier" to (if (history) earlier else "none"), "canRetryChat" to (notice != null), "notice" to notice)
 }
 private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

@@ -528,7 +528,8 @@ class MobileChatFilesTest {
         val rows = MobileChatFileRows { if (it == picture.id) "/small" else null }
         host.sender.send("text", listOf(picture, file("a.bin", 10)), target, host)
         val row = rows.row(host.message, reached = true)
-        assertEquals(setOf("requestId", "text", "files", "sent", "total", "state", "detail", "canCancel"), row.keys)
+        assertEquals(setOf("requestId", "text", "files", "sent", "total", "state", "detail", "canCancel", "discussed"), row.keys)
+        assertEquals("the user's own", false, row["discussed"])
         assertEquals(listOf("text", 0L, 20L, "sending", null, true),
             listOf("text", "sent", "total", "state", "detail", "canCancel").map(row::get))
         assertEquals(mapOf("id" to picture.id, "name" to "shot.png", "size" to 10L, "mediaType" to "image/png", "picture" to "/small",
