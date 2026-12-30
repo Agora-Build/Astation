@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:astation_mobile/src/app.dart';
@@ -11,6 +12,18 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
 import 'support/talk.dart';
+
+/// Its voice reads for as long as it takes.
+class _Phone extends PreviewGateway {
+  _Phone() : super(signedIn: true);
+
+  @override
+  Future<bool> speak(
+    String text, {
+    required String language,
+    required double speed,
+  }) => Completer<bool>().future;
+}
 
 void main() {
   // The test font's letters are twice as wide as the app's.
@@ -44,7 +57,7 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final gateway = PreviewGateway(signedIn: true);
+    final gateway = _Phone();
     setUp?.call(gateway);
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();
@@ -269,6 +282,23 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('it ends the reading aloud', (tester) async {
+    final gateway = await open(tester);
+    await tester.tap(find.byTooltip('Listen'));
+    await pump(tester);
+    expect(find.text('Reading aloud'), findsOneWidget);
+    final reading = gateway.awakeFor.single;
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    expect(gateway.awakeFor, {reading});
+    await tester.tap(allow);
+    await pump(tester);
+    expect(find.text('Reading aloud'), findsNothing);
+    expect(gateway.awakeFor, hasLength(1));
+    expect(gateway.awakeFor, isNot(contains(reading)));
+    await close(tester, gateway);
+  });
+
   testWidgets('it can be reached while its host is away', (tester) async {
     final gateway = await open(tester);
     await start(tester, gateway);
@@ -406,16 +436,21 @@ void main() {
   testWidgets('leaving the chat, another chat and signing out end it', (
     tester,
   ) async {
-    for (final leave in ['chat', 'account']) {
+    for (final leave in ['back', 'chat', 'account']) {
       final gateway = await open(tester);
       await start(tester, gateway);
       await sweepDown(tester);
-      if (leave == 'chat') {
-        await tester.tap(find.byTooltip('Back to conversations'));
-      } else {
-        gateway
-          ..signedIn = false
-          ..emit();
+      switch (leave) {
+        case 'back':
+          await tester.tap(find.byTooltip('Back to conversations'));
+        case 'chat':
+          await tester.tap(find.text('Relay reliability'));
+          await pump(tester);
+          await tester.tap(find.text('Astation mobile').last);
+        default:
+          gateway
+            ..signedIn = false
+            ..emit();
       }
       await tester.pumpAndSettle();
       expect(gateway.talkCalls, ['end'], reason: leave);
