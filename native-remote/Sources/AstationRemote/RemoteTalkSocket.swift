@@ -153,7 +153,8 @@ public final class RemoteTalkSocket {
         socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in then() }
     }
 
-    private static func code(_ error: Error) -> String {
+    /// Why there is no line, in the Station's codes.
+    public nonisolated static func code(_ error: Error) -> String {
         switch error {
         case AccountLoginError.signInRequired, RemoteRecoveryTransportError.authenticationRequired: "sign_in_required"
         default: "unreachable"

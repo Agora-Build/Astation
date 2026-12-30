@@ -15,8 +15,8 @@ import Foundation
 /// The agent's chat, as this device has it.
 @MainActor public protocol RemoteTalkChat: AnyObject {
     var context: RemoteTalkContext { get }
-    /// No turn runs, and the chat is all there.
-    var isSettled: Bool { get }
+    /// No turn runs, and the chat has something that `context` didn't have when it was read last.
+    var hasNews: Bool { get }
     /// The approvals that wait on their cards.
     var approvals: Set<String> { get }
     /// Sends it like a message of the user's, who can try it again or cancel it there.
@@ -177,6 +177,7 @@ public final class RemoteTalk: ObservableObject {
             sent[index].call = nil
             answer(call.id, .error("\(agent)’s host hasn’t taken it yet. You’ll get news when it has."))
         }
+        refresh()
         share()
         if now().timeIntervalSince(lastWords) >= Self.quiet { end(Self.ending("quiet")) }
     }
@@ -314,7 +315,7 @@ public final class RemoteTalk: ObservableObject {
 
     // MARK: News from the chat
 
-    /// The app calls it when something of the chat has changed.
+    /// The app calls it when something of the chat has changed, so that the voice AI doesn't wait for the next second.
     public func refresh() {
         guard state == .on else { return }
         var ended: (question: Bool, last: String)?
@@ -340,7 +341,8 @@ public final class RemoteTalk: ObservableObject {
                 }
                 if case .done(let last) = delivery {
                     ended = (item.isQuestion || ended?.question == true, last)
-                    add(.news(item.isQuestion ? "\(agent) answered: \(Self.line(last))" : "\(agent) finished"))
+                    let line = Self.line(last)
+                    add(.news(!item.isQuestion ? "\(agent) finished" : line.isEmpty ? "\(agent) answered" : "\(agent) answered: \(line)"))
                 }
             }
             item.delivery = delivery
@@ -370,7 +372,7 @@ public final class RemoteTalk: ObservableObject {
 
     /// What the voice AI knows, again, once the chat has something new and no turn runs.
     private func share() {
-        guard chat.isSettled else { return }
+        guard chat.hasNews else { return }
         let context = chat.context, about = context.about()
         guard about != known else { return }
         (known, knownUpTo) = (about, context.latest)

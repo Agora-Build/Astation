@@ -28,7 +28,7 @@ private final class MadeUpChat: RemoteTalkChat {
     struct Refused: LocalizedError { var errorDescription: String? { "Genie is offline." } }
     var context = RemoteTalkContext(agent: "Claude", chat: "Portal", group: nil, repo: nil, host: "Genie", status: "Ready",
         messages: [.init(fromAgent: true, at: Date(timeIntervalSince1970: 60), text: "The checks passed.")])
-    var isSettled = true
+    var hasNews = true
     var approvals: Set<String> = []
     var refuses = false
     var sent: [String] = []
@@ -351,11 +351,11 @@ final class RemoteTalkTests: XCTestCase {
     }
 
     func testNewsInTheChatIsKnownOnceNoTurnRuns() {
-        chat.isSettled = false
+        chat.hasNews = false
         chat.context.messages.append(.init(fromAgent: false, at: now, text: "Typed by the user"))
         talk.tick()
         XCTAssertEqual(link.sent, [])
-        chat.isSettled = true
+        chat.hasNews = true
         talk.tick()
         talk.tick()
         XCTAssertEqual(link.sent, [.context(about: chat.context.about())])
