@@ -736,6 +736,25 @@ final class RemoteTalkTests: XCTestCase {
         XCTAssertEqual(link.sent.last, .stop)
     }
 
+    func testTheRestOfADrawingIsNotForTheNextChat() async {
+        startWithOthers()
+        canvas.result = (2, 0)
+        draw("draw-1", box)
+        talk.go(to: talk.others[0])
+        await settle()
+        draw("draw-1", box)
+        XCTAssertEqual(canvas.did.count, 2, "one change and the end")
+        XCTAssertEqual(chats.canvas.did, [])
+        XCTAssertEqual(items.filter { $0 == .drawing(.init(isDone: true, drawn: 2)) }.count, 1)
+        link.sent = []
+        link.heard(.call(id: "draw-1", .draw))
+        XCTAssertEqual(link.sent, [.result(call: "draw-1", .drew(drawn: 2, leftOut: 0))])
+
+        draw("draw-2", box)
+        XCTAssertEqual(chats.canvas.did.count, 1)
+        XCTAssertEqual(items.last, .drawing(.init()))
+    }
+
     func testAFailedCanvasMessageDoesNotGoToTheNextChat() async {
         startWithOthers()
         canvas.refuses = true

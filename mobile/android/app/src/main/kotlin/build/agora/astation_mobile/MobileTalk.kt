@@ -144,6 +144,8 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     private var sees = false
     /** The newest drawing's call, its entry, and when its last change came. */
     private var drawing: Triple<String, Int, Long>? = null
+    /** The call of a drawing that was under way at a switch. The rest of it isn't for the next chat's canvas. */
+    private var cutOff: String? = null
     /** The chat that waits for the user's yes, and whether the voice AI asked for it. */
     private var asksFor: Pair<MobileTalkOther, Boolean>? = null
     /** Only the newest switch counts. */
@@ -492,7 +494,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         endDrawing()
         this.chat = chat
         this.canvas = canvas
-        drawing = null
+        cutOff = drawing?.first
         // Its canvas isn't open yet.
         sees = false
         approvals = chat.approvals
@@ -532,7 +534,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     private val isDrawing get() = drawing?.let { drawingAt(it.second) }?.isDone == false
 
     private fun draw(changes: String, call: String) {
-        if (state != State.On) return
+        if (state != State.On || call == cutOff) return
         var entry = drawing?.takeIf { it.first == call }?.second
         if (entry == null) {
             endDrawing()

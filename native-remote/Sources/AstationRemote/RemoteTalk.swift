@@ -144,6 +144,8 @@ public final class RemoteTalk: ObservableObject {
     private var sees = false
     /// The newest drawing's call, its entry, and when its last change came.
     private var drawing: (call: String, entry: Int, last: Date)?
+    /// The call of a drawing that was under way at a switch. The rest of it isn't for the next chat's canvas.
+    private var cutOff: String?
     /// The chat that waits for the owner's yes, and whether the voice AI asked for it.
     private var asksFor: (other: RemoteTalkOther, byVoice: Bool)?
     /// Only the newest switch counts.
@@ -505,7 +507,8 @@ public final class RemoteTalk: ObservableObject {
         }
         for index in entries.indices { if var card = card(at: index), card.agent == nil { card.agent = agent; entries[index].item = .card(card) } }
         endDrawing()
-        (self.chat, self.canvas, drawing, sees, approvals, beforeCard) = (chat, canvas, nil, canvas?.isOpen() == true, chat.approvals, newestTurn)
+        cutOff = drawing?.call
+        (self.chat, self.canvas, sees, approvals, beforeCard) = (chat, canvas, canvas?.isOpen() == true, chat.approvals, newestTurn)
         let context = context
         (agent, chatName, known) = (context.agent, context.chat, context.about())
         add(.switched(chat: chatName, agent: agent, upTo: context.latest))
@@ -542,7 +545,7 @@ public final class RemoteTalk: ObservableObject {
     }
 
     private func draw(_ changes: [RemoteTalkJSON], for call: String) {
-        guard state == .on, let canvas, let data = try? JSONEncoder().encode(changes) else { return }
+        guard state == .on, call != cutOff, let canvas, let data = try? JSONEncoder().encode(changes) else { return }
         if drawing?.call == call { drawing?.last = now() } else {
             endDrawing()
             drawing = (call, add(.drawing(Drawing())), now())

@@ -841,6 +841,24 @@ class MobileTalkTest {
         assertEquals(MobileTalkRequest.Stop, link.sent.last())
     }
 
+    @Test fun theRestOfADrawingIsNotForTheNextChat() {
+        startWithOthers()
+        canvas.drawn = 2
+        draw("draw-1")
+        talk.go(chats.others[0])
+        later.settle()
+        draw("draw-1")
+        assertEquals("one change and the end", listOf(box, "finish"), canvas.did)
+        assertEquals(emptyList<String>(), chats.canvas.did)
+        assertEquals(listOf(MobileTalk.Drawing(true, 2)), drawings)
+        drawn("draw-1")
+        assertEquals(Outcome.Drew(2, 0), link.results.last())
+
+        draw("draw-2")
+        assertEquals(listOf(box), chats.canvas.did)
+        assertEquals(MobileTalk.Drawing(), drawings.last())
+    }
+
     @Test fun aFailedCanvasMessageDoesNotGoToTheNextChat() {
         startWithOthers()
         canvas.refuses = true
