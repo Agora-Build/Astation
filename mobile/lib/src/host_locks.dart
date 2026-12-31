@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'account_connection.dart';
 import 'account_widgets.dart';
+import 'commands_page.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
@@ -684,6 +685,7 @@ class _HostSheet extends StatelessWidget {
                 child: Text(HostLockPage.automaticButton(automatic)),
               ),
             ),
+            RunCommandsRow(controller: locks.controller, host: host.id),
             OutlinedButton(
               key: const ValueKey('host-remove'),
               style: _red(context),

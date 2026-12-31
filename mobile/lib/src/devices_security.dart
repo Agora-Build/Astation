@@ -548,7 +548,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
             trailing: AccountPill('Verified'),
           ),
           AccountRow(
-            title: '${deviceCheck[0].toUpperCase()}${deviceCheck.substring(1)}',
+            title: deviceCheckTitle,
             sub: 'For pairing, groups, messaging, credentials and devices',
             wrap: true,
             trailing: const AccountPill('Always'),

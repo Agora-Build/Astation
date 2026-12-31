@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_tool.dart';
+import 'package:astation_mobile/src/commands.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/mcp_server.dart';
@@ -50,6 +51,65 @@ class PreviewRecording implements Recording {
   Future<void> cancel() async => cancelled = true;
 }
 
+/// What the pages ask of the phone's native side for the CMD tab, and what a
+/// test has it say.
+class PreviewCommands implements CommandLink {
+  final states = StreamController<CommandsState>.broadcast();
+  final calls = <String>[];
+
+  /// The question that comes when one is asked for, and what a message gets.
+  CommandsState? asked;
+  ({String text, String? file, String name})? sent;
+  String? copied;
+
+  @override
+  Stream<CommandsState> get changes => states.stream;
+  @override
+  Future<void> show(AgentTarget target, String host) async =>
+      calls.add('show ${target.session} on $host');
+  @override
+  Future<void> hide(AgentTarget target) async =>
+      calls.add('hide ${target.session}');
+  @override
+  Future<void> type(AgentTarget target, String text, int number) async =>
+      calls.add('type $number $text');
+  @override
+  Future<void> ask(String host, [String? session]) async {
+    calls.add('ask ${session ?? host}');
+    if (asked case final state?) states.add(state);
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  @override
+  Future<void> confirm(
+    CommandQuestion question, {
+    required String host,
+    required String chat,
+  }) async => calls.add('confirm ${question.id} on $host in $chat');
+  @override
+  Future<void> cancel(String host) async => calls.add('cancel $host');
+  @override
+  Future<void> turnOff(String host) async => calls.add('off $host');
+  @override
+  Future<void> stop(AgentTarget target, String run) async =>
+      calls.add('stop $run');
+  @override
+  Future<void> appeared(AgentTarget target, String run) async =>
+      calls.add('appeared $run');
+  @override
+  Future<({String text, String? file, String name})?> message(
+    AgentTarget target,
+    String run,
+    String before,
+  ) async {
+    calls.add('message $run before $before');
+    return sent;
+  }
+
+  @override
+  Future<String?> text(AgentTarget target, String run) async => copied;
+}
+
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
   @override
@@ -71,6 +131,8 @@ class PreviewGateway implements AstationGateway {
 
   @override
   final PreviewSpeech speech = PreviewSpeech();
+  @override
+  final PreviewCommands commands = PreviewCommands();
 
   @override
   Future<String?> earlierFolder() async => null;

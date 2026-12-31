@@ -202,7 +202,7 @@ void main() {
     await tester.tap(modeTasks());
     await tester.pumpAndSettle();
     expect(find.text('No tasks yet'), findsOneWidget);
-    expect(find.byKey(const ValueKey('chat-thread')), findsNothing);
+    expect(find.byKey(const ValueKey(ChatTab.chat)), findsNothing);
     expect(find.text('Describe a task…'), findsOneWidget);
     expect(find.text('1 h deadline'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('task-deadline')));
@@ -247,7 +247,7 @@ void main() {
     );
     await tester.tap(modeChat());
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.chat)), findsOneWidget);
     expect(find.text('Message your agent…'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -290,12 +290,12 @@ void main() {
 
     // Right in Tasks has nowhere further right to go than Chat.
     await swipe(-300);
-    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.tasks)), findsOneWidget);
     expect(find.text('Describe a task…'), findsOneWidget);
     await swipe(-300);
-    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.tasks)), findsOneWidget);
     await swipe(300);
-    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.chat)), findsOneWidget);
     expect(find.text('Message your agent…'), findsOneWidget);
     // A slow drag counts once it travels far enough.
     await tester.timedDrag(
@@ -304,14 +304,14 @@ void main() {
       const Duration(milliseconds: 600),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.tasks)), findsOneWidget);
     await tester.timedDrag(
       body,
       const Offset(40, 0),
       const Duration(milliseconds: 600),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.tasks)), findsOneWidget);
     await swipe(300);
     await swipe(300);
     expect(find.byType(ConversationPane), findsNothing);
@@ -339,7 +339,7 @@ void main() {
         ..older = page(40)
         ..earlier = EarlierMessages.available,
     );
-    final chat = find.byKey(const ValueKey('chat-thread'));
+    final chat = find.byKey(const ValueKey(ChatTab.chat));
     final spinner = find.bySemanticsLabel('Loading older messages');
     expect(find.textContaining('Astation project'), findsOneWidget);
     expect(gateway.earlierAsks, 0, reason: 'the chat opens at its latest');
@@ -431,7 +431,7 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('framed-task-open')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.tasks)), findsOneWidget);
     // The list has no words, so they are the chat's.
     final tile = find.byKey(const ValueKey(('task', taskId)));
     expect(
@@ -451,14 +451,14 @@ void main() {
       1000,
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.chat)), findsOneWidget);
     expect(find.byKey(const ValueKey('composer-mode')), findsNothing);
     // Nor is Tasks remembered for when the host starts offering them.
     gateway.canSendTask = true;
     gateway.emit();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('composer-mode')), findsOneWidget);
-    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey(ChatTab.chat)), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });

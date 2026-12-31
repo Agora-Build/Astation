@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show Size, WidgetsBinding;
 
 import 'account_group.dart';
+import 'commands.dart';
 import 'discussion.dart';
 import 'earlier.dart';
 import 'gateway.dart';
@@ -64,6 +65,9 @@ typedef AgentsPage = ({String? host, String? group});
 /// How many hosts the phone's bridge keeps connected at once.
 const openHosts = 5;
 
+/// The tabs of an agent's chat, from left to right.
+enum ChatTab { chat, tasks, commands }
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -100,6 +104,7 @@ class WorkspaceController extends ChangeNotifier {
   late final voice = VoiceInput(this);
   late final rewriter = Rewriter(this);
   late final talk = Discussion(this);
+  late final commands = Commands(this);
   late final earlier = Earlier(gateway.earlierFolder);
 
   String? selectedHost;
@@ -142,8 +147,7 @@ class WorkspaceController extends ChangeNotifier {
   final Map<AgentTarget, List<String>> _fileNotes = {};
   final Map<String, ValueNotifier<double>> _sendingParts = {};
   final Map<String, DateTime> _arrived = {};
-  // The composer sends a task instead of a chat message, with these choices.
-  final Set<AgentTarget> _taskMode = {};
+  final Map<AgentTarget, ChatTab> _chatTabs = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
@@ -350,48 +354,59 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sends what is in the box with a picture of the drawing after its files,
-  /// and starts the drawing over. False when all of it stays, with [error] or
-  /// [fileNotes] saying why.
-  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+  /// Adds a file the app made to the message being written. Null when that
+  /// can't be, with [error] or [fileNotes] saying why.
+  Future<ChatFile?> addMadeFile(
+    AgentTarget target,
+    String name,
+    FutureOr<Uint8List> Function() bytes,
+  ) async {
     final state = snapshot;
-    if (state == null || pickingFiles != null || !canOperate(target)) {
-      return false;
-    }
+    if (state == null || pickingFiles != null) return null;
     error = null;
     _fileNotes.remove(target);
     if (files(target).length == maximumFiles) {
       _fileNotes[target] = const [_tooManyFiles];
       notifyListeners();
-      return false;
+      return null;
     }
-    final drawing = earlier.drawing(target);
     pickingFiles = target;
     notifyListeners();
     PickedFile? made;
     try {
-      made = await gateway.addFile(
-        state.context,
-        'Whiteboard.png',
-        await drawing.picture(paper),
-      );
+      made = await gateway.addFile(state.context, name, await bytes());
     } catch (failure) {
       error = _message(failure);
     }
     pickingFiles = null;
-    if (_disposed) return false;
+    if (_disposed) return null;
     final file = made?.file;
     if (snapshot?.context != state.context ||
         snapshot?.account?.id != target.account) {
       _dropFiles([?file]);
-      return false;
+      return null;
     }
     if (file == null) {
       _fileNotes[target] = [?made?.refusal];
-      notifyListeners();
-      return false;
+    } else {
+      _putFiles(target, [...files(target), file]);
     }
-    _putFiles(target, [...files(target), file]);
+    notifyListeners();
+    return file;
+  }
+
+  /// Sends what is in the box with a picture of the drawing after its files,
+  /// and starts the drawing over. False when all of it stays, with [error] or
+  /// [fileNotes] saying why.
+  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+    if (!canOperate(target)) return false;
+    final drawing = earlier.drawing(target);
+    final file = await addMadeFile(
+      target,
+      'Whiteboard.png',
+      () => drawing.picture(paper),
+    );
+    if (file == null) return false;
     if (await send(target)) {
       drawing.reset();
       earlier.saveTyped();
@@ -1818,9 +1833,11 @@ class WorkspaceController extends ChangeNotifier {
     Duration(hours: 24),
   ];
 
-  bool composingTask(AgentTarget target) => _taskMode.contains(target);
-  void setComposingTask(AgentTarget target, bool task) {
-    if (task ? !_taskMode.add(target) : !_taskMode.remove(target)) return;
+  /// The open tab of [target]'s page. On Tasks the composer sends a task.
+  ChatTab chatTab(AgentTarget target) => _chatTabs[target] ?? ChatTab.chat;
+  void openChatTab(AgentTarget target, ChatTab tab) {
+    if (chatTab(target) == tab) return;
+    _chatTabs[target] = tab;
     voice.done();
     notifyListeners();
   }
@@ -1833,8 +1850,16 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// [host] runs no commands any more, so its CMD tabs are gone.
+  void leaveCommands(String host) {
+    _chatTabs.removeWhere(
+      (target, tab) => target.host == host && tab == ChatTab.commands,
+    );
+    notifyListeners();
+  }
+
   void _clearTaskChoices() {
-    _taskMode.clear();
+    _chatTabs.clear();
     _taskDeadline.clear();
   }
 
@@ -2743,6 +2768,7 @@ class WorkspaceController extends ChangeNotifier {
     voice.dispose();
     rewriter.dispose();
     talk.dispose();
+    commands.dispose();
     earlier.dispose();
     super.dispose();
   }

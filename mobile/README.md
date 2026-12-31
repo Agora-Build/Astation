@@ -476,6 +476,25 @@ makes a PNG in Dart, 1200 px wide and as high as the lowest line needs, up to
 4000 px, and the native method `addFile` makes a file for a message of it, as of
 a pasted picture. It takes any bytes with a name.
 
+## Shell commands (CMD)
+
+A manager turns on Run Commands on a paired host's sheet. The host's agents then
+have a CMD tab that runs one shell command at a time in the agent's folder. The
+rules, the runs and what is typed are native: `AtemSessionCommands`, shared with
+the Mac, on the iPhone, and its twin `MobileSessionCommands` on Android.
+`PhoneCommands` and `MobileCommands` tell Flutter on the channel `commands.v1`.
+`commands.dart` reads that and `commands_page.dart` shows it. Nothing of it is
+saved.
+
+Every command and the switch ask for Face ID or a fingerprint of their own. The
+page before that shows the text that is signed, not the one in the box, and the
+request is built again right before the question, since a host refuses one that
+is older than five minutes. Output is fetched for the cards that were on the
+screen. Send to Agent makes a file of an output that is too long for a message.
+
+`RemoteCommandClient.swift` and `MobileCommandClient.kt` stand in for the calls
+that the pinned Atem client doesn't have yet.
+
 ## Toolchain and dependencies
 
 - Flutter **3.47.9**, framework revision

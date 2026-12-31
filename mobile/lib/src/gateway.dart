@@ -6,6 +6,7 @@ import 'account_connection.dart';
 import 'account_group.dart';
 import 'agent_request.dart';
 import 'agent_tool.dart';
+import 'commands.dart';
 import 'host_lock.dart';
 import 'mcp_server.dart';
 import 'message_status.dart';
@@ -188,6 +189,9 @@ abstract class AstationGateway {
 
   /// What writes down the owner's voice.
   Speech get speech;
+
+  /// Shell commands on the hosts.
+  CommandLink get commands;
 
   /// Where the owner's earlier messages and the links are kept, out of
   /// backups.
@@ -1354,6 +1358,8 @@ class NativeGateway implements AstationGateway {
   Future<void> stopSpeaking() => _invoke<void>('stopSpeaking');
   @override
   Speech get speech => _speech;
+  @override
+  CommandLink get commands => const NativeCommandLink();
   @override
   Future<String?> earlierFolder() => _folder('earlier');
   static Future<String?> _folder(String name) =>
