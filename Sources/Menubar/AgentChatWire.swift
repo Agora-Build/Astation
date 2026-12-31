@@ -46,14 +46,22 @@ struct AgentChatPart: Codable, Equatable {
     var rule_id: String?
     var note: String?
     var reason: String?
+    var questions: [AtemQuestion]?
+    var plan: String?
+    /// Once the state is `answered`, one for each question.
+    var answers: [AtemAnswer]?
 
     var contentBytes: Int {
         if id == "atem:truncated", kind == "text", markdown == "\u{2026} (truncated)" { return 0 }
-        let textBytes = [markdown, name, summary, tool, note].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+        let textBytes = [markdown, name, summary, tool, note, plan].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let ruleBytes = (always_rules ?? []).reduce(0) { total, rule in
             total + rule.rule_id.utf8.count + rule.label.utf8.count + rule.scope.utf8.count
         }
-        return textBytes + ruleBytes
+        return textBytes + ruleBytes + askBytes
+    }
+
+    private var askBytes: Int {
+        (questions ?? []).reduce(0) { $0 + $1.contentBytes } + (answers ?? []).reduce(0) { $0 + ($1.text?.utf8.count ?? 0) }
     }
 
     var isValid: Bool {
@@ -67,10 +75,12 @@ struct AgentChatPart: Codable, Equatable {
                 && summary.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 512) } == true
                 && always_rules.map { $0.count <= 8 && $0.allSatisfy(\.valid)
                     && Set($0.map(\.rule_id)).count == $0.count } == true
-                && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed"].contains(state ?? "")
+                && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed", "answered"].contains(state ?? "")
+                && AtemApprovalRequest.validAsk(questions, plan, rules: always_rules)
+                && (state == "answered" ? questions.map { AtemAnswer.fit(answers ?? [], $0) } == true : answers == nil)
                 && rule_id.map(AtemSessionWire.opaque) != false
                 && (state != "auto_allowed" || (rule_id != nil && always_rules?.isEmpty == true))
-                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 512, newlines: true) } != false
+                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true) } != false
                 && reason.map { AtemApprovalRequest.closeReasons.contains($0) } != false
                 && (state != "pending" || reason == nil)
         default: return false
@@ -78,10 +88,10 @@ struct AgentChatPart: Codable, Equatable {
     }
 
     var historyBytes: Int {
-        let strings = [markdown, name, summary, tool, note, approval_id, rule_id]
+        let strings = [markdown, name, summary, tool, note, approval_id, rule_id, plan]
         let text = strings.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let rules = (always_rules ?? []).reduce(0) { $0 + $1.rule_id.utf8.count + $1.label.utf8.count + $1.scope.utf8.count }
-        return id.utf8.count + (kind == "approval" ? 1024 : 64) + text + rules
+        return id.utf8.count + (kind == "approval" ? 1024 : 64) + text + rules + askBytes
     }
 }
 

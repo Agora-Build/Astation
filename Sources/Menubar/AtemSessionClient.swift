@@ -486,7 +486,14 @@ final class AtemSessionClient {
               registry[approval.session_id]?.state == "running" else { return false }
         return !journal.snapshot.requests.contains {
             $0.target == target && $0.approvalID == approval.approval_id && $0.receipt?.state != .rejected
+                // A refused answer to a question or a plan can be given again: the host took nothing.
+                && !(approval.isAsk && $0.receipt == nil && $0.refusal != nil)
         }
+    }
+
+    /// Own words to a question need what a message needs.
+    func canSendWords(to session: String) -> Bool {
+        canReviewApprovals && registry[session]?.capabilities.contains("chat-v1") == true
     }
 
     /// Call only for an actually visible card in a focused window with recent
@@ -512,15 +519,13 @@ final class AtemSessionClient {
 
     @discardableResult
     func answerApproval(_ approval: AtemApprovalRequest, decision: AtemApprovalAnswer.Decision,
-                        ruleID: String? = nil, message: String? = nil,
+                        ruleID: String? = nil, message: String? = nil, answers: [AtemAnswer]? = nil,
                         requestID: String = UUID().uuidString.lowercased()) -> String? {
-        guard pending.count < 64, canAnswer(approval),
+        let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: ruleID, message: message, answers: answers)
+        guard pending.count < 64, canAnswer(approval), answer.fits(approval),
+              answers?.contains(where: { $0.text != nil }) != true || canSendWords(to: approval.session_id),
               let target = target(sessionId: approval.session_id, process: approval.process_gen),
               let binding = binding(for: target, mutation: false) else { return nil }
-        if decision == .allowAlways {
-            guard approval.always_rules.contains(where: { $0.rule_id == ruleID }) else { return nil }
-        }
-        let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: ruleID, message: message)
         var submit = AtemSessionMessage(op: "submit")
         submit.binding = binding
         submit.request_id = requestID

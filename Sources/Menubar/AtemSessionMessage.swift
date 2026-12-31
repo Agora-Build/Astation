@@ -250,6 +250,8 @@ struct AtemSessionMessage: Codable, Equatable {
     var summary: String?
     var created_at: UInt64?
     var always_rules: [AtemApprovalRule]?
+    var questions: [AtemQuestion]?
+    var plan: String?
     var rules: [AtemApprovalRule]?
     var revision: UInt64?
     var features: [String]?
@@ -367,7 +369,7 @@ struct AtemSessionMessage: Codable, Equatable {
     var approval: AtemApprovalRequest? {
         guard let approval_id, let session_id, let process_gen, let tool, let summary, let created_at, let always_rules else { return nil }
         return AtemApprovalRequest(approval_id: approval_id, session_id: session_id, process_gen: process_gen,
-            tool: tool, summary: summary, created_at: created_at, always_rules: always_rules)
+            tool: tool, summary: summary, created_at: created_at, always_rules: always_rules, questions: questions, plan: plan)
     }
 }
 

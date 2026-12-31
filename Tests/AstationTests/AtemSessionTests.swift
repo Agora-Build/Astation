@@ -12,7 +12,7 @@ private let attachmentID = "33333333-3333-4333-8333-333333333333"
 private let runtimeID = "55555555-5555-4555-8555-555555555555"
 private let controllerID = "66666666-6666-4666-8666-666666666666"
 
-private final class SessionDisk {
+final class SessionDisk {
     var state = AtemSessionJournal.Snapshot()
     var fail = false
     func journal() -> AtemSessionJournal {
@@ -25,7 +25,7 @@ private final class SessionDisk {
 
 private let noHelp = ChatHelp(prompt: .constant("")) { _ in "" }
 
-private final class SessionFixture {
+final class SessionFixture {
     var time: TimeInterval = 0
     var source: AtemSessionContext? = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: "socket-1"),
         account: "account-a", device: "host-a", pairingSession: "pairing-1")
@@ -135,13 +135,16 @@ private final class SessionFixture {
     }
 }
 
-private extension SessionFixture {
+extension SessionFixture {
     func approval(id: String = "88888888-8888-4888-8888-888888888888", process: String = processID,
-                  rules: [AtemApprovalRule] = []) throws -> AtemApprovalRequest {
+                  rules: [AtemApprovalRule] = [], questions: [AtemQuestion]? = nil, plan: String? = nil,
+                  createdAt: UInt64 = 1_760_500_000_000) throws -> AtemApprovalRequest {
         var message = AtemSessionMessage(op: "approval_request")
         message.approval_id = id; message.session_id = sessionID; message.process_gen = process
-        message.tool = "Bash"; message.summary = "npm test"; message.created_at = 1_760_500_000_000
-        message.always_rules = rules
+        message.tool = questions != nil ? "AskUserQuestion" : plan != nil ? "ExitPlanMode" : "Bash"
+        message.summary = questions?.first?.question ?? plan?.split(separator: "\n").first.map(String.init) ?? "npm test"
+        message.created_at = createdAt
+        message.always_rules = rules; message.questions = questions; message.plan = plan
         try receive(message)
         return try XCTUnwrap(message.approval)
     }
@@ -150,6 +153,20 @@ private extension SessionFixture {
         var message = AtemSessionMessage(op: "approval_closed")
         message.approval_id = id; message.reason = reason
         try receive(message)
+    }
+
+    func answerReceipt(_ request: String, state: AtemReceiptState, detail: String? = nil, time: UInt64 = 100) throws {
+        var reply = AtemSessionMessage(op: "receipt")
+        reply.request_id = request; reply.target = target; reply.kind = "approval"
+        reply.state = state; reply.detail = detail; reply.updated_at = time
+        try receive(reply)
+    }
+
+    /// The host refuses the last submission.
+    func refuse(_ code: String, detail: String? = nil) throws {
+        var error = AtemSessionMessage(op: "error")
+        error.re = sent.last { $0.op == "submit" }?.id; error.code = code; error.detail = detail
+        try receive(error)
     }
 
     func rules(_ rules: [AtemApprovalRule], process: String = processID, route: RemoteTerminalConnection? = nil) throws {
