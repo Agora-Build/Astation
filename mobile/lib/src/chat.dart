@@ -2343,9 +2343,11 @@ class _AgentLine extends StatelessWidget {
       ),
       if (time case final time?) ...[
         const SizedBox(width: 8),
-        Text(
-          _time(context, time),
-          style: const TextStyle(fontSize: 12, color: AppColors.muted),
+        Flexible(
+          child: Text(
+            _time(context, time),
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
         ),
       ],
     ],
