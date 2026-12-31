@@ -70,6 +70,31 @@ final class ChatFileBoxTests: XCTestCase {
         XCTAssertEqual(box.notes, [])
     }
 
+    func testAFileThatWaitsInTheBoxOpens() async throws {
+        var opened: [URL] = [], hasApp = true
+        box.openFile = { opened.append($0); return hasApp }
+        box.add([try file("notes.txt"), try file("IMG_0412.HEIC", heic)])
+        try await settle { box.reading == 0 }
+        let (notes, photo) = (box.drafts[0].id, box.drafts[1].id)
+        box.open(notes); box.open(photo)
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["notes.txt", "IMG_0412.jpg"])
+        XCTAssertEqual(try Data(contentsOf: opened[0]), Data("text".utf8))
+        XCTAssertEqual(box.notes, [])
+        XCTAssertEqual(box.drafts.count, 2)
+
+        hasApp = false
+        box.open(notes)
+        XCTAssertEqual(box.notes, ["No app on this Mac can open this file."])
+        box.remove(notes); box.reset()
+        XCTAssertEqual(box.notes, [])
+        for id in [notes, photo] {
+            box.open(id)
+            XCTAssertEqual(box.notes, ["This file isn’t on this Mac."], "it wasn't sent")
+        }
+        XCTAssertEqual(opened.count, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.txt").path), "the owner's file stays")
+    }
+
     /// 64 by 32 pixels, to be shown turned to 32 by 64.
     private let heic = Data(base64Encoded: """
         AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAABhm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYA\

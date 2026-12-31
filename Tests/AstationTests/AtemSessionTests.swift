@@ -3556,6 +3556,120 @@ final class ChatFileSenderTests: XCTestCase {
         XCTAssertNil(ChatPictures.url(picture.id))
     }
 
+    private func keepsPicturesHere() {
+        let kept = ChatPictures.folder
+        ChatPictures.folder = folder.appendingPathComponent("pictures")
+        addTeardownBlock { ChatPictures.folder = kept }
+    }
+
+    func testASentFileStaysToBeOpened() throws {
+        keepsPicturesHere()
+        let host = try FileHost(), notes = try file("notes.txt", 300_000, isCopy: true), own = try file("own.sh", 10)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755, .immutable: true], ofItemAtPath: own.url.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: own.url.path) }
+        let bytes = try Data(contentsOf: notes.url)
+        for file in [notes, own] { ChatPictures.keep(file) }
+        XCTAssertEqual(ChatPictures.original(notes.id)?.lastPathComponent, "notes.txt", "before it is sent")
+
+        host.sender.send("Look at these", files: [notes, own], to: host.fixture.target, through: host.fixture.client)
+        try host.answer(1, refusing: "request_id_reused")
+        try host.answer()
+        let sent = try XCTUnwrap(host.sender.messages.first?.files.map(\.id))
+        XCTAssertNotEqual(sent[0], notes.id)
+        host.sender.arrived(request: try XCTUnwrap(host.prompts.first?.request_id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: notes.url.path))
+        XCTAssertNil(ChatPictures.original(notes.id))
+        let opened = try XCTUnwrap(ChatPictures.original(sent[0]))
+        XCTAssertEqual(opened.lastPathComponent, "notes.txt")
+        XCTAssertEqual(try Data(contentsOf: opened), bytes)
+        let rights = try FileManager.default.attributesOfItem(atPath: XCTUnwrap(ChatPictures.original(sent[1])).path)
+        XCTAssertEqual(rights[.posixPermissions] as? Int, 0o444, "no app changes or runs it")
+        XCTAssertEqual(rights[.immutable] as? Bool, false, "it can go again")
+
+        // An old file sent today stays as long as a new one.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: opened.path)
+        ChatPictures.removeOld(now: Date().addingTimeInterval(6 * 86_400))
+        XCTAssertEqual(sent.compactMap(ChatPictures.original).count, 2)
+        ChatPictures.removeOld(now: Date().addingTimeInterval(8 * 86_400))
+        XCTAssertEqual(sent.compactMap(ChatPictures.original), [])
+        XCTAssertNil(ChatPictures.original(UUID().uuidString.lowercased()), "from another device")
+    }
+
+    func testAFileThatIsNotSentLeavesNothing() throws {
+        keepsPicturesHere()
+        let copy = try file("a.txt", 10, isCopy: true), own = try file("b.txt", 11)
+        for file in [copy, own] { ChatPictures.keep(file) }
+        copy.discard()
+        XCTAssertNil(ChatPictures.original(copy.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.url.path))
+        XCTAssertNotNil(ChatPictures.original(own.id))
+        ChatPictures.removeOriginals()
+        XCTAssertNil(ChatPictures.original(own.id), "signed out")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: own.url.path), "the owner's file stays")
+    }
+
+    func testANameIsNeverAPath() throws {
+        keepsPicturesHere()
+        let url = try file("a.txt", 10).url
+        for name in ["../../up.txt", "/etc/hosts", "..", ".", "/", "", "a b.txt", ".env", ".DS_Store", String(repeating: "é", count: 200)] {
+            let file = try ChatFileDraft(url, name: name)
+            ChatPictures.keep(file)
+            let kept = try XCTUnwrap(ChatPictures.original(file.id), name)
+            XCTAssertEqual(kept.deletingLastPathComponent().lastPathComponent, file.digest, name)
+            XCTAssertEqual(try Data(contentsOf: kept).count, 10, name)
+            if ["a b.txt", ".env", ".DS_Store"].contains(name) { XCTAssertEqual(kept.lastPathComponent, name) }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["a.txt", "chat-originals", "chat-records"],
+            "nothing beside it")
+    }
+
+    private var contents: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("chat-originals").path)) ?? []
+    }
+
+    func testTheSameFileIsHereOnce() throws {
+        keepsPicturesHere()
+        let notes = try file("notes.txt", 10), again = try ChatFileDraft(notes.url), other = try file("copy.log", 10)
+        for file in [notes, again, other] { ChatPictures.keep(file) }
+        XCTAssertEqual(contents, [notes.digest])
+        let kept = try [notes, again, other].map { try XCTUnwrap(ChatPictures.original($0.id)) }
+        XCTAssertEqual(kept.map(\.lastPathComponent), ["notes.txt", "notes.txt", "copy.log"])
+        let onDisk = try kept.map { try $0.resourceValues(forKeys: [.fileContentIdentifierKey]).fileContentIdentifier }
+        XCTAssertNotNil(onDisk[0])
+        XCTAssertEqual(Set(onDisk).count, 1, "its two names share their room")
+        XCTAssertNotNil(ChatPictures.content(notes.digest))
+        XCTAssertNil(ChatPictures.content(try file("else.txt", 11).digest))
+
+        notes.discard()
+        ChatPictures.rename(other.id, to: "new")
+        for id in [notes.id, other.id] { XCTAssertNil(ChatPictures.original(id)) }
+        XCTAssertEqual(ChatPictures.original(again.id), kept[1])
+        again.discard()
+        XCTAssertEqual(try ChatPictures.original("new").map { try Data(contentsOf: $0) }, try Data(contentsOf: other.url))
+        XCTAssertEqual(ChatPictures.content(notes.digest)?.lastPathComponent, "copy.log")
+        ChatPictures.remove("new")
+        XCTAssertEqual(contents, [], "with its last message")
+        XCTAssertNil(ChatPictures.content(notes.digest))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: notes.url.path), "the owner's file stays")
+    }
+
+    func testAFileGoes7DaysAfterItsNewestMessage() throws {
+        keepsPicturesHere()
+        let old = try file("notes.txt", 10), new = try ChatFileDraft(old.url), day: TimeInterval = 86_400
+        ChatPictures.keep(old)
+        for kept in ["chat-originals/" + old.digest, "chat-records/" + old.id] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-5 * day)],
+                ofItemAtPath: folder.appendingPathComponent(kept).path)
+        }
+        ChatPictures.keep(new)
+        ChatPictures.removeOld(now: Date().addingTimeInterval(3 * day))
+        XCTAssertNil(ChatPictures.original(old.id))
+        XCTAssertNotNil(ChatPictures.original(new.id))
+        ChatPictures.removeOld(now: Date().addingTimeInterval(8 * day))
+        XCTAssertNil(ChatPictures.original(new.id))
+        XCTAssertEqual(contents, [])
+    }
+
     func testTheMessageGoesOnceTheHostHasEveryFile() throws {
         let host = try FileHost(), files = [try file("a.bin", 1_000_000), try file("empty.txt", 0), try file("c.png", 98_304, isCopy: true)]
         host.sender.send("Look at these", files: files, to: host.fixture.target, through: host.fixture.client)
@@ -4047,7 +4161,7 @@ final class ChatFilesViewTests: XCTestCase {
         return try ChatFileDraft(url)
     }
 
-    private struct Element { let text: String; let node: NSObject }
+    private struct Element { let text: String; let value: String?; let node: NSObject }
 
     /// What the view shows, row by row. SwiftUI's elements have the methods without the protocol.
     private var elements: [Element] {
@@ -4056,8 +4170,8 @@ final class ChatFilesViewTests: XCTestCase {
             return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
         }
         func read(_ object: NSObject) -> [Element] {
-            let text = [ask(object, "accessibilityLabel"), ask(object, "accessibilityValue")].compactMap { $0 as? String }.first { !$0.isEmpty }
-            return (text.map { [Element(text: $0, node: object)] } ?? [])
+            let texts = [ask(object, "accessibilityLabel"), ask(object, "accessibilityValue")].map { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+            return ((texts[0] ?? texts[1]).map { [Element(text: $0, value: texts[1], node: object)] } ?? [])
                 + (ask(object, "accessibilityChildren") as? [NSObject] ?? []).flatMap(read)
         }
         return window.contentView.map(read) ?? []
@@ -4071,7 +4185,7 @@ final class ChatFilesViewTests: XCTestCase {
     }
 
     func testTheWaitingMessageGivesWayToTheChatsOwn() throws {
-        let f = host.fixture, files = ["a.bin", "b.txt", "300 KB", "0 bytes"]
+        let f = host.fixture, files = ["Open a.bin", "Open b.txt"]
         prompt.text = "Look at this"
         host.sender.send("Look at this", files: [try file("a.bin", 300_000), try file("b.txt", 0)], to: f.target, through: f.client)
         settle()
@@ -4186,7 +4300,7 @@ final class ChatFilesViewTests: XCTestCase {
         let f = host.fixture
         try endPage()
         let request = try keep("Look at this", files: [try file("a.bin", 10)])
-        XCTAssertEqual(texts.suffix(5), ["Look at this", "a.bin", "10 bytes", "Waits on Genie: an Atem task is running · ", "Cancel"])
+        XCTAssertEqual(texts.suffix(4), ["Look at this", "Open a.bin", "Waits on Genie: an Atem task is running · ", "Cancel"])
         try press("Cancel")
         XCTAssertEqual(asked.map(\.op), ["cancel"])
         XCTAssertEqual(asked.last?.requestId, request)
@@ -4414,7 +4528,8 @@ final class ChatFilesViewTests: XCTestCase {
         try event("message", own("m2", text: nil, files: [], history: true))
         try endPage()
         let time = ActivityListView.when(Date(timeIntervalSince1970: 1_760_500_000))
-        XCTAssertEqual(texts, ["shot.png", "sign-in.log", "1.2 MB", "No longer on Genie", "File on Genie · " + time])
+        XCTAssertEqual(texts, ["Open shot.png", "Open sign-in.log", "File on Genie · " + time])
+        XCTAssertEqual(elements.prefix(2).map(\.value), ["1.2 MB", "No longer on Genie"])
 
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let area = try XCTUnwrap(window.contentView.map(views)?.compactMap { $0 as? ChatMenuView }.first)
@@ -4436,10 +4551,22 @@ final class ChatFilesViewTests: XCTestCase {
         let picture = try ChatFileDraft(url)
         ChatPictures.keep(picture)
         try event("message", own("m1", text: nil, files: [wire(picture)], history: true)); try endPage()
-        XCTAssertEqual(texts.first, "shot.png")
-        XCTAssertFalse(texts.contains(ChatFileItem.size(picture.size)), "it shows as a picture")
+        XCTAssertEqual(elements.first?.text, "Open shot.png")
+        XCTAssertNil(elements.first?.value, "it shows as a picture")
+        var opened: [URL] = []
+        box.openFile = { opened.append($0); return true }
+        try press("Open shot.png")
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["shot.png"])
+        XCTAssertEqual(try opened.first.map { try Data(contentsOf: $0) }, try Data(contentsOf: url), "the whole one")
         try FileManager.default.removeItem(at: ChatPictures.folder)
         XCTAssertNotNil(ChatPictures.image(ChatFileItem(picture)))
+    }
+
+    func testAFileOfAnotherDeviceSaysWhyItDoesNotOpen() throws {
+        box.openFile = { _ in XCTFail("nothing to open"); return true }
+        try event("message", own("m1", text: nil, files: [wire(try file("notes.txt", 10))], history: true)); try endPage()
+        try press("Open notes.txt")
+        XCTAssertEqual(box.notes, ["This file isn’t on this Mac."])
     }
 
     private func ran(_ id: String, _ text: String, output: String?, code: Int? = nil, history: Bool = true) -> [String: Any] {

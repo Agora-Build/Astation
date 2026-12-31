@@ -1976,6 +1976,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       Task { reply(keepFiles([await filePicker.add(bytes.data, name: name)], context)) }
     case "canPasteFiles": reply(filePicker.canPaste)
+    case "openFile":
+      guard let id = args["id"] as? String, let presenter = foregroundPresenter() else { reply(nil); return }
+      let gone = FlutterError(code: "file_unavailable", message: "This file isn’t on this phone.", details: nil)
+      reply(PhoneFilePreview.open(id, from: presenter) ? nil : gone)
     case "dropFiles":
       dropFiles(args["ids"] as? [String] ?? [])
       reply(nil)
@@ -2362,10 +2366,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func dropFiles(_ ids: [String]) {
-    for file in ids.compactMap({ pickedFiles.removeValue(forKey: $0) }) {
-      file.removeCopy()
-      if let small = ChatPictures.url(file.id) { try? FileManager.default.removeItem(at: small) }
-    }
+    for file in ids.compactMap({ pickedFiles.removeValue(forKey: $0) }) { file.discard() }
   }
 
   private func used(_ workspace: PhoneAgentWorkspace) {
@@ -2559,6 +2560,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       do {
         let result = try await operation(login)
         guard accountLogin === login else { throw AccountLoginError.changed }
+        if let previous, login.subject != previous { ChatPictures.removeOriginals() }
         notice = nil; publish(reset: reset && (!accountSelection || login.subject != previous)); reply(result)
       } catch {
         if accountSelection, accountLogin === login, error as? AccountLoginError == .cancelled {

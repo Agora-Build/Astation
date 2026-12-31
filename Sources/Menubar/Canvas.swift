@@ -579,7 +579,7 @@ final class OpenCanvas: ObservableObject {
                 for source in sources { drafts.append(try await source.draft()) }
                 return drafts
             } catch {
-                drafts.forEach { $0.removeCopy() }
+                drafts.forEach { $0.discard() }
                 throw error
             }
         }.value

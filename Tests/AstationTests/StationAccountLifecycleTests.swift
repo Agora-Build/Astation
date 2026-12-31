@@ -246,10 +246,17 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     }
 
     func testSigningOutDeletesTheEarlierMessagesAndAnExpiredSignInDoesnt() async throws {
-        let chat = EarlierMessages.ChatID(host: "host-a", session: "ses-aaaaaaaaaaaa")
+        let chat = EarlierMessages.ChatID(host: "host-a", session: "ses-aaaaaaaaaaaa"), pictures = ChatPictures.folder
+        defer { ChatPictures.folder = pictures }
         for next in ["test-owner", "second-owner", nil] {
             let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+            ChatPictures.folder = fixture.directory.appendingPathComponent("pictures")
+            let log = fixture.directory.appendingPathComponent("a.log")
+            try Data("log".utf8).write(to: log)
+            let file = try ChatFileDraft(log)
+            ChatPictures.keep(file)
             _ = try await connected(fixture)
+            XCTAssertNotNil(ChatPictures.original(file.id), "the app only started")
             let store = fixture.hub.earlierMessages, folder = fixture.directory.appendingPathComponent("Chats")
             store.send("a", to: chat, name: "Setup")
             let controller = AgentTerminalController(hubManager: fixture.hub)
@@ -268,6 +275,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             let isSame = next == "test-owner"
             XCTAssertEqual(store.chat(chat).messages.count, isSame ? 1 : 0, next ?? "signed out")
             XCTAssertEqual(store.canvas(in: chat).things.isEmpty, !isSame, next ?? "signed out")
+            XCTAssertEqual(ChatPictures.original(file.id) == nil, !isSame, next ?? "signed out")
             if !isSame { XCTAssertNil(controller.canvas.chat, "its window is closed") }
             XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.count ?? 0, isSame ? 1 : 0, next ?? "signed out")
         }

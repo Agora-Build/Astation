@@ -281,6 +281,24 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> dropFiles(List<String> ids) async => droppedFiles.addAll(ids);
 
+  /// What was opened, the picture Astation shows itself, and why a file can't be.
+  final openedFiles = <String>[];
+  String? openedPicture;
+  String? openRefusal;
+
+  /// The phone answers once it completes.
+  Completer<void>? openAnswer;
+
+  @override
+  Future<String?> openFile(String id) async {
+    openedFiles.add(id);
+    await openAnswer?.future;
+    if (openRefusal case final why?) {
+      throw GatewayFailure('file_unavailable', why);
+    }
+    return openedPicture;
+  }
+
   /// The kept messages the host was asked for, and the chats that sent anyway.
   final askedBack = <String>[];
   final sentAnyway = <AgentTarget>[];

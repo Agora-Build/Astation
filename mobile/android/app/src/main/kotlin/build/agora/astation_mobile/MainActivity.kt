@@ -888,6 +888,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "canPasteFiles" -> result.success(filePicker.canPaste())
+            "openFile" -> try { result.success(filePicker.open(call.argument<String>("id").orEmpty())) }
+                catch (refusal: MobileChatFileRefusal) { result.error("file_unavailable", refusal.message, null) }
             "dropFiles" -> { dropFiles(call.argument<List<String>>("ids").orEmpty()); result.success(null) }
             "cancelFiles" -> {
                 val id = call.argument<String>("requestId").orEmpty()
@@ -1248,10 +1250,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun dropFiles(ids: List<String>) = ids.mapNotNull(pickedFiles::remove).forEach {
-        it.file.delete()
-        filePicker.pictures.remove(it.id)
-    }
+    private fun dropFiles(ids: List<String>) = ids.mapNotNull(pickedFiles::remove).forEach { filePicker.pictures.remove(it.id) }
 
     /** The connection to the host of a message with files. */
     private fun fileHost(id: String) = fileSender.messages.find { it.id == id }?.let { agentWorkspaces[it.target.host] }
@@ -3395,6 +3394,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 val value = operation(active)
                 if (account !== active) throw MobileLoginFailure("changed")
+                if (previous != null && active.subject != previous) filePicker.pictures.removeOriginals()
                 val sameAccount = accountSelection && active.subject == previous
                 notice = null; publish(reset && !sameAccount)
                 if (sameAccount) refreshHosts()

@@ -54,7 +54,7 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- The camera app writes a photo for a message through it. -->
+        <!-- The camera app writes a photo for a message through it, and another app reads a file the owner opens. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.chatfiles"

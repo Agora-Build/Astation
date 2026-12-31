@@ -6,9 +6,11 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
+import org.json.JSONException
+import org.json.JSONObject
 import uniffi.atem_client_ffi.CredSigned
 
-/** A file picked for a message: this app's own copy, removed once the host has the message. */
+/** A file picked for a message: this app's own copy, which [MobileChatPictures] keeps. */
 internal data class MobileChatFile(val id: String, val file: File, val name: String, val size: Long, val digest: String,
     val mediaType: String) {
     val isPicture get() = mediaType.startsWith("image/")
@@ -24,8 +26,8 @@ internal class MobileChatFileRefusal(override val message: String) : Exception(m
     }
 }
 
-/** This app's own copies of picked files, in [folder]. Not for the main thread. [jpeg] makes one of Apple's HEIC, which most
- * agents can't read. */
+/** Copies picked files into [folder], from where [MobileChatPictures] takes them. Not for the main thread. [jpeg] makes one
+ * of Apple's HEIC, which most agents can't read. */
 internal class MobileChatFileCopies(val folder: File, private val limit: Long, private val named: (String) -> String,
     private val typeOf: (extension: String) -> String?, private val jpeg: (from: File, to: File) -> Boolean) {
 
@@ -90,28 +92,88 @@ internal class MobileChatFileCopies(val folder: File, private val limit: Long, p
     }
 }
 
-/** Small copies of the pictures sent from this phone, by their file's ID. The host doesn't give a picture back, so another
- * device shows its name only. [small] makes one, or null of a file that isn't a picture this phone can read. */
-internal class MobileChatPictures(private val folder: File, private val small: (File) -> ByteArray?) {
-    /** Not for the main thread. */
-    fun keep(file: MobileChatFile) {
-        if (!file.isPicture) return
+/** The files sent from this phone, by their ID, in this app's [caches]: a small copy of a picture, which the chat shows, and
+ * the whole file, to open it. The same file is here once, however many messages have it. The host doesn't give a file back,
+ * so another device shows its name only. [small] makes the small copy, or null of a file that isn't a picture this phone can
+ * read. */
+internal class MobileChatPictures(caches: File, private val small: (File) -> ByteArray?) {
+    private val folder = File(caches, "chat-pictures")
+    /** Each whole file has a folder of its digest, and there the name it first came with. */
+    private val originals = File(caches, ORIGINALS)
+    /** Which of them an ID is, with its own name and media type. */
+    private val records = File(caches, "chat-records")
+
+    /** Takes the file over. Not for the main thread. */
+    fun keep(file: MobileChatFile): MobileChatFile {
+        val kept = keepOriginal(file)
         try {
-            val picture = small(file.file) ?: return
-            folder.mkdirs()
-            File(folder, file.id).writeBytes(picture)
+            if (file.isPicture) small(kept.file)?.let { picture ->
+                folder.mkdirs()
+                File(folder, file.id).writeBytes(picture)
+            }
         } catch (_: IOException) { /* It shows by its name. */ }
+        return kept
     }
+
+    @Synchronized private fun keepOriginal(file: MobileChatFile): MobileChatFile {
+        val place = File(originals, file.digest).apply { mkdirs() }
+        // A name is never a path.
+        val name = File(file.name).name.let { if (it in listOf("", ".", "..")) "File" else it }
+        val known = content(file.digest)
+        val content = known ?: File(place, name)
+        if (known != null) file.file.delete() else if (!file.file.renameTo(content)) return file
+        // Its 7 days start again.
+        place.setLastModified(System.currentTimeMillis())
+        try {
+            records.mkdirs()
+            val record = JSONObject().put("digest", file.digest).put("name", name).put("type", file.mediaType)
+            File(records, file.id).writeText(record.toString())
+        } catch (_: IOException) { /* It doesn't open. */ }
+        return file.copy(file = content)
+    }
+
+    private fun record(id: String) = try { JSONObject(File(records, id).readText()) }
+        catch (_: IOException) { null }
+        catch (_: JSONException) { null }
+
+    /** The file with this digest, whatever its name, if this phone has it. */
+    fun content(digest: String): File? = File(originals, digest).listFiles()?.firstOrNull()
 
     fun path(id: String) = File(folder, id).takeIf { it.isFile }?.path
 
-    fun rename(old: String, new: String) { File(folder, old).renameTo(File(folder, new)) }
+    /** Shows a file: the answer is where a picture is that Astation shows itself. [show] opens any other in another app. */
+    fun open(id: String, show: (file: File, name: String, type: String) -> Unit): String? {
+        val record = record(id)
+        val file = record?.let { content(it.getString("digest")) } ?: throw MobileChatFileRefusal("This file isn’t on this phone.")
+        if (path(id) != null) return file.path
+        show(file, record.getString("name"), record.getString("type"))
+        return null
+    }
 
-    fun remove(id: String) { File(folder, id).delete() }
+    @Synchronized fun rename(old: String, new: String) {
+        for (kept in listOf(folder, records)) File(kept, old).renameTo(File(kept, new))
+    }
+
+    /** The whole file stays as long as another ID has it. */
+    @Synchronized fun remove(id: String) {
+        File(folder, id).delete()
+        val digest = record(id)?.getString("digest") ?: return
+        File(records, id).delete()
+        if (records.list().orEmpty().none { record(it)?.getString("digest") == digest }) File(originals, digest).deleteRecursively()
+    }
+
+    /** Another account is on this phone, or none. */
+    @Synchronized fun removeOriginals() { for (kept in listOf(records, originals)) kept.deleteRecursively() }
 
     /** Hosts let the files go after 7 days, and so does this phone. */
-    fun removeOld(now: Long = System.currentTimeMillis()) {
-        folder.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.delete() }
+    @Synchronized fun removeOld(now: Long = System.currentTimeMillis()) {
+        for (kept in listOf(folder, records, originals))
+            kept.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.deleteRecursively() }
+    }
+
+    companion object {
+        /** As in `res/xml/chat_file_paths.xml`: other apps show what is in it. */
+        const val ORIGINALS = "chat-originals"
     }
 }
 
@@ -382,9 +444,9 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         remove(message)
     }
 
+    /** Its files stay for the chat. */
     private fun remove(message: Message) {
         messages = messages - message
-        message.files.forEach { it.file.delete() }
         changed()
     }
 
@@ -393,7 +455,6 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
 
     /** Another account is on this phone, or none. */
     fun clear() {
-        messages.forEach { message -> message.files.forEach { it.file.delete() } }
         messages = emptyList()
         discussed = emptyMap()
         uploads.clear()

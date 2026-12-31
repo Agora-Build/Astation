@@ -57,7 +57,11 @@ class AstationHubManager: ObservableObject {
     let portalAPI: PortalAPIClient
     @Published private(set) var signedInAccount: String? {
         didSet {
-            if let account = signedInAccount, earlierMessages.use(account: account) { chatFiles.clear() }
+            guard let account = signedInAccount else { return }
+            // As the app starts there is none before.
+            let isAnother = earlierMessages.account.map { $0 != account } == true
+            if earlierMessages.use(account: account) { chatFiles.clear() }
+            if isAnother { ChatPictures.removeOriginals() }
         }
     }
     /// The account's display name from its last verified sign-in, when Auth provides one.
@@ -1940,6 +1944,7 @@ class AstationHubManager: ObservableObject {
         // Last, so no open chat saves anything after it. Signing in again after an expired sign-in doesn't come here.
         defer {
             chatFiles.clear()
+            ChatPictures.removeOriginals()
             earlierMessages.deleteAll()
         }
         _ = try await clearAccountSessions()

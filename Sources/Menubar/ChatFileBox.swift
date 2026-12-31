@@ -37,11 +37,11 @@ final class ChatFileBox: NSObject, ObservableObject {
                 let result = await Task.detached(priority: .userInitiated) { () -> Result<ChatFileDraft, Error> in
                     do { return .success(try await source.draft()) } catch { return .failure(error) }
                 }.value
-                guard let self, self.chat == chat else { if case .success(let draft) = result { draft.removeCopy() }; continue }
+                guard let self, self.chat == chat else { if case .success(let draft) = result { draft.discard() }; continue }
                 reading -= 1
                 switch result {
                 // A cancelled message may have come back meanwhile.
-                case .success(let draft) where drafts.count == ChatFileDraft.maximumFiles: draft.removeCopy(); say(Self.tooMany)
+                case .success(let draft) where drafts.count == ChatFileDraft.maximumFiles: draft.discard(); say(Self.tooMany)
                 case .success(let draft): drafts.append(draft)
                 case .failure(let error): say(error.localizedDescription)
                 }
@@ -53,15 +53,24 @@ final class ChatFileBox: NSObject, ObservableObject {
         // The list of a canvas goes with its picture.
         let isCanvas = drafts.contains { $0.id == id && $0.name == ChatCanvas.picture }
         let gone = drafts.filter { $0.id == id || isCanvas && $0.name == ChatCanvas.list }
-        gone.forEach { $0.removeCopy() }
+        gone.forEach { $0.discard() }
         drafts.removeAll { gone.contains($0) }
         notes = []
     }
 
     /// Another chat, or none.
     func reset() {
-        drafts.forEach { $0.removeCopy() }
+        drafts.forEach { $0.discard() }
         (drafts, notes, reading, last, chat, refusal) = ([], [], 0, nil, UUID(), nil)
+    }
+
+    var openFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+
+    /// Opens a file of the chat in its default app.
+    func open(_ id: String) {
+        notes = []
+        guard let file = ChatPictures.original(id) else { say("This file isn’t on this Mac."); return }
+        if !openFile(file) { say("No app on this Mac can open this file.") }
     }
 
     func textChanged() {
@@ -118,7 +127,7 @@ final class ChatFileBox: NSObject, ObservableObject {
 
     private func put(_ message: ChatFileSender.Message, _ why: String?) {
         let files = message.files + drafts
-        files.dropFirst(ChatFileDraft.maximumFiles).forEach { $0.removeCopy() }
+        files.dropFirst(ChatFileDraft.maximumFiles).forEach { $0.discard() }
         drafts = Array(files.prefix(ChatFileDraft.maximumFiles))
         notes = [why, files.count > drafts.count ? Self.tooMany : nil].compactMap { $0 }
         prompt.wrappedValue = [ChatCommand.typed(message.text), prompt.wrappedValue].filter { !$0.isEmpty }.joined(separator: "\n")

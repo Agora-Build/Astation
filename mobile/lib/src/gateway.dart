@@ -235,6 +235,11 @@ abstract class AstationGateway {
   /// Picked files that won't be sent.
   Future<void> dropFiles(List<String> ids);
 
+  /// Shows a file of a chat in the phone's own viewer or another app. The
+  /// answer is where a picture is that Astation shows itself. A [GatewayFailure]
+  /// says why the file can't be opened.
+  Future<String?> openFile(String id);
+
   /// Takes back a message with files. Null when the host may have it already.
   Future<({String text, List<ChatFile> files})?> cancelFiles(String requestId);
 
@@ -1562,6 +1567,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> dropFiles(List<String> ids) =>
       _invoke<void>('dropFiles', {'ids': ids});
+  @override
+  Future<String?> openFile(String id) =>
+      _invoke<String>('openFile', {'id': id});
   @override
   Future<({String text, List<ChatFile> files})?> cancelFiles(
     String requestId,

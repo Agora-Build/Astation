@@ -59,9 +59,30 @@ private struct ChatFileCard: View {
     /// Set in a sent message.
     var host: String?
     var help: String?
+    /// A click anywhere but on the ✕.
+    var open: (() -> Void)?
     var remove: (() -> Void)?
 
+    private var state: String { file.isRemoved ? "No longer on \(host ?? "the host")" : ChatFileItem.size(file.size) }
+
     var body: some View {
+        HStack(spacing: 0) {
+            if let open {
+                Button(action: open) { content.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityLabel("Open \(file.name)").accessibilityValue(state)
+            } else { content }
+            if let remove {
+                Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).padding(5).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).padding(.trailing, 4)
+                    .help("Remove").accessibilityLabel("Remove \(file.name)")
+            }
+        }
+        .font(.system(size: 12)).foregroundStyle(Color.primary)
+        .card()
+        .help(help ?? file.name)
+    }
+
+    private var content: some View {
         HStack(spacing: 8) {
             if let image = ChatPictures.image(file) {
                 Image(nsImage: image).resizable().scaledToFill()
@@ -73,20 +94,11 @@ private struct ChatFileCard: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).fontWeight(.semibold).truncationMode(.middle)
-                Text(file.isRemoved ? "No longer on \(host ?? "the host")" : ChatFileItem.size(file.size))
-                    .font(.system(size: 11)).foregroundStyle(Color.secondary)
+                Text(state).font(.system(size: 11)).foregroundStyle(Color.secondary)
             }
             .lineLimit(1)
-            if let remove {
-                Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).padding(5).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).padding(.trailing, -5)
-                    .help("Remove").accessibilityLabel("Remove \(file.name)")
-            }
         }
-        .font(.system(size: 12)).foregroundStyle(Color.primary)
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .card()
-        .help(help ?? file.name)
+        .padding(.leading, 9).padding(.trailing, remove == nil ? 9 : 8).padding(.vertical, 5)
     }
 }
 
@@ -95,26 +107,30 @@ struct ChatFileRow: View {
     let files: [ChatFileItem]
     let host: String
     @Environment(\.chatCanvas) private var canvas
+    @Environment(\.chatFiles) private var box
 
     var body: some View {
         FlowLayout(spacing: 6, fromBottom: true) {
             ForEach(files) { file in
                 if let canvas, file.name == ChatCanvas.picture {
                     SentCanvas(canvas: canvas) { shown(file, help: $0) }
-                } else { shown(file) }
+                } else { shown(file, open: box.map { box in { box.open(file.id) } }) }
             }
         }
         .textSelection(.disabled)
     }
 
     @ViewBuilder
-    private func shown(_ file: ChatFileItem, help: String? = nil) -> some View {
+    private func shown(_ file: ChatFileItem, help: String? = nil, open: (() -> Void)? = nil) -> some View {
         if let image = ChatPictures.image(file) {
-            Image(nsImage: image).resizable().scaledToFill()
+            let picture = Image(nsImage: image).resizable().scaledToFill()
                 .frame(width: 190, height: 118).clipShape(RoundedRectangle(cornerRadius: 9))
-                .help(help ?? file.name).accessibilityLabel(file.name)
+                .help(help ?? file.name)
+            if let open {
+                Button(action: open) { picture.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Open \(file.name)")
+            } else { picture.accessibilityLabel(file.name) }
         } else {
-            ChatFileCard(file: file, host: host, help: help)
+            ChatFileCard(file: file, host: host, help: help, open: open)
         }
     }
 }
@@ -140,6 +156,13 @@ extension EnvironmentValues {
         set { self[ChatCanvasKey.self] = newValue }
     }
     private struct ChatCanvasKey: EnvironmentKey { static let defaultValue: OpenCanvas? = nil }
+
+    /// Opens the files of the chat around it, and says why one can't be.
+    var chatFiles: ChatFileBox? {
+        get { self[ChatFilesKey.self] }
+        set { self[ChatFilesKey.self] = newValue }
+    }
+    private struct ChatFilesKey: EnvironmentKey { static let defaultValue: ChatFileBox? = nil }
 }
 
 // MARK: - The message box
@@ -151,7 +174,9 @@ struct ChatFileTray: View {
     var body: some View {
         if !box.drafts.isEmpty || box.reading > 0 {
             FlowLayout(spacing: 6) {
-                ForEach(box.drafts.withoutCanvasList(\.name)) { file in ChatFileCard(file: ChatFileItem(file)) { box.remove(file.id) } }
+                ForEach(box.drafts.withoutCanvasList(\.name)) { file in
+                    ChatFileCard(file: ChatFileItem(file), open: { box.open(file.id) }, remove: { box.remove(file.id) })
+                }
                 if box.reading > 0 { ProgressView().controlSize(.small).padding(10).accessibilityLabel("Reading the files") }
             }
         }

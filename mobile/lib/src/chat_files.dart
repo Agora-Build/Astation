@@ -7,6 +7,8 @@ import 'canvas_blocks.dart';
 import 'gateway.dart';
 import 'line_icon.dart';
 import 'models.dart';
+import 'note.dart';
+import 'picture_page.dart';
 import 'theme.dart';
 
 /// Under a message that a real-time discussion sent.
@@ -30,22 +32,116 @@ String? filesPlace(List<ChatFile> files, String host) =>
       _ => 'Files on $host',
     };
 
+/// Opens a file of a chat, or says why it can't be.
+Future<void> openChatFile(
+  BuildContext context,
+  AstationGateway gateway,
+  ChatFile file, {
+  GlobalKey? below,
+}) async {
+  try {
+    final picture = await gateway.openFile(file.id);
+    // Tapped twice, it opens once.
+    if (picture == null ||
+        !context.mounted ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => PicturePage(name: file.name, path: picture),
+      ),
+    );
+  } on GatewayFailure catch (failure) {
+    if (context.mounted) {
+      showNote(context, failure.message, problem: true, below: below);
+    }
+  }
+}
+
+/// What opens a file.
+class _Opens extends StatelessWidget {
+  const _Opens(this.file, this.onOpen, {this.value, required this.child});
+  final ChatFile file;
+  final VoidCallback onOpen;
+
+  /// What else a screen reader says of it.
+  final String? value;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Open ${file.name}',
+    value: value,
+    onTap: onOpen,
+    excludeSemantics: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onOpen,
+      child: child,
+    ),
+  );
+}
+
 class _FileCard extends StatelessWidget {
-  const _FileCard(this.file, {super.key, this.host, this.onRemove});
+  const _FileCard(
+    this.file, {
+    super.key,
+    this.host,
+    this.onOpen,
+    this.onRemove,
+  });
   final ChatFile file;
 
   /// Set in a sent message.
   final String? host;
+
+  /// A tap anywhere but on the ✕.
+  final VoidCallback? onOpen;
   final VoidCallback? onRemove;
+
+  String get _state =>
+      file.removed ? 'No longer on ${host ?? 'the host'}' : file.sizeLabel;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.fromLTRB(9, 5, onRemove == null ? 9 : 0, 5),
     decoration: BoxDecoration(
       color: AppColors.paper,
       border: Border.all(color: AppColors.line),
       borderRadius: BorderRadius.circular(9),
     ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: switch (onOpen) {
+            final open? => _Opens(file, open, value: _state, child: _content),
+            null => _content,
+          },
+        ),
+        if (onRemove case final remove?)
+          Semantics(
+            button: true,
+            label: 'Remove ${file.name}',
+            excludeSemantics: true,
+            child: InkResponse(
+              onTap: remove,
+              radius: 18,
+              child: const SizedBox(
+                width: 36,
+                height: 42,
+                child: Icon(Icons.close, size: 13, color: AppColors.ink),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget get _content => Padding(
+    padding: EdgeInsets.fromLTRB(9, 5, onRemove == null ? 9 : 0, 5),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -72,9 +168,7 @@ class _FileCard extends StatelessWidget {
                 ),
               ),
               Text(
-                file.removed
-                    ? 'No longer on ${host ?? 'the host'}'
-                    : file.sizeLabel,
+                _state,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -86,21 +180,6 @@ class _FileCard extends StatelessWidget {
             ],
           ),
         ),
-        if (onRemove case final remove?)
-          Semantics(
-            button: true,
-            label: 'Remove ${file.name}',
-            excludeSemantics: true,
-            child: InkResponse(
-              onTap: remove,
-              radius: 18,
-              child: const SizedBox(
-                width: 36,
-                height: 32,
-                child: Icon(Icons.close, size: 13, color: AppColors.ink),
-              ),
-            ),
-          ),
       ],
     ),
   );
@@ -151,6 +230,7 @@ class FilesToSend extends StatelessWidget {
     required this.files,
     required this.notes,
     required this.reading,
+    required this.onOpen,
     required this.onRemove,
   });
   final List<ChatFile> files;
@@ -158,7 +238,7 @@ class FilesToSend extends StatelessWidget {
 
   /// More are being picked or read.
   final bool reading;
-  final ValueChanged<ChatFile> onRemove;
+  final ValueChanged<ChatFile> onOpen, onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -176,6 +256,7 @@ class FilesToSend extends StatelessWidget {
             _FileCard(
               key: ValueKey(('file', file.id)),
               file,
+              onOpen: () => onOpen(file),
               onRemove: () => onRemove(file),
             ),
           if (reading)
@@ -213,10 +294,12 @@ class MessageFiles extends StatelessWidget {
     this.files, {
     super.key,
     required this.host,
+    required this.onOpen,
     this.onCanvas,
   });
   final List<ChatFile> files;
   final String host;
+  final ValueChanged<ChatFile> onOpen;
 
   /// A tap on a sent canvas.
   final VoidCallback? onCanvas;
@@ -237,15 +320,17 @@ class MessageFiles extends StatelessWidget {
               child: GestureDetector(onTap: onCanvas, child: _shown(file)),
             )
           else
-            _shown(file),
+            _shown(file, () => onOpen(file)),
       ],
     ),
   );
 
-  Widget _shown(ChatFile file) => switch (file.picture) {
-    final path? => _Picture(file, path, width: 190, height: 118, radius: 9),
-    null => _FileCard(file, host: host),
-  };
+  Widget _shown(ChatFile file, [VoidCallback? onOpen]) {
+    final path = file.picture;
+    if (path == null) return _FileCard(file, host: host, onOpen: onOpen);
+    final picture = _Picture(file, path, width: 190, height: 118, radius: 9);
+    return onOpen == null ? picture : _Opens(file, onOpen, child: picture);
+  }
 }
 
 /// Under a message the chat doesn't show yet: how far it is, or why

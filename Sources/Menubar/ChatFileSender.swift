@@ -56,7 +56,14 @@ struct ChatFileDraft: Identifiable, Equatable {
             .preferredMIMEType ?? "application/octet-stream"
     }
 
+    /// What opens it later stays in `ChatPictures`.
     func removeCopy() { if isCopy { try? FileManager.default.removeItem(at: url) } }
+
+    /// It won't be sent.
+    func discard() {
+        removeCopy()
+        ChatPictures.remove(id)
+    }
 }
 
 /// Sends chat messages, each after its files are on the host. The messages wait here until the chat shows them, not in
