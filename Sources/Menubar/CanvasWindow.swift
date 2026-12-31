@@ -3,18 +3,21 @@ import SwiftUI
 /// The canvas's window. It opens over the Agents window and closes with its chat.
 final class CanvasWindowController: NSWindowController, NSWindowDelegate {
     private let canvas: OpenCanvas
+    private weak var terminal: AgentTerminalController?
     private weak var agents: NSWindow?
     /// The owner may move it on this one.
     private var screen: NSScreen?
 
     init(terminal: AgentTerminalController, over agents: NSWindow) {
-        (canvas, self.agents) = (terminal.canvas, agents)
+        (canvas, self.terminal, self.agents) = (terminal.canvas, terminal, agents)
         let window = NSWindow(contentViewController: NSHostingController(rootView: CanvasView(terminal)))
         window.title = "Canvas"
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.titlebarAppearsTransparent = true
         window.backgroundColor = WindowLook.page
         window.setContentSize(NSSize(width: 760, height: 600))
+        // An AI may ask how high the paper is before the owner has seen it.
+        window.layoutIfNeeded()
         let steps = NSTitlebarAccessoryViewController(), buttons = NSHostingView(rootView: CanvasSteps(canvas: terminal.canvas))
         buttons.frame.size = buttons.fittingSize
         (steps.layoutAttribute, steps.view) = (.trailing, buttons)
@@ -28,11 +31,19 @@ final class CanvasWindowController: NSWindowController, NSWindowDelegate {
 
     private func showAndFocus() {
         guard let window else { return }
-        if !window.isVisible, !window.isMiniaturized, let agents, screen == nil || screen != agents.screen {
-            screen = agents.screen
-            let size = window.frame.size
-            let over = NSRect(origin: NSPoint(x: (agents.frame.midX - size.width / 2).rounded(), y: (agents.frame.midY - size.height / 2).rounded()), size: size)
-            window.setFrame(window.constrainFrameRect(over, to: screen), display: false)
+        if !window.isVisible, !window.isMiniaturized, let agents {
+            var frame = window.frame, room = agents.frame
+            let talks = terminal?.tab == .chat && terminal?.talk.isShown == true
+            if talks { room.size.width -= ExplainPanel.width }
+            if screen == nil || screen != agents.screen {
+                screen = agents.screen
+                frame.origin = NSPoint(x: (room.midX - frame.width / 2).rounded(), y: (room.midY - frame.height / 2).rounded())
+            }
+            // One wants to draw and see the discussion.
+            if talks, frame.intersects(agents.frame), frame.maxX > room.maxX {
+                frame.origin.x = max(room.maxX - frame.width, agents.screen?.visibleFrame.minX ?? 0)
+            }
+            window.setFrame(window.constrainFrameRect(frame, to: agents.screen), display: false)
         }
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
@@ -77,8 +88,8 @@ struct CanvasView: View {
         let agent = AgentAuthText.provider(terminal.opened?.kind ?? "the agent")
         VStack(spacing: 0) {
             line
-            if canvas.isAgentDrawing || canvas.agentThings > 0 {
-                drew(agent)
+            if let drawer = canvas.drawer {
+                drew(drawer, drawer == .voice ? "The voice AI" : agent)
                 line
             }
             CanvasArea(canvas: canvas)
@@ -108,19 +119,18 @@ struct CanvasView: View {
 
     private func send() { Task { await terminal.sendCanvas() } }
 
-    private func drew(_ agent: String) -> some View {
-        let count = canvas.agentThings
-        return HStack(spacing: 10) {
+    private func drew(_ maker: CanvasThing.Maker, _ name: String) -> some View {
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Circle().fill(Color(CanvasThing.Ink.purple.color)).frame(width: 8, height: 8)
-                Text(canvas.isAgentDrawing ? "\(agent) is drawing" : "\(agent) drew \(count) \(count == 1 ? "thing" : "things")")
+                if canvas.isDrawing { BeatingDot() } else { Circle().fill(Color(CanvasThing.Ink.purple.color)).frame(width: 7, height: 7) }
+                Text(canvas.isDrawing ? "\(name) is drawing" : OpenCanvas.drew(name, canvas.canvas.things.count { $0.by == maker }))
             }
             .padding(.horizontal, 11).padding(.vertical, 3)
             .background(Color(WindowLook.chip), in: Capsule())
-            if !canvas.isAgentDrawing {
+            if !canvas.isDrawing {
                 Button("Take Back", action: canvas.takeBack)
                     .buttonStyle(.plain).fontWeight(.medium).foregroundStyle(Color.accentColor)
-                    .help("Remove everything \(agent) drew")
+                    .help("Remove everything \(name) drew")
             }
         }
         .font(.system(size: 12))

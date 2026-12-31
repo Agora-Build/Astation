@@ -222,6 +222,90 @@ final class CanvasAnswerTests: XCTestCase {
         XCTAssertEqual(part(box(100, 0, 100, 540)), CGRect(x: 150 - 500, y: -30, width: 1000, height: 600), "a high one fits too")
     }
 
+    // MARK: - The voice AI
+
+    func testTheVoiceAIDrawsBesideTheOthers() async throws {
+        canvas.sent("message", as: "r1"); ask("r1"); answer("m1", block(box("c1"))); read()
+        XCTAssertEqual(canvas.drawer, .agent)
+        canvas.draw("[" + box("v1") + #",{"do":"add","kind":"arrow","id":"v2","from":"v1","to":"v3"},{"do":"remove","id":"c1"},{"do":"remove","id":"1"},7]"#)
+        XCTAssertEqual(canvas.drawer, .voice)
+        XCTAssertTrue(canvas.isDrawing)
+        XCTAssertFalse(canvas.isAgentDrawing)
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "c1", "v1"], "each AI has its own things, and the arrow waits")
+        canvas.draw("[" + box("v3", x: 300) + "]")
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "c1", "v1", "v3"])
+        canvas.draw("broken")
+        XCTAssertTrue(canvas.endDrawing() == (3, 3))
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "c1", "v1", "v3", "v2"])
+        XCTAssertFalse(canvas.isDrawing)
+        XCTAssertTrue(canvas.endDrawing() == (0, 0), "once")
+        canvas.draw(#"[{"do":"add","kind":"arrow","id":"v4","from":"v1","to":"v5"}]"#)
+        XCTAssertTrue(canvas.endDrawing() == (0, 1))
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 1 thing")], "those aren't the owner's changes")
+
+        canvas.stepBack()
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["c1", "v1", "v3", "v2"], "only the owner's step")
+        canvas.stepForward()
+        try await Task.sleep(for: .milliseconds(2))
+        XCTAssertEqual(canvas.drawer, .voice)
+        canvas.takeBack()
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "c1"])
+        XCTAssertEqual(canvas.drawer, .agent)
+        canvas.stepBack()
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "c1", "v1", "v3", "v2"], "in one step")
+        restart(); read()
+        XCTAssertEqual(canvas.drawer, .voice, "it stays on the canvas")
+        answer("m2", block(box("c2"))); read()
+        XCTAssertEqual(canvas.drawer, .agent)
+        canvas.draw("[" + box("v9") + "]")
+        canvas.show(nil)
+        XCTAssertFalse(canvas.isDrawing)
+        canvas.draw("[" + box("v9") + "]")
+        XCTAssertEqual(canvas.canvas, ChatCanvas(), "no chat is open")
+    }
+
+    private func seen() async throws -> [String: Any] {
+        let text = await withCheckedContinuation { then in canvas.see { then.resume(returning: $0) } }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], text)
+    }
+
+    func testWhatTheVoiceAISees() async throws {
+        canvas.room = NSSize(width: 500, height: 400)
+        var first = try await seen()
+        XCTAssertEqual(first.keys.sorted(), ["canvas", "things"], "no picture without a line by hand")
+        XCTAssertEqual((first["canvas"] as? String)?.hasPrefix("It is 1000 wide and 800 high;"), true)
+        XCTAssertEqual((first["things"] as? [[String: Any]])?.map { $0["by"] as? String }, ["the owner"])
+        // The window gets lower while it draws.
+        canvas.room = NSSize(width: 500, height: 200)
+        canvas.draw(#"[{"do":"add","kind":"box","id":"v1","x":10,"y":700,"w":100,"h":80},{"do":"add","kind":"box","id":"v2","x":10,"y":900,"w":100,"h":80}]"#)
+        XCTAssertTrue(canvas.endDrawing() == (1, 1))
+
+        canvas.room = NSSize(width: 1000, height: 800)
+        var line = canvas.new(.line)
+        line.points = [CGPoint(x: 100, y: 100), CGPoint(x: 700, y: 500)]
+        canvas.add(line)
+        first = try await seen()
+        let data = try XCTUnwrap((first["picture"] as? String).flatMap { Data(base64Encoded: $0) })
+        let picture = try XCTUnwrap(NSBitmapImageRep(data: data))
+        XCTAssertEqual([picture.pixelsWide, picture.pixelsHigh], [800, 640])
+
+        // Thin lines in every colour make a big file.
+        for (count, wide) in [(10, 400), (90, nil)] {
+            for index in 0..<count {
+                var line = canvas.new(.line)
+                (line.wide, line.dash, line.ink) = (.thin, .dotted, CanvasThing.Ink.pens[index % 4])
+                line.points = (0..<60).map { step in
+                    let x = (step * 173 + index * 31) % 1000, y = (step * 97 + index * 53) % 780
+                    return CGPoint(x: x, y: y)
+                }
+                canvas.add(line)
+            }
+            first = try await seen()
+            let small = (first["picture"] as? String).flatMap { Data(base64Encoded: $0) }
+            XCTAssertEqual(small.flatMap { NSBitmapImageRep(data: $0) }?.pixelsWide, wide)
+        }
+    }
+
     // MARK: - In the chat's text
 
     func testABlockIsNoText() {

@@ -86,9 +86,9 @@ extension CanvasSheet {
     }
 
     /// The same as a file.
-    func png() -> Data? {
+    func png(wide: CGFloat = 1600) -> Data? {
         let data = NSMutableData()
-        guard let image = image(wide: 1600),
+        guard let image = image(wide: wide),
               let target = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(target, image, nil)
         return CGImageDestinationFinalize(target) ? data as Data : nil

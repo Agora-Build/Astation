@@ -812,6 +812,69 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.prompt, "And the phones?")
     }
 
+    func testTheVoiceAIDrawsOnItsChatsCanvasAndSendsIt() async throws {
+        let (f, _, _) = try hub(), made = MadeUpTalk(), copies = ChatFileSource.folder, pictures = ChatPictures.folder
+        (ChatFileSource.folder, ChatPictures.folder) = (f.directory.appendingPathComponent("copies"), f.directory.appendingPathComponent("pictures"))
+        defer { (ChatFileSource.folder, ChatPictures.folder) = (copies, pictures) }
+        f.hub.earlierMessages.use(account: "owner")
+        let controller = try await discussing(f, made), canvas = controller.canvas, agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        defer { controller.close() }
+        canvas.press(.box)
+        guard case .start(_, _, _, _, false)? = made.link.sent.first else { return XCTFail("it is closed") }
+        func change(_ id: String, _ x: Int) -> RemoteTalkJSON {
+            .fields(["do": .text("add"), "kind": .text("box"), "id": .text(id), "x": .number(Double(x)), "y": .number(100), "w": .number(100), "h": .number(80)])
+        }
+        made.link.heard(.call(id: "see", .seeCanvas))
+        guard case .canvas(let seen)? = made.link.results.last, case .list(let things)? = seen["things"] else { return XCTFail("\(made.link.sent)") }
+        XCTAssertEqual(things.count, 1)
+        XCTAssertTrue(made.link.sent.contains { if case .context(_, true) = $0 { true } else { false } })
+
+        // Closed, then opened in between. The window leaves the discussion in sight.
+        made.link.heard(.draw(call: "draw-1", changes: [change("v1", 100), change("1", 100)]))
+        let agentsWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1200, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        agentsWindow.isReleasedWhenClosed = false
+        let controls = CanvasWindowController(terminal: controller, over: agentsWindow), window = try XCTUnwrap(controls.window)
+        window.alphaValue = 0
+        XCTAssertEqual(canvas.room.width, 760, "known before it is shown")
+        controller.openCanvas()
+        XCTAssertLessThanOrEqual(window.frame.maxX, agentsWindow.frame.maxX - ExplainPanel.width)
+        XCTAssertTrue(window.firstResponder === canvas.paperView)
+        made.link.heard(.draw(call: "draw-1", changes: [change("v2", 300)]))
+        made.link.heard(.call(id: "draw-1", .draw))
+        XCTAssertEqual(made.link.results.last, .drew(drawn: 2, leftOut: 1))
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2"])
+
+        // Sent as from the canvas, once the owner says so.
+        made.link.heard(.call(id: "show", .showMessage("Add this drawing to the docs.", canvas: true)))
+        guard case .talk(let talk)? = controller.talk.page else { return XCTFail("it runs") }
+        talk.sendCard()
+        for _ in 0..<400 where f.hub.chatFiles.messages.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let message = try XCTUnwrap(f.hub.chatFiles.messages.first)
+        XCTAssertEqual(message.text, "Add this drawing to the docs.")
+        XCTAssertEqual(message.files.map(\.name), ["Canvas.png", "Canvas.json"])
+        XCTAssertEqual(canvas.canvas.sent?.requests, [message.id: message.requestID])
+
+        // Without it.
+        made.link.heard(.call(id: "show", .showMessage("Go on.", canvas: true)))
+        talk.leaveOutCanvas()
+        talk.sendCard()
+        XCTAssertEqual(f.hub.chatFiles.messages.map(\.files.count), [2, 0])
+
+        // The chat changes while the picture is made.
+        made.link.heard(.call(id: "show", .showMessage("And this.", canvas: true)))
+        made.link.heard(.draw(call: "draw-2", changes: [change("v3", 500)]))
+        talk.sendCard()
+        controller.open(clientId: id, agent: agents[1])
+        XCTAssertFalse(controller.talk.isRunning)
+        made.link.heard(.draw(call: "draw-2", changes: [change("v4", 700)]))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(f.hub.chatFiles.messages.count, 2, "it was for the other chat")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ChatFileSource.folder.path).count, 2, "only the sent ones")
+        XCTAssertEqual(canvas.canvas.things, [])
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2", "v3"], "it stays after the discussion")
+    }
+
     func testTypedTextStaysWithItsAgent() throws {
         let (f, _, _) = try hub(), store = f.hub.earlierMessages
         store.use(account: "owner")

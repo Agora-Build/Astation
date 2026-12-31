@@ -102,6 +102,10 @@ final class ChatTalk: ObservableObject {
         if isRunning, case .talk(let talk) = page { talk.refresh() }
     }
 
+    func usesCanvas() {
+        if isRunning, case .talk(let talk) = page { talk.usesCanvas() }
+    }
+
     private func leave() {
         check?.cancel()
         watch = nil
@@ -125,6 +129,28 @@ extension AgentTalkChat {
                     status: agent?.activityLabel ?? "Stopped", messages: [])
             },
             approvals: { [hub] target in Set(hub.approvalInbox.pending(sourceID: opened.clientID, target: target).map(\.id)) }))
+    }
+}
+
+extension RemoteTalkCanvas {
+    /// The canvas of the open chat, which a discussion never outlives.
+    init(_ canvas: OpenCanvas, chat: AgentTalkChat, sender: ChatFileSender) {
+        self.init(isOpen: { canvas.isOpen }, see: canvas.see, draw: canvas.draw, finish: { then in
+            let (drawn, out) = canvas.endDrawing()
+            then(drawn, out)
+        }, send: { text in
+            canvas.finish()
+            let id = canvas.chat, files = try await canvas.drafts()
+            do {
+                guard canvas.chat == id else { throw AgentTalkChat.Refused() }
+                let message = try chat.send(text, files: files)
+                canvas.sent(message, as: sender.messages.first { $0.id == message }?.requestID ?? message)
+                return message
+            } catch {
+                files.forEach { $0.removeCopy() }
+                throw error
+            }
+        })
     }
 }
 

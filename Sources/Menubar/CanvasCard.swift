@@ -2,32 +2,45 @@ import SwiftUI
 
 /// The canvas as it is now, and a line about it. A press opens it.
 struct CanvasCard: View {
-    @ObservedObject var canvas: OpenCanvas
+    let canvas: OpenCanvas
     let words: String
+    let isDrawing: Bool
 
     var body: some View {
         Button(action: canvas.open) {
-            VStack(spacing: 0) {
-                CanvasPicture(canvas)
-                Color(WindowLook.line).frame(height: 1)
-                HStack(spacing: 7) {
-                    Group { if canvas.isAgentDrawing { BeatingDot() } else { Image(systemName: "scribble").foregroundStyle(.secondary) } }
-                        .frame(width: 15).accessibilityHidden(true)
-                    Text(words).foregroundStyle(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Text("Open").fontWeight(.medium).foregroundStyle(Color.accentColor)
-                }
-                .font(.system(size: 12.5))
-                .padding(.horizontal, 11).padding(.vertical, 7)
-            }
-            .background(Color(WindowLook.page))
-            .clipShape(RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color(WindowLook.line)))
-            .contentShape(RoundedRectangle(cornerRadius: 11))
+            CanvasFrame(canvas: canvas, words: words, isDrawing: isDrawing) { Text("Open").fontWeight(.medium).foregroundStyle(Color.accentColor) }
+                .contentShape(RoundedRectangle(cornerRadius: 11))
         }
         .buttonStyle(.plain)
         .frame(maxWidth: 372)
         .textSelection(.disabled)
+    }
+}
+
+/// Its picture over a line, which ends with something to press.
+struct CanvasFrame<End: View>: View {
+    let canvas: OpenCanvas
+    let words: String
+    var isDrawing = false
+    @ViewBuilder let end: End
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CanvasPicture(canvas)
+            Color(WindowLook.line).frame(height: 1)
+            HStack(spacing: 7) {
+                Group { if isDrawing { BeatingDot() } else { Image(systemName: "scribble").foregroundStyle(Color.secondary) } }
+                    .frame(width: 15).accessibilityHidden(true)
+                Text(words).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                end
+            }
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 11).padding(.vertical, 7)
+        }
+        .background(Color(WindowLook.page))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color(WindowLook.line)))
     }
 }
 
@@ -103,12 +116,13 @@ struct CanvasMarks: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(canvas.marks(message, blocks, agent: agent).enumerated()), id: \.offset) { _, mark in
                 switch mark {
-                case .card(let words): CanvasCard(canvas: canvas, words: words)
+                case .card(let words): CanvasCard(canvas: canvas, words: words, isDrawing: canvas.isAgentDrawing)
                 case .line(let words): CanvasLine(canvas: canvas, words: words)
-                case .note(let words): Text(words).foregroundStyle(.secondary)
+                case .note(let words): Text(words)
                 }
             }
         }
+        .foregroundStyle(Color.secondary)
         .background(Above())
     }
 
@@ -139,7 +153,7 @@ struct CanvasLine: View {
     let words: String
 
     var body: some View {
-        Button(action: canvas.open) { Label(words, systemImage: "scribble").foregroundStyle(.secondary).contentShape(Rectangle()) }
+        Button(action: canvas.open) { Label(words, systemImage: "scribble").contentShape(Rectangle()) }
             .buttonStyle(.plain)
     }
 }

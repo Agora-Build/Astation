@@ -53,6 +53,12 @@ final class OpenCanvas: ObservableObject {
         var other: ChatCanvas?
     }
 
+    /// What the voice AI draws now: its arrows that wait for a thing, and what came of the other changes.
+    private struct Voice {
+        var late: [Any] = []
+        var drawn = 0, out = 0
+    }
+
     /// The name of a thing that isn't on the canvas yet.
     static let new = "new"
 
@@ -69,6 +75,9 @@ final class OpenCanvas: ObservableObject {
     @Published private(set) var isOpen = false
     /// The message in which the agent writes a block right now.
     @Published private var writing: String?
+    @Published private var voice: Voice?
+    /// How high the voice AI was told it is.
+    private var told: CGFloat = 0
     /// The agent's things that are on the canvas and come into sight only now, one after the other.
     @Published private(set) var coming: [String] = []
     /// Its picture is being made.
@@ -88,6 +97,8 @@ final class OpenCanvas: ObservableObject {
     /// Opens the window, or closes it.
     var showWindow: (Bool) -> Void = { _ in }
 
+    /// The owner opened it or changed something, which a discussion wants to know.
+    var used: () -> Void = {}
     /// Everything comes into sight at once.
     var isStill = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -118,13 +129,20 @@ final class OpenCanvas: ObservableObject {
         canvas = chat.map(store.canvas) ?? ChatCanvas()
         self.chat = chat
         (steps, undone, taken, looked, isLive) = ([], [], Set(canvas.drawings.map(\.block)), [:], false)
-        (writing, coming) = (nil, [])
+        (writing, coming, voice, told) = (nil, [], nil, 0)
     }
 
     func open() {
         guard chat != nil else { return }
         isOpen = true
         showWindow(true)
+        takeKeyboard()
+        used()
+    }
+
+    /// For Delete, Return and Undo.
+    private func takeKeyboard() {
+        if let paperView { paperView.window?.makeFirstResponder(paperView) }
     }
 
     /// The canvas stays with its chat.
@@ -177,6 +195,8 @@ final class OpenCanvas: ObservableObject {
         new.sent?.isChanged = true
         canvas = new
         if let selected, now[selected] == nil { self.selected = nil }
+        takeKeyboard()
+        used()
     }
 
     /// Puts a thing in place of what it was, unless the agent took it away meanwhile.
@@ -213,9 +233,11 @@ final class OpenCanvas: ObservableObject {
         (writing, coming) = (nil, [])
     }
 
+    /// Everything of the AI that drew last.
     func takeBack() {
         finish()
-        remove(Set(canvas.things.filter { $0.by == .agent }.map(\.id)))
+        let drawer = drawer
+        remove(Set(canvas.things.filter { $0.by == drawer }.map(\.id)))
     }
 
     var canStepBack: Bool { !steps.isEmpty }
@@ -358,9 +380,50 @@ final class OpenCanvas: ObservableObject {
     var shownDash: CanvasThing.Dash { lined.map { $0.dash ?? .solid } ?? dash }
     private var lined: CanvasThing? { selection.flatMap { $0.kind == .words ? nil : $0 } }
 
-    // MARK: - The agent
+    // MARK: - The voice AI
 
-    var agentThings: Int { canvas.things.count { $0.by == .agent } }
+    /// Its changes, as they come.
+    func draw(_ changes: String) {
+        guard chat != nil else { return }
+        take((try? JSONSerialization.jsonObject(with: Data(changes.utf8))) as? [Any] ?? [], isLast: false)
+    }
+
+    /// All of a drawing has come.
+    func endDrawing() -> (drawn: Int, out: Int) {
+        guard let late = voice?.late else { return (0, 0) }
+        take(late, isLast: true)
+        defer { voice = nil }
+        return voice.map { ($0.drawn, $0.out) } ?? (0, 0)
+    }
+
+    private func take(_ changes: [Any], isLast: Bool) {
+        var voice = voice ?? Voice(), sheet = sheet
+        sheet.height = max(sheet.height, told)
+        for change in changes {
+            switch sheet.take(change, by: .voice, at: now) {
+            case .drawn: voice.drawn += 1
+            case .waits where !isLast: voice.late.append(change)
+            case .out, .waits: voice.out += 1
+            }
+        }
+        self.voice = voice
+        canvas.things = sheet.things
+        if let selected, sheet[selected] == nil { self.selected = nil }
+    }
+
+    /// What it sees: the list of the things, and a picture where the owner drew by hand.
+    @MainActor func see(_ then: @escaping @MainActor (String) -> Void) {
+        let sheet = sheet, list = String(sheet.list(for: .voice).dropLast(2))
+        told = sheet.height
+        guard sheet.things.contains(where: { $0.by == .owner && $0.kind == .line }) else { return then(list + "}") }
+        Task.detached(priority: .userInitiated) {
+            let sizes: [CGFloat] = [800, 400]
+            let picture = sizes.lazy.compactMap { sheet.png(wide: $0)?.base64EncodedString() }.first { $0.utf8.count <= 160_000 }
+            await then(list + (picture.map { ",\"picture\":\"\($0)\"" } ?? "") + "}")
+        }
+    }
+
+    // MARK: - The agent
 
     /// The canvas goes to the agent with this message.
     func sent(_ message: String, as request: String) {
@@ -434,6 +497,13 @@ final class OpenCanvas: ObservableObject {
     }
 
     var isAgentDrawing: Bool { writing != nil || !coming.isEmpty }
+    var isDrawing: Bool { voice != nil || isAgentDrawing }
+
+    /// The AI that draws now, or else the one that drew last.
+    var drawer: CanvasThing.Maker? {
+        guard !isDrawing else { return voice != nil ? .voice : .agent }
+        return canvas.things.reversed().filter { $0.by != .owner }.max { $0.at ?? 0 < $1.at ?? 0 }?.by
+    }
 
     /// What can be seen of it now.
     var visible: [CanvasThing] { coming.isEmpty ? canvas.things : canvas.things.filter { !coming.contains($0.id) } }
@@ -449,10 +519,17 @@ final class OpenCanvas: ObservableObject {
 
     func marks(_ message: String, _ blocks: [CanvasBlocks.Block], agent: String) -> [Mark] {
         let own = canvas.drawings.filter { $0.block.message == message }, drawn = own.filter { $0.things != nil }
+        let newest = writing ?? canvas.drawings.last { $0.things != nil }?.block.message
         var marks: [Mark] = []
-        if message == writing ?? canvas.drawings.last(where: { $0.things != nil })?.block.message {
-            marks.append(.card(isAgentDrawing ? "\(agent) is drawing" : canvas.sent?.isChanged == true ? "\(agent) hasn’t seen your changes"
-                : Self.drew(agent, drawn.reduce(0) { $0 + ($1.things ?? 0) }, out: drawn.reduce(0) { $0 + $1.out })))
+        if message == newest {
+            let words: String
+            if isAgentDrawing { words = "\(agent) is drawing" }
+            else if canvas.sent?.isChanged == true { words = "\(agent) hasn’t seen your changes" }
+            else {
+                let things = drawn.reduce(0) { $0 + ($1.things ?? 0) }, out = drawn.reduce(0) { $0 + $1.out }
+                words = Self.drew(agent, things, out: out)
+            }
+            marks.append(.card(words))
         } else if !drawn.isEmpty { marks.append(.line(CanvasBlocks.only)) }
         else if own.isEmpty, blocks.contains(where: \.isWhole) { marks.append(.note("\(agent) drew on a canvas.")) }
         if own.count > drawn.count || message != writing && blocks.contains(where: { !$0.isWhole }) {
@@ -471,8 +548,23 @@ final class OpenCanvas: ObservableObject {
     // MARK: - Files
 
     /// Its picture, and the list of its things.
-    var files: [ChatFileSource] {
+    private var files: [ChatFileSource] {
         let sheet = sheet
         return [ChatFileSource(name: ChatCanvas.picture) { sheet.png() }, ChatFileSource(text: sheet.list, name: ChatCanvas.list)]
+    }
+
+    /// Copies of them to send.
+    func drafts() async throws -> [ChatFileDraft] {
+        let sources = files
+        return try await Task.detached(priority: .userInitiated) {
+            var drafts: [ChatFileDraft] = []
+            do {
+                for source in sources { drafts.append(try await source.draft()) }
+                return drafts
+            } catch {
+                drafts.forEach { $0.removeCopy() }
+                throw error
+            }
+        }.value
     }
 }

@@ -4,6 +4,7 @@ import SwiftUI
 /// "Real-time discussion", beside the chat.
 struct TalkPanel: View {
     @ObservedObject var talk: ChatTalk
+    let canvas: OpenCanvas
     let agent: String
 
     var body: some View {
@@ -11,7 +12,7 @@ struct TalkPanel: View {
             PanelHeader(title: "Real-time discussion", hint: "In any language. The agents don’t hear it.", close: talk.close)
             TalkLine()
             switch talk.page {
-            case .talk(let live): LiveTalk(talk: live, end: talk.close)
+            case .talk(let live): LiveTalk(talk: live, canvas: canvas, end: talk.close)
             case .ask: start
             case .refused(let why): Text(why).foregroundStyle(.secondary).modifier(TalkText()); Spacer(minLength: 0)
             case .checking, nil: Spacer(minLength: 0)
@@ -50,16 +51,18 @@ private struct TalkLine: View {
 
 private struct LiveTalk: View {
     @ObservedObject var talk: RemoteTalk
+    let canvas: OpenCanvas
     let end: () -> Void
     private let newest = "newest"
 
     var body: some View {
+        let drawing = talk.entries.last { if case .drawing = $0.item { true } else { false } }?.id
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     Text("Now").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     line("checkmark", "Knows \(talk.agent)’s latest: this chat" + (talk.knownUpTo.map { " up to " + ActivityListView.when($0) } ?? ""))
-                    ForEach(talk.entries) { row($0.item).frame(maxWidth: .infinity, alignment: .leading) }
+                    ForEach(talk.entries) { row($0.item, isNewest: $0.id == drawing).frame(maxWidth: .infinity, alignment: .leading) }
                     Color.clear.frame(height: 0).id(newest)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 12)
@@ -75,15 +78,18 @@ private struct LiveTalk: View {
     }
 
     @ViewBuilder
-    private func row(_ item: RemoteTalk.Entry.Item) -> some View {
+    private func row(_ item: RemoteTalk.Entry.Item, isNewest: Bool) -> some View {
         switch item {
         case .user(let words): OwnWords(words)
         case .voice(let words): Text(words).textSelection(.enabled)
         case .asked(let text): line("paperplane", text)
         case .news(let text): line("checkmark", text)
         case .trouble(let text): line("exclamationmark.circle", text)
-        case .card(let card): TalkCard(talk: talk, card: card)
-        case .drawing(let drawing): line("scribble", drawing.isDone ? "The voice AI drew \(drawing.drawn) things" : "The voice AI is drawing")
+        case .card(let card): TalkCard(talk: talk, canvas: canvas, card: card)
+        case .drawing(let drawing) where isNewest:
+            let words = drawing.isDone ? OpenCanvas.drew("The voice AI", drawing.drawn, out: drawing.leftOut) : "The voice AI is drawing"
+            CanvasCard(canvas: canvas, words: words, isDrawing: !drawing.isDone)
+        case .drawing: CanvasLine(canvas: canvas, words: CanvasBlocks.only).font(.system(size: 12)).foregroundStyle(.secondary)
         }
     }
 
@@ -106,6 +112,7 @@ private struct LiveTalk: View {
                 .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            round("scribble", "Canvas", Color(WindowLook.chip), .primary, canvas.open)
             round(talk.isMuted ? "mic.slash" : "mic", talk.isMuted ? "Unmute" : "Mute", Color(WindowLook.chip), .primary) { talk.setMuted(!talk.isMuted) }
                 .disabled(talk.state != .on)
             round("xmark", "End", Color(WindowLook.rgb(0xD0302A)), .white, end)
@@ -137,6 +144,7 @@ private struct LiveTalk: View {
 /// What the voice AI wants to send. Nothing goes without the owner's yes.
 private struct TalkCard: View {
     let talk: RemoteTalk
+    let canvas: OpenCanvas
     let card: RemoteTalk.Card
     @State private var isEdited = false
     @State private var focus = 0
@@ -153,6 +161,12 @@ private struct TalkCard: View {
             } else {
                 Text(card.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+            if card.hasCanvas, card.state == .open {
+                CanvasFrame(canvas: canvas, words: "With the canvas") {
+                    Button("Leave It Out", action: talk.leaveOutCanvas).buttonStyle(.plain).fontWeight(.medium).foregroundStyle(Color.accentColor)
+                }
+                .foregroundStyle(Color.secondary)
+            } else if card.hasCanvas { note("With the canvas") }
             switch card.state {
             case .open:
                 let problem = RemoteTalk.problem(with: card.text)

@@ -472,27 +472,14 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @MainActor func sendCanvas() async {
         canvas.finish()
         guard canSendCanvas, let chat = canvas.chat else { return }
-        let sources = canvas.files
         canvas.isSending = true
-        let made = await Task.detached(priority: .userInitiated) { () -> Result<[ChatFileDraft], Error> in
-            var drafts: [ChatFileDraft] = []
-            do {
-                for source in sources { drafts.append(try await source.draft()) }
-                return .success(drafts)
-            } catch {
-                drafts.forEach { $0.removeCopy() }
-                return .failure(error)
-            }
-        }.value
+        var drafts: [ChatFileDraft] = []
+        do { drafts = try await canvas.drafts() } catch { files.say(error.localizedDescription) }
         canvas.isSending = false
-        switch made {
-        case .failure(let error): files.say(error.localizedDescription)
-        case .success(let drafts):
-            guard canvas.chat == chat, canvas.isOpen, canSendCanvas, let target = promptTarget,
-                  let text = files.send(drafts, to: target, through: sessions) else { drafts.forEach { $0.removeCopy() }; return }
-            sent(text, to: target)
-            refresh()
-        }
+        guard !drafts.isEmpty, canvas.chat == chat, canvas.isOpen, canSendCanvas, let target = promptTarget,
+              let text = files.send(drafts, to: target, through: sessions) else { drafts.forEach { $0.removeCopy() }; return }
+        sent(text, to: target)
+        refresh()
     }
 
     /// Draws what the open chat's agent has drawn by now.
@@ -521,8 +508,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
             isSetUp: { [weak self] in try await self?.offersTalk() == true },
             make: { [weak self] in
                 guard let self, let opened else { throw AgentTalkChat.Refused() }
-                return RemoteTalk(chat: AgentTalkChat(terminal: self, hub: hubManager, opened: opened), voice: talkVoice(), link: try talkLink())
+                let chat = AgentTalkChat(terminal: self, hub: hubManager, opened: opened)
+                return RemoteTalk(chat: chat, canvas: RemoteTalkCanvas(canvas, chat: chat, sender: hubManager.chatFiles), voice: talkVoice(), link: try talkLink())
             }))
+        canvas.used = { [weak talk] in MainActor.assumeIsolated { talk?.usesCanvas() } }
         talk.willOpen = { [weak self] in
             self?.help.closeExplanation()
             self?.recall.close()

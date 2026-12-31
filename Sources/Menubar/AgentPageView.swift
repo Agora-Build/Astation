@@ -103,7 +103,7 @@ struct AgentPageView: View {
                 EarlierPanel(recall, list: list, agent: opened.kind,
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
             }
-            if showsTalk { TalkPanel(talk: talk, agent: AgentAuthText.provider(opened.kind)) }
+            if showsTalk { TalkPanel(talk: talk, canvas: terminal.canvas, agent: AgentAuthText.provider(opened.kind)) }
         }
         .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }

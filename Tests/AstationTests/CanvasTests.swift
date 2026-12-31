@@ -1,4 +1,5 @@
 import AppKit
+import AstationRemote
 import SwiftUI
 import XCTest
 @testable import Menubar
@@ -575,7 +576,9 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual([things[0].ink?.rawValue, things[0].wide?.rawValue, things[0].dash?.rawValue], ["red", "thick", "dotted"])
 
         // A shape is pressed, or dragged onto the paper.
+        window.makeFirstResponder(nil)
         try click("Rectangle")
+        XCTAssertTrue(window.firstResponder === paper, "Delete and Undo are for it")
         XCTAssertEqual(canvas.selection?.kind, .box)
         XCTAssertEqual(try named().map(\.name).filter { !row.contains($0) }, ["Words"] + styles + ["Delete", "Drawing"] + below)
         XCTAssertEqual(try named().filter(\.isOn).map(\.name), ["Thick", "Dotted Line", "Select, move and resize", "Red pen"].sorted { a, b in
@@ -635,6 +638,74 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(try named().map(\.name), ["One step back", "One step forward"])
         try click("One step back")
         XCTAssertEqual(things.count, 6)
+    }
+
+    // MARK: - In a discussion
+
+    /// A canvas and a discussion on the screen, which talks to nobody.
+    private func discuss() throws -> (ChatTalk, MadeUpTalk) {
+        final class Chat: RemoteTalkChat {
+            let context = RemoteTalkContext(agent: "Claude", chat: "Portal", group: nil, repo: nil, host: "Genie", status: "Ready", messages: [])
+            let hasNews = false, approvals: Set<String> = []
+            func send(_ text: String) throws -> String { "message" }
+            func delivery(of message: String) -> RemoteTalkDelivery { .sending }
+        }
+        let made = MadeUpTalk(), canvas = canvas!
+        let uses = RemoteTalkCanvas(isOpen: { canvas.isOpen }, see: canvas.see, draw: canvas.draw, finish: { let end = canvas.endDrawing(); $0(end.drawn, end.out) },
+            send: { _ in "message" })
+        let talk = ChatTalk(.init(refusal: { nil }, isAllowed: { true }, allow: {}, isSetUp: { true },
+            make: { RemoteTalk(chat: Chat(), canvas: uses, voice: made.voice, link: made.link) }))
+        canvas.used = { [weak talk] in MainActor.assumeIsolated { talk?.usesCanvas() } }
+        talk.open()
+        made.start()
+        return (talk, made)
+    }
+
+    private func change(_ json: String) throws -> RemoteTalkJSON { try JSONDecoder().decode(RemoteTalkJSON.self, from: Data(json.utf8)) }
+
+    func testTheDiscussionShowsTheCanvas() throws {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(false, forAttribute: enhanced) }
+        canvas.close()
+        let (talk, made) = try discuss()
+        defer { talk.close() }
+        window.setContentSize(NSSize(width: 352, height: 900))
+        show(TalkPanel(talk: talk, canvas: canvas, agent: "Claude"))
+        XCTAssertEqual(try named().map(\.name).suffix(3), ["Canvas", "Mute", "End"])
+        try click("Canvas")
+        XCTAssertTrue(canvas.isOpen)
+        XCTAssertTrue(talk.isRunning)
+        canvas.close()
+
+        let card = { (words: String) in [words, words + ", Open"] }
+        func hasCard(_ words: String) throws -> Bool { try named().contains { card(words).contains($0.name) } }
+        made.link.heard(.draw(call: "draw-1", changes: [try change(#"{"do":"add","kind":"box","id":"v1","x":100,"y":100,"w":180,"h":100}"#)]))
+        XCTAssertTrue(try hasCard("The voice AI is drawing"))
+        made.link.heard(.draw(call: "draw-1", changes: [try change(#"{"do":"add","kind":"arrow","id":"v2","from":"v1","to":"v9"}"#)]))
+        made.link.heard(.call(id: "draw-1", .draw))
+        XCTAssertTrue(try hasCard("The voice AI drew 1 thing. 1 change didn’t fit."))
+        let name = try XCTUnwrap(named().first { $0.name.hasPrefix("The voice AI drew") }).name
+        try click(name)
+        XCTAssertTrue(canvas.isOpen, "the card opens it")
+        canvas.close()
+
+        made.link.heard(.draw(call: "draw-2", changes: [try change(#"{"do":"add","kind":"box","id":"v3","x":400,"y":100,"w":180,"h":100}"#)]))
+        made.link.heard(.call(id: "draw-2", .draw))
+        XCTAssertTrue(try hasCard("The voice AI drew 1 thing"))
+        XCTAssertFalse(try hasCard("The voice AI drew 1 thing. 1 change didn’t fit."))
+        try click("Drew on the canvas")
+        XCTAssertTrue(canvas.isOpen, "and so does an earlier one's line")
+
+        made.link.heard(.call(id: "show", .showMessage("Add this.", canvas: true)))
+        try click("Leave It Out")
+        XCTAssertFalse(try named().contains { $0.name == "Leave It Out" })
+        guard case .talk(let live)? = talk.page else { return XCTFail("it runs") }
+        XCTAssertEqual([live.openCard?.text, live.openCard.map { "\($0.hasCanvas)" }], ["Add this.", "false"])
+        made.link.heard(.call(id: "show", .showMessage("Add this.", canvas: true)))
+        XCTAssertTrue(try named().contains { $0.name == "Leave It Out" })
+        try click("Send")
+        XCTAssertFalse(try named().contains { $0.name == "Leave It Out" })
     }
 
     // MARK: - Pictures, saving, speed
