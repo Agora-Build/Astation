@@ -4,6 +4,8 @@ import SwiftUI
 struct PanelHeader: View {
     let title: String
     let hint: String
+    /// Its button makes it small, and doesn't close it.
+    var shrinks = false
     let close: () -> Void
 
     var body: some View {
@@ -13,8 +15,10 @@ struct PanelHeader: View {
                 Text(hint).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button(action: close) { Image(systemName: "xmark").padding(5).contentShape(Rectangle()) }
-                .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
+            Button(action: close) {
+                Image(systemName: shrinks ? "arrow.down.right.and.arrow.up.left" : "xmark").padding(5).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(shrinks ? "Make it small" : "Close").accessibilityLabel(shrinks ? "Make it small" : "Close")
         }
         .padding(EdgeInsets(top: 13, leading: 18, bottom: 10, trailing: 12))
     }

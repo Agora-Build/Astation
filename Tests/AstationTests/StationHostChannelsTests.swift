@@ -774,6 +774,25 @@ final class StationHostSessionRoutingTests: XCTestCase {
             open()
             XCTAssertTrue(controller.talk.isRunning && controller.talk.isShown && made.voice.isOn, what)
         }
+
+        // Made small, it stays small on all of them, and comes back at its own chat.
+        for (what, open) in pages {
+            controller.talk.shrink()
+            open()
+            // The window does so for a host and a group.
+            if controller.selectedGroup != nil || controller.selectedClientId != id { controller.close() }
+            XCTAssertTrue(controller.talk.isRunning && controller.talk.isSmall && made.voice.isOn, what)
+            controller.showTalk()
+            XCTAssertTrue(controller.talk.isShown && !controller.talk.isSmall, what)
+            XCTAssertEqual([controller.opened?.agentID, controller.selectedClientId], [agents[0].id, id], what)
+            XCTAssertNil(controller.selectedGroup, what)
+        }
+        // Covered by another panel it is small too, until another page opens.
+        controller.recall.open(.links)
+        XCTAssertTrue(controller.talk.isSmall)
+        controller.close()
+        XCTAssertTrue(controller.talk.isShown)
+        XCTAssertEqual(made.link.sent.filter { if case .start = $0 { true } else { false } }.count, 1, "one discussion all the time")
         controller.closeTalk()
         XCTAssertFalse(made.voice.isOn)
         XCTAssertNil(controller.talk.page)

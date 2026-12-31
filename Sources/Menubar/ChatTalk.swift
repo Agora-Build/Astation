@@ -14,7 +14,8 @@ struct TalkRepos {
     func add(_ repo: String) { if !contains(repo) { defaults.set(repos + [repo], forKey: key) } }
 }
 
-/// "Real-time discussion" at the right of the Agents window, one at a time. It goes on whatever page is open.
+/// "Real-time discussion" at the right of the Agents window, one at a time. It goes on whatever page is open, and as a
+/// small bar where its panel isn't.
 @MainActor
 final class ChatTalk: ObservableObject {
     enum Page {
@@ -40,9 +41,13 @@ final class ChatTalk: ObservableObject {
         var earlier: () -> (chat: String, rounds: EarlierRounds)
     }
 
-    @Published private(set) var page: Page?
-    @Published private(set) var isShown = false
+    @Published private(set) var page: Page? { didSet { shrinkOrGrow() } }
+    @Published private(set) var isShown = false { didSet { shrinkOrGrow() } }
     @Published private(set) var isRunning = false
+    /// The small bar stands for it. One that ended by itself waits there with its reason.
+    @Published private(set) var isSmall = false
+    /// Another panel took its place, only until another page opens.
+    private var comesBack = false
     /// Something else may stand where it opens.
     var willOpen: () -> Void = {}
     /// Those the running one can be about.
@@ -54,11 +59,17 @@ final class ChatTalk: ObservableObject {
 
     init(_ environment: Environment) { self.environment = environment }
 
+    /// Makes it large again.
+    func show() {
+        willOpen()
+        isShown = page != nil
+    }
+
     /// The sound wave was clicked.
     func open() {
+        guard !isRunning else { return show() }
         willOpen()
         isShown = true
-        guard !isRunning else { return }
         check?.cancel()
         guard environment.refusal() == nil, !environment.isAllowed() else { return start() }
         page = .checking
@@ -109,14 +120,25 @@ final class ChatTalk: ObservableObject {
         leave()
     }
 
+    /// "Make it small", or its window goes. Nothing to keep before it runs.
+    func shrink() {
+        comesBack = false
+        guard isShown else { return }
+        if isRunning { isShown = false } else { leave() }
+    }
+
     /// Another panel opens in its place.
     func hide() {
-        if isRunning { isShown = false } else { leave() }
+        guard isShown else { return }
+        shrink()
+        comesBack = isRunning
     }
 
     /// Another page opens. What wasn't started yet belonged to the one before.
     func pageChanged() {
-        if isRunning { isShown = true } else { leave() }
+        if isShown, !isRunning { leave() }
+        if comesBack { isShown = true }
+        comesBack = false
     }
 
     /// The user opened this agent's page. The discussion goes along.
@@ -133,9 +155,14 @@ final class ChatTalk: ObservableObject {
         if isRunning, case .talk(let talk) = page { talk.usesCanvas() }
     }
 
+    private func shrinkOrGrow() {
+        let small = if case .talk = page { !isShown } else { false }
+        if small != isSmall { isSmall = small }
+    }
+
     private func leave() {
         check?.cancel()
-        (watch, chats) = (nil, nil)
+        (watch, chats, comesBack) = (nil, nil, false)
         (page, isShown, isRunning) = (nil, false, false)
     }
 }
