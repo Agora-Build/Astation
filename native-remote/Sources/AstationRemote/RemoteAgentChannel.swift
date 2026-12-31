@@ -433,7 +433,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
         case let .commandsSet(signed): return try connection.sendCommandsSet(on: signed, nowMs: now)
         case let .commandOpen(session): return try connection.sendCommandOpen(sessionId: session, nowMs: now)
-        case let .commandRun(signed): return try connection.sendCommandRun(signed: signed, nowMs: now)
+        case let .commandRun(signed): return try connection.sendCommandRun(command: signed, nowMs: now)
         case let .commandStop(session, run): return try connection.sendCommandStop(sessionId: session, runId: run, nowMs: now)
         case let .commandRead(session, run, from):
             return try connection.sendCommandRead(sessionId: session, runId: run, from: from, nowMs: now)

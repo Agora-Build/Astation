@@ -87,7 +87,7 @@ extension ClientConnection {
     func commandRunRequest(log: MembershipLog, sessionId: String, text: String) throws -> any CommandRequestProtocol { throw notInTheClientYet }
     func sendCommandsSet(on: CredSigned?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
     func sendCommandOpen(sessionId: String?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
-    func sendCommandRun(signed: CredSigned, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+    func sendCommandRun(command: CredSigned, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
     func sendCommandStop(sessionId: String, runId: String, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
     func sendCommandRead(sessionId: String, runId: String, from: UInt64, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
 }
