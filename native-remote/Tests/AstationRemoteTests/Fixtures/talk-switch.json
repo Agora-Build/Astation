@@ -1,0 +1,30 @@
+{
+  "agent": "Codex",
+  "firstAgent": "Claude",
+  "state": "on",
+  "activity": "ending",
+  "muted": false,
+  "startedAt": 1000000000,
+  "knownUpTo": 60000,
+  "entries": [
+    {
+      "id": 0,
+      "kind": "card",
+      "text": "Run the tests.",
+      "state": "sent",
+      "agent": "Claude"
+    },
+    {
+      "id": 1,
+      "kind": "switched",
+      "chat": "Atem",
+      "agent": "Codex",
+      "knownUpTo": 60000
+    },
+    {
+      "id": 2,
+      "kind": "allow",
+      "chat": "Vox"
+    }
+  ]
+}

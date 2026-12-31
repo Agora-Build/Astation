@@ -16,8 +16,8 @@ private final class MadeUpVoice: RemoteTalkVoice {
 private final class MadeUpLink: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     var sent: [RemoteTalkRequest] = []
-    func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
-        sent.append(.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas))
+    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
+        sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas))
     }
     func send(_ request: RemoteTalkRequest) { sent.append(request) }
     func stop() { sent.append(.stop) }
@@ -39,6 +39,25 @@ private final class MadeUpChat: RemoteTalkChat {
         return "message-\(sent.count)"
     }
     func delivery(of message: String) -> RemoteTalkDelivery { deliveries[message] ?? .sending }
+}
+
+@MainActor
+private final class MadeUpChats: RemoteTalkChats {
+    var others = [RemoteTalkOther(id: "atem", chat: "Atem", about: "Codex on Truck"), .init(id: "vox", chat: "Vox", about: "Claude on Genie"),
+        .init(id: "vox2", chat: "Vox", about: "Claude on Genie")]
+    var allowed: Set<String> = ["atem"]
+    var opened: [String] = []
+    var isSlow = false, waiting: CheckedContinuation<Void, Never>?
+    let atem = MadeUpChat(), canvas = MadeUpCanvas()
+    func open(_ other: RemoteTalkOther, allowed yes: Bool) async throws -> (chat: RemoteTalkChat, canvas: RemoteTalkCanvas?)? {
+        if yes { allowed.insert(other.id) }
+        if isSlow { await withCheckedContinuation { waiting = $0 } }
+        guard allowed.contains(other.id) else { return nil }
+        opened.append(other.id)
+        if atem.refuses { throw MadeUpChat.Refused() }
+        (atem.context.agent, atem.context.chat, atem.context.host) = ("Codex", other.chat, "Truck")
+        return (atem, canvas.all)
+    }
 }
 
 @MainActor
@@ -553,7 +572,212 @@ final class RemoteTalkTests: XCTestCase {
         talk.end()
     }
 
+    // MARK: Another chat
+
+    private let chats = MadeUpChats()
+
+    private func startWithOthers() {
+        talk.end()
+        (link, chat) = (MadeUpLink(), MadeUpChat())
+        talk = RemoteTalk(chat: chat, canvas: canvas.all, chats: chats, voice: voice, link: link, now: { [unowned self] in now })
+        talk.start(language: "en-US")
+        link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x")))
+    }
+
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    func testItKnowsTheOtherChats() {
+        startWithOthers()
+        guard case .start(let about, _, _, _, let names, _) = link.sent[0] else { return XCTFail() }
+        XCTAssertEqual(names, ["Atem", "Vox", "Vox"])
+        XCTAssertTrue(about.contains("\n\nOther chats the user can switch to:\n- Atem, Codex on Truck\n- Vox, Claude on Genie\n- Vox, Claude on Genie (2)\n\n["), about)
+        XCTAssertEqual(call(.switchChat("Portal")), .error("No other chat has this name. There are: Atem, Codex on Truck; Vox, Claude on Genie; Vox, Claude on Genie (2)"))
+        XCTAssertEqual(call(.switchChat("vox")), .error("More than one chat has this name. Ask which one, and use its line."))
+        XCTAssertEqual(chats.opened, [])
+    }
+
+    func testSwitchingByVoice() async throws {
+        startWithOthers()
+        call(.askAgent("Is it tested?"))
+        deliver(1, .delivered)
+        call(.showMessage("Run the tests."))
+        draw("draw-1", box)
+        link.sent = []
+        XCTAssertNil(call(.switchChat(" atem ")))
+        await settle()
+        XCTAssertEqual(chats.opened, ["atem"])
+        XCTAssertEqual((talk.agent, talk.chatName, talk.firstAgent).0, "Codex")
+        XCTAssertEqual(talk.chatName, "Atem")
+        XCTAssertEqual(talk.firstAgent, "Claude")
+        guard case .context(let about, false) = link.sent[0], case .result(_, .switched("Atem", let context)) = link.sent[1] else { return XCTFail("\(link.sent)") }
+        XCTAssertTrue(about.hasPrefix("Agent: Codex\nChat: Atem\n") && about == context)
+        XCTAssertEqual(Array(items.suffix(3)), [.drawing(.init(isDone: true)), .trouble("The message for Claude wasn’t sent."),
+            .switched(chat: "Atem", agent: "Codex", upTo: Date(timeIntervalSince1970: 60))])
+        XCTAssertNil(talk.openCard)
+
+        // The next one goes to Codex, and Claude's answer still comes.
+        XCTAssertNil(call(.askAgent("What waits?")), "Claude's answer doesn't hold it up")
+        XCTAssertEqual(chats.atem.sent, ["What waits?"])
+        XCTAssertEqual(chat.sent, ["Is it tested?"])
+        link.sent = []
+        deliver(1, .done("Not yet."))
+        XCTAssertEqual(link.sent, [.tell("[Claude in Portal answered] Not yet.")])
+        XCTAssertEqual(items.last, .news("Claude in Portal answered: Not yet."))
+
+        // What is new there is known, and what the first chat knew stays as it was.
+        chats.atem.context.messages.append(.init(fromAgent: true, at: now, text: "New."))
+        talk.tick()
+        XCTAssertTrue(items.contains(.switched(chat: "Atem", agent: "Codex", upTo: now)))
+        XCTAssertEqual(talk.knownUpTo, Date(timeIntervalSince1970: 60))
+    }
+
+    func testTheOwnerAllowsEachRepoOnce() async {
+        startWithOthers()
+        link.sent = []
+        XCTAssertNil(call(.switchChat("Vox, Claude on Genie (2)")))
+        await settle()
+        XCTAssertEqual(result(of: calls), .error("The user has to press Allow for Vox first. News tells you when they did."))
+        XCTAssertEqual(items, [.allow("Vox")])
+        XCTAssertEqual(talk.chatName, "Portal")
+        talk.allowChat(false)
+        XCTAssertEqual(items, [])
+        XCTAssertEqual(told, ["[The user pressed Not now. This is still about Portal.]"])
+        talk.allowChat(true)
+        await settle()
+        XCTAssertEqual(chats.opened, [], "nothing waits for a yes")
+
+        link.sent = []
+        call(.switchChat("Vox, Claude on Genie (2)")); call(.switchChat("Vox, Claude on Genie"))
+        XCTAssertEqual(link.sent.count, 1)
+        XCTAssertEqual(result(of: calls - 1), .error("Another switch came after this one."))
+        await settle()
+        XCTAssertEqual(items, [.allow("Vox")], "only the newest")
+        talk.allowChat(true)
+        await settle()
+        XCTAssertEqual(chats.opened, ["vox"])
+        XCTAssertEqual(items, [.switched(chat: "Vox", agent: "Codex", upTo: Date(timeIntervalSince1970: 60))])
+        guard case .context = link.sent[link.sent.count - 2] else { return XCTFail() }
+        XCTAssertEqual(told.last, "[This is about Vox now.]", "it knows the chat before it hears the news")
+    }
+
+    func testAChatThatOpensSlowlyIsNews() async {
+        startWithOthers()
+        chats.isSlow = true
+        link.sent = []
+        call(.switchChat("Atem"))
+        await settle()
+        now += 9; talk.tick()
+        XCTAssertEqual(link.sent, [])
+        now += 1; talk.tick()
+        XCTAssertEqual(result(of: calls), .error("Atem isn’t open yet. You’ll get news when it is."))
+        chats.waiting?.resume()
+        await settle()
+        XCTAssertEqual(talk.chatName, "Atem")
+        XCTAssertEqual(told, ["[This is about Atem now.]"])
+
+        chats.isSlow = true
+        chats.atem.refuses = true
+        call(.switchChat("Atem"))
+        await settle()
+        now += 10; talk.tick()
+        chats.waiting?.resume()
+        await settle()
+        XCTAssertEqual(told.last, "[Atem couldn’t be opened. This is still about Atem.] Genie is offline.")
+    }
+
+    func testSwitchingByHandIsSilent() async {
+        startWithOthers()
+        call(.showMessage("Run the tests."))
+        talk.sendCard()
+        deliver(1, .delivered)
+        link.sent = []
+        chats.canvas.isOpen = true
+        talk.go(to: talk.others[0])
+        await settle()
+        XCTAssertEqual(link.sent.count, 1)
+        guard case .context(_, true) = link.sent[0] else { return XCTFail() }
+        XCTAssertEqual(items.first, .card(.init(text: "Run the tests.", state: .sent, agent: "Claude")))
+
+        talk.go(to: talk.others[1])
+        await settle()
+        XCTAssertEqual(items.last, .allow("Vox"))
+        talk.allowChat(false)
+        XCTAssertEqual(told, [])
+
+        chats.atem.refuses = true
+        talk.go(to: talk.others[0])
+        await settle()
+        XCTAssertEqual(items.last, .trouble("Genie is offline."))
+        talk.end()
+        talk.go(to: talk.others[0])
+        await settle()
+        XCTAssertEqual(link.sent.last, .stop)
+    }
+
+    func testAFailedCanvasMessageDoesNotGoToTheNextChat() async {
+        startWithOthers()
+        canvas.refuses = true
+        call(.showMessage("Add this.", canvas: true))
+        talk.sendCard()
+        talk.go(to: talk.others[0])
+        await settle()
+        XCTAssertNil(talk.openCard)
+        XCTAssertFalse(items.contains { if case .card = $0 { true } else { false } })
+        XCTAssertEqual(chats.atem.sent, [])
+    }
+
+    // MARK: Hanging up
+
+    private func speaks(_ speaking: Bool) { chunks(["object": "message.state", "state": speaking ? "speaking" : "listening"]).forEach(voice.received) }
+
+    func testItHangsUpAfterTheGoodbye() {
+        XCTAssertEqual(call(.hangUp), .leaving)
+        XCTAssertEqual(talk.activity, .ending)
+        speaks(false)
+        XCTAssertFalse(talk.isOver, "the goodbye is still to come")
+        now += 1; talk.tick()
+        speaks(true)
+        now += 6; talk.tick()
+        XCTAssertFalse(talk.isOver)
+        speaks(false)
+        XCTAssertEqual(talk.state, .over(""), "as with End")
+        XCTAssertEqual(link.sent.last, .stop)
+        XCTAssertEqual(voice.did.last, "leave")
+    }
+
+    func testItHangsUpWithoutAGoodbyeAndWithOneThatNeverEnds() {
+        call(.hangUp)
+        now += 2; talk.tick()
+        XCTAssertFalse(talk.isOver)
+        now += 1; talk.tick()
+        XCTAssertTrue(talk.isOver)
+
+        startWithOthers()
+        speaks(true)
+        call(.hangUp)
+        now += 5; talk.tick(); call(.hangUp)
+        now += 4; talk.tick()
+        XCTAssertFalse(talk.isOver)
+        now += 1; talk.tick()
+        XCTAssertTrue(talk.isOver)
+    }
+
     // MARK: For the phones' panel
+
+    func testWhatThePanelIsGivenOfASwitch() async throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "talk-switch", withExtension: "json", subdirectory: "Fixtures"))
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? NSDictionary)
+        startWithOthers()
+        call(.showMessage("Run the tests."))
+        talk.sendCard()
+        deliver(1, .delivered)
+        talk.go(to: talk.others[0])
+        await settle()
+        call(.switchChat("Vox, Claude on Genie"))
+        await settle()
+        call(.hangUp)
+        XCTAssertEqual(talk.presentation as NSDictionary, state)
+    }
 
     func testWhatThePanelIsGivenOfACanvas() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "talk-canvas", withExtension: "json", subdirectory: "Fixtures"))

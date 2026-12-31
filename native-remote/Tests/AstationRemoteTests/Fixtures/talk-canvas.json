@@ -1,5 +1,5 @@
 {
-  "agent": "Claude",
+  "agent": "Claude", "firstAgent": "Claude",
   "state": "on",
   "activity": "drawing",
   "muted": false,

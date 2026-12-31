@@ -2,8 +2,8 @@ import Foundation
 
 /// What an app says on a real-time discussion's socket, `GET /api/remote/v1/talk` in relay-server/README.md.
 public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
-    /// `canvas`: the voice AI may see the chat's canvas.
-    case start(about: String, agent: String, chat: String, language: String, canvas: Bool = false)
+    /// `names`: the other chats', for the voice to understand them. `canvas`: the voice AI may see the chat's canvas.
+    case start(about: String, agent: String, chat: String, language: String, names: [String] = [], canvas: Bool = false)
     case resume(talk: String)
     case context(about: String, canvas: Bool = false)
     /// News for the voice AI. Words in square brackets come first.
@@ -17,6 +17,9 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
         /// What the voice AI sees of the canvas.
         case canvas([String: RemoteTalkJSON])
         case drew(drawn: Int, leftOut: Int)
+        /// The voice AI goes on with this chat in the same answer.
+        case switched(String, context: String)
+        case leaving
         case error(String)
 
         public func encode(to encoder: Encoder) throws {
@@ -29,6 +32,10 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
             case .drew(let drawn, let leftOut):
                 try values.encode(drawn, forKey: "drawn")
                 if leftOut > 0 { try values.encode(leftOut, forKey: "left_out") }
+            case .switched(let chat, let context):
+                try values.encode(chat, forKey: "switched")
+                try values.encode(context, forKey: "context")
+            case .leaving: try values.encode(true, forKey: "leaving")
             case .error(let reason): try values.encode(reason, forKey: "error")
             }
         }
@@ -45,12 +52,13 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: Key.self)
         switch self {
-        case .start(let about, let agent, let chat, let language, let canvas):
+        case .start(let about, let agent, let chat, let language, let names, let canvas):
             try values.encode("start", forKey: "op")
             try values.encode(about, forKey: "about")
             try values.encode(Self.name(agent), forKey: "agent")
             try values.encode(Self.name(chat), forKey: "chat")
             try values.encode(language, forKey: "language")
+            if !names.isEmpty { try values.encode(names.prefix(100).map(Self.name), forKey: "names") }
             if canvas { try values.encode(true, forKey: "canvas") }
         case .resume(let talk):
             try values.encode("resume", forKey: "op")
@@ -103,13 +111,13 @@ public enum RemoteTalkReply: Decodable, Equatable, Sendable {
     }
 
     public enum Tool: Equatable, Sendable {
-        case showMessage(String, canvas: Bool = false), sendMessage, askAgent(String), seeCanvas, draw
+        case showMessage(String, canvas: Bool = false), sendMessage, askAgent(String), seeCanvas, draw, switchChat(String), hangUp
         /// Without the words it needs, or one this app doesn't have.
         case unknown
     }
 
     private enum CodingKeys: String, CodingKey { case op, call, tool, arguments, changes, reason, code }
-    private struct Arguments: Decodable { let text: String?, question: String?, canvas: Bool? }
+    private struct Arguments: Decodable { let text: String?, question: String?, chat: String?, canvas: Bool? }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -124,6 +132,8 @@ public enum RemoteTalkReply: Decodable, Equatable, Sendable {
             case "ask_agent": arguments?.question.map(Tool.askAgent) ?? .unknown
             case "see_canvas": .seeCanvas
             case "draw": .draw
+            case "switch_chat": arguments?.chat.map(Tool.switchChat) ?? .unknown
+            case "hang_up": .hangUp
             default: .unknown
             }
             self = .call(id: try values.decode(String.self, forKey: .call), tool)

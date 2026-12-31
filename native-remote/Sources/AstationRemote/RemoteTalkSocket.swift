@@ -49,10 +49,10 @@ public final class RemoteTalkSocket {
         (self.connect, self.timing) = (connect, timing)
     }
 
-    public func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
+    public func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
         waitForStation()
         run = Task { [weak self] in
-            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas)
+            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas)
             while !Task.isCancelled {
                 guard let self else { return }
                 do { try await listen(first) } catch {

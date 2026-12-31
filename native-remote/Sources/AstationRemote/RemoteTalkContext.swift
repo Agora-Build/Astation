@@ -35,6 +35,8 @@ public struct RemoteTalkContext: Equatable, Sendable {
     public var status: String
     /// Oldest first.
     public var messages: [Message]
+    /// The lines of the chats the user can switch to.
+    public var others: [String] = []
 
     public init(agent: String, chat: String, group: String?, repo: String?, host: String, status: String, messages: [Message]) {
         (self.agent, self.chat, self.group, self.repo) = (agent, chat, group, repo)
@@ -45,8 +47,9 @@ public struct RemoteTalkContext: Equatable, Sendable {
 
     /// The newest messages that fit, in reading order.
     public func about(limit: Int = limit, timeZone: TimeZone = .current) -> String {
-        let facts = [("Agent", agent), ("Chat", chat), ("Group", group), ("Repo", repo), ("Host", host), ("Status", status)]
+        var facts = [("Agent", agent), ("Chat", chat), ("Group", group), ("Repo", repo), ("Host", host), ("Status", status)]
             .compactMap { name, value in value.map { "\(name): \(Self.line($0, 200))" } }.joined(separator: "\n")
+        if !others.isEmpty { facts += "\n\nOther chats the user can switch to:" + others.prefix(40).map { "\n- " + Self.line($0, 200) }.joined() }
         let time = DateFormatter()
         (time.locale, time.timeZone, time.dateFormat) = (Locale(identifier: "en_US_POSIX"), timeZone, "yyyy-MM-dd HH:mm")
         let leftOut = "\n\n(Earlier messages are left out.)"

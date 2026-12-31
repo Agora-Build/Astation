@@ -111,7 +111,7 @@ final class RemoteTalkSocketTests: XCTestCase {
         socket.heard = { [weak self] in self?.heard.append($0) }
     }
 
-    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN", canvas: true) }
+    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN", names: ["Atem\n"], canvas: true) }
 
     private func until(_ what: String, _ met: () -> Bool) async throws {
         for _ in 0..<400 where !met() { try await Task.sleep(for: .milliseconds(10)) }
