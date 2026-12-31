@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -98,13 +99,24 @@ class _WhiteboardState extends State<_Whiteboard> {
     setState(() {
       _taken = false;
       _finger = event.pointer;
-      _line = Line(_held, [event.localPosition / _paper.width]);
+      _line = Line(_held, [_on(event.localPosition)]);
     });
   }
 
   void _go(PointerMoveEvent event) {
     if (event.pointer != _finger) return;
-    if (_line!.goTo(event.localPosition / _paper.width)) _drawn.value++;
+    if (_line!.goTo(_on(event.localPosition))) _drawn.value++;
+  }
+
+  /// Where the finger is on the paper, or on its edge when beside it.
+  Offset _on(Offset finger) {
+    double within(double at, double end) =>
+        math.max(Drawing.edge, math.min(at, end - Drawing.edge));
+    final width = _paper.width;
+    return Offset(
+      within(finger.dx / width, 1),
+      within(finger.dy / width, _paper.height / width),
+    );
   }
 
   void _end(PointerEvent event) {
@@ -162,7 +174,7 @@ class _WhiteboardState extends State<_Whiteboard> {
                       _bar(),
                       const Divider(height: 1),
                     ],
-                    Expanded(key: const ValueKey('paper'), child: _board()),
+                    Expanded(child: _board(keyboard)),
                     if (!small || !keyboard) ...[
                       const Divider(height: 1),
                       _pens(),
@@ -216,50 +228,63 @@ class _WhiteboardState extends State<_Whiteboard> {
         icon: Icon(icon, size: 20),
       );
 
-  Widget _board() => LayoutBuilder(
+  Widget _board(bool keyboard) => LayoutBuilder(
     builder: (context, space) {
-      _paper = space.biggest;
-      return Semantics(
-        label: 'Drawing',
-        image: true,
-        child: Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: _start,
-          onPointerMove: _go,
-          onPointerUp: _end,
-          onPointerCancel: _end,
-          child: ColoredBox(
-            color: Colors.white,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (_drawing.isEmpty && _line == null)
-                  const Center(
-                    child: Text(
-                      'Draw here',
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        color: Color(0xFF9A9AA2),
-                      ),
-                    ),
-                  ),
-                RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _Lines(
-                      _finished,
-                      () => _line,
-                      Listenable.merge([_drawing, _drawn]),
-                      height: MediaQuery.sizeOf(context).height,
-                      pixels: MediaQuery.devicePixelRatioOf(context),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+      // It has the room's width, and less only when a line made in another size
+      // would be out of sight. The keyboard covers it only for a while.
+      final fits = keyboard && !_paper.isEmpty
+          ? _paper.width
+          : space.maxHeight / _drawing.height;
+      _paper = Size(math.min(space.maxWidth, fits), space.maxHeight);
+      return ColoredBox(
+        color: AppColors.line,
+        child: Center(
+          child: SizedBox.fromSize(
+            key: const ValueKey('paper'),
+            size: _paper,
+            child: _sheet(),
           ),
         ),
       );
     },
+  );
+
+  Widget _sheet() => Semantics(
+    label: 'Drawing',
+    image: true,
+    child: Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _start,
+      onPointerMove: _go,
+      onPointerUp: _end,
+      onPointerCancel: _end,
+      child: ColoredBox(
+        color: Colors.white,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_drawing.isEmpty && _line == null)
+              const Center(
+                child: Text(
+                  'Draw here',
+                  style: TextStyle(fontSize: 14.5, color: Color(0xFF9A9AA2)),
+                ),
+              ),
+            RepaintBoundary(
+              child: CustomPaint(
+                painter: _Lines(
+                  _finished,
+                  () => _line,
+                  Listenable.merge([_drawing, _drawn]),
+                  height: MediaQuery.sizeOf(context).height,
+                  pixels: MediaQuery.devicePixelRatioOf(context),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
   );
 
   Widget _pens() => Padding(

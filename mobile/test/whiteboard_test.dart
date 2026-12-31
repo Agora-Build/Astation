@@ -350,6 +350,40 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('and all of them are in sight then', (tester) async {
+    final gateway = await open(tester);
+    await board(tester);
+    await draw(tester, const [Offset(.2, 1.2), Offset(.8, 1.2)]);
+    expect(tester.getSize(paper).width, 390);
+    size(tester, const Size(844, 390));
+    await tester.pumpAndSettle();
+    final turned = tester.getRect(paper);
+    expect(turned.height / turned.width, moreOrLessEquals(1.2 + Drawing.edge));
+    expect(turned.center.dx, 422);
+    // Its last row of pixels.
+    expect((await look(tester)).at(.5, 1.195), Pen.black.color);
+
+    // A line ends at the paper's edge, and doesn't change its size.
+    await draw(tester, const [Offset(.5, .1), Offset(-.4, .1), Offset(.5, 9)]);
+    expect(tester.getRect(paper), turned);
+    final points = drawing(tester).lines.last.points;
+    expect(points[1].dx, Drawing.edge);
+    expect(points.last.dy, moreOrLessEquals(1.2, epsilon: .0001));
+
+    // The keyboard covers it, with no smaller lines meanwhile.
+    await tester.showKeyboard(words);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 209);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(paper).width, moreOrLessEquals(turned.width));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(paper), turned);
+
+    await tap(tester, 'Clear');
+    expect(tester.getSize(paper).width, 844);
+    await close(tester, gateway);
+  });
+
   testWidgets('a quick stroke has no corners', (tester) async {
     final gateway = await open(tester);
     await board(tester);
@@ -591,20 +625,19 @@ void main() {
       () => _Seen.png(gateway.made.values.single),
     ))!;
     expect(seen.width, 1200);
-    expect(seen.height, (1200 * 1.72).round());
-    expect(seen.at(.5, 1.7), Pen.black.color);
-    expect(seen.at(.5, 1.715), _white);
+    expect(seen.height, (1200 * (1.7 + Drawing.edge)).round());
+    expect(seen.at(.5, 1.703), Pen.black.color);
+    expect(seen.at(.5, 1.69), _white);
     await close(tester, gateway);
   });
 
   test('a very high drawing is smaller, never cut', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final drawing = Drawing()
-      ..add(Line(Pen.red, const [Offset(.5, 0), Offset(.5, 7.98)]));
+      ..add(Line(Pen.red, [const Offset(.5, 0), Offset(.5, 8 - Drawing.edge)]));
     final seen = await _Seen.png(await drawing.picture(const Size(390, 600)));
     expect((seen.width, seen.height), (500, 4000));
-    expect(seen.at(.5, 7.98), Pen.red.color);
-    expect(seen.at(.5, 7.99), _white);
+    expect(seen.at(.5, 7.99), Pen.red.color);
   });
 
   testWidgets('what can’t be sent says why, and nothing is lost', (

@@ -128,6 +128,20 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(whiteboard.drawing.lines, [a, b, c])
     }
 
+    func testNothingChangesWhileItsPictureIsMade() throws {
+        let whiteboard = Whiteboard(store: store()), paper = try open(whiteboard), a = line(.black, (0.1, 0.1)), b = line(.blue, (0.2, 0.2))
+        whiteboard.add(a); whiteboard.add(b); whiteboard.stepBack()
+        whiteboard.isSending = true
+        XCTAssertFalse(whiteboard.canStepBack || whiteboard.canStepForward)
+        try draw(paper, (400, 250), (500, 250))
+        whiteboard.add(b); whiteboard.clear(); whiteboard.stepBack(); whiteboard.stepForward()
+        XCTAssertEqual(whiteboard.drawing.lines, [a])
+        XCTAssertEqual(try painted(paper, (450, 250)), [false])
+        whiteboard.isSending = false
+        whiteboard.stepForward()
+        XCTAssertEqual(whiteboard.drawing.lines, [a, b])
+    }
+
     func testThePictureIsWhitePaperWithEveryLine() throws {
         func picture(_ lines: [Drawing.Line], _ ratio: CGFloat) throws -> NSBitmapImageRep {
             let data = try XCTUnwrap(Drawing(lines: lines).png(ratio: ratio))

@@ -90,7 +90,7 @@ final class Whiteboard: ObservableObject {
     @Published private(set) var drawing = Drawing() { didSet { height = drawing.height } }
     private var height = Drawing.edge
     @Published var ink = Drawing.Ink.black
-    /// Its picture is being made.
+    /// Its picture is being made. Until then nothing changes, as a new line would be lost.
     @Published var isSending = false
     /// The room for the paper in the window.
     var room = NSSize.zero
@@ -127,26 +127,28 @@ final class Whiteboard: ObservableObject {
     }
 
     func add(_ line: Drawing.Line) {
+        guard !isSending else { return }
         undone = []
         steps.append(line)
     }
 
     func clear() {
+        guard !isSending else { return }
         undone = []
         steps.append(nil)
     }
 
-    var canStepBack: Bool { !steps.isEmpty }
-    var canStepForward: Bool { !undone.isEmpty }
+    var canStepBack: Bool { !steps.isEmpty && !isSending }
+    var canStepForward: Bool { !undone.isEmpty && !isSending }
 
     func stepBack() {
-        guard let step = steps.last else { return }
+        guard canStepBack, let step = steps.last else { return }
         undone.append(step)
         steps.removeLast()
     }
 
     func stepForward() {
-        if let step = undone.popLast() { steps.append(step) }
+        if canStepForward, let step = undone.popLast() { steps.append(step) }
     }
 
     /// Where the paper lies. It has the room's width, and less only when a line made in another size would be out of sight.

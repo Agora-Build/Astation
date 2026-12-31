@@ -61,6 +61,13 @@ class Drawing extends ChangeNotifier {
   /// It isn't as it was kept any more.
   final VoidCallback? _changed;
 
+  /// Lines stay so far from the paper's ends that none is cut.
+  static final edge = Pen.black.width / 2;
+
+  /// The height it needs, in parts of the paper's width.
+  double get height => _height;
+  double _height = edge;
+
   // A null cleared the paper.
   final _steps = <Line?>[], _undone = <Line?>[];
 
@@ -110,6 +117,13 @@ class Drawing extends ChangeNotifier {
 
   void _show() {
     _version++;
+    _height = edge;
+    for (final line in lines) {
+      if (line.pen == Pen.eraser) continue;
+      for (final point in line.points) {
+        _height = math.max(_height, point.dy + edge);
+      }
+    }
     notifyListeners();
   }
 
@@ -121,13 +135,7 @@ class Drawing extends ChangeNotifier {
 
   /// A PNG of the paper, as high as [paper] or as the lowest line needs.
   Future<Uint8List> picture(Size paper) async {
-    var height = paper.height / paper.width;
-    for (final line in lines) {
-      if (line.pen == Pen.eraser) continue;
-      for (final point in line.points) {
-        height = math.max(height, point.dy + .02);
-      }
-    }
+    final height = math.max(paper.height / paper.width, this.height);
     final width = math.min(1200.0, 4000 / height);
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder)

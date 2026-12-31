@@ -91,7 +91,7 @@ struct WhiteboardView: View {
                 }
                 Color(WindowLook.line).frame(width: 1, height: 18).padding(.horizontal, 3)
                 tool("Eraser", isOn: whiteboard.ink == .white) { whiteboard.ink = .white } label: { Image(systemName: "eraser") }
-                tool("Clear", isOn: false, action: whiteboard.clear) { Image(systemName: "trash") }.disabled(whiteboard.drawing.isEmpty)
+                tool("Clear", isOn: false, action: whiteboard.clear) { Image(systemName: "trash") }.disabled(whiteboard.drawing.isEmpty || whiteboard.isSending)
             }
             .font(.system(size: 14))
             .padding(.top, 9).padding(.bottom, 3)
@@ -162,6 +162,7 @@ final class PaperView: NSView {
     // MARK: - The pen
 
     override func mouseDown(with event: NSEvent) {
+        guard !whiteboard.isSending else { return }
         line = Drawing.Line(ink: whiteboard.ink, at: [])
         mouseDragged(with: event)
     }
