@@ -105,7 +105,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private val readAloud = MobileReadAloud(this)
-    private val discussion = MobileDiscussion(accountScope)
+    private val discussion: MobileDiscussion = MobileDiscussion(accountScope).apply {
+        ended = {
+            MobileTalkService.stop(this@MainActivity)
+            linger.begin()
+            updatePresencePolling()
+        }
+    }
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -318,7 +324,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             presenceJob?.cancel()
             presenceJob = null
             presence = scope to MobileHostPresence(read = {
-                fun current() = foreground && account === active && active.subject == owner && deviceListGenesis == genesis
+                fun current() = inUse && account === active && active.subject == owner && deviceListGenesis == genesis
                 val answer = active.hostPresence(owner, genesis, ::current)
                 if (managesList) accountScope.launch { if (current()) custody.secondCopies(answer.copies) }
                 answer.connected
@@ -328,10 +334,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         return presence?.second
     }
 
-    /** Polls only while Flutter shows a host list and Astation is in front. */
+    /** Polls only while Flutter needs it and Astation is in use. */
     private fun updatePresencePolling() {
         val polled = presence?.second
-        if (polled == null || !hostListShown || !foreground || account?.authorizing == true) {
+        if (polled == null || !hostListShown || !inUse || account?.authorizing == true) {
             presenceJob?.cancel()
             presenceJob = null
             return
@@ -587,7 +593,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             var initial = paired
             var retry = 2_000L
             val reconnecting = "Reconnecting to Station for host unlock requests."
-            while (current()) {
+            // Not again behind another app: hosts end their agents' channels as a new home link greets them, and a discussion
+            // needs those.
+            while (current() && (foreground || credential != null)) {
                 val started = android.os.SystemClock.elapsedRealtime()
                 try { relay.serve(hosts, initial) { if (current() && notice == reconnecting) { notice = null; publish() } } }
                 catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) { /* Retry a timed-out registration. */ }
@@ -1068,7 +1076,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "watchConversation", "loadEarlier", "leaveConversation" -> accountScope.launch {
                 try {
-                    require(call.argument<String>("context") == contextId && foreground)
+                    require(call.argument<String>("context") == contextId && inUse)
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     if (call.method == "leaveConversation") agentWorkspace(target)?.leave(target)
                     else {
@@ -1112,8 +1120,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun startTalk(call: MethodCall, result: MethodChannel.Result) {
+        if (!foreground) return result.error("talk_refused", MobileTalk.problem(""), null)
         try {
-            require(call.argument<String>("context") == contextId && foreground)
+            require(call.argument<String>("context") == contextId)
             val active = requireNotNull(account)
             val owner = requireNotNull(active.subject)
             val target = requireNotNull(call.argument<Map<*, *>>("target"))
@@ -1126,6 +1135,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             discussion.start(requireNotNull(call.argument<Int>("id")), target,
                 MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }, MobileAgoraVoice(this),
                 MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
+            if (discussion.isRunning) MobileTalkService.start(this, about["chat"].orEmpty(), discussion::end)
             result.success(null)
         } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
     }
@@ -1667,18 +1677,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         hosts.forEach { agentJobs[it]?.cancel() }
     }
 
-    /** In front, or stopped only by the device credential screen that asks for the connections, or by the window in which the
-     * owner picks files for a chat. */
-    private val agentsInUse get() = foreground || lingering != null || channelApproval.asking || filePickerActivity.waiting
+    /** In front, or left with a discussion running, which goes on needing the agents. */
+    private val inUse get() = foreground || discussion.isRunning
 
-    /** Keeps the links for half a minute after the app left the front, as iOS lets it: a quick look at another app
-     * interrupts nothing. The owner's confirmation counts for longer. */
-    private var lingering: Job? = null
-    private var leftAt = 0L
+    /** Or stopped only by the device credential screen that asks for the connections, or by the window in which the
+     * owner picks files for a chat. */
+    private val agentsInUse get() = inUse || linger.runs || channelApproval.asking || filePickerActivity.waiting
+
+    private val deviceLocked get() = getSystemService(KeyguardManager::class.java).isDeviceLocked
+
+    private val linger = MobileLinger(accountScope, android.os.SystemClock::elapsedRealtime, { inUse }, ::closeLinks)
 
     private fun closeLinks() {
-        lingering?.cancel()
-        lingering = null
         if (!agentsInUse) { disconnectAgents(); publish() }
         if (credential == null) homeJob?.cancel()
     }
@@ -1757,7 +1767,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun connectAgents(context: String, host: String, trust: Long): MobileAgentWorkspace {
         val active = requireNotNull(account)
         val owner = requireNotNull(active.subject)
-        require(context == contextId && hostDirectory[host] == trust && foreground && managerSetupAvailable &&
+        require(context == contextId && hostDirectory[host] == trust && inUse && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null)
         agentWorkspaces[host]?.takeIf { it.trust == trust && !it.profileReconnectRequired && (it.online || it.connecting) }
             ?.let { markUsed(it); return it }
@@ -1768,7 +1778,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val previous = agentJobs[host]
         lateinit var workspace: MobileAgentWorkspace
         fun current() = isKept(workspace) && contextId == context && account === active && active.subject == owner &&
-            agentsInUse && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+            agentsInUse && !isFinishing && !isDestroyed && (discussion.isRunning || !deviceLocked)
         workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos, fileSender, fileRows,
             ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
@@ -1789,7 +1799,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             var confirmed = false
             try {
                 val approved = channelApproval.confirm {
-                    confirmOwner("Connect to agents", "Allow this phone to connect to your hosts.")
+                    foreground && confirmOwner("Connect to agents", "Allow this phone to connect to your hosts.")
                 }
                 if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
                 confirmed = true
@@ -1799,7 +1809,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val membership = MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
                         try {
-                            Triple(identity.deviceId, membership, identity.promptJournal(active.config.station, membership, host, trust))
+                            Triple(identity.deviceId, membership, identity.promptJournal(active.config.station, membership, host, trust) { deviceLocked })
                         } catch (failure: Exception) { membership.close(); throw failure }
                     }
                 }
@@ -3232,11 +3242,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStart() {
         super.onStart()
-        // Android stops a background app's timers too, so the links may be older than they were meant to get.
-        if (lingering != null && android.os.SystemClock.elapsedRealtime() - leftAt >= 30_000) closeLinks()
+        linger.stop()
         foreground = true
-        lingering?.cancel()
-        lingering = null
         channelApproval.cameBack()
         updatePresencePolling()
         refreshHosts()
@@ -3273,14 +3280,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStop() {
         // The device credential screen stops this activity too.
-        if (credential == null) { integrationReview = null; managerKeysAsked = false; discussion.appLeft() }
+        if (credential == null) { integrationReview = null; managerKeysAsked = false }
         retireVerifierCheck()
         deviceRoundJob?.cancel()
         deviceRoundHead = null
         foreground = false
-        leftAt = android.os.SystemClock.elapsedRealtime()
-        lingering?.cancel()
-        lingering = accountScope.launch { delay(30_000); lingering = null; closeLinks() }
+        linger.begin()
         directoryJob?.cancel()
         updatePresencePolling()
         channelApproval.left()

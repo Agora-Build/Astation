@@ -183,7 +183,8 @@ class _Ask extends StatelessWidget {
         children: [
           Text(
             'Talk about the work in any language. When you decide something, '
-            'the voice AI gives it to ${talk.agent}.',
+            'the voice AI gives it to ${talk.agent}. It goes on when you leave '
+            'Astation, until you end it.',
           ),
           const Text(
             'From this repo, Atem will share:',

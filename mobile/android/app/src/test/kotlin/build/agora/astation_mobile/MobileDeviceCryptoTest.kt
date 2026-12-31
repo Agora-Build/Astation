@@ -45,6 +45,27 @@ class MobileDeviceCryptoTest {
         assertEquals(3, prompts)
     }
 
+    /** A discussion's host whose link breaks while Astation is away. */
+    @Test fun behindAnotherAppNobodyIsAsked() = kotlinx.coroutines.runBlocking {
+        var now = 100L
+        var prompts = 0
+        var front = true
+        val approval = MobileChannelApproval(this) { now }
+        suspend fun connects() = approval.confirm { front && true.also { prompts++ } }
+        assertTrue(connects())
+        front = false
+        approval.left()
+        now += 899_999
+        assertTrue(connects())
+        now += 1
+        assertFalse(connects())
+        assertEquals(1, prompts)
+        approval.cameBack()
+        front = true
+        assertTrue(connects())
+        assertEquals("the owner is back", 2, prompts)
+    }
+
     /** An approval of its own, whose answer may still need a channel. */
     @Test fun aFreshConfirmationAlwaysAsksAndCountsForTheChannels() = kotlinx.coroutines.runBlocking {
         var prompts = 0

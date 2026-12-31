@@ -1,5 +1,20 @@
 import Foundation
 
+/// The sign-in of a discussion's line. A locked phone can't read the saved one, so a line that drops meanwhile comes
+/// back with the token it had.
+@MainActor
+final class RemoteTalkToken {
+    private let read: () async throws -> String
+    private var last: String?
+
+    init(read: @escaping () async throws -> String) { self.read = read }
+
+    func current() async throws -> String {
+        do { last = try await read() } catch AccountLoginError.storage where last != nil {}
+        return last ?? ""
+    }
+}
+
 /// A real-time discussion's line to the Station. It comes back after a drop, for as long as the Station waits; what
 /// the app says meanwhile goes along then.
 @MainActor

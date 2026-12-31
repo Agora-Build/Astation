@@ -5,15 +5,171 @@ import XCTest
 @testable import AstationRemote
 @testable import Runner
 
+private let genie = RemoteWorkHost(account: "account", device: "genie", trust: 3)
+
+/// A connection that never gets further than being there.
+@MainActor
+private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgentWorkspace {
+  PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), files: sender,
+    membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
+    openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
+    current: { true }, changed: {})
+}
+
 #if targetEnvironment(simulator) // It makes a device identity in the Keychain, for an account that isn't real.
 @MainActor
 final class RunnerTests: XCTestCase {
   private final class Messenger: NSObject, FlutterBinaryMessenger {
+    private var handlers: [String: FlutterBinaryMessageHandler] = [:]
     func send(onChannel channel: String, message: Data?) {}
     func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply?) {}
     func setMessageHandlerOnChannel(_ channel: String,
-      binaryMessageHandler handler: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection { 0 }
+      binaryMessageHandler handler: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection {
+      handlers[channel] = handler
+      return 0
+    }
     func cleanUpConnection(_ connection: FlutterBinaryMessengerConnection) {}
+
+    /// What Flutter gets: a value or a `FlutterError`.
+    func call(_ method: String, _ arguments: [String: Any] = [:]) async -> Any? {
+      let codec = FlutterStandardMethodCodec.sharedInstance()
+      let call = codec.encode(FlutterMethodCall(methodName: method, arguments: arguments))
+      return await withCheckedContinuation { answer in
+        handlers["build.agora.astation/mobile.v1"]?(call) { answer.resume(returning: $0.flatMap { codec.decodeEnvelope($0) }) }
+      }
+    }
+  }
+
+  private final class Voice: RemoteTalkVoice {
+    var received: (Data) -> Void = { _ in }
+    var failed: (String) -> Void = { _ in }
+    private(set) var left = false
+    func join(_ started: RemoteTalkReply.Started) {}
+    func setMuted(_ muted: Bool) {}
+    func leave() { left = true }
+  }
+
+  private final class Line: RemoteTalkLink {
+    var heard: (RemoteTalkReply) -> Void = { _ in }
+    private(set) var stopped = false
+    func start(about: String, agent: String, chat: String, language: String) {}
+    func send(_ request: RemoteTalkRequest) {}
+    func stop() { stopped = true }
+  }
+
+  private final class Chat: RemoteTalkChat {
+    var context = RemoteTalkContext(agent: "Claude", chat: "Portal", group: nil, repo: nil, host: "Genie", status: "", messages: [])
+    var hasNews = false
+    var approvals: Set<String> = []
+    func send(_ text: String) throws -> String { "" }
+    func delivery(of message: String) -> RemoteTalkDelivery { .sending }
+  }
+
+  /// Signed in, with a host and a discussion that began.
+  private func talking(_ messenger: Messenger = Messenger()) throws -> (bridge: MobileWorkspaceBridge, line: Line, voice: Voice) {
+    let bridge = MobileWorkspaceBridge(messenger: messenger)
+    let login = try MobileAccountLogin(development: true)
+    login.subject = "runner-tests"
+    bridge.accountLogin = login
+    bridge.agents = [workspace()]
+    let line = Line(), voice = Voice()
+    bridge.discussion.start(1, about: [:], chat: Chat(), voice: voice, link: line, language: "en")
+    line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
+    return (bridge, line, voice)
+  }
+
+  private func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: nil) }
+
+  override func tearDown() async throws {
+    await MainActor.run { PhoneLock.isLocked = { !UIApplication.shared.isProtectedDataAvailable } }
+  }
+
+  func testADiscussionKeepsTheHostsConnectedWhileAstationIsAway() throws {
+    let (bridge, line, voice) = try talking()
+    post(UIApplication.didEnterBackgroundNotification)
+    XCTAssertTrue(bridge.discussion.isRunning)
+    XCTAssertEqual(bridge.lingering, .invalid, "the 30 seconds haven't begun")
+    // The phone locks.
+    PhoneLock.isLocked = { true }
+    post(UIApplication.protectedDataWillBecomeUnavailableNotification)
+    XCTAssertEqual(bridge.agents.count, 1)
+    XCTAssertTrue(bridge.agents[0].connecting)
+
+    PhoneLock.isLocked = { false }
+    post(UIApplication.didBecomeActiveNotification)
+    XCTAssertTrue(bridge.discussion.isRunning)
+    XCTAssertEqual(bridge.agents.count, 1)
+    XCTAssertFalse(line.stopped || voice.left)
+
+    // Quiet, in the background.
+    post(UIApplication.didEnterBackgroundNotification)
+    bridge.discussion.end("The discussion ended because it was quiet.")
+    XCTAssertTrue(line.stopped && voice.left)
+    XCTAssertNotEqual(bridge.lingering, .invalid, "they begin now")
+    XCTAssertEqual(bridge.agents.count, 1)
+    post(UIApplication.didBecomeActiveNotification)
+    XCTAssertEqual(bridge.lingering, .invalid)
+    XCTAssertEqual(bridge.agents.count, 1)
+  }
+
+  func testWithoutADiscussionTheHostsGoAsBefore() throws {
+    let (bridge, _, _) = try talking()
+    bridge.discussion.end()
+    XCTAssertEqual(bridge.lingering, .invalid, "Astation is in front")
+    post(UIApplication.didEnterBackgroundNotification)
+    XCTAssertNotEqual(bridge.lingering, .invalid)
+    XCTAssertEqual(bridge.agents.count, 1)
+    post(UIApplication.protectedDataWillBecomeUnavailableNotification)
+    XCTAssertTrue(bridge.agents.isEmpty)
+    XCTAssertEqual(bridge.lingering, .invalid)
+  }
+
+  func testSigningOutEndsADiscussionInTheBackground() async throws {
+    let messenger = Messenger()
+    let (bridge, line, voice) = try talking(messenger)
+    post(UIApplication.didEnterBackgroundNotification)
+    _ = await messenger.call("signOut")
+    XCTAssertFalse(bridge.discussion.isRunning)
+    XCTAssertTrue(line.stopped && voice.left)
+    XCTAssertTrue(bridge.agents.isEmpty)
+    XCTAssertEqual(bridge.lingering, .invalid)
+  }
+
+  func testADiscussionStartsOnlyInFront() async throws {
+    let messenger = Messenger()
+    let (bridge, line, _) = try talking(messenger)
+    bridge.discussion.end()
+    // One that hasn't begun yet can't listen from behind another app.
+    bridge.discussion.start(2, about: [:], chat: Chat(), voice: Voice(), link: line, language: "en")
+    XCTAssertTrue(bridge.discussion.isRunning)
+    post(UIApplication.didEnterBackgroundNotification)
+    XCTAssertFalse(bridge.discussion.isRunning)
+
+    bridge.agents = []
+    let context = (await messenger.call("readState") as? [String: Any])?["context"] as? String
+    bridge.agents = [workspace()]
+    let start: [String: Any] = ["context": context ?? "", "id": 3, "target": ["host": genie.atem_device_id], "about": [String: String]()]
+    var refused = await messenger.call("startTalk", start) as? FlutterError
+    XCTAssertEqual(refused?.message, "The discussion couldn’t start. Try again.")
+    post(UIApplication.didBecomeActiveNotification)
+    refused = await messenger.call("startTalk", start) as? FlutterError
+    XCTAssertEqual(refused?.message, "This chat can’t be sent to right now.", "it got as far as the chat")
+  }
+
+  func testWhatALockedPhoneCantSaveIsSavedLater() throws {
+    let account = "runner-tests-" + UUID().uuidString
+    let fence = { AtemSessionHostFence(account: "account", device: $0, trust: 3) }
+    var store: RemoteRecoveryStore? = try RemoteRecoveryStore(accountID: account, operation: "phone-chat-receipts")
+    var journal: AtemSessionJournal? = PhoneAgentWorkspace.journal(in: store!)
+    PhoneLock.isLocked = { true }
+    try journal?.update { $0.hosts.append(fence("genie")) }
+    XCTAssertEqual(journal?.loadFailed, false)
+    XCTAssertNil(try store?.read())
+    PhoneLock.isLocked = { false }
+    try journal?.update { $0.hosts.append(fence("truck")) }
+    (journal, store) = (nil, nil)
+    let again = PhoneAgentWorkspace.journal(in: try RemoteRecoveryStore(accountID: account, operation: "phone-chat-receipts"))
+    XCTAssertEqual(again.snapshot.hosts.map(\.device), ["genie", "truck"])
   }
 
   /// A running check, or the setup screen as it closes, holds the protected store's lock.
@@ -235,16 +391,12 @@ final class PhoneChatFilesTests: XCTestCase {
 
   func testAMessageThatIsTooLongIsNotTaken() {
     let sender = ChatFileSender()
-    let host = RemoteWorkHost(account: "account", device: "genie", trust: 3)
-    let workspace = PhoneAgentWorkspace(owner: "owner", host: host, deviceID: "phone", tasks: RemoteAgentTasks(host: host), files: sender,
-      membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
-      openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
-      current: { true }, changed: {})
+    let connection = workspace(sender)
     // Two bytes for each letter.
-    XCTAssertThrowsError(try workspace.send([:], text: String(repeating: "é", count: 16_385), files: [])) {
+    XCTAssertThrowsError(try connection.send([:], text: String(repeating: "é", count: 16_385), files: [])) {
       XCTAssertEqual($0.localizedDescription, "This message is too long.")
     }
-    XCTAssertThrowsError(try workspace.send([:], text: String(repeating: "é", count: 16_384), files: [])) {
+    XCTAssertThrowsError(try connection.send([:], text: String(repeating: "é", count: 16_384), files: [])) {
       XCTAssertNotEqual($0.localizedDescription, "This message is too long.")
     }
     XCTAssertTrue(sender.messages.isEmpty)

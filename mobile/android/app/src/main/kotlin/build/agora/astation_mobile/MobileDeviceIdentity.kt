@@ -370,12 +370,12 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long): MobilePromptJournal {
+    fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long, locked: () -> Boolean): MobilePromptJournal {
         checkStorage()
         require(log.host(host)?.hostTrustGen == trust.toULong())
         val fields = listOf("astation-phone-prompts-v1", scope, deviceId, station, log.accountId(), log.genesisHash(), host, trust.toString())
         return MobilePromptJournal.open(File(context.noBackupFilesDir, RECEIPTS),
-            hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
+            hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey(), locked)
     }
 
     private fun lastChatSlot(station: String, genesis: String) =

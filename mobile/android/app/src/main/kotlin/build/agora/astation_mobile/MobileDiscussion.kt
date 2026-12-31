@@ -1,12 +1,15 @@
 package build.agora.astation_mobile
 
-import android.app.Activity
 import android.media.AudioManager
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
 import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
+import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.EventChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -22,6 +25,9 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
     private var target: Map<*, *> = emptyMap<String, Any>()
     private var update: Job? = null
     private var sink: EventChannel.EventSink? = null
+    val isRunning get() = talk?.isOver == false
+    /** It is over, whatever ended it. */
+    var ended: () -> Unit = {}
 
     fun start(id: Int, target: Map<*, *>, chat: MobileTalkChat, voice: MobileTalkVoice, link: MobileTalkLink, language: String) {
         end()
@@ -39,9 +45,6 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
         showNow()
     }
 
-    /** The app isn't on the screen any more. A fingerprint window or the notification panel doesn't stop it. */
-    fun appLeft() = end("The discussion ended when you left Astation.")
-
     /** Something of the chat has changed. */
     fun refresh() { talk?.refresh() }
     fun setMuted(muted: Boolean) { talk?.mute(muted) }
@@ -58,7 +61,7 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
         update = null
         val talk = talk ?: return
         sink?.success(talk.presentation + mapOf("id" to id, "target" to target))
-        if (talk.isOver) this.talk = null
+        if (talk.isOver) { this.talk = null; ended() }
     }
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { this.sink = sink; showNow() }
@@ -67,11 +70,12 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
 
 /** A discussion's voice on this phone: Agora's engine with the phone's own microphone. It is there only meanwhile, so
  * that voice input and "Listen" find the sound as they left it. */
-internal class MobileAgoraVoice(private val activity: Activity) : MobileTalkVoice {
+internal class MobileAgoraVoice(private val activity: FlutterActivity) : MobileTalkVoice {
     override var received: (ByteArray) -> Unit = {}
     override var failed: (String) -> Unit = {}
     private var engine: RtcEngine? = null
     private var joined = false
+    private var interrupted = false
     private val audio by lazy { activity.getSystemService(AudioManager::class.java) }
     private val focus = AudioManager.OnAudioFocusChangeListener {}
 
@@ -89,6 +93,7 @@ internal class MobileAgoraVoice(private val activity: Activity) : MobileTalkVoic
                 mLogConfig = RtcEngineConfig.LogConfig().apply { level = Constants.LOG_LEVEL_NONE }
             })
             this.engine = engine
+            activity.lifecycle.addObserver(left)
             // Other sound waits meanwhile. The new request form needs Android 8.
             @Suppress("DEPRECATION")
             audio.requestAudioFocus(focus, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -108,6 +113,7 @@ internal class MobileAgoraVoice(private val activity: Activity) : MobileTalkVoic
     override fun leave() {
         val engine = engine ?: return
         this.engine = null
+        activity.lifecycle.removeObserver(left)
         engine.leaveChannel()
         RtcEngine.destroy()
         @Suppress("DEPRECATION")
@@ -121,10 +127,19 @@ internal class MobileAgoraVoice(private val activity: Activity) : MobileTalkVoic
         override fun onStreamMessage(uid: Int, streamId: Int, data: ByteArray?) = heard { received(data ?: return@heard) }
         override fun onError(code: Int) = heard { if (!joined) failed(REFUSED) }
         override fun onLocalAudioStateChanged(state: Int, reason: Int) = heard {
-            if (state == Constants.LOCAL_AUDIO_STREAM_STATE_FAILED && reason != Constants.LOCAL_AUDIO_STREAM_REASON_INTERRUPTED)
-                failed("This phone couldn’t listen, so the discussion ended.")
+            val failure = state == Constants.LOCAL_AUDIO_STREAM_STATE_FAILED
+            interrupted = failure && reason == Constants.LOCAL_AUDIO_STREAM_REASON_INTERRUPTED
+            if (failure && !(interrupted && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))) failed(DEAF)
         }
     }
 
-    private companion object { val REFUSED = MobileTalk.problem("agora_refused") }
+    /** In front the engine listens again after a call. Behind another app a call ends it, as on the iPhone. */
+    private val left = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) { if (interrupted) failed(DEAF) }
+    }
+
+    private companion object {
+        val REFUSED = MobileTalk.problem("agora_refused")
+        const val DEAF = "This phone couldn’t listen, so the discussion ended."
+    }
 }

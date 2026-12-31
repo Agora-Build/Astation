@@ -89,6 +89,15 @@ void main() {
     expect(title, findsNothing);
   }
 
+  void leave(WidgetTester tester) => tester.binding
+    ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.paused);
+  void comeBack(WidgetTester tester) => tester.binding
+    ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
   Color? colour(WidgetTester tester, Finder button) => tester
       .widget<IconButton>(
         find.ancestor(of: button, matching: find.byType(IconButton)).first,
@@ -202,7 +211,8 @@ void main() {
     expect(
       find.text(
         'Talk about the work in any language. When you decide something, the '
-        'voice AI gives it to Claude.',
+        'voice AI gives it to Claude. It goes on when you leave Astation, '
+        'until you end it.',
       ),
       findsOneWidget,
     );
@@ -510,7 +520,7 @@ void main() {
 
   for (final why in [
     'The discussion ended because it was quiet.',
-    'The discussion ended when you left Astation.',
+    'This phone couldn’t listen, so the discussion ended.',
     'The connection to your Station was lost.',
   ]) {
     testWidgets('it stays with its words: $why', (tester) async {
@@ -537,22 +547,79 @@ void main() {
     });
   }
 
+  testWidgets('it goes on when Astation is left, with the same panel', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    leave(tester);
+    await tester.idle();
+    expect(gateway.talkCalls, isEmpty);
+    expect(gateway.awakeFor, hasLength(1));
+    gateway.tell(
+      entries: [
+        ...talked,
+        const TalkEntry(8, TalkEntryKind.voice, 'I read the chat again.'),
+      ],
+    );
+    await tester.idle();
+    comeBack(tester);
+    await pump(tester);
+    expect(find.text('I read the chat again.'), findsOneWidget);
+    expect(find.byTooltip('End'), findsOneWidget);
+    expect(gateway.talks, hasLength(1));
+    expect(gateway.talkCalls, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('ended from its notification, nothing is left of it', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    leave(tester);
+    gateway.tell(phase: TalkPhase.over);
+    await tester.idle();
+    comeBack(tester);
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(colour(tester, wave), AppColors.sage);
+    expect(gateway.awakeFor, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('it doesn’t start once Astation was left', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await tester.tap(find.byTooltip('End'));
+    await tester.pumpAndSettle();
+    final repo = gateway.repoBarrier = Completer<void>();
+    await tester.tap(wave);
+    await tester.pump();
+    leave(tester);
+    repo.complete();
+    await tester.idle();
+    comeBack(tester);
+    await pump(tester);
+    expect(
+      find.text('The discussion couldn’t start. Try again.'),
+      findsOneWidget,
+    );
+    expect(gateway.talks, hasLength(1));
+    await close(tester, gateway);
+  });
+
   testWidgets('swept down, the chat says why it ended', (tester) async {
     final gateway = await open(tester);
     await start(tester, gateway);
     await sweepDown(tester);
-    const why = 'The discussion ended when you left Astation.';
-    tester.binding
-      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-      ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
-      ..handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    const why = 'The discussion ended because it was quiet.';
+    leave(tester);
     gateway.tell(phase: TalkPhase.over, why: why);
     await tester.idle();
     expect(find.text(why), findsNothing);
-    tester.binding
-      ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
-      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    comeBack(tester);
     await pump(tester);
     expect(find.text(why), findsOneWidget);
     expect(colour(tester, wave), AppColors.sage);

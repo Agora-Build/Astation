@@ -7,6 +7,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
+import 'support/talk.dart';
 
 void main() {
   final clock = DateTime.utc(2026, 11, 3, 12);
@@ -843,6 +844,48 @@ void main() {
       await pumpEventQueue();
       expect(launched.connects, ['genie-preview']);
       expect(app.error, isNull);
+    });
+
+    test('a host that drops during a talk comes back also outside', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final (launched, app) = await launch((_) {});
+      final context = launched.state().context;
+      const chat = PreviewGateway.claude;
+      await app.selectConversation(chat);
+      await app.talk.open(chat);
+      app.talk.allow();
+      await pumpEventQueue();
+      expect(app.talk.running.value, isTrue);
+      app.showHostList(true);
+      await app.setForeground(false);
+      expect(launched.presenceWatches.last, (context, false));
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, ['genie-preview']);
+      expect(launched.presenceWatches.last, (context, true));
+      launched.back();
+      await pumpEventQueue();
+      expect(app.selected, chat, reason: 'the talk stays with its chat');
+      expect(launched.talkCalls, isEmpty);
+
+      // Over, it is as without one.
+      launched.tell(phase: TalkPhase.over, why: 'It was quiet.');
+      await pumpEventQueue();
+      time = time.add(const Duration(minutes: 1));
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, ['genie-preview']);
+      await app.setForeground(true);
+      expect(launched.connects, hasLength(2));
+    });
+
+    test('a host that drops outside without a talk waits', () async {
+      final (launched, app) = await launch((_) {});
+      await app.setForeground(false);
+      launched.drop(HostStatus.disconnected);
+      await pumpEventQueue();
+      expect(launched.connects, isEmpty);
+      expect(launched.presenceWatches, isEmpty);
     });
 
     test('a try that fails is made once more, by a newer answer', () async {

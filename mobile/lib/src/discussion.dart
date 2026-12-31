@@ -105,6 +105,9 @@ class Discussion extends ChangeNotifier {
   }
 
   Future<void> _start() async {
+    if (!_controller.foreground) {
+      return _refuse('The discussion couldn’t start. Try again.');
+    }
     final run = _run, target = _target!;
     page = TalkPage.talk;
     running.value = true;

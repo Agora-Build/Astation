@@ -74,7 +74,13 @@ final class PhoneRecentChats {
   }
 }
 
-/// One host's foreground member channel. The UI names the login subject. Only the signed
+/// Whether what this phone protects can't be read now. Tests lock it.
+@MainActor
+enum PhoneLock {
+  static var isLocked = { !UIApplication.shared.isProtectedDataAvailable }
+}
+
+/// One host's member channel. The UI names the login subject. Only the signed
 /// membership and welcome supply the protocol's account, host and attachment.
 @MainActor
 final class PhoneAgentWorkspace {
@@ -142,12 +148,16 @@ final class PhoneAgentWorkspace {
   private var reviewedRules: [AtemSessionTarget: [String: Review<AtemApprovalRule>]] = [:]
 
   static func protectedJournal(_ log: MembershipLog, _ deviceID: String) throws -> AtemSessionJournal {
-    let store = try RemoteRecoveryStore(chatReceiptsAccount: log.accountId(), genesisHash: log.genesisHash(), deviceID: deviceID)
-    return AtemSessionJournal(load: {
+    journal(in: try RemoteRecoveryStore(chatReceiptsAccount: log.accountId(), genesisHash: log.genesisHash(), deviceID: deviceID))
+  }
+
+  /// What comes while the phone is locked is saved with the next change after that.
+  static func journal(in store: RemoteRecoveryStore) -> AtemSessionJournal {
+    AtemSessionJournal(load: {
       guard let data = try store.read() else { return .init() }
       guard data.count <= 4_194_304 else { throw AtemSessionJSON.Invalid.limit }
       return try JSONDecoder().decode(AtemSessionJournal.Snapshot.self, from: data)
-    }, save: { try store.write(JSONEncoder().encode($0)) })
+    }, save: { if !PhoneLock.isLocked() { try store.write(JSONEncoder().encode($0)) } })
   }
 
   init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, files: ChatFileSender,
@@ -169,7 +179,7 @@ final class PhoneAgentWorkspace {
     self.changed = changed
   }
 
-  private var isCurrent: Bool { !closed && current() && UIApplication.shared.isProtectedDataAvailable }
+  private var isCurrent: Bool { !closed && current() }
 
   static func counter(_ value: Any?) -> UInt64? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -753,7 +763,8 @@ final class PhoneAgentWorkspace {
 
   private func canSend(to target: AtemSessionTarget) throws -> Bool {
     guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target) else { return false }
-    return matches(try membership())
+    // A locked phone can't read its device list, and so hasn't changed it.
+    return try PhoneLock.isLocked() || matches(membership())
   }
 
   /// The open chat for a discussion about it, which outlives this connection: `connection` finds the one that is there now.
