@@ -673,6 +673,10 @@ impl RelayHub {
         self.inner.health.replicas()
     }
 
+    pub(crate) fn is_live(&self, replica_id: &str) -> bool {
+        self.inner.health.is_live(replica_id)
+    }
+
     /// A directory entry on a replica without a live presence key is gone.
     fn without_dead_replicas(&self, mut room: RoomInfo) -> RoomInfo {
         let health = &self.inner.health;
