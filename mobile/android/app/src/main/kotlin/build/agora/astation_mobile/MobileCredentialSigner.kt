@@ -52,5 +52,12 @@ internal class MobileCredentialSigner(private val keyId: String, private val inF
                 throw MobileDeviceIdentityFailure("invalid_signing_request")
             if (fresh && !confirmed) throw MobileDeviceIdentityFailure("confirmation_required")
         }
+
+        /** A command statement the shared core built, under [keyId]: only one the owner has just [confirmed]. */
+        fun validateCommand(request: SignRequest, keyId: String, confirmed: Boolean) {
+            if (request.purpose != SigningPurpose.COMMAND || !request.freshConfirmation || request.keyId != keyId ||
+                request.label != "atem-command-v1" || request.bodyJson != null) throw MobileDeviceIdentityFailure("invalid_signing_request")
+            if (!confirmed) throw MobileDeviceIdentityFailure("confirmation_required")
+        }
     }
 }

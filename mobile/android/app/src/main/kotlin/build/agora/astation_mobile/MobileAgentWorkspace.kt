@@ -84,10 +84,10 @@ internal object MobileAgentLimit {
         if (connected.size < HOSTS) null else connected.first { it != chat }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos]
- * and [files] outlive it. */
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos],
+ * [commands] and [files] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, override val host: String, val trust: Long, private val tasks: MobileHostTasks,
-    private val needs: MobileAgentNeeds, private val repos: MobileHostRepos,
+    private val needs: MobileAgentNeeds, private val repos: MobileHostRepos, private val commands: MobileSessionCommands,
     private val files: MobileChatFileSender, private val fileRows: MobileChatFileRows,
     private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileTalkHost {
     /** What the rest of the app hears of this host. */
@@ -155,6 +155,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         head = log.head().hash
         socket = relay
         val client = ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, device, device, null), null)
+        val commandLink = object : MobileSessionCommandLink {
+            override fun commandsOnRequest(now: Long) = client.commandsOnRequest(log, now.toULong())
+            override fun commandRunRequest(session: String, text: String, now: Long) = client.commandRunRequest(log, session, text, now.toULong())
+            override fun perform(operation: MobileCommandOperation) = sendCommand(operation)
+        }
         client.use {
             core = client
             try {
@@ -180,6 +185,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
                     relay::frame, tasks, manages && "host.activity" in info.features, ::changed, listener::needsChanged, agentNeeds = needs)
                 this.items = items
+                commands.connected(commandLink, info.runtimeGen, "host.commands" in info.features && "control" in info.permissions, manages)
                 changed()
                 coroutineScope {
                     launch { items.follow() }
@@ -218,6 +224,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 launches = null
                 items?.disconnect()
                 items = null
+                commands.disconnected(commandLink)
                 listener.creds(MobileCustody.ChannelEvent.Closed)
                 listener.needsChanged()
                 core = null
@@ -276,6 +283,22 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val relay = requireNotNull(socket)
         // A sealed frame that doesn't go leaves a gap the host refuses.
         return try { relay.frame(outgoing.frame); outgoing.id } catch (_: Exception) { relay.close(); null }
+    }
+
+    private fun sendCommand(operation: MobileCommandOperation): String {
+        val client = core
+        val relay = socket
+        if (client == null || relay == null || !current() || finished || now() >= authorizedUntil) throw MobileCommandLinkClosed()
+        val now = now().toULong()
+        val outgoing = when (operation) {
+            is MobileCommandOperation.Set -> client.sendCommandsSet(operation.on, now)
+            is MobileCommandOperation.Open -> client.sendCommandOpen(operation.session, now)
+            is MobileCommandOperation.Run -> client.sendCommandRun(operation.signed, now)
+            is MobileCommandOperation.Stop -> client.sendCommandStop(operation.session, operation.run, now)
+            is MobileCommandOperation.Read -> client.sendCommandRead(operation.session, operation.run, operation.from, now)
+        }
+        try { relay.frame(outgoing.frame) } catch (_: Exception) { relay.close(); throw MobileCommandLinkClosed() }
+        return outgoing.id
     }
 
     override fun openFile(target: MobileChatTarget, file: MobileChatFile) = sendFile(target) {
@@ -523,6 +546,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 hostExchanges[event.re]?.answer?.completeExceptionally(HostWorkRefused(event.code))
                 items?.refused(event.re, event.code)
                 event.re?.let { listener.creds(MobileCustody.ChannelEvent.Refused(it, event.code)) }
+                event.re?.let { commands.refused(it, event.code, event.detail) }
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
@@ -542,6 +566,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op in CREDS ->
                     listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
+                event.family == "session" && commands.receive(event.op, event.json) -> Unit
                 event.family == "session" && event.op == "load" -> {
                     val said = runCatching { loadRead(event.json) }.getOrNull()
                     if (said != null && said != load) { load = said; update = true }

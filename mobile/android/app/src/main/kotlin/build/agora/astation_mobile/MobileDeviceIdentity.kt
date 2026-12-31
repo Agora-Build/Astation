@@ -660,6 +660,15 @@ internal class MobileDeviceIdentity private constructor(
         return sign(request.input)
     }
 
+    /** A shell command for a host, or the switch that allows them, as the shared core built it. [confirmed]: the owner just
+     * confirmed this one. */
+    @Synchronized
+    fun signCommand(request: SignRequest, confirmed: Boolean): ByteArray {
+        MobileCredentialSigner.validateCommand(request, deviceId, confirmed)
+        checkStorage()
+        return sign(request.input)
+    }
+
     private fun labelled(input: ByteArray, name: String): Boolean {
         val label = name.toByteArray(Charsets.UTF_8)
         val prefix = java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
