@@ -51,9 +51,9 @@ final class ClaudeQuestionWireTests: XCTestCase {
 
     func testAnAnswerIsCheckedAgainstItsQuestion() {
         XCTAssertTrue(AtemAnswer(options: [1]).fits(merge))
-        XCTAssertTrue(AtemAnswer(text: "Only the first one.\nThe second needs a test.").fits(merge))
+        XCTAssertTrue(AtemAnswer(text: "Only the first one.\n\tThe second needs a test.").fits(merge))
         for bad in [AtemAnswer(), AtemAnswer(options: [0, 1]), AtemAnswer(options: [0], text: "and more"), AtemAnswer(options: [2]),
-                    AtemAnswer(options: [-1]), AtemAnswer(text: ""), AtemAnswer(text: long(2049)), AtemAnswer(text: "a\tb")] {
+                    AtemAnswer(options: [-1]), AtemAnswer(text: ""), AtemAnswer(text: long(2049)), AtemAnswer(text: "a\rb")] {
             XCTAssertFalse(bad.fits(merge), "\(bad)")
         }
         for good in [AtemAnswer(options: [0]), AtemAnswer(options: [0, 2]), AtemAnswer(options: [0, 1, 2], text: long(2048)), AtemAnswer(text: "none")] {

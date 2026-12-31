@@ -51,7 +51,7 @@ struct AtemAnswer: Codable, Equatable {
 
     var valid: Bool {
         options.allSatisfy { (0..<AtemQuestion.mostOptions).contains($0) } && zip(options, options.dropFirst()).allSatisfy { $0 < $1 }
-            && text.map { AtemApprovalRequest.text($0, minimum: 1, maximum: Self.mostBytes, newlines: true) } != false
+            && text.map { AtemApprovalRequest.text($0, minimum: 1, maximum: Self.mostBytes, newlines: true, tabs: true) } != false
             && (!options.isEmpty || text != nil)
     }
 
