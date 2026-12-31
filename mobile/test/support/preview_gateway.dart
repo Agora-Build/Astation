@@ -1060,6 +1060,17 @@ class PreviewGateway implements AstationGateway {
   final Map<String, _SignInLaunch> _signIns = {};
   String? lastDecision;
   String? lastRule;
+  String? lastMessage;
+  List<AskAnswer>? lastAnswers;
+
+  /// Claude's question or plan, the only card then.
+  ApprovalRequest? askCard;
+
+  /// What the host makes of an answer to it.
+  Future<CommandResult> Function()? onAnswer;
+
+  /// This phone may write to Claude.
+  bool writes = true;
   Uri? lastExternal;
 
   /// What stands above Codex's messages, and the older ones already loaded.
@@ -1303,7 +1314,7 @@ class PreviewGateway implements AstationGateway {
                   ? 'I need your approval to run the test suite.'
                   : '',
               connected: true,
-              canControl: true,
+              canControl: writes,
               model: claudeModel,
               models: const ['sonnet', 'opus'],
               signInNeeded: claudeSignInNeeded,
@@ -1313,6 +1324,8 @@ class PreviewGateway implements AstationGateway {
     profiles: !_listed ? const [] : profiles,
     approvals: !_listed
         ? const []
+        : askCard != null
+        ? [askCard!]
         : [
             ApprovalRequest(
               id: 'approval-test',
@@ -1839,10 +1852,14 @@ class PreviewGateway implements AstationGateway {
     String decision, {
     String? ruleId,
     String? message,
+    List<AskAnswer>? answers,
   }) async {
     commandCount++;
     lastDecision = decision;
     lastRule = ruleId;
+    lastMessage = message;
+    lastAnswers = answers;
+    if (onAnswer case final onAnswer?) return onAnswer();
     answered.add(request.id);
     if (decision == 'allowAlways') {
       rules.add(

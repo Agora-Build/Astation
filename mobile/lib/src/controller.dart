@@ -12,6 +12,7 @@ import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
+import 'questions.dart';
 import 'read_aloud.dart';
 import 'rewrite.dart';
 import 'voice_input.dart';
@@ -241,6 +242,31 @@ class WorkspaceController extends ChangeNotifier {
           ? a.target.key.compareTo(b.target.key)
           : byActivity;
     });
+  }
+
+  // What is chosen and typed on each open question or plan.
+  final Map<String, AskDraft> _askDrafts = {};
+  AskDraft askDraft(ApprovalRequest request) {
+    final kept = _askDrafts[request.key];
+    return kept != null && kept.ask == request.ask
+        ? kept
+        : _askDrafts[request.key] = AskDraft(request.target, request.ask!);
+  }
+
+  String? _askToShow;
+
+  /// Opens the chat at the card of [request].
+  Future<void> openAsk(ApprovalRequest request) {
+    _askToShow = request.key;
+    _chatTabs.remove(request.target);
+    return selectConversation(request.target);
+  }
+
+  /// Whether [request]'s card is the one to show, once.
+  bool takeAskToShow(ApprovalRequest request) {
+    if (_askToShow != request.key) return false;
+    _askToShow = null;
+    return true;
   }
 
   Conversation? conversation(AgentTarget target) {
@@ -779,6 +805,7 @@ class WorkspaceController extends ChangeNotifier {
       voice.cancel();
       rewriter.clear();
       _walks.clear();
+      _askDrafts.clear();
       _clearFiles();
       _clearTaskChoices();
       _previews.clear();
@@ -877,6 +904,7 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
     _walks.removeWhere((target, _) => ended(target));
+    _askDrafts.removeWhere((_, draft) => ended(draft.target));
     _files.removeWhere((target, files) {
       if (!ended(target)) return false;
       _dropFiles(files);
@@ -2050,22 +2078,26 @@ class WorkspaceController extends ChangeNotifier {
     String decision, {
     ApprovalRule? rule,
     String? message,
+    List<AskAnswer>? answers,
   }) async {
     final current = _pendingReview(request);
     if (current == null || !current.canAnswer || !request.canAnswer) {
       return null;
     }
-    if (message != null &&
-        (decision != 'deny' ||
-            utf8.encode(message).length > 512 ||
-            message.runes.any(
-              (c) => (c < 32 && c != 10) || (c >= 127 && c <= 159),
-            ))) {
-      error = 'Use a denial message of up to 512 UTF-8 bytes with no control characters except line breaks.';
+    if (message != null && (decision != 'deny' || !Ask.fits(message))) {
+      error =
+          'Use a denial message of up to ${Ask.maximumWords} UTF-8 bytes with no control characters except line breaks and tabs.';
       notifyListeners();
       return null;
     }
-    if (!['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
+    // A question is answered, or not. Everything else is allowed or denied.
+    final asked = current.ask?.questions.isNotEmpty == true;
+    if (!(asked
+                ? const ['answer', 'deny']
+                : const ['allowOnce', 'allowAlways', 'deny'])
+            .contains(decision) ||
+        (decision == 'answer') != (answers != null) ||
+        (answers != null && !current.ask!.takes(answers)) ||
         (decision != 'allowAlways' && rule != null) ||
         (decision == 'allowAlways' &&
             (rule == null ||
@@ -2084,6 +2116,7 @@ class WorkspaceController extends ChangeNotifier {
         decision,
         ruleId: rule?.id,
         message: message,
+        answers: answers,
       ),
     );
   }
@@ -2788,6 +2821,9 @@ String latestLine(List<ChatMessage> messages) {
       text = plainLine(
         tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
       );
+    }
+    if (!written && message.asks.isNotEmpty) {
+      text = plainLine(askTitle(message.asks.last.ask));
     }
     if (text.isEmpty) continue;
     if (user && written) {

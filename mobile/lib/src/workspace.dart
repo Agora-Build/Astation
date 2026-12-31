@@ -23,6 +23,7 @@ import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
 import 'pair_host.dart';
+import 'questions.dart';
 import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
@@ -596,6 +597,7 @@ class ApprovalPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final agent = controller.agent(request.target);
+    final ask = request.ask;
     return QuietCard(
       color: const Color(0xFFFBF8EF),
       child: Column(
@@ -627,19 +629,26 @@ class ApprovalPreview extends StatelessWidget {
                   ],
                 ),
               ),
-              const Icon(
-                Icons.verified_user_outlined,
+              Icon(
+                ask == null ? Icons.verified_user_outlined : askIcon(ask),
                 size: 17,
                 color: AppColors.amber,
               ),
             ],
           ),
           const SizedBox(height: 16),
+          if (ask != null)
+            Text(
+              askLabel(ask, agent?.provider),
+              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
           Text(
-            request.summary,
+            ask == null ? request.summary : askTitle(ask),
+            maxLines: ask == null ? null : 5,
+            overflow: ask == null ? null : TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 14, height: 1.5),
           ),
-          if (request.command.isNotEmpty) ...[
+          if (ask == null && request.command.isNotEmpty) ...[
             const SizedBox(height: 10),
             CodeLabel(request.command),
           ],
@@ -651,12 +660,18 @@ class ApprovalPreview extends StatelessWidget {
               final navigator = Navigator.of(context);
               beforeOpen?.call();
               if (agent?.canOpenChat == true) {
-                controller.selectConversation(request.target);
+                ask == null
+                    ? controller.selectConversation(request.target)
+                    : controller.openAsk(request);
               } else if (agent != null) {
                 showAgentDetails(navigator.context, controller, agent);
               }
             },
-            label: const Text('Review request'),
+            label: Text(
+              ask != null && agent?.canOpenChat == true
+                  ? 'Open Chat'
+                  : 'Review request',
+            ),
             icon: const Icon(Icons.chevron_right, size: 17),
           ),
         ],

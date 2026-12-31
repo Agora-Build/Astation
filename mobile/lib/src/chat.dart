@@ -20,6 +20,7 @@ import 'gateway.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'note.dart';
+import 'questions.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
 import 'rewrite_box.dart';
@@ -1898,11 +1899,16 @@ class MessageView extends StatelessWidget {
                       ),
                     ),
             ),
-          if (words) _markdown(context, controller, message.markdown),
+          if (words) chatMarkdown(context, controller, message.markdown),
           if (message.tools.isNotEmpty)
             Padding(
               padding: EdgeInsets.only(top: words ? 10 : 0),
               child: _tools(),
+            ),
+          for (final ask in _asks)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: AskView(ask, provider: provider),
             ),
           // A step on the way to the answer needs no buttons: holding its words
           // copies them.
@@ -1923,13 +1929,23 @@ class MessageView extends StatelessWidget {
     );
   }
 
+  /// One that waits has its card at the end of the chat, where this phone may
+  /// answer it.
+  Iterable<AskRecord> get _asks => message.asks.where(
+    (ask) =>
+        ask.state != AskState.pending ||
+        controller.snapshot?.access != DeviceAccess.control,
+  );
+
   bool get _toolsAbove =>
       _wordless(message) &&
       previous?.role == message.role &&
-      previous!.tools.isNotEmpty;
+      previous!.tools.isNotEmpty &&
+      previous!.asks.isEmpty;
 
   bool get _toolsBelow =>
       message.tools.isNotEmpty &&
+      message.asks.isEmpty &&
       next?.role == message.role &&
       _wordless(next!) &&
       next!.tools.isNotEmpty;
@@ -2150,7 +2166,7 @@ Widget _bubbleBody(
 ) {
   final words = _LongText(
     text,
-    builder: (part) => _markdown(context, controller, part, whole: text),
+    builder: (part) => chatMarkdown(context, controller, part, whole: text),
   );
   if (files.isEmpty) return words;
   return Column(
@@ -2350,7 +2366,7 @@ class _CodeLink extends md.InlineSyntax {
 }
 
 /// [whole]: the message a folded [text] is part of.
-Widget _markdown(
+Widget chatMarkdown(
   BuildContext context,
   WorkspaceController controller,
   String text, {
@@ -2871,7 +2887,7 @@ class _ExplanationState extends State<_Explanation> {
           ),
         ),
       if (round.answer case final answer?)
-        _markdown(context, widget.controller, answer)
+        chatMarkdown(context, widget.controller, answer)
       else if (round.problem case final problem?)
         Text(problem, style: const TextStyle(color: AppColors.muted))
       else
@@ -3275,6 +3291,9 @@ class ApprovalCard extends StatelessWidget {
   final ApprovalRequest request;
   @override
   Widget build(BuildContext context) {
+    if (request.ask != null) {
+      return QuestionCard(controller: controller, request: request);
+    }
     final pending = request.isPending(controller.now());
     final enabled =
         pending && request.canAnswer && controller.canReview(request.target);
@@ -3410,7 +3429,7 @@ class ApprovalCard extends StatelessWidget {
           controller: message,
           minLines: 2,
           maxLines: 4,
-          maxLength: 512,
+          maxLength: Ask.maximumWords,
           decoration: const InputDecoration(
             labelText: 'Message to the agent (optional)',
           ),
