@@ -258,6 +258,13 @@ final class ClaudeQuestionClientTests: XCTestCase {
         XCTAssertTrue(second.sent.contains { $0.op == "receipt_query" })
         XCTAssertFalse(second.sent.contains { $0.op == "submit" })
         XCTAssertFalse(second.client.canAnswer(card))
+
+        // The host never got it.
+        var reply = AtemSessionMessage(op: "receipts")
+        reply.re = second.sent.last { $0.op == "receipt_query" }?.id; reply.receipts = []
+        try second.receive(reply)
+        XCTAssertTrue(second.client.canAnswer(card))
+        XCTAssertNotNil(second.client.answerApproval(card, decision: .answer, answers: [AtemAnswer(options: [1])]))
     }
 
     func testAMalformedQuestionNeverMakesACard() throws {

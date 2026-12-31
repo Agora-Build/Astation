@@ -816,6 +816,13 @@ final class AtemSessionClient {
                           operation.message.request_ids?.contains(receipt.request_id) == true else { throw AtemSessionJSON.Invalid.json }
                     try acceptReceipt(receipt)
                 }
+                // The host doesn't know the rest, so an answer among them never arrived. A question can be answered again then.
+                let lost = Set(operation.message.request_ids ?? []).subtracting((message.receipts ?? []).map(\.request_id))
+                for index in journal.snapshot.requests.indices {
+                    let record = journal.snapshot.requests[index]
+                    guard record.approvalID != nil, record.receipt == nil, record.refusal == nil, lost.contains(record.requestId) else { continue }
+                    try journal.update { $0.requests[index].refusal = AtemSessionRefusal(code: "invalid_request") }
+                }
             case "error":
                 guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
                 if operation.message.op.hasPrefix("file_") { files?.answered(operation.message, by: message, through: self); return }

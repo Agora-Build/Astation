@@ -34,4 +34,17 @@ class MobilePromptJournalTest {
         }
         open().use { assertEquals(2, it.unresolved().size) }
     }
+
+    @Test fun anAnswerThatNeverArrivedCanBeGivenAgain() {
+        val process = UUID.randomUUID().toString()
+        val digest = MobilePromptJournal.digest("answer")
+        open().use { journal ->
+            val answer = journal.newRecord("ses-aaaaaaaaaaaa", process, digest).copy(kind = "approval", subject = process)
+            val taken = journal.newRecord("ses-aaaaaaaaaaaa", process, digest).copy(kind = "approval", subject = process, status = "accepted", updatedAt = 1)
+            val message = journal.newRecord("ses-aaaaaaaaaaaa", process, digest)
+            listOf(answer, taken, message).forEach(journal::save)
+            journal.neverArrived(listOf(answer.id, taken.id, message.id, "unknown"))
+            assertEquals(listOf("refused", "accepted", "pending"), listOf(answer, taken, message).map { journal[it.id]?.status })
+        }
+    }
 }

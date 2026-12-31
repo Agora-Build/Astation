@@ -390,12 +390,14 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                 if (call?.op != "receipt_query") return false
                 val rows = data.getJSONArray("receipts")
                 require(rows.length() <= call.ids.size)
-                for (i in 0 until rows.length()) {
+                val known = (0 until rows.length()).map { i ->
                     val row = rows.getJSONObject(i)
                     val id = row.getString("request_id")
                     require(id in call.ids && matches(row.getJSONObject("target"), call.target))
                     journal[id]?.let { accept(it, row) }
+                    id
                 }
+                journal.neverArrived(call.ids - known.toSet())
             }
             "lease_changed" -> {
                 val t = selection ?: return false
