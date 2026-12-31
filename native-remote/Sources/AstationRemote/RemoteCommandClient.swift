@@ -17,22 +17,24 @@ public struct CommandStatement: Equatable, Hashable, Sendable {
     public var signer: String
     public var hostId: String
     public var channelId: String
+    /// Since this channel's welcome.
+    public var ageMs: UInt64
+    public var runId: String
     /// nil turns the switch on.
     public var run: CommandRunStatement?
 
-    public init(account: String, signer: String, hostId: String, channelId: String, run: CommandRunStatement?) {
-        (self.account, self.signer, self.hostId, self.channelId, self.run) = (account, signer, hostId, channelId, run)
+    public init(account: String, signer: String, hostId: String, channelId: String, ageMs: UInt64, runId: String, run: CommandRunStatement?) {
+        (self.account, self.signer, self.hostId, self.channelId, self.ageMs, self.runId, self.run) = (account, signer, hostId, channelId, ageMs, runId, run)
     }
 }
 
 public struct CommandRunStatement: Equatable, Hashable, Sendable {
     public var sessionId: String
     public var processGen: String
-    public var runId: String
     public var text: String
 
-    public init(sessionId: String, processGen: String, runId: String, text: String) {
-        (self.sessionId, self.processGen, self.runId, self.text) = (sessionId, processGen, runId, text)
+    public init(sessionId: String, processGen: String, text: String) {
+        (self.sessionId, self.processGen, self.text) = (sessionId, processGen, text)
     }
 }
 

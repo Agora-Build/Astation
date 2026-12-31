@@ -35,7 +35,7 @@ final class AtemSessionCommands: ObservableObject {
             return "\(lines) \(lines == 1 ? "line" : "lines"). Scroll to read all of it."
         }
 
-        /// The same but for the run's ID. Byte by byte, since Swift takes two spellings of an accent for one.
+        /// The same but for its age and ID. Byte by byte, since Swift takes two spellings of an accent for one.
         fileprivate func fits(_ other: CommandStatement) -> Bool {
             func parts(_ statement: CommandStatement) -> [Data?] {
                 [statement.account, statement.signer, statement.hostId, statement.channelId, statement.run?.sessionId,
@@ -316,15 +316,15 @@ final class AtemSessionCommands: ObservableObject {
             guard let link else { throw RemoteChannelError.notReady }
             let request = try asked.run.map { try link.commandRunRequest(session: $0.sessionId, text: $0.text) } ?? link.commandsOnRequest()
             let statement = request.statement()
-            guard asked.fits(statement) else { throw AnotherSession() }
+            guard asked.fits(statement) else { throw asked.run == nil ? RemoteChannelError.staleLink : AnotherProcess() }
             let signature = try await sign(request.signRequest(), asked)
             isConfirming = false
             // Its statement fits the connection it was made for and no other.
             guard question?.id == asked.id else { return }
             let signed = try request.finish(signature: signature)
             if let run = statement.run {
-                pending[try link.perform(.commandRun(signed))] = .run(run.sessionId, run.runId)
-                pages[run.sessionId]?.sent = Sent(id: run.runId, connection: connection, runtime: runtime)
+                pending[try link.perform(.commandRun(signed))] = .run(run.sessionId, statement.runId)
+                pages[run.sessionId]?.sent = Sent(id: statement.runId, connection: connection, runtime: runtime)
             } else {
                 pending[try link.perform(.commandsSet(on: signed))] = .set
                 isChanging = true
@@ -421,8 +421,8 @@ final class AtemSessionCommands: ObservableObject {
     private static let lost = "The connection was lost before this ran."
     private static let lostNow = "The connection was lost. Try again."
     private static let restarted = "Atem was restarted, so it isn’t known whether this ran."
-    private static let restartedSession = "The session was restarted. Try again."
-    private struct AnotherSession: Error {}
+    private static let startedAgain = "The agent was started again. Try again."
+    private struct AnotherProcess: Error {}
 
     static func reason(_ problem: CommandTextProblem) -> String? {
         switch problem {
@@ -435,7 +435,7 @@ final class AtemSessionCommands: ObservableObject {
 
     private static func reason(_ error: Error) -> String {
         if case .Request(let detail)? = error as? AtemError { return reason("", detail) }
-        if error is AnotherSession { return restartedSession }
+        if error is AnotherProcess { return startedAgain }
         return error is RemoteChannelError ? lostNow : reason("", nil)
     }
 
@@ -448,10 +448,10 @@ final class AtemSessionCommands: ObservableObject {
         case (_, "the signature doesn't fit"?): return "The signature didn’t fit. Try again."
         case (_, "not attached"?): return lostNow
         case (_, "host feature not available"?): return "This host can’t run commands."
-        case ("unknown_session", _), ("session_closed", _), (_, "unknown session"?): return "This session is closed."
+        case ("unknown_session", _), ("session_closed", _), (_, "unknown session"?): return "This agent has stopped."
         case ("busy", _): return "One command runs already."
         case (_, "confirmed too long ago"?): return "That took too long. Run it again."
-        case ("stale_target", _) where detail != "its time doesn't fit": return restartedSession
+        case ("stale_target", _) where detail != "its time doesn't fit": return startedAgain
         default: return "This didn’t work. Try again."
         }
     }

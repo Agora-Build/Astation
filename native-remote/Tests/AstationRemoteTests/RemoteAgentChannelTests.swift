@@ -51,7 +51,7 @@ private final class FakeCore: RemoteChannelCore {
     }
     func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
         commandTimes.append(now)
-        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", runId: "run", text: text))
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", text: text))
     }
     func disconnect() { disconnects += 1; isClosed = true }
 }
@@ -59,7 +59,7 @@ private final class FakeCore: RemoteChannelCore {
 private final class FakeCommandRequest: CommandRequestProtocol {
     let run: CommandRunStatement?
     init(_ run: CommandRunStatement?) { self.run = run }
-    func statement() -> CommandStatement { CommandStatement(account: "account-a", signer: "device-a", hostId: "host-a", channelId: "channel-a", run: run) }
+    func statement() -> CommandStatement { CommandStatement(account: "account-a", signer: "device-a", hostId: "host-a", channelId: "channel-a", ageMs: 0, runId: "run", run: run) }
     func statementBytes() -> Data { Data((run?.text ?? "").utf8) }
     func signRequest() -> SignRequest {
         SignRequest(keyId: "device-a", purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)

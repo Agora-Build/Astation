@@ -7,11 +7,14 @@ final class FakeCommandRequest: CommandRequestProtocol {
     let run: CommandRunStatement?
     let keyID: String
     let channel: String
+    let id: String
     let refusesSignature: Bool
-    init(_ run: CommandRunStatement?, keyID: String = "mac", channel: String = "channel", refusesSignature: Bool = false) {
-        (self.run, self.keyID, self.channel, self.refusesSignature) = (run, keyID, channel, refusesSignature)
+    init(_ run: CommandRunStatement?, id: String, keyID: String = "mac", channel: String = "channel", refusesSignature: Bool = false) {
+        (self.run, self.id, self.keyID, self.channel, self.refusesSignature) = (run, id, keyID, channel, refusesSignature)
     }
-    func statement() -> CommandStatement { CommandStatement(account: "account", signer: "mac", hostId: "genie", channelId: channel, run: run) }
+    func statement() -> CommandStatement {
+        CommandStatement(account: "account", signer: "mac", hostId: "genie", channelId: channel, ageMs: UInt64(id.unicodeScalars.last!.value), runId: id, run: run)
+    }
     func statementBytes() -> Data { Data("statement:\(run?.text ?? "on")".utf8) }
     func signRequest() -> SignRequest {
         SignRequest(keyId: keyID, purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
@@ -41,13 +44,13 @@ final class FakeCommandLink: AtemSessionCommandLink {
     func commandsOnRequest() throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
         built += 1
-        return FakeCommandRequest(nil, keyID: keyID, channel: channel)
+        return FakeCommandRequest(nil, id: id, keyID: keyID, channel: channel)
     }
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
         built += 1
-        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, runId: id, text: self.text ?? text),
-                                  keyID: keyID, channel: channel, refusesSignature: refusesSignature)
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, text: self.text ?? text),
+                                  id: id, keyID: keyID, channel: channel, refusesSignature: refusesSignature)
     }
     func perform(_ operation: RemoteAgentOperation) throws -> String {
         if let refusal { throw refusal }
@@ -230,7 +233,7 @@ final class AtemSessionCommandsTests: XCTestCase {
         let commands = commands()
         commands.type("make", s)
         commands.askToRun(s)
-        let question = try XCTUnwrap(commands.question), read = question.run?.runId
+        let question = try XCTUnwrap(commands.question), read = link.id
         time += 360
         await commands.confirm(question)
         XCTAssertEqual(link.built, 2, "the host takes one for five minutes")
@@ -253,7 +256,7 @@ final class AtemSessionCommandsTests: XCTestCase {
             await commands.confirm(try XCTUnwrap(commands.question))
             XCTAssertNil(commands.question)
             XCTAssertFalse(commands.isConfirming)
-            XCTAssertEqual(commands.hint(s, host: "Genie"), "The session was restarted. Try again.")
+            XCTAssertEqual(commands.hint(s, host: "Genie"), "The agent was started again. Try again.")
             XCTAssertEqual(commands.page(s).draft, "caf\u{E9}")
             XCTAssertNil(commands.page(s).sent)
         }
@@ -266,7 +269,7 @@ final class AtemSessionCommandsTests: XCTestCase {
         link.channel = "another"
         await commands.confirm(try XCTUnwrap(commands.question))
         XCTAssertTrue(asked.isEmpty)
-        XCTAssertEqual(commands.switchNote, "The session was restarted. Try again.")
+        XCTAssertEqual(commands.switchNote, "The connection was lost. Try again.")
     }
 
     func testOtherSpacesBecomeOrdinaryOnes() async throws {
@@ -358,9 +361,9 @@ final class AtemSessionCommandsTests: XCTestCase {
                                     ("forbidden", "the signature doesn't fit", "The signature didn’t fit. Try again."),
                                     ("forbidden", "needs control", "This device can’t control this host."),
                                     ("busy", "a command runs already", "One command runs already."),
-                                    ("stale_target", nil, "The session was restarted. Try again."),
+                                    ("stale_target", nil, "The agent was started again. Try again."),
                                     ("stale_target", "its time doesn't fit", "This didn’t work. Try again."),
-                                    ("session_closed", nil, "This session is closed."),
+                                    ("session_closed", nil, "This agent has stopped."),
                                     ("invalid_request", "text", "This didn’t work. Try again.")] {
             commands.type("ls", s)
             commands.askToRun(s)
@@ -600,7 +603,7 @@ final class AtemSessionCommandsTests: XCTestCase {
         XCTAssertNil(commands.page(s).sent)
         XCTAssertEqual(commands.page(s).draft, "make")
         commands.type("make all", s)
-        XCTAssertEqual(commands.hint(s, host: "Genie"), "This session is closed.")
+        XCTAssertEqual(commands.hint(s, host: "Genie"), "This agent has stopped.")
         XCTAssertFalse(commands.canRun(s))
     }
 
