@@ -685,6 +685,7 @@ class TalkBar extends StatelessWidget {
   final Discussion talk;
 
   static const _size = 12.5, _line = 1.35;
+  static const _style = TextStyle(fontSize: _size, height: _line);
   static double _words(TextScaler scaler) => scaler.scale(_size) * _line * 2;
 
   /// Always the same, so that no word moves the paper.
@@ -728,28 +729,32 @@ class TalkBar extends StatelessWidget {
               ),
               const SizedBox(width: 9),
               Expanded(
-                // Of many words the last ones show.
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: _words(_scaler(context)),
-                  ),
-                  child: SingleChildScrollView(
-                    reverse: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          const TextSpan(
-                            text: 'Voice AI ',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          TextSpan(text: words),
-                        ],
-                      ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Voice AI ',
                       textScaler: _scaler(context),
-                      style: const TextStyle(fontSize: _size, height: _line),
+                      style: _style.copyWith(fontWeight: FontWeight.w600),
                     ),
-                  ),
+                    Expanded(
+                      // Of many words the last ones show.
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: _words(_scaler(context)),
+                        ),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          child: Text(
+                            words,
+                            textScaler: _scaler(context),
+                            style: _style,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 4),

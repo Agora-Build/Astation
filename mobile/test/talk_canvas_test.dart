@@ -177,10 +177,8 @@ void main() {
   testWidgets('its bar over the canvas says what goes on', (tester) async {
     final gateway = await open(tester);
     await tap(tester, openCanvas);
-    Finder says(String words) => find.descendant(
-      of: bar,
-      matching: find.text('Voice AI $words', findRichText: true),
-    );
+    Finder says(String words) =>
+        find.descendant(of: bar, matching: find.text(words));
     // The newest words are the owner's.
     expect(says('Listening'), findsOneWidget);
     final entries = [
@@ -216,6 +214,10 @@ void main() {
       tester.getRect(says(long)).bottom,
       lessThanOrEqualTo(tester.getRect(bar).bottom),
     );
+    final name = tester.getRect(says('Voice AI '));
+    expect(name.top, greaterThan(tester.getRect(bar).top));
+    expect(name.bottom, lessThan(tester.getRect(bar).center.dy + 1));
+    expect(name.right, lessThanOrEqualTo(tester.getRect(says(long)).left));
     expect(tester.takeException(), isNull);
 
     // The canvas stays open, and the panel under it is gone.
