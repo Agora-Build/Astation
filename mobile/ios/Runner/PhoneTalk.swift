@@ -14,6 +14,9 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
   private var watch: AnyCancellable?
   private var update: Task<Void, Never>?
   private var sink: FlutterEventSink?
+  var isRunning: Bool { talk?.isOver == false }
+  /// It is over, whatever ended it.
+  var ended: () -> Void = {}
 
   func start(_ id: Int, about target: [String: Any], chat: RemoteTalkChat, voice: RemoteTalkVoice, link: RemoteTalkLink, language: String) {
     end()
@@ -30,8 +33,8 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
     showNow()
   }
 
-  /// The app isn't on the screen any more. A Face ID window or the notification panel only makes it inactive.
-  func appLeft() { end("The discussion ended when you left Astation.") }
+  /// It goes on when the app is left, but iOS lets no app begin to listen from behind another one.
+  func appLeft() { if talk?.state == .starting { end(RemoteTalk.problem("")) } }
 
   /// Something of the chat has changed.
   func refresh() { talk?.refresh() }
@@ -53,7 +56,10 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
     update = nil
     guard let talk else { return }
     sink?(talk.presentation.merging(["id": id, "target": target]) { $1 })
-    if talk.isOver { (self.talk, watch) = (nil, nil) }
+    if talk.isOver {
+      (self.talk, watch) = (nil, nil)
+      ended()
+    }
   }
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -72,6 +78,7 @@ final class PhoneTalkVoice: NSObject, RemoteTalkVoice {
   var failed: (String) -> Void = { _ in }
   private var engine: AgoraRtcEngineKit?
   private var joined = false
+  private var interrupted = false
 
   func join(_ started: RemoteTalkReply.Started) {
     guard engine == nil else { return }
@@ -88,6 +95,7 @@ final class PhoneTalkVoice: NSObject, RemoteTalkVoice {
     options.autoSubscribeAudio = true
     let engine = AgoraRtcEngineKit.sharedEngine(with: config, delegate: self)
     self.engine = engine
+    NotificationCenter.default.addObserver(self, selector: #selector(stopIfSilenced), name: UIApplication.didEnterBackgroundNotification, object: nil)
     engine.enableAudio()
     // Headphones that are connected come first.
     engine.setDefaultAudioRouteToSpeakerphone(true)
@@ -110,6 +118,17 @@ final class PhoneTalkVoice: NSObject, RemoteTalkVoice {
   private func stop(_ why: String) {
     Task { if engine != nil { failed(why) } }
   }
+
+  fileprivate func listening(_ state: AgoraAudioLocalState, _ reason: AgoraAudioLocalReason) {
+    interrupted = state == .failed && reason == .interrupted
+    if state == .failed, !interrupted { stop(Self.deaf) }
+    else if UIApplication.shared.applicationState == .background { stopIfSilenced() }
+  }
+
+  /// In front the engine listens again after a call. iOS doesn't let it from behind another app.
+  @objc private func stopIfSilenced() { if interrupted { stop(Self.deaf) } }
+
+  private static let deaf = "This phone couldn’t listen, so the discussion ended."
 }
 
 // The SDK calls these on the main thread.
@@ -127,6 +146,6 @@ extension PhoneTalkVoice: AgoraRtcEngineDelegate {
   }
 
   nonisolated func rtcEngine(_ engine: AgoraRtcEngineKit, localAudioStateChanged state: AgoraAudioLocalState, reason: AgoraAudioLocalReason) {
-    MainActor.assumeIsolated { if state == .failed, reason != .interrupted { stop("This phone couldn’t listen, so the discussion ended.") } }
+    MainActor.assumeIsolated { listening(state, reason) }
   }
 }

@@ -116,6 +116,35 @@ final class RemoteTalkSocketTests: XCTestCase {
         XCTAssertTrue(met(), what)
     }
 
+    func testALineOfALockedPhoneComesBackWithTheTokenItHad() async throws {
+        let phone = Phone(), token = RemoteTalkToken { try phone.read() }
+        try await connect { try await token.current() }
+        start()
+        try await until("started") { heard.count == 1 }
+        phone.saved = .failure(AccountLoginError.storage)
+        station.hangUp()
+        try await until("resumed") { station.ops == ["start", "resume"] }
+        phone.saved = .success("newer-token")
+        station.hangUp()
+        try await until("resumed again") { station.ops == ["start", "resume", "resume"] }
+        XCTAssertEqual(station.tokens, ["Bearer account-token", "Bearer account-token", "Bearer newer-token"])
+
+        // Signed out isn't locked, and a line that never was there has none.
+        phone.saved = .failure(AccountLoginError.changed)
+        await XCTAssertThrowsAsync(try await token.current())
+        phone.saved = .failure(AccountLoginError.storage)
+        await XCTAssertThrowsAsync(try await RemoteTalkToken { try phone.read() }.current())
+    }
+
+    @MainActor private final class Phone {
+        var saved: Result<String, Error> = .success("account-token")
+        func read() throws -> String { try saved.get() }
+    }
+
+    private func XCTAssertThrowsAsync(_ read: @autoclosure () async throws -> String) async {
+        do { XCTFail(try await read()) } catch {}
+    }
+
     func testStartsWithTheAccountsTokenAndCarriesBothWays() async throws {
         try await connect()
         start()

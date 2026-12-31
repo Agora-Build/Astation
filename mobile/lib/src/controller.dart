@@ -124,6 +124,9 @@ class WorkspaceController extends ChangeNotifier {
   bool loading = true;
   bool busy = false;
   bool foreground = true;
+
+  /// A discussion goes on when Astation is left, and needs its hosts.
+  bool get _inUse => foreground || talk.running.value;
   int _keysWait = 0;
   bool _takingKeys = false;
   // The context and account whose certificates were last updated, and when.
@@ -751,7 +754,7 @@ class WorkspaceController extends ChangeNotifier {
         if (machine.status == HostStatus.connected) machine.id,
     ];
     if (online.isNotEmpty) _lastOnline = online;
-    if (foreground && !changedAccount) {
+    if (_inUse && !changedAccount) {
       for (final old in previous?.hosts ?? const <HostSummary>[]) {
         final machine = host(old.id);
         if (old.status == HostStatus.connected &&
@@ -791,7 +794,7 @@ class WorkspaceController extends ChangeNotifier {
         _reopenChat = false;
         selected = null;
         _watchGeneration++;
-      } else if (_reopenChat && foreground) {
+      } else if (_reopenChat && _inUse) {
         _reopenChat = false;
         unawaited(_watchSelected(target));
       }
@@ -2462,7 +2465,7 @@ class WorkspaceController extends ChangeNotifier {
     final state = snapshot;
     if (_disposed ||
         !_owesReconnect && _dropped.isEmpty ||
-        !foreground ||
+        !_inUse ||
         state == null ||
         state.nativeScreen ||
         !state.enrolled ||
@@ -2503,7 +2506,7 @@ class WorkspaceController extends ChangeNotifier {
     _waitForPresence(_dropped.isNotEmpty);
     // The first choice last: a sixth host closes the one used longest ago.
     for (final machine in wanted.reversed) {
-      if (_disposed || !foreground || snapshot?.context != state.context) {
+      if (_disposed || !_inUse || snapshot?.context != state.context) {
         return;
       }
       try {
@@ -2562,8 +2565,8 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// A host list came on screen or left it. Station is asked which hosts it
-  /// reaches only while one shows, or a reconnect waits for the answer, in
-  /// front.
+  /// reaches only while one shows in front, or a reconnect waits for the
+  /// answer.
   void showHostList(bool shown) {
     _hostLists += shown ? 1 : -1;
     _watchHostPresence();
@@ -2574,8 +2577,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_disposed || state == null) return;
     final watch = (
       state.context,
-      (_hostLists > 0 || _reconnectWaits) &&
-          foreground &&
+      (_hostLists > 0 && foreground || _reconnectWaits && _inUse) &&
           state.enrolled &&
           !state.nativeScreen,
     );

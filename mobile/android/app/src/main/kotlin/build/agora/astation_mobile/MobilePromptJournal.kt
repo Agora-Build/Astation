@@ -18,7 +18,7 @@ import uniffi.atem_client_ffi.canonicalJson
 
 /** One live writer per phone identity, device list, host and trust generation. */
 internal class MobilePromptJournal private constructor(private val file: AtomicFile, private val key: SecretKey,
-    private val scope: ByteArray, private val lockFile: RandomAccessFile) : Closeable {
+    private val scope: ByteArray, private val lockFile: RandomAccessFile, private val locked: () -> Boolean) : Closeable {
 
     data class Record(val id: String, val session: String, val process: String, val digest: String,
         val status: String = "pending", val detail: String? = null, val updatedAt: Long? = null,
@@ -50,13 +50,14 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
 
     companion object {
         private const val limit = 4_194_304
-        fun open(directory: File, slot: String, key: SecretKey): MobilePromptJournal {
+        /** [key] can't be used while the phone is [locked]. */
+        fun open(directory: File, slot: String, key: SecretKey, locked: () -> Boolean): MobilePromptJournal {
             require(MobileDeviceEnrollment.hash(slot))
             check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
             val lock = RandomAccessFile(File(directory, "$slot.lock"), "rw")
             try {
                 check(lock.channel.tryLock() != null)
-                val journal = MobilePromptJournal(AtomicFile(File(directory, "$slot.bin")), key, slot.toByteArray(), lock)
+                val journal = MobilePromptJournal(AtomicFile(File(directory, "$slot.bin")), key, slot.toByteArray(), lock, locked)
                 journal.load()
                 return journal
             } catch (failure: Exception) { lock.close(); throw failure }
@@ -148,6 +149,13 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             val old = next.values.firstOrNull { it.final && it.id != changedPrompt } ?: error("Unresolved receipt limit reached")
             next.remove(old.id)
             bytes = serialize()
+        }
+        // Saved with the next change after that.
+        if (locked()) {
+            bytes.fill(0)
+            records = next
+            lastLaunch = launch
+            return
         }
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")

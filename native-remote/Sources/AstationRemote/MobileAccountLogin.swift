@@ -235,7 +235,15 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     /// Whether the Station has the voice AI of a real-time discussion.
     public func offersTalk() async throws -> Bool { try await station().offersTalk() }
 
-    public func talkLink() throws -> RemoteTalkLink { RemoteTalkSocket(station: try station()) }
+    public func talkLink() throws -> RemoteTalkLink {
+        guard let owner = subject else { throw AccountLoginError.signInRequired }
+        let epoch = generation
+        let token = RemoteTalkToken { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.enrollmentToken(owner: owner, epoch: epoch)
+        }
+        return RemoteTalkSocket(station: try RemoteRecoveryHTTP(relayURL: configuration.resource) { try await token.current() })
+    }
 
     private func station() throws -> RemoteRecoveryHTTP {
         guard let owner = subject else { throw AccountLoginError.signInRequired }

@@ -118,7 +118,12 @@ String? _aboutLink(
       if (_checked(_clean(said, after: true)) case final words?) return words;
     }
   }
-  final above = text.substring(0, line).trim().split('\n').last;
+  final written = line == 0 ? -1 : text.lastIndexOf(RegExp(r'\S'), line - 1);
+  if (written < 0) return null;
+  final above = text.substring(
+    text.lastIndexOf('\n', written) + 1,
+    written + 1,
+  );
   return above.length > 100 ||
           above.contains('://') ||
           _sentenceEnd.hasMatch(above)

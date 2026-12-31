@@ -239,9 +239,10 @@ Opening Astation asks for Face ID, the passcode or the Android device credential
 once, for all of the phone's hosts, and connects them by itself. That counts
 while Astation is in front and for 15 minutes after it left, also when the phone
 was locked meanwhile. The connections stay up for the first half minute away, as
-long as iOS lets an app run. After that they close, and a return connects again
-without asking. A phone that ended the app meanwhile asks again. Signing out ends
-the confirmation. Changes of credentials and unlock approvals ask every time.
+long as iOS lets an app run, and during a real-time discussion. After that they
+close, and a return connects again without asking. A phone that ended the app
+meanwhile asks again. Signing out ends the confirmation. Changes of credentials
+and unlock approvals ask every time.
 
 While the app is open, the phone is an unlock custodian for its account's
 hosts. It checks the Station for unlock requests every 5 seconds, backing off
@@ -420,11 +421,17 @@ panel's state and `talk.dart` shows it.
 
 The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
 in `app/build.gradle.kts`. The engine exists only during a talk, so that voice
-input and Read aloud find the sound as they left it. Leaving the app ends the
-talk, because the hosts' connections go then too. After a minute without a word
-or a touch the voice asks whether the user is still there, and 20 seconds later
-the talk ends. Android asks for "Nearby devices" when Bluetooth headphones are
-connected as a talk starts; without it the voice stays on the phone's speaker.
+input and Read aloud find the sound as they left it. After a minute without a
+word or a touch the voice asks whether the user is still there, and 20 seconds
+later the talk ends. Android asks for "Nearby devices" when Bluetooth headphones
+are connected as a talk starts; without it the voice stays on the phone's speaker.
+
+A talk starts only with Astation in front, and goes on when it is left or the
+phone is locked: the iPhone has the `audio` background mode for it, and Android
+`MobileTalkService`. The hosts' connections stay up meanwhile, and close about
+30 seconds after it ends. One that breaks comes back while nobody has to be
+asked, and else when the owner returns. A locked phone can't read its keys, so
+it opens no connection, and saves what it sent once it is unlocked.
 
 ## Earlier messages and links
 

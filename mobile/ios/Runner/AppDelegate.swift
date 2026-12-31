@@ -89,7 +89,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// A manager's open offer to this phone, seen at the last refresh for this account and context.
   private var managerOfferSeen: (owner: String, context: String)?
   private var managerPrompt: LAContext?
-  private var lingering = UIBackgroundTaskIdentifier.invalid
+  /// The app was left, and what `linger` began then.
+  private var isAway = false
+  private(set) var lingering = UIBackgroundTaskIdentifier.invalid
   /// Taking the account keys by itself: the applicant in use while it runs, and whether this opening of the app
   /// already asked the owner, so a declined prompt doesn't come back until the app is opened again.
   private var managerKeys: (owner: String, applicant: RemotePhoneEnrollment)?
@@ -97,7 +99,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// How many hosts are open at once.
   private static let openHosts = 5
   /// Each host's connection, the one used longest ago first. One that ended stays for its notice.
-  private var agents: [PhoneAgentWorkspace] = []
+  var agents: [PhoneAgentWorkspace] = []
   /// One for all hosts, since each save writes the whole store.
   private var agentJournal: (scope: String, journal: AtemSessionJournal)?
   /// Each host's tasks since the app started, for this context.
@@ -110,7 +112,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private let fileProgress = PhoneFileProgress()
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
-  private let discussion = PhoneTalk()
+  let discussion = PhoneTalk()
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
@@ -138,9 +140,13 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(leaveFront), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
-    center.addObserver(self, selector: #selector(endDiscussion), name: UIApplication.didEnterBackgroundNotification, object: nil)
-    center.addObserver(self, selector: #selector(closeLinks), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    center.addObserver(self, selector: #selector(phoneLocks), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    center.addObserver(self, selector: #selector(show), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
     center.addObserver(self, selector: #selector(comeBack), name: UIApplication.didBecomeActiveNotification, object: nil)
+    discussion.ended = { [weak self] in
+      self?.linger()
+      self?.updatePresencePolling()
+    }
     let station = savedStation(for: environment)
     do {
       let login = try MobileAccountLogin(development: environment == "development", station: station)
@@ -423,21 +429,17 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     guard let poller = try? login.hostPresence(genesis: genesis, copied: { [weak self] hosts in
       guard let self, let custody, custodyApplicant() != nil else { return }
       Task { await custody.secondCopies(hosts, genesis: genesis) }
-    }, changed: { [weak self] in
-      guard let self else { return }
-      revision += 1
-      sink?(snapshot())
-    }) else { return nil }
+    }, changed: { [weak self] in self?.show() }) else { return nil }
     presence = (login, owner, genesis, poller)
     updatePresencePolling()
     return poller
   }
 
-  /// Polls only while Flutter shows a host list and Astation is in front, with no native screen over it.
+  /// Polls only while Flutter needs it and Astation is in use, with no native screen over it.
   private func updatePresencePolling() {
     guard let poller = presence?.poller else { return }
     if hostListShown, enrollment == nil, !pairingVisible, !changingServer, accountLogin?.authorizing != true,
-       UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable {
+       inUse, UIApplication.shared.isProtectedDataAvailable {
       poller.start()
     } else { poller.stop() }
   }
@@ -464,9 +466,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       hostListShown = false
     }
     resumeHome()
+    show()
+  }
+
+  /// A locked phone can't read what a snapshot is made of. What came meanwhile shows once it can.
+  @objc private func show() {
+    guard !isAway || !PhoneLock.isLocked() else { return }
     revision += 1
     sink?(snapshot())
   }
+
+  /// In front, or left with a discussion running, which goes on needing the agents.
+  private var inUse: Bool { UIApplication.shared.applicationState != .background || discussion.isRunning }
 
   /// The owner's Face ID ends too: the next connection asks again.
   private func suspendHome() {
@@ -475,17 +486,27 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     closeLinks()
   }
 
-  /// The links stay up for as long as iOS lets the app run, about half a minute, so a quick look at another app
-  /// interrupts nothing. The owner's Face ID counts for longer.
+  /// The owner's Face ID counts for longer than the links stay.
   @objc private func leaveFront() {
+    isAway = true
     accountLogin?.channelConfirmation.left()
     pauseHome()
-    guard !agents.isEmpty || homeTask != nil else { return }
+    discussion.appLeft()
+    linger()
+  }
+
+  /// The links stay up while a discussion runs, then for as long as iOS lets the app run, about half a minute, so a
+  /// quick look at another app interrupts nothing.
+  private func linger() {
+    guard isAway, !discussion.isRunning, lingering == .invalid, !agents.isEmpty || homeTask != nil else { return }
     lingering = UIApplication.shared.beginBackgroundTask(withName: "Hosts") { [weak self] in self?.closeLinks() }
     if lingering == .invalid { closeLinks() }
   }
 
+  @objc private func phoneLocks() { if !discussion.isRunning { closeLinks() } }
+
   @objc private func comeBack() {
+    isAway = false
     stopLingering()
     accountLogin?.channelConfirmation.cameBack()
     resumeHome()
@@ -512,11 +533,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     presence?.poller.stop()
   }
 
-  @objc private func closeLinks() {
+  private func closeLinks() {
     if !agents.isEmpty {
       disconnectAgents()
-      revision += 1
-      sink?(snapshot())
+      show()
     }
     homeGeneration = UUID()
     homeHosts = []
@@ -565,7 +585,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       homeTask = Task { [weak self] in
         defer { if self?.homeGeneration == generation, self?.homeLink == link { self?.homeTask = nil } }
         var delay = 1
-        while current() && !Task.isCancelled {
+        // Not again behind another app: hosts end their agents' channels as a new home link greets them, and a
+        // discussion needs those.
+        while current() && !Task.isCancelled && self?.isAway != true {
           let start = ProcessInfo.processInfo.systemUptime
           // A new home link challenges every host again.
           self?.homeHosts = []
@@ -625,11 +647,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     let notices = RemotePhoneManagerNotices(read: { [weak self] in
       guard let self, current(), let applicant = self.activeApplicant(owner) else { throw AccountLoginError.changed }
       return try await applicant.managerRequestNotices(current: current)
-    }, changed: { [weak self] in
-      guard let self else { return }
-      revision += 1
-      sink?(snapshot())
-    })
+    }, changed: { [weak self] in self?.show() })
     managerNotices = (owner, context, notices)
     notices.start()
   }
@@ -741,11 +759,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       },
       pendingRemoval: { [weak self] in self?.custodyApplicant()?.pendingHostRemoval() },
       cancelRemoval: { [weak self] host in try Self.custodyApplicant(self).cancelHostRemoval(host) },
-      changed: { [weak self] in
-        guard let self else { return }
-        revision += 1
-        sink?(snapshot())
-      },
+      changed: { [weak self] in self?.show() },
       taskHinted: { [weak self] hint in self?.connection(hint.host.atem_device_id)?.taskHinted(hint) }))
     custody = made
     return made
@@ -1592,7 +1606,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "connectHost":
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
-            UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable,
+            inUse, UIApplication.shared.isProtectedDataAvailable,
             let login = accountLogin, let owner = login.subject, let id = args["host"] as? String,
             let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
         reply(FlutterError(code: "context_changed", message: "Return to Agents and choose the host again.", details: nil))
@@ -1735,7 +1749,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
             let agents = connection(target["host"]),
             // A host can connect while the Face ID sheet is still closing, when the app is only inactive.
-            UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable else {
+            inUse, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to open this chat.", details: nil)); return
       }
       do {
@@ -1829,6 +1843,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard args["context"] as? String == contextID, let login = accountLogin, let id = args["id"] as? Int,
             let target = args["target"] as? [String: Any], let host = target["host"] as? String, let agents = connection(host),
             let about = args["about"] as? [String: String] else { refuseTalk(AgentTalkChat.Refused(), reply: reply); return }
+      guard !isAway else { reply(FlutterError(code: "talk_refused", message: RemoteTalk.problem(""), details: nil)); return }
       do {
         let context = RemoteTalkContext(agent: about["agent"] ?? "", chat: about["chat"] ?? "", group: nil, repo: about["repo"],
           host: about["host"] ?? "", status: "", messages: [])
@@ -2144,8 +2159,6 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
 
-  @objc private func endDiscussion() { discussion.appLeft() }
-
   /// A manager phone without the account keys reads what another manager sent it and takes them, with no screen.
   /// Before it first accepts a handoff the owner confirms, as on the manager access screen: asked once each time
   /// the app is opened.
@@ -2217,8 +2230,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// The owner's own step shows before its answer.
   private func showFiles() {
     discussion.refresh()
-    revision += 1
-    sink?(snapshot())
+    show()
   }
 
   /// Keeps the files for the message being written, and tells Flutter of them and of why others can't be sent.
@@ -2278,8 +2290,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard let self, agentGeneration == generation else { return }
       agentUpdate = nil
       discussion.refresh()
-      revision += 1
-      sink?(snapshot())
+      show()
     }
   }
 
