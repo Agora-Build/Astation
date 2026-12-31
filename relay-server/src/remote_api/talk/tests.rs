@@ -18,6 +18,10 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Clien
 
 const APP_ID: &str = "0123456789abcdef0123456789abcdef";
 const CERTIFICATE: &str = "abcdef0123456789abcdef0123456789";
+/// In an AI's answer: what comes after it waits for `Cloud::go_on`.
+const LATER: &str = "<later>";
+
+pub(crate) mod drawing;
 
 #[derive(Default)]
 struct Seen {
@@ -33,6 +37,7 @@ pub(crate) struct Cloud {
     seen: Arc<Mutex<Seen>>,
     script: Arc<Mutex<Vec<String>>>,
     refusals: Arc<Mutex<HashMap<&'static str, (StatusCode, Value)>>>,
+    go_on: Arc<tokio::sync::Notify>,
     agora: String,
     ai: String,
 }
@@ -72,7 +77,19 @@ impl Cloud {
             ai.seen().ai.push(body);
             let mut script = ai.script.lock().unwrap();
             let reply = if script.len() > 1 { script.remove(0) } else { script[0].clone() };
-            if reply == "down" { (StatusCode::INTERNAL_SERVER_ERROR, "secret words".to_owned()) } else { (StatusCode::OK, reply) }
+            if reply == "down" { return (StatusCode::INTERNAL_SERVER_ERROR, Body::from("secret words")); }
+            // Cut anywhere, as a network does.
+            let parts: Vec<_> = reply.split(LATER).enumerate()
+                .flat_map(|(at, part)| part.as_bytes().chunks(11).enumerate().map(|(n, bytes)| (at > 0 && n == 0, bytes.to_vec())).collect::<Vec<_>>()).collect();
+            let go_on = ai.go_on.clone();
+            let parts = stream::iter(parts).then(move |(waits, part)| {
+                let go_on = go_on.clone();
+                async move {
+                    if waits { go_on.notified().await; }
+                    Ok::<_, Infallible>(part)
+                }
+            });
+            (StatusCode::OK, Body::from_stream(parts))
         }))).await;
         cloud
     }
@@ -84,6 +101,11 @@ impl Cloud {
     /// What Agora was asked so far, and forgets it.
     fn asked(&self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.seen().agora)
+    }
+
+    /// What the AI was asked so far, and forgets it.
+    fn asked_ai(&self) -> Vec<Value> {
+        std::mem::take(&mut self.seen().ai)
     }
 
     fn refuse(&self, what: &'static str, status: StatusCode, body: Value) {
@@ -404,7 +426,7 @@ pub(crate) async fn calls_reach_the_app(cloud: &Cloud, app: &mut TestSocket, voi
     send_json(app, json!({"op": "result", "call": call["call"], "result": {"shown": true}})).await;
     assert_eq!(asked.await.unwrap(), (StatusCode::OK, "Wait. Shall I send it?".into(), vec!["stop".into(), "[DONE]".into()]));
 
-    let sent = std::mem::take(&mut cloud.seen().ai);
+    let sent = cloud.asked_ai();
     assert_eq!(sent.len(), 2);
     let messages = sent[1]["messages"].as_array().unwrap();
     let system = messages[0]["content"].as_str().unwrap();
@@ -416,7 +438,7 @@ pub(crate) async fn calls_reach_the_app(cloud: &Cloud, app: &mut TestSocket, voi
         json!({"role": "tool", "tool_call_id": "c1", "content": "{\"shown\":true}"}),
     ]);
     let names: Vec<_> = sent[0]["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect();
-    assert_eq!(names, ["show_message", "send_message", "ask_agent"]);
+    assert_eq!(names, ["show_message", "send_message", "ask_agent", "see_canvas", "draw"]);
 }
 
 pub(crate) fn one_call() -> Vec<String> {
@@ -499,28 +521,9 @@ async fn calls_are_put_together_however_the_ai_sends_them() {
 
 #[tokio::test]
 async fn words_are_passed_on_as_they_come() {
-    let more = Arc::new(tokio::sync::Notify::new());
-    let gate = more.clone();
-    let ai = Router::new().route("/chat/completions", post(move || async move {
-        let parts = stream::unfold(0, move |at| {
-            let gate = gate.clone();
-            async move {
-                let text = match at {
-                    // Cut in the middle of a line, as a network does.
-                    0 => part(json!({"content": "One"}), None) + "data: {\"choices\":[{\"del",
-                    1 => { gate.notified().await; "ta\":{\"content\":\" two\"},\"finish_reason\":null}]}\n\n".to_owned() }
-                    2 => part(json!({}), Some("stop")),
-                    _ => return None,
-                };
-                Some((Ok::<_, Infallible>(text), at + 1))
-            }
-        });
-        Body::from_stream(parts)
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut cloud = Cloud::new(vec![]).await;
-    cloud.ai = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, ai).await.unwrap() });
+    let reply = part(json!({"content": "One"}), None) + "data: {\"choices\":[{\"del" + LATER
+        + "ta\":{\"content\":\" two\"},\"finish_reason\":null}]}\n\n" + &part(json!({}), Some("stop"));
+    let cloud = Cloud::new(vec![reply]).await;
     let station = with(&cloud, |_| {}).await;
     let (_app, _) = start(&station.ws, "owner").await;
     let mut response = post_as_agora(&station.ws, &cloud.token(), user("Count.")).await;
@@ -528,7 +531,7 @@ async fn words_are_passed_on_as_they_come() {
     let first = tokio::time::timeout(Duration::from_secs(2), response.chunk()).await.expect("held back").unwrap().unwrap();
     let first = String::from_utf8(first.to_vec()).unwrap();
     assert!(first.contains("\"content\":\"One\"") && !first.contains("two"), "{first}");
-    more.notify_one();
+    cloud.go_on.notify_one();
     let rest = response.text().await.unwrap();
     assert!(rest.contains("\"content\":\" two\"") && rest.trim_end().ends_with("data: [DONE]"), "{rest}");
 }
@@ -611,16 +614,25 @@ async fn nothing_said_or_set_is_in_the_log() {
     let _other = tracing::Dispatch::new(tracing_subscriber::registry());
     let _logging = tracing::subscriber::set_default(
         tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(move || write.clone()).finish());
-    let cloud = Cloud::new(vec![calls("SECRET-said", "show_message", json!({"text": "SECRET-card"})), says("SECRET-answer"), "down".into()]).await;
+    let draws = part(json!({"content": "SECRET-said"}), None) + &drawing::a_drawing_and_a_message("SECRET-card", "SECRET-drawn");
+    let cloud = Cloud::new(vec![draws, says("SECRET-answer"), "down".into()]).await;
     let station = with(&cloud, |waits| waits.gone = Duration::from_millis(50)).await;
     let mut app = open(&station.ws, "SECRET-account").await;
     send_json(&mut app, json!({"op": "start", "about": "SECRET-about", "agent": "SECRET-agent", "chat": "SECRET-chat", "language": "en-US"})).await;
     let started = next(&mut app).await;
     let (token, ws) = (cloud.token(), station.ws.clone());
     let voice = token.clone();
-    let asked = tokio::spawn(async move { answer(&ws, &voice, user("SECRET-user")).await.1 });
-    let call = next(&mut app).await;
-    send_json(&mut app, json!({"op": "result", "call": call["call"], "result": {"error": "SECRET-result"}})).await;
+    let mut messages = context("SECRET-about", true);
+    messages.as_array_mut().unwrap().extend(user("SECRET-user").as_array().unwrap().clone());
+    let asked = tokio::spawn(async move { answer(&ws, &voice, messages).await.1 });
+    let picture = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nSECRET-picture");
+    for (tool, result) in [("see_canvas", json!({"canvas": "SECRET-size", "things": ["SECRET-thing"], "picture": picture})),
+        ("draw", json!({"drawn": "SECRET-count"})), ("show_message", json!({"error": "SECRET-result"}))] {
+        let mut call = next(&mut app).await;
+        while call["op"] == "draw" { call = next(&mut app).await; }
+        assert_eq!(call["tool"], tool);
+        send_json(&mut app, json!({"op": "result", "call": call["call"], "result": result})).await;
+    }
     assert_eq!(asked.await.unwrap(), "SECRET-said SECRET-answer");
     assert_eq!(answer(&station.ws, &token, user("SECRET-user")).await.0, StatusCode::BAD_GATEWAY);
     cloud.refuse("think", StatusCode::BAD_REQUEST, json!({"reason": "SECRET-reason", "detail": "SECRET-detail"}));
@@ -637,6 +649,6 @@ async fn nothing_said_or_set_is_in_the_log() {
     }
     let started = started["token"].as_str().unwrap();
     for line in ours {
-        assert!(!["SECRET", CERTIFICATE, "ai-key", &token, started].iter().any(|secret| line.contains(secret)), "{line}");
+        assert!(!["SECRET", CERTIFICATE, "ai-key", &picture, &token, started].iter().any(|secret| line.contains(secret)), "{line}");
     }
 }
