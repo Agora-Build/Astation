@@ -412,7 +412,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .interrupt(session, request): return try connection.submitInterrupt(sessionId: session, requestId: request, nowMs: now)
         case let .stop(session, request): return try connection.submitStop(sessionId: session, requestId: request, nowMs: now)
         case let .approval(session, request, approval, decision, rule, message):
-            return try connection.submitApproval(sessionId: session, requestId: request, approvalId: approval, decision: decision, ruleId: rule, message: message, nowMs: now)
+            return try connection.submitApproval(sessionId: session, requestId: request, approvalId: approval, decision: decision, ruleId: rule, message: message, answers: nil, nowMs: now)
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
         case let .receipts(session, requests, process):
