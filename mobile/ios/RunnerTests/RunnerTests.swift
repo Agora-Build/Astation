@@ -586,6 +586,34 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertEqual(copies, 2)
   }
 
+  func testAFileOpensInQuickLookBeforeAndAfterItIsSent() async throws {
+    let picker = PhoneChatFilePicker(), presenter = Presenter()
+    var shown: [UIViewController] = []
+    presenter.picks = { shown.append($0) }
+    let shot = try await picker.add(Data(contentsOf: picture("shot.png", .png)), name: "shot.png").get()
+    let notes = try await picker.add(Data("notes".utf8), name: "../notes.txt").get()
+    for file in [shot, notes] { XCTAssertTrue(PhoneFilePreview.open(file.id, from: presenter)) }
+    // The host has the message.
+    let sent = try Data(contentsOf: shot.url)
+    shot.removeCopy()
+    XCTAssertTrue(PhoneFilePreview.open(shot.id, from: presenter))
+    let files = try shown.map { screen in
+      let preview = try XCTUnwrap((screen as? UINavigationController)?.viewControllers.first as? PhoneFilePreview)
+      XCTAssertNotNil(preview.navigationItem.leftBarButtonItem, "the way back")
+      XCTAssertEqual(preview.dataSource?.numberOfPreviewItems(in: preview), 1)
+      return try XCTUnwrap(preview.dataSource?.previewController(preview, previewItemAt: 0).previewItemURL)
+    }
+    XCTAssertEqual(files.map(\.lastPathComponent), ["shot.png", ".._notes.txt", "shot.png"], "a name is never a path")
+    XCTAssertEqual(try Data(contentsOf: files[2]), sent, "the whole one")
+
+    XCTAssertTrue(PhoneFilePreview.open(shot.id, from: shown[0]), "tapped twice, it opens once")
+    notes.discard()
+    for id in [notes.id, UUID().uuidString.lowercased()] { XCTAssertFalse(PhoneFilePreview.open(id, from: presenter)) }
+    ChatPictures.removeOld(now: Date().addingTimeInterval(8 * 86_400))
+    XCTAssertFalse(PhoneFilePreview.open(shot.id, from: presenter))
+    XCTAssertEqual(shown.count, 3)
+  }
+
   func testFlutterGetsTheMessagesAndTheirFiles() throws {
     let shot = try Copies.draft(Copies.take(try picture("shot.png", .png), name: "shot.png", moving: true), name: "shot.png")
     ChatPictures.keep(shot)

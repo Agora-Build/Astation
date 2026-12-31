@@ -3,6 +3,7 @@ import AVFoundation
 import Flutter
 import ImageIO
 import PhotosUI
+import QuickLook
 import UIKit
 import UniformTypeIdentifiers
 
@@ -247,6 +248,37 @@ enum PhoneChatFileCopies {
     format.dateFormat = "yyyy-MM-dd HH.mm.ss"
     return format.string(from: date)
   }
+}
+
+/// A file of a chat in the system's Quick Look, whose Share button gives it to other apps.
+final class PhoneFilePreview: QLPreviewController, QLPreviewControllerDataSource {
+  private let file: URL
+
+  init(_ file: URL) {
+    self.file = file
+    super.init(nibName: nil, bundle: nil)
+    dataSource = self
+    navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+      self?.dismiss(animated: true)
+    })
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// `id` is the file's. False when this phone doesn't have it.
+  static func open(_ id: String, from presenter: UIViewController) -> Bool {
+    guard let file = ChatPictures.original(id) else { return false }
+    // Tapped twice.
+    if (presenter as? UINavigationController)?.viewControllers.first is PhoneFilePreview { return true }
+    // Alone, it shows no name and no buttons over a picture until a tap.
+    let screen = UINavigationController(rootViewController: PhoneFilePreview(file))
+    screen.modalPresentationStyle = .fullScreen
+    presenter.present(screen, animated: true)
+    return true
+  }
+
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { file as NSURL }
 }
 
 /// How far each message's files are, beside the workspace: a whole snapshot for each percent would be too much.

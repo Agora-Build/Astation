@@ -3,6 +3,7 @@ import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/chat_files.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/picture_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -459,6 +460,136 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a tap on a card above the box opens its file', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final gateway = await open(tester);
+    await add(tester, gateway, [
+      _picked(_file('a', name: 'sign-in.png', type: 'image/png')),
+      _picked(_file('b')),
+    ]);
+    final card = find.byKey(const ValueKey(('file', 'b')));
+    expect(
+      tester.getSemantics(find.bySemanticsLabel('Open b.log')),
+      isSemantics(
+        label: 'Open b.log',
+        value: '84 KB',
+        isButton: true,
+        hasTapAction: true,
+      ),
+    );
+    // On its words, its edges and its icon.
+    await tester.tap(find.text('sign-in.png'));
+    await tester.tapAt(tester.getTopLeft(card) + const Offset(3, 3));
+    await tester.tapAt(tester.getBottomLeft(card) + const Offset(20, -3));
+    await tester.pumpAndSettle();
+    expect(gateway.openedFiles, ['a', 'b', 'b']);
+    expect(gateway.droppedFiles, isEmpty);
+
+    await tester.tapAt(tester.getRect(card).centerRight - const Offset(18, 0));
+    await tester.pumpAndSettle();
+    expect(gateway.droppedFiles, ['b'], reason: 'the ✕ only removes');
+    expect(gateway.openedFiles, hasLength(3));
+    await close(tester, gateway);
+    semantics.dispose();
+  });
+
+  testWidgets('a tap opens a sent file, or says why it can’t', (tester) async {
+    final gateway = await open(tester);
+    await show(tester, gateway, [
+      _message(
+        SendingState.sending,
+        files: [
+          const ChatFile(
+            id: 'p',
+            name: 'shot.png',
+            size: 9,
+            mediaType: 'image/png',
+            picture: '/no/such/file',
+          ),
+          _file('b'),
+        ],
+      ),
+    ]);
+    await tester.tap(find.bySemanticsLabel('Open shot.png'));
+    await tester.tap(find.text('b.log'));
+    await tester.pumpAndSettle();
+    expect(gateway.openedFiles, ['p', 'b']);
+    expect(find.byType(PicturePage), findsNothing);
+
+    gateway.openRefusal = 'This file isn’t on this phone.';
+    await tester.tap(find.text('b.log'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text(gateway.openRefusal!), findsOneWidget);
+    await tester.pumpAndSettle();
+    await close(tester, gateway);
+  });
+
+  testWidgets('a picture that Astation shows has the whole screen', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await add(tester, gateway, [
+      _picked(_file('a', name: 'sign-in.png', type: 'image/png')),
+    ]);
+    gateway.openedPicture = '/no/such/sign-in.png';
+    final card = find.bySemanticsLabel('Open sign-in.png');
+    final tap = tester.widget<Semantics>(card).properties.onTap!;
+    // The second comes before the phone has answered the first.
+    tap();
+    tap();
+    await tester.pumpAndSettle();
+    expect(find.byType(PicturePage), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(PicturePage),
+        matching: find.text('sign-in.png'),
+      ),
+      findsOneWidget,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(PicturePage), findsNothing, reason: 'it opened once');
+    expect(find.text('sign-in.png'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a picture gets larger under two fingers', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: PicturePage(name: 'gone.png', path: '/no/such/file'),
+      ),
+    );
+    final viewer = find.byType(InteractiveViewer);
+    final middle = tester.getCenter(viewer);
+    final one = await tester.startGesture(middle - const Offset(20, 0));
+    final two = await tester.startGesture(middle + const Offset(20, 0));
+    for (var i = 0; i < 4; i++) {
+      await one.moveBy(const Offset(-20, 0));
+      await two.moveBy(const Offset(20, 0));
+    }
+    await tester.pump();
+    final paper = find.descendant(of: viewer, matching: find.byType(SizedBox));
+    expect(
+      tester.getRect(paper.first).width,
+      greaterThan(tester.getSize(viewer).width * 2),
+    );
+    await one.up();
+    await two.up();
+    await tester.pumpAndSettle();
+  });
+
+  test('a big picture is read as large as the phone takes', () {
+    (int, int) size(int width, int height) {
+      final size = shownSize(width, height);
+      return (size.width!, size.height!);
+    }
+
+    expect(size(4000, 3000), (4000, 3000));
+    expect(size(8160, 6120), (5656, 4242));
+    expect(size(1080, 20000), (442, 8192), reason: 'a long screenshot');
+    expect(size(1, 1), (1, 1));
+  });
+
   testWidgets('a message still waits while its host is away', (tester) async {
     final gateway = await open(tester);
     gateway.drop();
@@ -685,6 +816,12 @@ void main() {
     expect(await gateway.cancelFiles('r'), isNull);
     await gateway.retryFiles('r', takeover: true);
     await gateway.dropFiles(['a']);
+    answer = '/caches/a.png';
+    expect(await gateway.openFile('a'), '/caches/a.png');
+    expect(calls.removeLast(), [
+      'openFile',
+      {'id': 'a'},
+    ]);
     for (final result in AnywayResult.values) {
       answer = result.name;
       expect(await gateway.sendAnyway('c', codex), result);

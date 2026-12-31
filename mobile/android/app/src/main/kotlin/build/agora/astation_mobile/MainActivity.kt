@@ -888,6 +888,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "canPasteFiles" -> result.success(filePicker.canPaste())
+            "openFile" -> try { result.success(filePicker.open(call.argument<String>("id").orEmpty())) }
+                catch (refusal: MobileChatFileRefusal) { result.error("file_unavailable", refusal.message, null) }
             "dropFiles" -> { dropFiles(call.argument<List<String>>("ids").orEmpty()); result.success(null) }
             "cancelFiles" -> {
                 val id = call.argument<String>("requestId").orEmpty()
@@ -3394,6 +3396,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 val value = operation(active)
                 if (account !== active) throw MobileLoginFailure("changed")
+                if (previous != null && active.subject != previous) filePicker.pictures.removeOriginals()
                 val sameAccount = accountSelection && active.subject == previous
                 notice = null; publish(reset && !sameAccount)
                 if (sameAccount) refreshHosts()

@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -32,10 +33,23 @@ internal class MobileChatFilePicker(private val activity: Activity, private val 
     private val askCamera: suspend () -> Boolean) {
     private val limits by lazy { chatFileLimits() }
     val pieceBytes get() = limits.pieceBytes.toInt()
-    val pictures = MobileChatPictures(File(activity.cacheDir, "chat-pictures"), MobilePictureFiles::small)
+    val pictures = MobileChatPictures(File(activity.cacheDir, "chat-pictures"), File(activity.cacheDir, ORIGINALS), MobilePictureFiles::small)
     private val copies by lazy {
         MobileChatFileCopies(File(activity.cacheDir, FOLDER), limits.fileBytes.toLong(), ::chatFileName,
-            { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }, MobilePictureFiles::jpeg)
+            ::typeOf, MobilePictureFiles::jpeg)
+    }
+
+    private fun typeOf(extension: String): String? = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+
+    private fun shared(file: File): Uri = FileProvider.getUriForFile(activity, activity.packageName + ".chatfiles", file)
+
+    /** Shows a file of the chat in another app, which may read only this one. The answer is where a picture is that Astation
+     * shows itself. */
+    fun open(id: String): String? = pictures.open(id) { file ->
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .setDataAndType(shared(file), typeOf(file.extension.lowercase()) ?: "application/octet-stream"))
+        } catch (_: ActivityNotFoundException) { throw MobileChatFileRefusal("No app on this phone can open this file.") }
     }
 
     /** What an earlier run left. Not for the main thread. */
@@ -64,7 +78,7 @@ internal class MobileChatFilePicker(private val activity: Activity, private val 
 
     /** Something this app made itself, such as a drawing. */
     suspend fun add(name: String, bytes: ByteArray): Result<MobileChatFile> = withContext(Dispatchers.IO) {
-        runCatching { copies.copy(name, bytes.size.toLong(), null, bytes::inputStream).also(pictures::keep) }
+        runCatching { copies.copy(name, bytes.size.toLong(), null, bytes::inputStream).let(pictures::keep) }
     }
 
     /** Looks only at the kinds of what was copied: reading it is for the owner's Paste, and Android tells of it. */
@@ -77,20 +91,19 @@ internal class MobileChatFilePicker(private val activity: Activity, private val 
         if (!askCamera()) throw MobileChatFileRefusal("Allow camera access in Android settings to take a photo.")
         val photo = copies.newFile()
         try {
-            results.open(ActivityResultContracts.TakePicture().createIntent(activity,
-                FileProvider.getUriForFile(activity, activity.packageName + ".chatfiles", photo)))
+            results.open(ActivityResultContracts.TakePicture().createIntent(activity, shared(photo)))
         } catch (_: ActivityNotFoundException) { throw MobileChatFileRefusal("This phone has no camera app.") }
         val name = "Photo ${SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(Date())}.jpg"
         return withContext(Dispatchers.IO) {
             // The camera's answer has no file, so an empty one means that no photo was taken.
             if (photo.length() == 0L) { photo.delete(); return@withContext emptyList() }
-            listOf(runCatching { copies.read(photo, name, "image/jpeg").also(pictures::keep) })
+            listOf(runCatching { copies.read(photo, name, "image/jpeg").let(pictures::keep) })
         }
     }
 
     private suspend fun read(picked: List<Uri>): List<Result<MobileChatFile>> = withContext(Dispatchers.IO) {
         val most = limits.files.toInt()
-        picked.take(most).map { uri -> runCatching { copy(uri).also(pictures::keep) } } +
+        picked.take(most).map { uri -> runCatching { copy(uri).let(pictures::keep) } } +
             if (picked.size > most) listOf(Result.failure(MobileChatFileRefusal("A message can have up to $most files."))) else emptyList()
     }
 
@@ -114,8 +127,9 @@ internal class MobileChatFilePicker(private val activity: Activity, private val 
     }
 
     companion object {
-        /** As in `res/xml/chat_file_paths.xml`, for the camera. */
-        private const val FOLDER = "chat-files"
+        /** Both as in `res/xml/chat_file_paths.xml`: the camera writes into the first, and other apps show what is in the second. */
+        const val FOLDER = "chat-files"
+        const val ORIGINALS = "chat-originals"
 
         /** Copied words are pasted as words. */
         fun isFile(types: List<String>) = types.any { it == "text/uri-list" || !it.startsWith("text/") }

@@ -597,6 +597,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                               files: files,
                               notes: controller.fileNotes(agent.target),
                               reading: controller.pickingFiles == agent.target,
+                              onOpen: (file) => openChatFile(
+                                context,
+                                controller.gateway,
+                                file,
+                                below: _title,
+                              ),
                               onRemove: (file) =>
                                   controller.removeFile(agent.target, file),
                             ),
@@ -2315,7 +2321,12 @@ Widget _bubbleBody(
     mainAxisSize: MainAxisSize.min,
     children: [
       if (text.trim().isNotEmpty) ...[words, const SizedBox(height: 6)],
-      MessageFiles(files, host: host, onCanvas: onCanvas),
+      MessageFiles(
+        files,
+        host: host,
+        onOpen: (file) => openChatFile(context, controller.gateway, file),
+        onCanvas: onCanvas,
+      ),
     ],
   );
 }

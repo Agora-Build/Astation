@@ -31,7 +31,12 @@ class MobileChatFilesTest {
         val renamed = mutableListOf<Pair<String, String>>()
         val progress = mutableListOf<Int>()
         var changes = 0
-        val sender = MobileChatFileSender(PIECE, { time }, { old, new -> renamed += old to new }, { changes++ }, { progress += it.percent })
+        /** What it keeps of the files. */
+        var pictures: MobileChatPictures? = null
+        val sender = MobileChatFileSender(PIECE, { time }, { file, id ->
+            renamed += file.id to id
+            pictures?.rename(file, id) ?: file.copy(id = id)
+        }, { changes++ }, { progress += it.percent })
         val message get() = sender.messages.first()
 
         override val host = target.host
@@ -236,25 +241,96 @@ class MobileChatFilesTest {
     }
 
     @Test fun aSentPictureKeepsASmallCopy() {
-        val kept = File(folder.root, "pictures")
-        val pictures = MobileChatPictures(kept) { "small".toByteArray() }
-        val picture = file("shot.png", 10)
-        val text = file("notes.txt", 10)
-        listOf(picture, text).forEach(pictures::keep)
+        val pictures = kept()
+        val picture = pictures.keep(file("shot.png", 10))
+        val text = pictures.keep(file("notes.txt", 10))
         assertEquals("small", File(requireNotNull(pictures.path(picture.id))).readText())
         assertNull(pictures.path(text.id))
-        pictures.rename(picture.id, "new")
+        pictures.rename(picture, "new")
         assertNull(pictures.path(picture.id))
         val now = System.currentTimeMillis()
         pictures.removeOld(now + 6 * 86_400_000L)
         assertNotNull(pictures.path("new"))
         pictures.removeOld(now + 8 * 86_400_000L)
         assertNull(pictures.path("new"))
-        MobileChatPictures(kept) { null }.keep(picture)
-        assertNull("one this phone can't read", pictures.path(picture.id))
+        val unread = kept { null }.keep(file("odd.png", 10))
+        assertNull("one this phone can't read", pictures.path(unread.id))
         assertEquals(760 to 380, MobilePictureFiles.fitted(1600, 800))
         assertEquals("never bigger", 100 to 50, MobilePictureFiles.fitted(100, 50))
         assertEquals(1 to 760, MobilePictureFiles.fitted(1, 9000))
+    }
+
+    private fun kept(small: (File) -> ByteArray? = { "small".toByteArray() }) =
+        MobileChatPictures(File(folder.root, "pictures"), File(folder.root, "originals"), small)
+
+    /** What another app is given, or the picture that Astation shows itself. */
+    private fun MobileChatPictures.opened(id: String): Pair<File?, String?> {
+        var given: File? = null
+        val picture = open(id) { given = it }
+        return given to picture
+    }
+
+    private val gone = "This file isn’t on this phone."
+
+    @Test fun aSentFileStaysToBeOpened() {
+        val pictures = kept()
+        val host = Host().also { it.pictures = pictures }
+        val text = pictures.keep(file("notes.txt", 300_000))
+        val shot = pictures.keep(file("shot.png", 10))
+        assertEquals("moved, not copied", listOf("originals", "pictures"), folder.root.list()?.sorted())
+        assertEquals("before it is sent", text.file to null, pictures.opened(text.id))
+        assertEquals(null to shot.file.path, pictures.opened(shot.id))
+
+        host.sender.send("Look at these", listOf(text, shot), target, host)
+        host.answer(1, refusing = "request_id_reused")
+        host.answer()
+        val sent = host.message.files
+        assertNotEquals(text.id, sent.first().id)
+        assertArrayEquals(bytes(300_000), host.stored[sent.first().id])
+        host.sender.arrived(host.prompts.single().request)
+        assertTrue(host.sender.messages.isEmpty())
+        assertEquals(gone, refusal { pictures.opened(text.id) })
+        val (given, _) = pictures.opened(sent.first().id)
+        assertEquals("notes.txt", given?.name)
+        assertArrayEquals("as it was sent", bytes(300_000), given?.readBytes())
+
+        val now = System.currentTimeMillis()
+        pictures.removeOld(now + 6 * 86_400_000L)
+        assertEquals(given, pictures.opened(sent.first().id).first)
+        pictures.removeOld(now + 8 * 86_400_000L)
+        for (file in sent) assertEquals(gone, refusal { pictures.opened(file.id) })
+        assertEquals("nothing stays", 0, File(folder.root, "originals").list()?.size)
+        for (other in listOf(UUID.randomUUID().toString(), "")) assertEquals("from another phone", gone, refusal { pictures.opened(other) })
+    }
+
+    @Test fun aFileThatIsNotSentLeavesNothing() {
+        val pictures = kept()
+        val shot = pictures.keep(file("shot.png", 10))
+        val text = pictures.keep(file("notes.txt", 10))
+        pictures.remove(shot.id)
+        assertNull(pictures.path(shot.id))
+        assertEquals(gone, refusal { pictures.opened(shot.id) })
+        assertEquals(text.file, pictures.opened(text.id).first)
+        pictures.removeOriginals()
+        assertEquals("signed out", gone, refusal { pictures.opened(text.id) })
+        assertEquals(listOf("pictures"), folder.root.list()?.toList())
+    }
+
+    @Test fun aNameIsNeverAPath() {
+        val pictures = kept()
+        val place = File(folder.root, "originals")
+        for ((name, shown) in listOf("../../up.txt" to "up.txt", "/etc/hosts" to "hosts", ".." to "File", "." to "File", "" to "File", "a b.txt" to "a b.txt")) {
+            val picked = copies.copy(name, null, null) { ByteArrayInputStream(bytes(3)) }
+            val file = pictures.keep(picked)
+            assertEquals(File(File(place, file.id), shown), file.file)
+            assertEquals(file.file, pictures.opened(file.id).first)
+        }
+        assertEquals("nothing beside it", listOf("originals"), folder.root.list()?.toList())
+    }
+
+    @Test fun otherAppsReachOnlyTheseFolders() {
+        val shared = Regex("path=\"([^\"]*)\"").findAll(File("src/main/res/xml/chat_file_paths.xml").readText()).map { it.groupValues[1] }
+        assertEquals(listOf(MobileChatFilePicker.FOLDER + "/", MobileChatFilePicker.ORIGINALS + "/"), shared.toList())
     }
 
     @Test fun onlyFilesArePastedAsFiles() {
@@ -286,7 +362,7 @@ class MobileChatFilesTest {
         assertEquals(MobileChatFileSender.State.Sent, host.message.state)
         host.sender.arrived(prompt.request)
         assertTrue(host.sender.messages.isEmpty())
-        assertFalse("our own copies go", files.any { it.file.exists() })
+        assertTrue("the chat opens them", files.all { it.file.exists() })
     }
 
     @Test fun aTextThatIsTooLongIsNotTaken() {

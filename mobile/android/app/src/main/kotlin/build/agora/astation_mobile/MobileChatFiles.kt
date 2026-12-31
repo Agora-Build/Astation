@@ -8,7 +8,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import uniffi.atem_client_ffi.CredSigned
 
-/** A file picked for a message: this app's own copy, removed once the host has the message. */
+/** A file picked for a message: this app's own copy, which [MobileChatPictures] keeps. */
 internal data class MobileChatFile(val id: String, val file: File, val name: String, val size: Long, val digest: String,
     val mediaType: String) {
     val isPicture get() = mediaType.startsWith("image/")
@@ -24,8 +24,8 @@ internal class MobileChatFileRefusal(override val message: String) : Exception(m
     }
 }
 
-/** This app's own copies of picked files, in [folder]. Not for the main thread. [jpeg] makes one of Apple's HEIC, which most
- * agents can't read. */
+/** Copies picked files into [folder], from where [MobileChatPictures] takes them. Not for the main thread. [jpeg] makes one
+ * of Apple's HEIC, which most agents can't read. */
 internal class MobileChatFileCopies(val folder: File, private val limit: Long, private val named: (String) -> String,
     private val typeOf: (extension: String) -> String?, private val jpeg: (from: File, to: File) -> Boolean) {
 
@@ -90,28 +90,55 @@ internal class MobileChatFileCopies(val folder: File, private val limit: Long, p
     }
 }
 
-/** Small copies of the pictures sent from this phone, by their file's ID. The host doesn't give a picture back, so another
- * device shows its name only. [small] makes one, or null of a file that isn't a picture this phone can read. */
-internal class MobileChatPictures(private val folder: File, private val small: (File) -> ByteArray?) {
-    /** Not for the main thread. */
-    fun keep(file: MobileChatFile) {
-        if (!file.isPicture) return
+/** The files sent from this phone, by their ID: a small copy of a picture in [folder], which the chat shows, and the whole
+ * file in [originals], to open it. The host doesn't give a file back, so another device shows its name only. [small] makes
+ * the small copy, or null of a file that isn't a picture this phone can read. */
+internal class MobileChatPictures(private val folder: File, private val originals: File, private val small: (File) -> ByteArray?) {
+    /** Takes the file over. Not for the main thread. */
+    fun keep(file: MobileChatFile): MobileChatFile {
+        val place = File(originals, file.id).apply { mkdirs() }
+        // A name is never a path.
+        val name = File(file.name).name
+        val original = File(place, if (name in listOf("", ".", "..")) "File" else name)
+        val kept = if (file.file.renameTo(original)) file.copy(file = original) else file.also { place.delete() }
         try {
-            val picture = small(file.file) ?: return
-            folder.mkdirs()
-            File(folder, file.id).writeBytes(picture)
+            if (file.isPicture) small(kept.file)?.let { picture ->
+                folder.mkdirs()
+                File(folder, file.id).writeBytes(picture)
+            }
         } catch (_: IOException) { /* It shows by its name. */ }
+        return kept
     }
 
     fun path(id: String) = File(folder, id).takeIf { it.isFile }?.path
 
-    fun rename(old: String, new: String) { File(folder, old).renameTo(File(folder, new)) }
+    /** Shows a file: the answer is where a picture is that Astation shows itself. [show] opens any other in another app. */
+    fun open(id: String, show: (File) -> Unit): String? {
+        val file = File(originals, id).listFiles()?.firstOrNull { it.isFile }
+            ?: throw MobileChatFileRefusal("This file isn’t on this phone.")
+        if (path(id) != null) return file.path
+        show(file)
+        return null
+    }
 
-    fun remove(id: String) { File(folder, id).delete() }
+    fun rename(file: MobileChatFile, id: String): MobileChatFile {
+        File(folder, file.id).renameTo(File(folder, id))
+        val place = File(originals, id)
+        return if (File(originals, file.id).renameTo(place)) file.copy(id = id, file = File(place, file.file.name)) else file.copy(id = id)
+    }
+
+    fun remove(id: String) {
+        File(folder, id).delete()
+        File(originals, id).deleteRecursively()
+    }
+
+    /** Another account is on this phone, or none. */
+    fun removeOriginals() { originals.deleteRecursively() }
 
     /** Hosts let the files go after 7 days, and so does this phone. */
     fun removeOld(now: Long = System.currentTimeMillis()) {
-        folder.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.delete() }
+        for (kept in listOf(folder, originals))
+            kept.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.deleteRecursively() }
     }
 }
 
@@ -159,8 +186,8 @@ internal interface MobileChatFileHost {
  * `ChatFileSender`. All operations run on the UI thread.
  */
 internal class MobileChatFileSender(private val pieceBytes: Int, private val now: () -> Long,
-    /** The file's ID changed. */
-    private val renamed: (old: String, new: String) -> Unit,
+    /** Gives a file another ID. */
+    private val renamed: (file: MobileChatFile, id: String) -> MobileChatFile,
     /** The messages or what they are doing changed. */
     private val changed: () -> Unit,
     /** The host has more of a message's files. */
@@ -382,9 +409,9 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         remove(message)
     }
 
+    /** Its files stay for the chat. */
     private fun remove(message: Message) {
         messages = messages - message
-        message.files.forEach { it.file.delete() }
         changed()
     }
 
@@ -524,11 +551,10 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             "forbidden", "unauthorized" -> stop(message, "This device may not send files to this agent.")
             "request_id_reused" -> {
                 // The host hasn't let the old one go yet.
-                val new = file.copy(id = UUID.randomUUID().toString())
+                val new = renamed(file, UUID.randomUUID().toString())
                 message.files = message.files.map { if (it.id == file.id) new else it }
                 // It says something else now than the request the host refused.
                 message.request = UUID.randomUUID().toString()
-                renamed(file.id, new.id)
                 reopen(message, upload, after = 0)
                 changed()
             }

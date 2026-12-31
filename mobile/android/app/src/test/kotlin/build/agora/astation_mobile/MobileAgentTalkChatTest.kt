@@ -78,7 +78,7 @@ class MobileAgentTalkChatTest {
         }
     }
 
-    private val sender = MobileChatFileSender(98_304, { now }, { _, _ -> }, {}, {})
+    private val sender = MobileChatFileSender(98_304, { now }, { file, _ -> file }, {}, {})
     private val host = Host()
     private val link = MadeUpLink()
     private val names = MobileTalkContext("Codex", "Website", "Agora-Build/Portal", "Genie", "", emptyList())
