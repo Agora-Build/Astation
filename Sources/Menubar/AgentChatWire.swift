@@ -80,7 +80,7 @@ struct AgentChatPart: Codable, Equatable {
                 && (state == "answered" ? questions.map { AtemAnswer.fit(answers ?? [], $0) } == true : answers == nil)
                 && rule_id.map(AtemSessionWire.opaque) != false
                 && (state != "auto_allowed" || (rule_id != nil && always_rules?.isEmpty == true))
-                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true) } != false
+                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true, tabs: true) } != false
                 && reason.map { AtemApprovalRequest.closeReasons.contains($0) } != false
                 && (state != "pending" || reason == nil)
         default: return false

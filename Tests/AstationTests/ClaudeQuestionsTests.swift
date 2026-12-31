@@ -5,7 +5,7 @@ private let merge = AtemQuestion(header: "Pull requests", question: "Should I me
     options: [.init(label: "Merge and deploy dev", description: "Squash-merge both and remove the branches."),
               .init(label: "Not yet", description: "Leave both open.")])
 private let tests = AtemQuestion(header: "", question: "Which tests should I run before that?", multi_select: true,
-    options: [.init(label: "Android", description: "About 4 minutes."), .init(label: "iPhone", description: ""), .init(label: "Station")])
+    options: [.init(label: "Android", description: "About 4 minutes."), .init(label: "iPhone", description: ""), .init(label: "Station", description: "")])
 private let plan = "## Move the sign-in code\n\n1. Take the token check out of `src/auth.ts`.\n\t- Keep its tests.\n2. Run all tests."
 private let cardID = "88888888-8888-4888-8888-888888888888"
 
@@ -15,7 +15,7 @@ final class ClaudeQuestionWireTests: XCTestCase {
             tool: "AskUserQuestion", summary: "", created_at: 1, always_rules: rules, questions: questions, plan: plan)
     }
 
-    private func question(header: String = "", _ text: String = "Q", labels: [String] = ["A"], description: String? = nil) -> AtemQuestion {
+    private func question(header: String = "", _ text: String = "Q", labels: [String] = ["A"], description: String = "") -> AtemQuestion {
         AtemQuestion(header: header, question: text, multi_select: false, options: labels.map { .init(label: $0, description: description) })
     }
 
@@ -109,7 +109,29 @@ final class ClaudeQuestionWireTests: XCTestCase {
     func testAnyDenyMayHaveTwoKilobytes() {
         func deny(_ message: String) throws { try AtemApprovalAnswer.validate(AtemApprovalAnswer(approvalID: cardID, decision: .deny, message: message).payload) }
         XCTAssertNoThrow(try deny(long(2048)))
+        XCTAssertNoThrow(try deny("Leave this:\n\tsrc/legacy"))
+        XCTAssertThrowsError(try deny("a\rb"))
         XCTAssertThrowsError(try deny(long(2049)))
+    }
+
+    func testEveryFieldOfAQuestionIsThere() throws {
+        let whole = #"{"header":"","question":"Q","multi_select":false,"options":[{"label":"A","description":""}]}"#
+        XCTAssertTrue(try JSONDecoder().decode(AtemQuestion.self, from: Data(whole.utf8)).valid)
+        for field in [#""header":"","#, #""question":"Q","#, #""multi_select":false,"#, #","description":"""#] {
+            XCTAssertThrowsError(try JSONDecoder().decode(AtemQuestion.self, from: Data(whole.replacingOccurrences(of: field, with: "").utf8)), field)
+        }
+    }
+
+    func testTheHostsRefusalsHaveOurWords() {
+        func words(_ detail: String?, _ code: String = "invalid_request") -> String {
+            AtemApprovalAnswer.words(for: AtemSessionRefusal(code: code, detail: detail))
+        }
+        XCTAssertEqual(words("own words need the prompt permission"), "This device can’t send your own words. Choose one of the answers.")
+        XCTAssertEqual(words("the approval is gone", "stale_target"), "Claude no longer waits for this answer.")
+        for detail in ["one answer for each question", "a question has no answer"] { XCTAssertEqual(words(detail), "Answer every question first.") }
+        XCTAssertEqual(words("the text is over 2048 bytes"), "This text is too long. It can have up to 2 KB.")
+        XCTAssertEqual(words("the text has a control character"), "This text has hidden control characters, so it can’t be sent.")
+        for detail in [nil, "no such option", "/etc/host"] { XCTAssertEqual(words(detail), "Claude couldn’t take this answer. Try again.") }
     }
 
     private func part(_ state: String, questions: [AtemQuestion]? = [merge, tests], plan: String? = nil, answers: [AtemAnswer]? = nil) -> AgentChatPart {
@@ -121,6 +143,10 @@ final class ClaudeQuestionWireTests: XCTestCase {
         let answers = [AtemAnswer(options: [0]), AtemAnswer(options: [1], text: "and the Mac")]
         XCTAssertTrue(part("pending").isValid)
         XCTAssertTrue(part("answered", answers: answers).isValid)
+        var sent = part("answered", answers: answers); sent.reason = "answered_remote"
+        XCTAssertTrue(sent.isValid)
+        var wish = part("denied", questions: nil, plan: plan); wish.note = "Leave this:\n\tsrc/legacy"
+        XCTAssertTrue(wish.isValid)
         XCTAssertFalse(part("answered").isValid)
         XCTAssertFalse(part("answered", answers: answers.reversed()).isValid)
         XCTAssertFalse(part("pending", answers: answers).isValid)
@@ -137,7 +163,7 @@ final class ClaudeQuestionWireTests: XCTestCase {
     func testEveryTextCountsTowardTheMessage() {
         let plain = part("pending", questions: nil)
         let texts = [merge.header, merge.question, tests.question].map(\.utf8.count).reduce(0, +)
-            + (merge.options + tests.options).reduce(0) { $0 + $1.label.utf8.count + ($1.description?.utf8.count ?? 0) }
+            + (merge.options + tests.options).reduce(0) { $0 + $1.label.utf8.count + $1.description.utf8.count }
         XCTAssertEqual(part("pending").contentBytes - plain.contentBytes, texts)
         XCTAssertEqual(part("pending").historyBytes - plain.historyBytes, texts)
         let answered = part("answered", answers: [AtemAnswer(options: [0]), AtemAnswer(options: [1], text: "né")])

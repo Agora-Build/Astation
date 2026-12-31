@@ -20,7 +20,7 @@ struct AtemApprovalRule: Codable, Equatable {
 struct AtemQuestion: Codable, Equatable {
     struct Option: Codable, Equatable {
         let label: String
-        var description: String?
+        let description: String
     }
     static let mostOptions = 8
     let header: String
@@ -33,13 +33,13 @@ struct AtemQuestion: Codable, Equatable {
             && AtemApprovalRequest.text(question, minimum: 1, maximum: 2048, newlines: true)
             && (1...Self.mostOptions).contains(options.count) && options.allSatisfy {
                 AtemApprovalRequest.text($0.label, minimum: 1, maximum: 256)
-                    && $0.description.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 1024, newlines: true) } != false
+                    && AtemApprovalRequest.text($0.description, minimum: 0, maximum: 1024, newlines: true)
             }
     }
 
     var contentBytes: Int {
         header.utf8.count + question.utf8.count
-            + options.reduce(0) { $0 + $1.label.utf8.count + ($1.description?.utf8.count ?? 0) }
+            + options.reduce(0) { $0 + $1.label.utf8.count + $1.description.utf8.count }
     }
 }
 
@@ -129,6 +129,20 @@ struct AtemApprovalRequest: Codable, Equatable {
 struct AtemApprovalAnswer {
     enum Decision: String { case allowOnce = "allow_once", allowAlways = "allow_always", deny, answer }
     static let mostMessageBytes = 2048
+    static let tooLong = "This text is too long. It can have up to 2 KB."
+
+    /// Why the host didn't take an answer to a question or a plan, in our words. The phones have the same.
+    static func words(for refusal: AtemSessionRefusal?) -> String {
+        if refusal?.code == "stale_target" { return "Claude no longer waits for this answer." }
+        switch refusal?.detail {
+        case "own words need the prompt permission": return "This device can’t send your own words. Choose one of the answers."
+        case "one answer for each question", "a question has no answer": return "Answer every question first."
+        case "the text is over 2048 bytes": return tooLong
+        case "the text has a control character": return "This text has hidden control characters, so it can’t be sent."
+        default: return "Claude couldn’t take this answer. Try again."
+        }
+    }
+
     let approvalID: String
     let decision: Decision
     var ruleID: String?
@@ -165,7 +179,7 @@ struct AtemApprovalAnswer {
         } else { try AtemSessionWire.check(fields["rule_id"] == nil) }
         if let message = fields["message"] {
             try AtemSessionWire.check(decision == .deny && message.string.map {
-                AtemApprovalRequest.text($0, minimum: 0, maximum: mostMessageBytes, newlines: true)
+                AtemApprovalRequest.text($0, minimum: 0, maximum: mostMessageBytes, newlines: true, tabs: true)
             } == true)
         }
         if decision == .answer {
