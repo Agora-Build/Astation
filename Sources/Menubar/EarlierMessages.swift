@@ -59,7 +59,7 @@ final class EarlierMessages: ObservableObject {
 
     /// Without one, nothing is written.
     private let folder: URL?
-    private var account: String?
+    private(set) var account: String?
     /// By file name. A chat keeps here what doesn't fit into its file.
     private var chats: [String: Chat] = [:]
     private var seen: [ChatID: [String: Version]] = [:]

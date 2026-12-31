@@ -500,7 +500,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         do { drafts = try await canvas.drafts() } catch { files.say(error.localizedDescription) }
         canvas.isSending = false
         guard !drafts.isEmpty, canvas.chat == chat, canvas.isOpen, canSendCanvas, let target = promptTarget,
-              let text = files.send(drafts, to: target, through: sessions) else { drafts.forEach { $0.removeCopy() }; return }
+              let text = files.send(drafts, to: target, through: sessions) else { drafts.forEach { $0.discard() }; return }
         sent(text, to: target)
         refresh()
     }

@@ -158,7 +158,7 @@ extension RemoteTalkCanvas {
                 canvas().sent(message, as: sender.messages.first { $0.id == message }?.requestID ?? message)
                 return message
             } catch {
-                files.forEach { $0.removeCopy() }
+                files.forEach { $0.discard() }
                 throw error
             }
         })
