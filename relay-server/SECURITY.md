@@ -14,10 +14,12 @@ do not replace application authentication.
   Station's AI (`STATION_AI_*`), and the Station keeps nothing of it. "Polish"
   sends the words one spoke, never the voice.
 - A real-time discussion is another exception its owner starts: Agora hears the
-  voice and gets what the app tells about the chat, and the Station's AI
-  answers. The AI also gets the chat's canvas, once its owner opens it in the
-  discussion or asks for a drawing. The Station keeps and logs nothing of it.
-  Agora's requests carry a token signed for that one talk, which ends with it.
+  voice and gets what the app tells about the chat, with the names of the
+  owner's other agents and hosts, and the Station's AI answers. The app tells
+  about another chat only once its owner allowed that chat's repo. The AI also
+  gets the chat's canvas, once its owner opens it in the discussion or asks for
+  a drawing. The Station keeps and logs nothing of it. Agora's requests carry a
+  token signed for that one talk, which ends with it.
 - Pairing rooms expire after 10 minutes when no Astation is connected.
 - Atem messages carry a stable, sanitized `atem_id` envelope.
 - Astations prove a per-installation P-256 key before they may own a keyed

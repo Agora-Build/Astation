@@ -43,7 +43,7 @@ pub(super) struct Voice<'a> {
     pub context: Value,
     /// The app's.
     pub language: &'a str,
-    pub names: [&'a str; 2],
+    pub names: Vec<&'a str>,
 }
 
 impl Agora {
