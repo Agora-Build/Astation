@@ -142,6 +142,15 @@ abstract interface class TalkCanvas {
   Future<List<String>> files();
 }
 
+/// What the phone's native side asks Flutter for while a discussion runs.
+abstract interface class TalkAsks {
+  TalkCanvas canvas(AgentTarget target);
+
+  /// Shows the chat of [target] and has read it. Null: the owner hasn't
+  /// [allowed] it, and nothing was opened. A failure says why it can't.
+  Future<TalkAbout?> open(AgentTarget target, {required bool allowed});
+}
+
 /// How far the files of a message are.
 typedef FileProgress = ({String requestId, int sent, int total});
 
@@ -244,19 +253,25 @@ abstract class AstationGateway {
   Future<bool> offersTalk(String context);
 
   /// Starts the discussion [id] in place of any other. What becomes of it is
-  /// told by [talk].
+  /// told by [talk]. [agents] are those it can be about, [target] too.
   Future<void> startTalk(
     String context,
     int id,
     AgentTarget target,
     TalkAbout about, {
-    required TalkCanvas canvas,
+    required List<TalkAgent> agents,
+    required TalkAsks asks,
     required String language,
   });
 
   /// The discussion as it is now, whenever something of it changes. Words come
   /// too often for a snapshot.
   Stream<TalkState> get talk;
+  Future<void> tellTalkAgents(List<TalkAgent> agents);
+  Future<void> switchTalk(AgentTarget target);
+
+  /// Whether the voice AI may read the chat it asks for.
+  Future<void> allowTalkChat(bool allowed);
   Future<void> muteTalk(bool muted);
   Future<void> endTalk();
   Future<void> sendTalkCard();
@@ -1298,9 +1313,7 @@ class NativeGateway implements AstationGateway {
   static const _events = EventChannel('build.agora.astation/workspace.v1');
   static const _progress = EventChannel('build.agora.astation/files.v1');
   static const _talk = EventChannel('build.agora.astation/talk.v1');
-  static const _talkCanvas = MethodChannel(
-    'build.agora.astation/talk-canvas.v1',
-  );
+  static const _talkAsks = MethodChannel('build.agora.astation/talk-asks.v1');
 
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? args]) async {
     try {
@@ -1418,47 +1431,73 @@ class NativeGateway implements AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
-    required TalkCanvas canvas,
+    required List<TalkAgent> agents,
+    required TalkAsks asks,
     required String language,
   }) {
-    _talkCanvas.setMethodCallHandler((call) async {
-      switch (call.method) {
-        case 'see':
-          return canvas.see();
-        case 'draw':
-          canvas.draw(call.arguments as String);
-        case 'finish':
-          final (:drawn, :out) = canvas.finish();
-          return [drawn, out];
-        case 'files':
-          try {
-            return await canvas.files();
-          } on GatewayFailure catch (failure) {
-            throw PlatformException(
-              code: failure.code,
-              message: failure.message,
+    _talkAsks.setMethodCallHandler((call) async {
+      final asked = _row(call.arguments);
+      final target = AgentTarget.fromJson(_row(asked['target']));
+      try {
+        switch (call.method) {
+          case 'see':
+            return await asks.canvas(target).see();
+          case 'draw':
+            asks.canvas(target).draw(asked['changes']! as String);
+          case 'finish':
+            final (:drawn, :out) = asks.canvas(target).finish();
+            return [drawn, out];
+          case 'files':
+            return await asks.canvas(target).files();
+          case 'open':
+            final about = await asks.open(
+              target,
+              allowed: asked['allowed'] == true,
             );
-          }
+            return about == null ? null : _about(about);
+        }
+      } on GatewayFailure catch (failure) {
+        throw PlatformException(code: failure.code, message: failure.message);
       }
     });
     return _invoke<void>('startTalk', {
       'context': context,
       'id': id,
       'target': target.toJson(),
-      'about': {
-        'agent': about.agent,
-        'chat': about.chat,
-        'repo': about.repo,
-        'host': about.host,
-      },
+      'about': _about(about),
+      'agents': _agents(agents),
       'language': language,
     });
   }
+
+  static Map<String, String> _about(TalkAbout about) => {
+    'agent': about.agent,
+    'chat': about.chat,
+    'repo': about.repo,
+    'host': about.host,
+  };
+  static List<Map<String, Object?>> _agents(List<TalkAgent> agents) => [
+    for (final agent in agents)
+      {
+        'target': agent.target.toJson(),
+        'chat': agent.chat,
+        'about': agent.about,
+      },
+  ];
 
   @override
   Stream<TalkState> get talk => _talk.receiveBroadcastStream().map(
     (event) => TalkState.fromJson(_row(event)),
   );
+  @override
+  Future<void> tellTalkAgents(List<TalkAgent> agents) =>
+      _invoke<void>('tellTalkAgents', {'agents': _agents(agents)});
+  @override
+  Future<void> switchTalk(AgentTarget target) =>
+      _invoke<void>('switchTalk', {'target': target.toJson()});
+  @override
+  Future<void> allowTalkChat(bool allowed) =>
+      _invoke<void>('allowTalkChat', {'allowed': allowed});
   @override
   Future<void> muteTalk(bool muted) =>
       _invoke<void>('muteTalk', {'muted': muted});

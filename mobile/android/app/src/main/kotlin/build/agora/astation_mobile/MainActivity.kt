@@ -71,7 +71,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** The files in the message boxes, by their ID. */
     private val pickedFiles = mutableMapOf<String, MobileChatFile>()
     private var fileEvents: EventChannel.EventSink? = null
-    private var talkCanvas: MethodChannel? = null
+    private var talkAsks: MethodChannel? = null
     private val fileSender by lazy {
         MobileChatFileSender(filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime, filePicker.pictures::rename,
             changed = { publish() },
@@ -106,13 +106,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private val readAloud = MobileReadAloud(this)
-    private val discussion: MobileDiscussion = MobileDiscussion(accountScope).apply {
-        ended = {
+    private val discussion: MobileDiscussion = MobileDiscussion(accountScope, object : MobileDiscussion.App {
+        override suspend fun open(target: Map<*, *>, allowed: Boolean) =
+            requireNotNull(talkAsks).asked("open", mapOf("target" to target, "allowed" to allowed)) as? Map<*, *>
+        override fun chat(target: Map<*, *>, about: Map<*, *>) = discussed(target, about)
+        override fun switched(chat: String) = MobileTalkService.rename(this@MainActivity, chat)
+        override fun ended() {
             MobileTalkService.stop(this@MainActivity)
+            agentWorkspaces.values.forEach { it.forgetDiscussed() }
             linger.begin()
             updatePresencePolling()
         }
-    }
+    })
     private val commands = MobileCommands(accountScope, android.os.SystemClock::elapsedRealtime, sign = ::signCommand)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
@@ -206,7 +211,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
-        talkCanvas = MethodChannel(messenger, "build.agora.astation/talk-canvas.v1")
+        talkAsks = MethodChannel(messenger, "build.agora.astation/talk-asks.v1")
         EventChannel(messenger, "build.agora.astation/commands.v1").setStreamHandler(commands)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
@@ -915,6 +920,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "dropTalkCard" -> { discussion.dropCard(); result.success(null) }
             "useTalkCanvas" -> { discussion.usesCanvas(); result.success(null) }
             "leaveOutTalkCanvas" -> { discussion.leaveOutCanvas(); result.success(null) }
+            "tellTalkAgents" -> { discussion.tellAgents(call.argument<List<*>>("agents").orEmpty()); result.success(null) }
+            "switchTalk" -> { call.argument<Map<*, *>>("target")?.let(discussion::switchTo); result.success(null) }
+            "allowTalkChat" -> { discussion.allowChat(call.argument<Boolean>("allowed") == true); result.success(null) }
             "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
             "commandAppeared", "commandMessage", "commandText" -> commands(call, result)
             "folder" -> when (val name = call.argument<String>("name")) {
@@ -1142,21 +1150,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val active = requireNotNull(account)
             val owner = requireNotNull(active.subject)
             val target = requireNotNull(call.argument<Map<*, *>>("target"))
-            val about = requireNotNull(call.argument<Map<String, String?>>("about"))
+            val about = requireNotNull(call.argument<Map<*, *>>("about"))
             val workspace = requireNotNull(agentWorkspace(target))
-            val agent = workspace.target(target)
-            require(workspace.canSend(agent))
-            val names = MobileTalkContext(about["agent"].orEmpty(), about["chat"].orEmpty(), about["repo"], about["host"].orEmpty(),
-                status = "", messages = emptyList())
-            val chat = MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }
-            val canvas = MobileFlutterCanvas(requireNotNull(talkCanvas)) { text, ids ->
-                chat.send(text, ids.mapNotNull(pickedFiles::get)).also { pickedFiles -= ids.toSet() }
-            }
-            discussion.start(requireNotNull(call.argument<Int>("id")), target, chat, canvas, MobileAgoraVoice(this),
-                MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
-            if (discussion.isRunning) MobileTalkService.start(this, about["chat"].orEmpty(), discussion::end)
+            require(workspace.canSend(workspace.target(target)))
+            discussion.start(requireNotNull(call.argument<Int>("id")), discussed(target, about), call.argument<List<*>>("agents").orEmpty(),
+                MobileAgoraVoice(this), MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
+            if (discussion.isRunning) MobileTalkService.start(this, about["chat"] as? String ?: "", discussion::end)
             result.success(null)
         } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
+    }
+
+    /** An agent's chat, and its canvas on Flutter's side, for a discussion about them. */
+    private fun discussed(target: Map<*, *>, about: Map<*, *>): MobileDiscussion.Chat {
+        fun name(key: String) = about[key] as? String ?: ""
+        val agent = requireNotNull(agentWorkspace(target)).target(target)
+        val names = MobileTalkContext(name("agent"), name("chat"), about["repo"] as? String, name("host"), status = "", messages = emptyList())
+        val chat = MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }
+        val canvas = MobileFlutterCanvas(requireNotNull(talkAsks), target) { text, ids ->
+            chat.send(text, ids.mapNotNull(pickedFiles::get)).also { pickedFiles -= ids.toSet() }
+        }
+        return MobileDiscussion.Chat(target, chat, canvas)
     }
 
     /** The CMD tab and its switch. What becomes of a call shows on [commands]' own channel. */
@@ -1852,6 +1865,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 custody.needsChanged()
                 endSessionAccess()
             }
+            override fun discusses(target: MobileChatTarget) = discussion.discusses(target)
         })
         markUsed(workspace)
         publish()

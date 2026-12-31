@@ -34,7 +34,15 @@ enum DeviceAccess {
   revoked,
 }
 
-enum AgentActivity { ready, working, waiting, unknown }
+enum AgentActivity {
+  ready('Ready'),
+  working('Working'),
+  waiting('Waiting'),
+  unknown('Unknown');
+
+  const AgentActivity(this.label);
+  final String label;
+}
 
 /// A host row's status, the same five on every Astation app.
 enum HostStatus {
@@ -784,6 +792,9 @@ enum AnywayResult { done, setAside, notPossible }
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});
 
+/// An agent a discussion can be about: Atem, "Claude on Genie".
+typedef TalkAgent = ({AgentTarget target, String chat, String about});
+
 enum TalkPhase { starting, on, over }
 
 enum TalkActivity {
@@ -794,9 +805,22 @@ enum TalkActivity {
   asking,
   confirming,
   muted,
+  ending,
 }
 
-enum TalkEntryKind { user, voice, asked, news, trouble, card, drawing }
+enum TalkEntryKind {
+  user,
+  voice,
+  asked,
+  news,
+  trouble,
+  card,
+  drawing,
+
+  /// Whether the voice AI may read a chat.
+  allow,
+  switched,
+}
 
 enum TalkCardState { open, sending, sent, failed }
 
@@ -804,8 +828,8 @@ enum TalkCardState { open, sending, sent, failed }
 /// fit.
 typedef TalkDrawing = ({bool isDone, int drawn, int leftOut});
 
-/// A line of a real-time discussion, a message the voice AI wants to send, or
-/// something it draws.
+/// A line of a real-time discussion, a message the voice AI wants to send,
+/// something it draws, or another chat.
 @immutable
 class TalkEntry {
   const TalkEntry(
@@ -816,6 +840,9 @@ class TalkEntry {
     this.problem,
     this.hasCanvas = false,
     this.drawing,
+    this.chat = '',
+    this.agent,
+    this.knownUpTo,
   });
   final int id;
   final TalkEntryKind kind;
@@ -829,14 +856,27 @@ class TalkEntry {
   final bool hasCanvas;
   final TalkDrawing? drawing;
 
+  /// What it asks about, or went to.
+  final String chat;
+
+  /// Who that chat's agent is, or whom a card was for: null for the one the
+  /// discussion is about.
+  final String? agent;
+
+  /// The time of that chat's newest message.
+  final DateTime? knownUpTo;
+
   factory TalkEntry.fromJson(Map<String, Object?> json) {
     final kind = _enum(json, 'kind', TalkEntryKind.values);
     return TalkEntry(
       _integer(json, 'id'),
       kind,
-      kind == TalkEntryKind.drawing
-          ? ''
-          : _string(json, 'text', empty: true, maximum: 1000000),
+      switch (kind) {
+        TalkEntryKind.drawing ||
+        TalkEntryKind.allow ||
+        TalkEntryKind.switched => '',
+        _ => _string(json, 'text', empty: true, maximum: 1000000),
+      },
       card: kind == TalkEntryKind.card
           ? _enum(json, 'state', TalkCardState.values)
           : null,
@@ -849,6 +889,9 @@ class TalkEntry {
               leftOut: _integer(json, 'leftOut'),
             )
           : null,
+      chat: json['chat'] as String? ?? '',
+      agent: json['agent'] as String?,
+      knownUpTo: _moment(json, 'knownUpTo'),
     );
   }
 }
@@ -865,6 +908,8 @@ class TalkState {
     this.startedAt,
     this.knownUpTo,
     this.entries = const [],
+    this.target,
+    this.firstAgent,
   });
 
   /// The number it was started with.
@@ -877,9 +922,13 @@ class TalkState {
   final bool muted;
   final DateTime? startedAt;
 
-  /// The time of the chat's newest message that the voice AI knows.
+  /// The time of the first chat's newest message that the voice AI knows.
   final DateTime? knownUpTo;
   final List<TalkEntry> entries;
+
+  /// Whose chat it is about now, and whose it was about first.
+  final AgentTarget? target;
+  final String? firstAgent;
 
   factory TalkState.fromJson(Map<String, Object?> json) => TalkState(
     id: _integer(json, 'id'),
@@ -890,13 +939,14 @@ class TalkState {
     startedAt: _moment(json, 'startedAt'),
     knownUpTo: _moment(json, 'knownUpTo'),
     entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
+    target: AgentTarget.fromJson(_object(json['target'])),
+    firstAgent: _string(json, 'firstAgent'),
   );
-
-  static DateTime? _moment(Map<String, Object?> json, String key) =>
-      json[key] == null
-      ? null
-      : DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 }
+
+DateTime? _moment(Map<String, Object?> json, String key) => json[key] == null
+    ? null
+    : DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 
 enum NoteOutcome { done, failed, news }
 

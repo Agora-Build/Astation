@@ -484,4 +484,25 @@ void main() {
       await close(tester, gateway);
     });
   }
+
+  test('what a drawing did, in words', () {
+    expect(
+      [
+        for (final block in const [
+          (things: 1, out: 0),
+          (things: 5, out: 1),
+          (things: 0, out: 0),
+          (things: 0, out: 3),
+        ])
+          drew('Claude', block),
+      ],
+      [
+        'Claude drew 1 thing',
+        'Claude drew 5 things. 1 change didn’t fit.',
+        // It only took things away.
+        'Claude changed the canvas',
+        '3 changes didn’t fit.',
+      ],
+    );
+  });
 }

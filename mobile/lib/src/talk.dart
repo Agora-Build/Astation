@@ -21,12 +21,8 @@ Future<void> showTalk(
   WorkspaceController controller,
   AgentTarget target,
 ) async {
-  final talk = controller.talk;
-  if (!talk.running.value) {
-    // The voice AI may draw before the owner opens the canvas.
-    final canvas = controller.earlier.canvas(target);
-    if (canvas.isBlank) canvas.height = paperHeight(context);
-  }
+  // The voice AI may draw before the owner opens the canvas.
+  final talk = controller.talk..paper = paperHeight(context);
   unawaited(talk.open(target));
   if (talk.page == null) return;
   talk.shown = true;
@@ -44,13 +40,19 @@ Future<void> showTalk(
 String _doing(Discussion talk) =>
     switch (talk.state?.activity ?? TalkActivity.starting) {
       TalkActivity.starting => 'Starting…',
+      TalkActivity.muted => 'Muted',
+      TalkActivity.ending => 'Ending…',
+      _ when _waits(talk.state) => 'Waiting for you',
       TalkActivity.listening => 'Listening',
       TalkActivity.speaking => 'Speaking',
       TalkActivity.drawing => 'Drawing',
       TalkActivity.asking => 'Asking ${talk.agent}',
       TalkActivity.confirming => 'Say “send it”',
-      TalkActivity.muted => 'Muted',
     };
+
+/// The owner is asked whether the voice AI may read a chat.
+bool _waits(TalkState? state) =>
+    state?.entries.any((entry) => entry.kind == TalkEntryKind.allow) == true;
 
 /// The sound wave in the message box. It keeps the accent colour while a
 /// discussion [running] behind the chat waits for the owner.
@@ -102,6 +104,12 @@ class _TalkPanelState extends State<_TalkPanel> {
 
   void _changed() {
     if (_talk.page != null) return setState(() => _page = _content());
+    // The menu of the chats goes with it.
+    final panel = ModalRoute.of(context);
+    Navigator.popUntil(
+      context,
+      (route) => route is! PopupRoute || route == panel,
+    );
     // Not when it is on its way down: that would close the chat.
     if (ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
   }
@@ -150,6 +158,10 @@ class _TalkPanelState extends State<_TalkPanel> {
                   onClose: _talk.close,
                 ),
                 const Divider(height: 1),
+                if (_page is _Live) ...[
+                  _ChatRow(_talk),
+                  const Divider(height: 1),
+                ],
               ],
               Expanded(child: _page),
             ],
@@ -158,6 +170,104 @@ class _TalkPanelState extends State<_TalkPanel> {
       },
     );
   }
+}
+
+/// The chat it is about, and the way to another one.
+class _ChatRow extends StatelessWidget {
+  const _ChatRow(this.talk);
+  final Discussion talk;
+
+  static const _name = TextStyle(fontSize: 13, fontWeight: FontWeight.w600);
+  static const _small = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w400,
+    color: AppColors.muted,
+  );
+  static String _who(TalkAbout about) => '${about.agent} on ${about.host}';
+
+  @override
+  Widget build(BuildContext context) {
+    final about = talk.about!, others = talk.others;
+    final row = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.5,
+      child: LayoutBuilder(
+        builder: (context, space) => Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  about.chat,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _name,
+                ),
+              ),
+              const SizedBox(width: 7),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: space.maxWidth * .6),
+                child: Text(
+                  _who(about),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _small,
+                ),
+              ),
+              if (others.isNotEmpty) ...[
+                const SizedBox(width: 4),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+    if (others.isEmpty) return _placed(row);
+    return _placed(
+      PopupMenuButton<AgentTarget>(
+        key: const ValueKey('discussion-chats'),
+        tooltip: 'Talk about another agent',
+        position: PopupMenuPosition.under,
+        borderRadius: BorderRadius.circular(8),
+        constraints: const BoxConstraints(minWidth: 252, maxWidth: 296),
+        color: AppColors.paper,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        onSelected: talk.switchTo,
+        itemBuilder: (_) => [
+          for (final agent in talk.others)
+            PopupMenuItem(
+              value: agent.target,
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    agent.name,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w400,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                  Text(
+                    '${agent.activity.label} · ${talk.aboutOf(agent)}',
+                    style: _small,
+                  ),
+                ],
+              ),
+            ),
+        ],
+        child: row,
+      ),
+    );
+  }
+
+  static Widget _placed(Widget row) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    child: Align(alignment: Alignment.centerLeft, heightFactor: 1, child: row),
+  );
 }
 
 /// As the other sheets have it.
@@ -260,8 +370,14 @@ class _LiveState extends State<_Live> {
   int? _edited;
 
   Discussion get _talk => widget.controller.talk;
+
+  /// The card that waits for the owner.
   static TalkEntry? _open(TalkState? state) => state?.entries
-      .where((entry) => entry.card == TalkCardState.open)
+      .where(
+        (entry) =>
+            entry.card == TalkCardState.open ||
+            entry.kind == TalkEntryKind.allow,
+      )
       .lastOrNull;
 
   @override
@@ -270,7 +386,7 @@ class _LiveState extends State<_Live> {
     final card = _open(widget.state)?.id;
     final written = _edited != null && _edited != card;
     if (written) _edited = null;
-    // A question for the owner, who may be reading further up.
+    // The owner may be reading further up.
     final asked = card != null && card != _open(old.state)?.id;
     if (!written && !asked) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -301,13 +417,18 @@ class _LiveState extends State<_Live> {
     setState(() => _edited = card.id);
   }
 
+  String _time(DateTime time) => activityTime(
+    time,
+    widget.controller.now(),
+    MaterialLocalizations.of(context),
+    use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+  );
+
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
     final known = state?.knownUpTo;
-    final upTo = known == null
-        ? ''
-        : ' up to ${activityTime(known, widget.controller.now(), MaterialLocalizations.of(context), use24Hour: MediaQuery.alwaysUse24HourFormatOf(context))}';
+    final upTo = known == null ? '' : ' up to ${_time(known)}';
     final words = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 11,
@@ -320,7 +441,7 @@ class _LiveState extends State<_Live> {
         ),
         _Line(
           Icons.check_rounded,
-          'Knows ${_talk.agent}’s latest: this chat$upTo',
+          'Knows ${state?.firstAgent ?? _talk.agent}’s latest: this chat$upTo',
         ),
         for (final entry in state?.entries ?? const <TalkEntry>[])
           KeyedSubtree(key: ValueKey(entry.id), child: _entry(entry)),
@@ -381,13 +502,29 @@ class _LiveState extends State<_Live> {
       onCanvas: _openCanvas,
     ),
     TalkEntryKind.drawing => _drawing(entry),
+    TalkEntryKind.allow => _Allow(_talk, entry.chat),
+    TalkEntryKind.switched => _Line(
+      Icons.check_rounded,
+      switch (entry.knownUpTo) {
+        final time? =>
+          'Switched to ${entry.chat}. Knows ${entry.agent}’s latest: its chat '
+              'up to ${_time(time)}',
+        null => 'Switched to ${entry.chat}.',
+      },
+    ),
   };
 
-  /// The newest one has the card.
+  /// The newest one has the card, on the canvas of the chat it is about now.
   Widget _drawing(TalkEntry entry) {
     final (:isDone, :drawn, :leftOut) = entry.drawing!;
-    final newest = widget.state!.entries.lastWhere(
-      (entry) => entry.kind == TalkEntryKind.drawing,
+    final after = widget.state!.entries.skipWhile(
+      (other) => other.id != entry.id,
+    );
+    if (after.any((other) => other.kind == TalkEntryKind.switched)) {
+      return const CanvasLine('Drew on the canvas');
+    }
+    final newest = after.lastWhere(
+      (other) => other.kind == TalkEntryKind.drawing,
     );
     final canvas = widget.controller.earlier.canvas(_talk.target!);
     return ListenableBuilder(
@@ -438,6 +575,63 @@ class _Line extends StatelessWidget {
   );
 }
 
+/// A card of the discussion's.
+class _Box extends StatelessWidget {
+  const _Box({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+    decoration: BoxDecoration(
+      color: AppColors.paper,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: AppColors.line),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 7,
+      children: children,
+    ),
+  );
+}
+
+/// The voice AI reads no chat of a repo before the owner's yes.
+class _Allow extends StatelessWidget {
+  const _Allow(this.talk, this.chat);
+  final Discussion talk;
+  final String chat;
+
+  @override
+  Widget build(BuildContext context) => _Box(
+    children: [
+      Text(
+        'Let the voice AI read $chat’s chat?',
+        style: _body.copyWith(fontWeight: FontWeight.w600),
+      ),
+      const Text(
+        'You are asked once per repo. Credentials, vaults and memory are never '
+        'shared.',
+        style: _body,
+      ),
+      Wrap(
+        spacing: 8,
+        children: [
+          FilledButton(
+            onPressed: () => talk.allowChat(true),
+            child: const Text('Allow'),
+          ),
+          OutlinedButton(
+            onPressed: () => talk.allowChat(false),
+            child: const Text('Not now'),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
 /// What the voice AI wants to send. Nothing goes without the owner's yes.
 class _Card extends StatefulWidget {
   const _Card(
@@ -475,7 +669,7 @@ class _CardState extends State<_Card> {
   @override
   Widget build(BuildContext context) {
     final TalkEntry(:text, :card, :problem) = widget.entry;
-    final agent = widget.talk.agent;
+    final agent = widget.entry.agent ?? widget.talk.agent;
     final (icon, title) = switch (card!) {
       TalkCardState.open => (Icons.send_outlined, 'Send this to $agent?'),
       TalkCardState.sending => (Icons.send_outlined, 'Sending to $agent'),
@@ -488,85 +682,74 @@ class _CardState extends State<_Card> {
     final open = card == TalkCardState.open;
     return Opacity(
       opacity: card == TalkCardState.sent ? .75 : 1,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: AppColors.paper,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.line),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 7,
-          children: [
-            Row(
-              spacing: 7,
+      child: _Box(
+        children: [
+          Row(
+            spacing: 7,
+            children: [
+              Icon(icon, size: 16, applyTextScaling: true),
+              Expanded(
+                child: Text(
+                  title,
+                  style: _body.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (open && widget.onEdit == null)
+            TextField(
+              key: const ValueKey('discussion-card'),
+              controller: _words,
+              autofocus: true,
+              minLines: 1,
+              maxLines: 6,
+              textCapitalization: TextCapitalization.sentences,
+              // The buttons under it stay above the keyboard too.
+              scrollPadding: const EdgeInsets.only(bottom: 90),
+              decoration: const InputDecoration(
+                hintText: 'Message',
+                isDense: true,
+              ),
+              style: _body,
+              onChanged: widget.talk.editCard,
+            )
+          else
+            Text(text, style: _body),
+          if (widget.entry.hasCanvas)
+            // The keyboard leaves no room for the picture.
+            if (open && widget.onEdit != null)
+              CanvasCard(
+                widget.controller.earlier.canvas(widget.talk.target!),
+                'With the canvas',
+                onLeaveOut: widget.talk.leaveOutCanvas,
+                onPressed: widget.onCanvas,
+              )
+            else
+              const CanvasLine('With the canvas'),
+          if (problem != null)
+            Text(
+              open ? problem : '$problem It waits in the chat.',
+              style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+            ),
+          if (open)
+            Wrap(
+              spacing: 8,
               children: [
-                Icon(icon, size: 16, applyTextScaling: true),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: _body.copyWith(fontWeight: FontWeight.w600),
-                  ),
+                FilledButton(
+                  onPressed: problem == null ? widget.talk.sendCard : null,
+                  child: const Text('Send'),
+                ),
+                OutlinedButton(
+                  onPressed: widget.onEdit,
+                  child: const Text('Edit'),
+                ),
+                OutlinedButton(
+                  onPressed: widget.talk.dropCard,
+                  child: const Text('Not now'),
                 ),
               ],
             ),
-            if (open && widget.onEdit == null)
-              TextField(
-                key: const ValueKey('discussion-card'),
-                controller: _words,
-                autofocus: true,
-                minLines: 1,
-                maxLines: 6,
-                textCapitalization: TextCapitalization.sentences,
-                // The buttons under it stay above the keyboard too.
-                scrollPadding: const EdgeInsets.only(bottom: 90),
-                decoration: const InputDecoration(
-                  hintText: 'Message',
-                  isDense: true,
-                ),
-                style: _body,
-                onChanged: widget.talk.editCard,
-              )
-            else
-              Text(text, style: _body),
-            if (widget.entry.hasCanvas)
-              // The keyboard leaves no room for the picture.
-              if (open && widget.onEdit != null)
-                CanvasCard(
-                  widget.controller.earlier.canvas(widget.talk.target!),
-                  'With the canvas',
-                  onLeaveOut: widget.talk.leaveOutCanvas,
-                  onPressed: widget.onCanvas,
-                )
-              else
-                const CanvasLine('With the canvas'),
-            if (problem != null)
-              Text(
-                open ? problem : '$problem It waits in the chat.',
-                style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
-              ),
-            if (open)
-              Wrap(
-                spacing: 8,
-                children: [
-                  FilledButton(
-                    onPressed: problem == null ? widget.talk.sendCard : null,
-                    child: const Text('Send'),
-                  ),
-                  OutlinedButton(
-                    onPressed: widget.onEdit,
-                    child: const Text('Edit'),
-                  ),
-                  OutlinedButton(
-                    onPressed: widget.talk.dropCard,
-                    child: const Text('Not now'),
-                  ),
-                ],
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -712,7 +895,8 @@ class TalkBar extends StatelessWidget {
         final words = switch (activity) {
           TalkActivity.listening ||
           TalkActivity.speaking ||
-          TalkActivity.drawing when said?.kind == TalkEntryKind.voice =>
+          TalkActivity.drawing
+              when said?.kind == TalkEntryKind.voice && !_waits(state) =>
             said!.text,
           _ => _doing(talk),
         };

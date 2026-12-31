@@ -161,17 +161,30 @@ class PreviewGateway implements AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
-    required TalkCanvas canvas,
+    required List<TalkAgent> agents,
+    required TalkAsks asks,
     required String language,
   }) async {
-    talkCanvas = canvas;
+    talkAsks = asks;
+    talkAgents = agents;
     talks.add((id: id, target: target, about: about));
   }
 
-  /// The newest discussion's.
-  TalkCanvas? talkCanvas;
+  /// The newest discussion's, with the agents it knows.
+  TalkAsks? talkAsks;
+  List<TalkAgent> talkAgents = const [];
+  TalkCanvas? get talkCanvas => talkAsks?.canvas(talks.last.target);
   @override
   Stream<TalkState> get talk => talkStates.stream;
+  @override
+  Future<void> tellTalkAgents(List<TalkAgent> agents) async =>
+      talkAgents = agents;
+  @override
+  Future<void> switchTalk(AgentTarget target) async =>
+      talkCalls.add('switch ${target.session}');
+  @override
+  Future<void> allowTalkChat(bool allowed) async =>
+      talkCalls.add('allow $allowed');
   @override
   Future<void> muteTalk(bool muted) async => talkCalls.add('mute $muted');
   @override
@@ -1112,6 +1125,9 @@ class PreviewGateway implements AstationGateway {
     ),
   ];
   String claudeModel = 'sonnet';
+
+  /// Further running agents, each with an empty chat.
+  List<AgentSummary> moreAgents = const [];
   AgentActivity claudeActivity = AgentActivity.waiting;
   AgentActivity codexActivity = AgentActivity.ready;
 
@@ -1332,6 +1348,7 @@ class PreviewGateway implements AstationGateway {
               signInNeeded: claudeSignInNeeded,
             ),
             ..._launches.values,
+            ...moreAgents,
           ],
     profiles: !_listed ? const [] : profiles,
     approvals: !_listed
@@ -1429,7 +1446,7 @@ class PreviewGateway implements AstationGateway {
                   ...?sent[claude],
                 ],
               ),
-            for (final agent in _launches.values)
+            for (final agent in [..._launches.values, ...moreAgents])
               if (openChats?.contains(agent.target) ?? true)
                 Conversation(
                   target: agent.target,
@@ -1750,9 +1767,13 @@ class PreviewGateway implements AstationGateway {
   Future<void> watchHostPresence(String context, bool visible) async =>
       presenceWatches.add((context, visible));
   Object? watchFailure;
+
+  /// The chats opened, in turn.
+  final watched = <AgentTarget>[];
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {
     if (watchFailure case final failure?) throw failure;
+    watched.add(target);
   }
 
   @override

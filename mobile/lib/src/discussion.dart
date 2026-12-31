@@ -32,8 +32,11 @@ class Discussion extends ChangeNotifier {
   /// Null while there is no panel.
   TalkPage? page;
 
+  /// The chat it is about, null until its repo was asked for.
+  TalkAbout? about;
+
   /// What the panel calls the agent: Claude.
-  String agent = '';
+  String get agent => about?.agent ?? '';
 
   /// Of [TalkPage.talk], null until it has begun.
   TalkState? state;
@@ -62,8 +65,32 @@ class Discussion extends ChangeNotifier {
   /// Whose chat it is about.
   AgentTarget? get target => _target;
   AgentTarget? _target;
-  String _chat = '';
-  String? _repo;
+
+  /// What the owner allows at the start.
+  String _place = '';
+
+  /// How high a new canvas is on this phone.
+  double paper = 0;
+
+  /// The chats it can go to, the newest first.
+  List<AgentSummary> get others => [
+    for (final agent in _openable)
+      if (agent.target != _target) agent,
+  ];
+  Iterable<AgentSummary> get _openable =>
+      _controller.recentAgents.where((agent) => agent.canOpenChat);
+
+  /// Those the phone's native side knows.
+  Set<TalkAgent> _told = {};
+
+  /// The chats it went to.
+  final _abouts = <AgentTarget, TalkAbout>{};
+
+  /// The chat that opens under the panel, until the discussion is about it.
+  bool isOpening(AgentTarget target) => _opening == target;
+  AgentTarget? _opening;
+  // Only the newest opening counts.
+  int _opens = 0;
   // Bumped whenever the panel closes, so that late answers are dropped. Also
   // the discussion's number.
   int _run = 0;
@@ -78,17 +105,13 @@ class Discussion extends ChangeNotifier {
     }
     final run = ++_run;
     _target = target;
-    this.agent = providerName(agent.provider);
-    _chat = agent.name;
     page = TalkPage.checking;
     notifyListeners();
-    String? repo;
-    try {
-      repo = await _gateway.talkRepo(target.host, agent.name);
-    } catch (_) {}
+    final (about, place) = await _read(agent);
     if (run != _run) return;
-    _repo = repo;
-    final allowed = await _controller.earlier.mayTalkAbout(_place);
+    this.about = about;
+    _place = place;
+    final allowed = await _controller.earlier.mayTalkAbout(place);
     if (run != _run) return;
     if (allowed) return _start();
     try {
@@ -102,9 +125,24 @@ class Discussion extends ChangeNotifier {
     }
   }
 
-  /// What the owner allows: the repo, or only this chat when the repo isn't
-  /// known.
-  String get _place => _repo ?? _target!.session;
+  /// Its chat, and what the owner allows: the repo, or only this chat when the
+  /// repo isn't known.
+  Future<(TalkAbout, String)> _read(AgentSummary agent) async {
+    final host = agent.target.host;
+    String? repo;
+    try {
+      repo = await _gateway.talkRepo(host, agent.name);
+    } catch (_) {}
+    return (
+      (
+        agent: providerName(agent.provider),
+        chat: agent.name,
+        repo: repo ?? agent.name,
+        host: _controller.hostName(host),
+      ),
+      repo ?? agent.target.session,
+    );
+  }
 
   void allow() {
     if (page != TalkPage.ask) return;
@@ -117,7 +155,6 @@ class Discussion extends ChangeNotifier {
       return _refuse('The discussion couldn’t start. Try again.');
     }
     final run = _run, target = _target!;
-    final canvas = _Canvas(_controller, target);
     page = TalkPage.talk;
     running.value = true;
     _controller.readAloud.stop();
@@ -132,20 +169,18 @@ class Discussion extends ChangeNotifier {
       }
       if (run != _run) return;
       // What was kept is on the canvas before anything is drawn there.
-      await _controller.earlier.read(target);
+      await _spread(target);
       if (run != _run) return;
       _changes ??= _gateway.talk.listen(_changed, onError: (_) {});
+      _told = _agents;
+      _controller.addListener(_tellAgents);
       await _gateway.startTalk(
         _controller.snapshot!.context,
         run,
         target,
-        (
-          agent: agent,
-          chat: _chat,
-          repo: _repo ?? _chat,
-          host: _controller.hostName(target.host),
-        ),
-        canvas: canvas,
+        about!,
+        agents: [..._told],
+        asks: _Asks(_controller),
         language: WorkspaceController.language,
       );
     } on GatewayFailure catch (failure) {
@@ -162,8 +197,139 @@ class Discussion extends ChangeNotifier {
       _stopped();
       // The owner ended it. Any other end stays, with its reason.
       if (next.why.isEmpty) return _leave();
+    } else if (next.target case final target?) {
+      if (target != _target) {
+        _target = target;
+        about = _abouts[target] ?? about;
+      }
+      if (_opening == target) _opening = null;
+      if (_opening == null) _back();
     }
     notifyListeners();
+  }
+
+  /// The canvas of [target] as it was kept, or an empty one as high as here.
+  Future<void> _spread(AgentTarget target) async {
+    await _controller.earlier.read(target);
+    final canvas = _controller.earlier.canvas(target);
+    if (canvas.isBlank) canvas.height = paper;
+  }
+
+  /// "Claude on Genie".
+  String aboutOf(AgentSummary agent) =>
+      '${providerName(agent.provider)} on '
+      '${_controller.hostName(agent.target.host)}';
+
+  Set<TalkAgent> get _agents => {
+    for (final agent in _openable)
+      (target: agent.target, chat: agent.name, about: aboutOf(agent)),
+  };
+
+  void _tellAgents() {
+    final agents = _agents;
+    if (setEquals(agents, _told)) return;
+    _told = agents;
+    _tell(_gateway.tellTalkAgents([...agents]));
+    notifyListeners();
+  }
+
+  /// The owner chose another chat.
+  void switchTo(AgentTarget target) => _tell(_gateway.switchTalk(target));
+
+  /// Whether the voice AI may read the chat it asks for.
+  void allowChat(bool allowed) => _tell(_gateway.allowTalkChat(allowed));
+
+  /// Shows the chat of [target] under the panel.
+  Future<TalkAbout?> _show(AgentTarget target, bool allowed) async {
+    final open = ++_opens, agent = _controller.agent(target);
+    TalkAbout? about;
+    try {
+      about = agent == null || !running.value
+          ? throw const _NotOpened()
+          : await _opened(
+              agent,
+              allowed,
+              open,
+            ).timeout(const Duration(seconds: 20));
+      return about;
+      // ignore: avoid_catches_without_on_clauses
+    } catch (_) {
+      final chat = agent?.name ?? 'The chat';
+      throw GatewayFailure(
+        'not_opened',
+        _controller.foreground
+            ? '$chat couldn’t be opened. Try again.'
+            : 'Open Astation to switch to $chat.',
+      );
+    } finally {
+      if (about == null && open == _opens) {
+        _opens++;
+        _opening = null;
+        _back();
+      }
+    }
+  }
+
+  Future<TalkAbout?> _opened(AgentSummary agent, bool allowed, int open) async {
+    final target = agent.target, earlier = _controller.earlier, run = _run;
+    void check() {
+      if (open != _opens) throw const _NotOpened();
+    }
+
+    final (about, place) = await _read(agent);
+    // The owner's yes also counts when another switch came after it.
+    if (allowed && run == _run) earlier.allowTalkAbout(place);
+    check();
+    if (!allowed && !await earlier.mayTalkAbout(place)) return null;
+    check();
+    _opening = target;
+    await _controller.showTalked(target);
+    check();
+    await _spread(target);
+    check();
+    await _loaded(target, open);
+    check();
+    _abouts[target] = about;
+    // Where back goes to.
+    _controller.tab = WorkspaceTab.chats;
+    return about;
+  }
+
+  /// The chat has been read.
+  Future<void> _loaded(AgentTarget target, int open) async {
+    final done = Completer<void>();
+    void look() {
+      if (done.isCompleted) return;
+      final chat = _controller.conversation(target);
+      if (open != _opens ||
+          _controller.agent(target)?.canOpenChat != true ||
+          chat?.canRetryChat == true) {
+        done.completeError(const _NotOpened());
+      } else if (chat != null && !chat.loading) {
+        done.complete();
+      }
+    }
+
+    _controller.addListener(look);
+    look();
+    try {
+      await done.future;
+    } finally {
+      _controller.removeListener(look);
+    }
+  }
+
+  /// Shows the chat it is about, when another one was opened in vain.
+  void _back() {
+    final target = _target;
+    if (!running.value || target == null || _controller.selected == target) {
+      return;
+    }
+    _tell(
+      _controller.showTalked(target).catchError((_) {
+        if (_controller.selected == target) _controller.closeConversation();
+      }),
+    );
   }
 
   void _refuse(String why) {
@@ -203,12 +369,16 @@ class Discussion extends ChangeNotifier {
     _stopped();
     page = null;
     state = null;
+    _abouts.clear();
     notifyListeners();
   }
 
   void _stopped() {
     if (!running.value) return;
     running.value = false;
+    _controller.removeListener(_tellAgents);
+    _opens++;
+    _opening = null;
     _keepAwake(false);
   }
 
@@ -228,6 +398,21 @@ class Discussion extends ChangeNotifier {
     running.dispose();
     super.dispose();
   }
+}
+
+class _NotOpened implements Exception {
+  const _NotOpened();
+}
+
+class _Asks implements TalkAsks {
+  const _Asks(this._controller);
+  final WorkspaceController _controller;
+
+  @override
+  TalkCanvas canvas(AgentTarget target) => _Canvas(_controller, target);
+  @override
+  Future<TalkAbout?> open(AgentTarget target, {required bool allowed}) =>
+      _controller.talk._show(target, allowed);
 }
 
 class _Canvas implements TalkCanvas {

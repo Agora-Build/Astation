@@ -424,8 +424,8 @@ sent or the box emptied.
 The sound wave in a chat's empty message box starts a talk with the voice AI
 about that chat. `native-remote`'s `RemoteTalk` holds its rules for the Mac and
 the iPhone, and `MobileTalk*.kt` is its Kotlin twin: both show the same states
-to Flutter, checked against one fixture, `talk-state.json`. They arrive on an
-event channel of their own because words come often. `discussion.dart` holds the
+to Flutter, checked against the fixtures `talk-*.json`. They arrive on an event
+channel of their own because words come often. `discussion.dart` holds the
 panel's state and `talk.dart` shows it.
 
 The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
@@ -441,6 +441,18 @@ phone is locked: the iPhone has the `audio` background mode for it, and Android
 30 seconds after it ends. One that breaks comes back while nobody has to be
 asked, and else when the owner returns. A locked phone can't read its keys, so
 it opens no connection, and saves what it sent once it is unlocked.
+
+A talk can go to another chat, by voice or by hand from the row under the
+panel's title. Flutter tells the native side which agents there are, with a chat
+that can be opened (`tellTalkAgents`), and the native side asks for one on the
+channel `talk-asks.v1` (`open`). `Discussion` checks the owner's yes to its repo,
+shows the chat under the panel and answers once it has been read, or after 20
+seconds that it couldn't be opened. Without a yes nothing opens: the talk asks,
+and until then the voice AI hears nothing of that chat but its name. The native
+side keeps following the chats a talk has left (`MobileFollowedChats` on Android,
+`discussedChats` on the iPhone), so that the answer to a question from before the
+switch still comes. Leaving the chat by hand ends the talk, as does saying
+goodbye in any language.
 
 On the Mac the talk belongs to the Agents window and stays beside whatever page
 is open. It switches to another agent's chat by voice, from the menu under its
@@ -504,7 +516,7 @@ whether that is so.
 
 In a real-time discussion the voice AI sees the canvas and draws on it too. The
 phone's native side holds the rules and asks Flutter over the channel
-`talk-canvas.v1` for four things: the list (`see`, with a picture only when the
+`talk-asks.v1` for four things: the list (`see`, with a picture only when the
 owner drew by hand), to `draw` changes, to `finish`, and the two `files` for the
 agent. `_Canvas` in `discussion.dart` answers, whether the canvas is on the
 screen or not. A press on the canvas counts as a sign that the owner is there.

@@ -26,9 +26,26 @@ class _Phone extends PreviewGateway {
   }) => Completer<bool>().future;
 }
 
-class _Paper implements TalkCanvas {
+class _Paper implements TalkCanvas, TalkAsks {
   final drawn = <String>[];
+  final asked = <AgentTarget>[];
   bool refuses = false;
+  @override
+  TalkCanvas canvas(AgentTarget target) {
+    asked.add(target);
+    return this;
+  }
+
+  @override
+  Future<TalkAbout?> open(AgentTarget target, {required bool allowed}) async =>
+      refuses
+      ? throw const GatewayFailure(
+          'not_opened',
+          'Atem couldn’t be opened. Try again.',
+        )
+      : allowed
+      ? (agent: 'Codex', chat: 'Atem', repo: 'Atem', host: 'Genie')
+      : null;
   @override
   Future<String> see() async => '{"things":[]}';
   @override
@@ -53,7 +70,7 @@ void main() {
     )..addFont(rootBundle.load('assets/fonts/PlexSans.ttf'))).load();
   });
 
-  const claude = PreviewGateway.claude;
+  const claude = PreviewGateway.claude, codex = PreviewGateway.codex;
   final composer = find.byKey(const ValueKey('message-composer'));
   final send = find.byKey(const ValueKey('send-message'));
   final wave = find.byTooltip('Real-time discussion');
@@ -823,9 +840,18 @@ void main() {
         7,
         claude,
         (agent: 'Claude', chat: 'portal-2', repo: 'Portal', host: 'Genie'),
-        canvas: canvas,
+        agents: [
+          (target: claude, chat: 'portal-2', about: 'Claude on Genie'),
+          (target: codex, chat: 'atem', about: 'Codex on Genie'),
+        ],
+        asks: canvas,
         language: 'zh-CN',
       );
+      await gateway.tellTalkAgents([
+        (target: claude, chat: 'portal-2', about: 'Claude on Genie'),
+      ]);
+      await gateway.switchTalk(codex);
+      await gateway.allowTalkChat(true);
       await gateway.muteTalk(true);
       await gateway.editTalkCard();
       await gateway.editTalkCard('Yes');
@@ -835,7 +861,8 @@ void main() {
       await gateway.leaveOutTalkCanvas();
       await gateway.endTalk();
       expect(calls.map((call) => call.$1), [
-        'talkRepo', 'offersTalk', 'startTalk', 'muteTalk', 'editTalkCard', //
+        'talkRepo', 'offersTalk', 'startTalk', 'tellTalkAgents', //
+        'switchTalk', 'allowTalkChat', 'muteTalk', 'editTalkCard', //
         'editTalkCard', 'sendTalkCard', 'dropTalkCard', 'useTalkCanvas', //
         'leaveOutTalkCanvas', 'endTalk',
       ]);
@@ -850,39 +877,73 @@ void main() {
           'repo': 'Portal',
           'host': 'Genie',
         },
+        'agents': [
+          {
+            'target': claude.toJson(),
+            'chat': 'portal-2',
+            'about': 'Claude on Genie',
+          },
+          {'target': codex.toJson(), 'chat': 'atem', 'about': 'Codex on Genie'},
+        ],
         'language': 'zh-CN',
       });
-      expect(calls[4].$2, isEmpty);
-      expect(calls[5].$2, {'text': 'Yes'});
+      expect(calls[3].$2, {
+        'agents': [
+          {
+            'target': claude.toJson(),
+            'chat': 'portal-2',
+            'about': 'Claude on Genie',
+          },
+        ],
+      });
+      expect(calls[4].$2, {'target': codex.toJson()});
+      expect(calls[5].$2, {'allowed': true});
+      expect(calls[7].$2, isEmpty);
+      expect(calls[8].$2, {'text': 'Yes'});
 
-      // The other way: the native side asks for the canvas.
-      Future<Object?> ask(String method, [Object? arguments]) async {
+      // The other way: the native side asks for a chat and its canvas.
+      Future<Object?> ask(String method, [Map<String, Object?>? more]) async {
         const codec = StandardMethodCodec();
         final answer = Completer<ByteData?>();
         await messenger.handlePlatformMessage(
-          'build.agora.astation/talk-canvas.v1',
-          codec.encodeMethodCall(MethodCall(method, arguments)),
+          'build.agora.astation/talk-asks.v1',
+          codec.encodeMethodCall(
+            MethodCall(method, {'target': codex.toJson(), ...?more}),
+          ),
           answer.complete,
         );
         return codec.decodeEnvelope((await answer.future)!);
       }
 
       expect(await ask('see'), '{"things":[]}');
-      expect(await ask('draw', '[null]'), isNull);
+      expect(await ask('draw', {'changes': '[null]'}), isNull);
       expect(await ask('finish'), [6, 1]);
       expect(await ask('files'), ['picture', 'list']);
+      expect(await ask('open', {'allowed': false}), isNull);
+      expect(await ask('open', {'allowed': true}), {
+        'agent': 'Codex',
+        'chat': 'Atem',
+        'repo': 'Atem',
+        'host': 'Genie',
+      });
       canvas.refuses = true;
-      await expectLater(
-        ask('files'),
-        throwsA(
-          isA<PlatformException>().having(
-            (failure) => failure.message,
-            'message',
-            'Open Astation to send the canvas.',
+      for (final (method, why) in [
+        ('files', 'Open Astation to send the canvas.'),
+        ('open', 'Atem couldn’t be opened. Try again.'),
+      ]) {
+        await expectLater(
+          ask(method),
+          throwsA(
+            isA<PlatformException>().having(
+              (failure) => failure.message,
+              'message',
+              why,
+            ),
           ),
-        ),
-      );
+        );
+      }
       expect(canvas.drawn, ['[null]']);
+      expect(canvas.asked, everyElement(codex));
 
       messenger.setMockStreamHandler(
         events,
@@ -891,6 +952,7 @@ void main() {
             'id': 7,
             'target': claude.toJson(),
             'agent': 'Claude',
+            'firstAgent': 'Claude',
             'state': 'over',
             'why': 'Gone.',
             'activity': 'listening',
@@ -913,6 +975,7 @@ void main() {
       final state = TalkState.fromJson({
         ...json as Map<String, Object?>,
         'id': 1,
+        'target': claude.toJson(),
       });
       expect(state.activity, TalkActivity.drawing);
       expect(state.entries.map((entry) => entry.drawing), [
@@ -925,6 +988,34 @@ void main() {
         true,
         false,
       ]);
+    });
+
+    test('carries the switch to another chat', () {
+      final json = jsonDecode(
+        File(
+          '../native-remote/Tests/AstationRemoteTests/Fixtures/'
+          'talk-switch.json',
+        ).readAsStringSync(),
+      );
+      final state = TalkState.fromJson({
+        ...json as Map<String, Object?>,
+        'id': 1,
+        'target': codex.toJson(),
+      });
+      expect(state.activity, TalkActivity.ending);
+      expect((state.target, state.firstAgent), (codex, 'Claude'));
+      final time = DateTime.fromMillisecondsSinceEpoch(60000);
+      expect(
+        [
+          for (final entry in state.entries)
+            (entry.kind, entry.chat, entry.agent, entry.knownUpTo),
+        ],
+        [
+          (TalkEntryKind.card, '', 'Claude', null),
+          (TalkEntryKind.switched, 'Atem', 'Codex', time),
+          (TalkEntryKind.allow, 'Vox', null, null),
+        ],
+      );
     });
 
     test('one use doesn’t switch the screen off for another', () async {

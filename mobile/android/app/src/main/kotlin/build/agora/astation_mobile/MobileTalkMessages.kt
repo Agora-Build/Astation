@@ -1,11 +1,14 @@
 package build.agora.astation_mobile
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 /** What an app says on a real-time discussion's socket, `GET /api/remote/v1/talk` in relay-server/README.md. */
 internal sealed interface MobileTalkRequest {
-    data class Start(val about: String, val agent: String, val chat: String, val language: String) : MobileTalkRequest
+    /** [names]: the other chats', for the voice to understand them. */
+    data class Start(val about: String, val agent: String, val chat: String, val language: String,
+        val names: List<String> = emptyList()) : MobileTalkRequest
     data class Resume(val talk: String) : MobileTalkRequest
     /** [canvas]: the voice AI may see the chat's canvas. */
     data class Context(val about: String, val canvas: Boolean = false) : MobileTalkRequest
@@ -22,11 +25,15 @@ internal sealed interface MobileTalkRequest {
         /** What the voice AI sees of the canvas, a JSON object. */
         data class Canvas(val seen: String) : Outcome
         data class Drew(val drawn: Int, val leftOut: Int) : Outcome
+        /** The voice AI goes on with this chat in the same answer. */
+        data class Switched(val chat: String, val context: String) : Outcome
+        data object Leaving : Outcome
         data class Error(val reason: String) : Outcome
     }
 
     val json: JSONObject get() = when (this) {
         is Start -> op("start").put("about", about).put("agent", name(agent)).put("chat", name(chat)).put("language", language)
+            .apply { if (names.isNotEmpty()) put("names", JSONArray(names.take(100).map(::name))) }
         is Resume -> op("resume").put("talk", talk)
         is Context -> op("context").put("about", about).apply { if (canvas) put("canvas", true) }
         is Tell -> op("tell").put("text", text)
@@ -36,6 +43,8 @@ internal sealed interface MobileTalkRequest {
             Outcome.Asked -> JSONObject().put("asked", true)
             is Outcome.Canvas -> JSONObject(result.seen)
             is Outcome.Drew -> JSONObject().put("drawn", result.drawn).apply { if (result.leftOut > 0) put("left_out", result.leftOut) }
+            is Outcome.Switched -> JSONObject().put("switched", result.chat).put("context", result.context)
+            Outcome.Leaving -> JSONObject().put("leaving", true)
             is Outcome.Error -> JSONObject().put("error", result.reason)
         })
         Stop -> op("stop")
@@ -66,6 +75,8 @@ internal sealed interface MobileTalkReply {
         data class AskAgent(val question: String) : Tool
         data object SeeCanvas : Tool
         data object Draw : Tool
+        data class SwitchChat(val chat: String) : Tool
+        data object HangUp : Tool
         /** Without the words it needs, or one this app doesn't have. */
         data object Unknown : Tool
     }
@@ -88,6 +99,8 @@ internal sealed interface MobileTalkReply {
                         "ask_agent" -> argument("question")?.let(Tool::AskAgent)
                         "see_canvas" -> Tool.SeeCanvas
                         "draw" -> Tool.Draw
+                        "switch_chat" -> argument("chat")?.let(Tool::SwitchChat)
+                        "hang_up" -> Tool.HangUp
                         else -> null
                     } ?: Tool.Unknown)
                 }

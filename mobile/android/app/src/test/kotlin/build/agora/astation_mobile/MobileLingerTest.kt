@@ -25,11 +25,16 @@ class MobileLingerTest {
         var ended = 0
         val said = mutableListOf<Any?>()
         val voice = MadeUpVoice()
-        val discussion = MobileDiscussion(noClock)
+        private val app = object : MobileDiscussion.App {
+            override suspend fun open(target: Map<*, *>, allowed: Boolean) = null
+            override fun chat(target: Map<*, *>, about: Map<*, *>) = MobileDiscussion.Chat(target, Chat(), MadeUpCanvas())
+            override fun switched(chat: String) {}
+            override fun ended() { ended++; linger.begin() }
+        }
+        val discussion: MobileDiscussion = MobileDiscussion(noClock, app)
         val linger = MobileLinger(scope, { time }, { front || discussion.isRunning }, { closed++ }, time = 40)
 
         init {
-            discussion.ended = { ended++; linger.begin() }
             discussion.onListen(null, object : EventChannel.EventSink {
                 override fun success(event: Any?) { said += (event as Map<*, *>)["why"] }
                 override fun error(code: String?, message: String?, details: Any?) {}
@@ -38,7 +43,7 @@ class MobileLingerTest {
         }
         fun talk() {
             val link = MadeUpLink()
-            discussion.start(1, emptyMap<String, Any>(), Chat(), MadeUpCanvas(), voice, link, "en")
+            discussion.start(1, app.chat(emptyMap<String, Any>(), emptyMap<String, Any>()), emptyList<Any>(), voice, link, "en")
             link.heard(MadeUpLink.started)
         }
         fun leave() { front = false; linger.begin() }

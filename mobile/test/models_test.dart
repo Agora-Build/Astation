@@ -58,12 +58,23 @@ void main() {
     ) as List;
     final [starting, on, muted, over] = [
       for (final state in states)
-        TalkState.fromJson({...state as Map<String, Object?>, 'id': 7}),
+        TalkState.fromJson({
+          ...state as Map<String, Object?>,
+          'id': 7,
+          'target': const {
+            'account': 'account-a',
+            'host': 'host-a',
+            'trustGeneration': 1,
+            'session': 'claude-session',
+            'processGeneration': 'process-a',
+          },
+        }),
     ];
     expect(starting.phase, TalkPhase.starting);
     expect(starting.startedAt, isNull);
     expect(starting.knownUpTo?.millisecondsSinceEpoch, 60000);
-    expect(on.id, 7);
+    expect((on.id, on.target?.session), (7, 'claude-session'));
+    expect(on.firstAgent, 'Claude');
     expect(on.activity, TalkActivity.confirming);
     expect(on.startedAt?.millisecondsSinceEpoch, 1000000000);
     expect(on.entries.map((entry) => entry.kind), [

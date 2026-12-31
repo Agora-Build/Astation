@@ -80,7 +80,7 @@ class MobileAgentTalkChatTest {
     private val link = MadeUpLink()
     private val names = MobileTalkContext("Codex", "Website", "Agora-Build/Portal", "Genie", "", emptyList())
     private val chat = MobileAgentTalkChat(target, names, sender, { now }) { host.takeIf { connected } }
-    private val talk = MobileTalk(chat, MadeUpCanvas(), MadeUpVoice(), link, noClock, { now })
+    private val talk = MobileTalk(chat, MadeUpCanvas(), alone, MadeUpVoice(), link, noClock, { now })
 
     private fun start() {
         talk.start("en-US")
@@ -235,7 +235,8 @@ class MobileAgentTalkChatTest {
         host.opens()
         val files = listOf("Canvas.png", "Canvas.json").associateWith { MobileChatFile("id-$it", File(it), it, 3, "digest", "image/png") }
         val flutter = Flutter(files.keys.toList())
-        val canvas = MobileFlutterCanvas(MethodChannel(flutter, "canvas")) { text, names -> chat.send(text, names.map(files::getValue)) }
+        val target = mapOf("session" to "ses-aaaaaaaaaaaa")
+        val canvas = MobileFlutterCanvas(MethodChannel(flutter, "canvas"), target) { text, names -> chat.send(text, names.map(files::getValue)) }
         val message = canvas.send("Add this drawing.")
         assertEquals(message, sender.messages.single().id)
         assertEquals(files.values.toList(), sender.messages.single().files)
@@ -247,7 +248,8 @@ class MobileAgentTalkChatTest {
         canvas.draw("[]")
         canvas.finish { drawn, leftOut -> counts = drawn to leftOut }
         assertEquals("{}" to (6 to 1), seen to counts)
-        assertEquals(listOf("files" to null, "see" to null, "draw" to "[]", "finish" to null), flutter.asked)
+        val chat = mapOf("target" to target)
+        assertEquals(listOf("files" to chat, "see" to chat, "draw" to chat + ("changes" to "[]"), "finish" to chat), flutter.asked)
 
         flutter.files = null
         val refusal = try { canvas.send("Again"); null } catch (refused: AgentRequestRefused) { refused.message }

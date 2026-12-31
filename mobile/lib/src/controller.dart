@@ -885,7 +885,8 @@ class WorkspaceController extends ChangeNotifier {
         offlineHosts.contains((target.host, target.trustGeneration));
 
     final target = selected;
-    if (target != null) {
+    // Without the chat it opens, the discussion goes back to its own.
+    if (target != null && !(next.enrolled && talk.isOpening(target))) {
       final machine = host(target.host);
       final row = agent(target);
       if (awaitingRegistry(target)) {
@@ -1720,6 +1721,21 @@ class WorkspaceController extends ChangeNotifier {
     error = null;
     notifyListeners();
     await _watchSelected(target);
+  }
+
+  /// Shows the chat that the discussion goes to, or went back to. It runs on,
+  /// also behind another app.
+  Future<void> showTalked(AgentTarget target) async {
+    readAloud.stop();
+    voice.done();
+    _selected = target;
+    error = null;
+    // Else it opens with its host.
+    _reopenChat = agent(target)?.canOpenChat != true;
+    _watchGeneration++;
+    notifyListeners();
+    if (_reopenChat) return;
+    await gateway.watchConversation(snapshot!.context, target);
   }
 
   Future<void> _watchSelected(AgentTarget target) async {

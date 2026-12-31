@@ -64,15 +64,10 @@ const voiceAI = 'The voice AI';
 /// "Claude drew 5 things. 1 change didn't fit."
 String drew(String who, DrawnBlock block) {
   final (:things, :out) = block;
-  final what = switch (things) {
-    // It only took things away, or nothing fitted.
-    0 => '$who drew on the canvas',
-    1 => '$who drew 1 thing',
-    _ => '$who drew $things things',
-  };
-  return out == 0
-      ? what
-      : '$what. ${out == 1 ? '1 change' : '$out changes'} didn’t fit.';
+  final left = '${out == 1 ? '1 change' : '$out changes'} didn’t fit.';
+  if (things == 0) return out == 0 ? '$who changed the canvas' : left;
+  final what = things == 1 ? '$who drew 1 thing' : '$who drew $things things';
+  return out == 0 ? what : '$what. $left';
 }
 
 /// The part of a canvas that has something on it, always of the same shape, and

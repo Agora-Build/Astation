@@ -22,23 +22,40 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** The real-time discussion of the open chat. Flutter hears of it on a channel of its own: words come often. The twin of
  * the iPhone's `PhoneTalk`. */
-internal class MobileDiscussion(private val scope: CoroutineScope) : EventChannel.StreamHandler {
+internal class MobileDiscussion(private val scope: CoroutineScope, private val app: App) : EventChannel.StreamHandler, MobileTalkChats {
+    /** A chat it is or was about. [target] is Flutter's name for it. */
+    class Chat(val target: Map<*, *>, val chat: MobileTalkChat, val canvas: MobileTalkCanvas) { val key = key(target) }
+
+    interface App {
+        /** Flutter opens an agent's chat, has read it and answers its names. Null: the user hasn't allowed it yet. */
+        suspend fun open(target: Map<*, *>, allowed: Boolean): Map<*, *>?
+        fun chat(target: Map<*, *>, about: Map<*, *>): Chat
+        /** It goes on with the chat of this name. */
+        fun switched(chat: String)
+        /** It is over, whatever ended it. */
+        fun ended()
+    }
+
     private var talk: MobileTalk? = null
-    /** Flutter's name for it, and its chat. */
+    /** Flutter's name for it. */
     private var id = 0
-    private var target: Map<*, *> = emptyMap<String, Any>()
+    /** The chat it is about, and all it was about. */
+    private var current: Chat? = null
+    private var chats = emptyList<Chat>()
+    /** The agents Flutter could open, with their targets. */
+    private var agents = emptyList<Pair<MobileTalkOther, Map<*, *>>>()
+    private var opens = 0
     private var update: Job? = null
     private var sink: EventChannel.EventSink? = null
     val isRunning get() = talk?.isOver == false
-    /** It is over, whatever ended it. */
-    var ended: () -> Unit = {}
 
-    fun start(id: Int, target: Map<*, *>, chat: MobileTalkChat, canvas: MobileTalkCanvas, voice: MobileTalkVoice, link: MobileTalkLink,
-        language: String) {
+    fun start(id: Int, chat: Chat, agents: List<*>, voice: MobileTalkVoice, link: MobileTalkLink, language: String) {
         end()
         this.id = id
-        this.target = target
-        val talk = MobileTalk(chat, canvas, voice, link, scope, changed = ::show)
+        current = chat
+        chats = listOf(chat)
+        tellAgents(agents)
+        val talk = MobileTalk(chat.chat, chat.canvas, this, voice, link, scope, changed = ::show)
         this.talk = talk
         talk.start(language)
     }
@@ -58,6 +75,35 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
     fun dropCard() { talk?.dropCard() }
     fun usesCanvas() { talk?.usesCanvas() }
     fun leaveOutCanvas() { talk?.leaveOutCanvas() }
+    fun allowChat(allowed: Boolean) { talk?.allowChat(allowed) }
+    fun switchTo(target: Map<*, *>) { agents.find { it.first.id == key(target) }?.let { talk?.go(it.first) } }
+
+    /** Whether it is or was about this chat. */
+    fun discusses(target: MobileChatTarget) = isRunning && chats.any { it.key == key(target.host, target.session, target.process) }
+
+    /** Flutter's list of `{target, chat, about}`. */
+    fun tellAgents(rows: List<*>) {
+        agents = rows.filterIsInstance<Map<*, *>>().mapNotNull { row ->
+            val target = row["target"] as? Map<*, *> ?: return@mapNotNull null
+            MobileTalkOther(key(target), row["chat"] as? String ?: "", row["about"] as? String ?: "") to target
+        }
+    }
+
+    override val others get() = agents.map { it.first }.filter { it.id != current?.key }
+
+    override suspend fun open(other: MobileTalkOther, allowed: Boolean): MobileTalkChats.Opened? {
+        val open = ++opens
+        val target = agents.first { it.first.id == other.id }.second
+        val about = app.open(target, allowed) ?: return null
+        val chat = chats.find { it.key == other.id } ?: app.chat(target, about)
+        // Another switch may have come after this one.
+        if (open == opens && isRunning) {
+            if (chat !in chats) chats += chat
+            current = chat
+            app.switched(other.chat)
+        }
+        return MobileTalkChats.Opened(chat.chat, chat.canvas)
+    }
 
     private fun show() {
         if (update?.isActive != true) update = scope.launch { delay(50); showNow() }
@@ -67,36 +113,46 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
         update?.cancel()
         update = null
         val talk = talk ?: return
-        sink?.success(talk.presentation + mapOf("id" to id, "target" to target))
-        if (talk.isOver) { this.talk = null; ended() }
+        sink?.success(talk.presentation + mapOf("id" to id, "target" to current?.target))
+        if (talk.isOver) { this.talk = null; app.ended() }
     }
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { this.sink = sink; showNow() }
     override fun onCancel(arguments: Any?) { sink = null }
+
+    private companion object {
+        fun key(target: Map<*, *>) = key(target["host"], target["session"], target["processGeneration"])
+        fun key(host: Any?, session: Any?, process: Any?) = "$host/$session/$process"
+    }
 }
 
-/** The canvas of the discussion's chat, on Flutter's side. [send] is the chat's, for the IDs of the canvas's files. */
-internal class MobileFlutterCanvas(private val flutter: MethodChannel, private val send: (String, List<String>) -> String) : MobileTalkCanvas {
-    override fun see(then: (String?) -> Unit) = ask("see") { then(it.getOrNull() as? String) }
-    override fun draw(changes: String) = ask("draw", changes)
-    override fun finish(then: (drawn: Int, leftOut: Int) -> Unit) = ask("finish") {
+/** What a discussion asks of Flutter. */
+internal fun MethodChannel.ask(method: String, arguments: Map<String, Any?>, then: (Result<Any?>) -> Unit = {}) =
+    invokeMethod(method, arguments, object : MethodChannel.Result {
+        override fun success(result: Any?) = then(Result.success(result))
+        override fun error(code: String, message: String?, details: Any?) = then(Result.failure(AgentRequestRefused(message ?: MobileAgentTalkChat.REFUSED)))
+        override fun notImplemented() = then(Result.failure(AgentRequestRefused(MobileAgentTalkChat.REFUSED)))
+    })
+
+internal suspend fun MethodChannel.asked(method: String, arguments: Map<String, Any?>) = suspendCancellableCoroutine<Any?> { next ->
+    ask(method, arguments) { it.fold(next::resume, next::resumeWithException) }
+}
+
+/** The canvas of the chat [target], on Flutter's side. [send] is the chat's, for the IDs of the canvas's files. */
+internal class MobileFlutterCanvas(private val flutter: MethodChannel, target: Map<*, *>,
+    private val send: (String, List<String>) -> String) : MobileTalkCanvas {
+    private val chat = mapOf("target" to target)
+    override fun see(then: (String?) -> Unit) = flutter.ask("see", chat) { then(it.getOrNull() as? String) }
+    override fun draw(changes: String) = flutter.ask("draw", chat + ("changes" to changes))
+    override fun finish(then: (drawn: Int, leftOut: Int) -> Unit) = flutter.ask("finish", chat) {
         val counts = it.getOrNull() as? List<*>
         then(counts?.getOrNull(0) as? Int ?: 0, counts?.getOrNull(1) as? Int ?: 0)
     }
 
     override suspend fun send(text: String): String {
-        val files = suspendCancellableCoroutine<Any?> { next ->
-            ask("files") { files -> files.fold(next::resume, next::resumeWithException) }
-        }
+        val files = flutter.asked("files", chat)
         return send(text, (files as? List<*>)?.filterIsInstance<String>().orEmpty())
     }
-
-    private fun ask(method: String, argument: String? = null, then: (Result<Any?>) -> Unit = {}) =
-        flutter.invokeMethod(method, argument, object : MethodChannel.Result {
-            override fun success(result: Any?) = then(Result.success(result))
-            override fun error(code: String, message: String?, details: Any?) = then(Result.failure(AgentRequestRefused(message ?: MobileAgentTalkChat.REFUSED)))
-            override fun notImplemented() = then(Result.failure(AgentRequestRefused(MobileAgentTalkChat.REFUSED)))
-        })
 }
 
 /** A discussion's voice on this phone: Agora's engine with the phone's own microphone. It is there only meanwhile, so

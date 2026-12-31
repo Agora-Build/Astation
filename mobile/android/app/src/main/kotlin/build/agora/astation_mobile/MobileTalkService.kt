@@ -20,7 +20,7 @@ class MobileTalkService : Service() {
         if (intent?.action == END) end?.invoke("")
         if (end == null) stopSelf()
         else try {
-            ServiceCompat.startForeground(this, 1, notification(intent?.getStringExtra(CHAT)),
+            ServiceCompat.startForeground(this, NOTIFICATION, notification(this, intent?.getStringExtra(CHAT)),
                 if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         } catch (_: RuntimeException) { end?.invoke(MobileTalk.problem("")) }
         return START_NOT_STICKY
@@ -29,19 +29,8 @@ class MobileTalkService : Service() {
     /** Astation was swept away. */
     override fun onTaskRemoved(rootIntent: Intent?) { end?.invoke("") }
 
-    private fun notification(chat: String?) = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(R.drawable.ic_discussion)
-        .setContentTitle(TITLE)
-        .setContentText(chat)
-        .setOngoing(true)
-        .setSilent(true)
-        .setContentIntent(PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName),
-            PendingIntent.FLAG_IMMUTABLE))
-        .addAction(0, "End", PendingIntent.getService(this, 0, Intent(this, MobileTalkService::class.java).setAction(END),
-            PendingIntent.FLAG_IMMUTABLE))
-        .build()
-
     companion object {
+        private const val NOTIFICATION = 1
         private const val CHANNEL = "discussion"
         private const val TITLE = "Real-time discussion"
         private const val CHAT = "chat"
@@ -57,6 +46,23 @@ class MobileTalkService : Service() {
             try { context.startService(Intent(context, MobileTalkService::class.java).putExtra(CHAT, chat)) }
             catch (_: IllegalStateException) { end(MobileTalk.problem("")) }
         }
+
+        /** It goes on about another chat. Started again from behind another app, the service could lose the microphone. */
+        fun rename(context: Context, chat: String) {
+            if (end != null) context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(context, chat))
+        }
+
+        private fun notification(context: Context, chat: String?) = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_discussion)
+            .setContentTitle(TITLE)
+            .setContentText(chat)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(PendingIntent.getActivity(context, 0, context.packageManager.getLaunchIntentForPackage(context.packageName),
+                PendingIntent.FLAG_IMMUTABLE))
+            .addAction(0, "End", PendingIntent.getService(context, 0, Intent(context, MobileTalkService::class.java).setAction(END),
+                PendingIntent.FLAG_IMMUTABLE))
+            .build()
 
         fun stop(context: Context) {
             end = null

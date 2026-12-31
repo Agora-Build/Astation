@@ -9,7 +9,9 @@ import java.util.TimeZone
  * the credentials, vaults and memory. The twin of the Mac's and the iPhone's `RemoteTalkContext`. */
 internal data class MobileTalkContext(val agent: String, val chat: String, val repo: String?, val host: String, val status: String,
     /** Oldest first. */
-    val messages: List<Message>) {
+    val messages: List<Message>,
+    /** The lines of the chats the user can switch to. */
+    val others: List<String> = emptyList()) {
     /** [files] are their names; of what a tool is about, the first line is used. */
     data class Message(val fromAgent: Boolean, val at: Long?, val text: String, val tools: List<Tool> = emptyList(),
         val files: List<String> = emptyList())
@@ -19,8 +21,9 @@ internal data class MobileTalkContext(val agent: String, val chat: String, val r
 
     /** The newest messages that fit, in reading order. */
     fun about(limit: Int = LIMIT, zone: TimeZone = TimeZone.getDefault()): String {
-        val facts = listOf("Agent" to agent, "Chat" to chat, "Repo" to repo, "Host" to host, "Status" to status)
+        var facts = listOf("Agent" to agent, "Chat" to chat, "Repo" to repo, "Host" to host, "Status" to status)
             .mapNotNull { (name, value) -> value?.let { "$name: ${line(it, 200)}" } }.joinToString("\n")
+        if (others.isNotEmpty()) facts += "\n\nOther chats the user can switch to:" + others.take(40).joinToString("") { "\n- " + line(it, 200) }
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = zone }
         val kept = mutableListOf<String>()
         var room = limit - size(facts) - size(LEFT_OUT)

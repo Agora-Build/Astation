@@ -99,6 +99,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         fun needsChanged()
         /** Its sessions were listed, or one of them went. */
         fun sessionsEnded()
+        /** A running discussion is or was about this chat. */
+        fun discusses(target: MobileChatTarget): Boolean
     }
 
     var head: String? = null
@@ -120,7 +122,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     private var authorizedUntil = 0L
     private var ready = false
     private var finished = false
-    private var chat: MobileAgentChat? = null
+    private val chats = MobileFollowedChats { listener.discusses(MobileChatTarget(host, trust, it.session, it.process)) }
+    private val chat get() = chats.open
     private var prompts: MobileAgentPrompts? = null
     private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
@@ -197,7 +200,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                             prompts?.tick(sessions.keys, files.messages.filter { it.target.host == host }.map { it.request }.toSet())
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
-                            if (chat?.tick() == true) changed()
+                            if (chats.all.count { it.tick() } > 0) changed()
                             files.advance(this@MobileAgentWorkspace)
                         }
                     }
@@ -235,7 +238,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     }
 
     fun disconnected(description: String, failed: Boolean) {
-        finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
+        finished = true; ready = false; welcome = null; chats.clear(); sessions = emptyMap(); notice = description
         this.failed = failed
     }
 
@@ -339,7 +342,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     override fun openChat(target: MobileChatTarget) = chat(target)?.takeIf { it.isOpen }?.conversation
 
     override fun askBack(target: MobileChatTarget, request: String) =
-        access == "control" && openChat(target) != null && runCatching { requireNotNull(chat).cancel(request) }.isSuccess
+        access == "control" && openChat(target) != null && runCatching { requireNotNull(chat(target)).cancel(request) }.isSuccess
 
     private var anyway: CompletableDeferred<String?>? = null
 
@@ -350,7 +353,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         check(access == "control" && openChat(target) != null && anyway == null)
         val answer = CompletableDeferred<String?>().also { anyway = it }
         try {
-            requireNotNull(chat).sendAnyway()
+            requireNotNull(chat(target)).sendAnyway()
             changed()
             return withTimeoutOrNull(15_000) { answer.await() }
         } finally {
@@ -376,7 +379,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     override fun activity(target: MobileChatTarget) = if (runs(target)) sessions.getValue(target.session).activity else null
 
-    override fun chat(target: MobileChatTarget) = chat?.takeIf { followedChat == target }
+    override fun chat(target: MobileChatTarget) = if (runs(target)) chats.find(target) else null
 
     override fun approvals(target: MobileChatTarget) =
         if (runs(target)) reviews?.waiting(target.session, target.process).orEmpty() else emptySet()
@@ -510,7 +513,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     private fun requestList() {
         prompts?.select(null, null)
-        ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."
+        ready = false; sessions = emptyMap(); chats.clear(); notice = "Loading agents..."
         reviews?.sync(sessions)
         sendList()
     }
@@ -533,10 +536,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             kept = listed.filterNot { it.state in ENDED }.map { it.sessionId }.toSet()
             val ended = !ready || !kept.containsAll(had)
             reviews?.sync(sessions)
-            if (chat?.let { sessions[it.session]?.processGen != it.process } == true) {
-                prompts?.select(null, null)
-                chat = null
-            }
+            if (chats.keep { sessions[it.session]?.processGen == it.process }) prompts?.select(null, null)
             listRequest = null; notice = null; ready = true; update = true
             if (ended) listener.sessionsEnded()
         }
@@ -563,7 +563,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 }
             }
             is ClientEvent.Family -> when {
-                event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
+                event.family == "agentChat" && chats.all.any { it.receive(event.json) } -> update = true
                 event.family == "session" && event.op in CREDS ->
                     listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
                 event.family == "session" && commands.receive(event.op, event.json) -> Unit
@@ -628,14 +628,12 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             require(active.session == item.sessionId && active.process == item.processGen && welcome?.features?.contains("chat.history") == true)
             active.loadEarlier()
         } else {
-            chat?.close()
             val connection = requireNotNull(core)
             val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
             val active = MobileAgentChat(item.sessionId, item.processGen, binding,
                 { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
                 fileRows, files::arrived, waits(MobileChatTarget(host, trust, item.sessionId, item.processGen)))
-            chat = active
-            active.open()
+            chats.open(active)
             prompts?.select(item.sessionId, item.processGen)
         }
         changed()
@@ -649,10 +647,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     /** Stops following the open chat, whichever it is. */
     fun leaveChat() {
         if (!online) return
-        val active = chat ?: return
+        if (chat == null) return
         prompts?.select(null, null)
-        chat = null; active.close(); changed()
+        chats.leave(); changed()
     }
+    fun forgetDiscussed() = chats.forgetDiscussed()
     suspend fun requestControl(input: Map<*, *>, attachment: String): Boolean {
         val row = checkTarget(input)
         require(chat?.session == row.sessionId && chat?.process == row.processGen)
