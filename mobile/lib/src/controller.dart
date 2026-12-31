@@ -330,7 +330,7 @@ class WorkspaceController extends ChangeNotifier {
       if (!older) return;
       walk = EarlierWalk(earlier.messages(target).take(10).toList());
     }
-    if (older && walk.at + 1 == walk.messages.length) return;
+    if (older && walk.isAtEnd) return;
     walk.at += older ? 1 : -1;
     if (walk.at < 0) return endWalk(target);
     _walks[target] = walk;

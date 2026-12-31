@@ -350,9 +350,18 @@ final class ChatRecallTests: XCTestCase {
         XCTAssertTrue(up())
         XCTAssertEqual(box.text, "m12")
         XCTAssertTrue(recall.walk?.title.hasPrefix("Your message 1 of 10 · Today, ") == true, recall.walk?.title ?? "")
-        for _ in 0..<20 { XCTAssertTrue(up()) }
+        XCTAssertTrue(recall.walk?.title.hasSuffix(ActivityListView.zone(Date())) == true)
+        var opened = 0
+        recall.willOpen = { opened += 1 }
+        for _ in 0..<9 { XCTAssertTrue(up()) }
+        XCTAssertEqual(box.text, "m3")
+        XCTAssertNil(recall.list)
+        for _ in 0..<3 { XCTAssertTrue(up()) }
+        XCTAssertEqual(recall.list, .history, "the list has the others")
+        XCTAssertEqual(opened, 1)
         XCTAssertEqual(box.text, "m3")
         XCTAssertEqual(recall.walk?.index, 9)
+        recall.close()
         XCTAssertFalse(recall.press(.down(onLastLine: false)))
         for _ in 0..<9 { XCTAssertTrue(down()) }
         XCTAssertEqual(box.text, "m12")
@@ -477,6 +486,15 @@ final class ChatRecallTests: XCTestCase {
         XCTAssertEqual(box.text, "https://a.com/1")
         box.text = "Two lines\n"; recall.put(link)
         XCTAssertEqual(box.text, "Two lines\nhttps://a.com/1")
+    }
+
+    func testSearchShowsWhereTheWordsStand() {
+        XCTAssertEqual(EarlierPanel.found(" ", in: "Merge it"), "Merge it")
+        XCTAssertEqual(EarlierPanel.found("MERGE ", in: "Then merge it"), "Then merge it")
+        XCTAssertNil(EarlierPanel.found("merge", in: "Install it"))
+        XCTAssertEqual(EarlierPanel.found("画布", in: "打开画布"), "打开画布")
+        let long = String(repeating: "a", count: 200) + "👩‍👩‍👧" + String(repeating: "b", count: 39) + "Canvas, please"
+        XCTAssertEqual(EarlierPanel.found("canvas", in: long), "…👩‍👩‍👧" + String(repeating: "b", count: 39) + "Canvas, please")
     }
 
     func testDaysHaveNames() throws {

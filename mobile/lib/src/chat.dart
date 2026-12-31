@@ -817,6 +817,12 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   void _walk(AgentTarget target, bool older) {
+    final walk = widget.controller.walk(target);
+    if (older && walk != null && walk.isAtEnd) {
+      // The list has the others.
+      unawaited(_show(target, ChatCommand.history));
+      return;
+    }
     widget.controller.walkBy(target, older: older);
     // It is read from its start.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -824,8 +830,13 @@ class _ConversationPaneState extends State<ConversationPane> {
     });
   }
 
-  Future<void> _open(AgentTarget target, ChatCommand command) async {
-    final controller = widget.controller..fillBox(target, '');
+  Future<void> _open(AgentTarget target, ChatCommand command) {
+    widget.controller.fillBox(target, '');
+    return _show(target, command);
+  }
+
+  Future<void> _show(AgentTarget target, ChatCommand command) async {
+    final controller = widget.controller;
     final picked = await showEarlier(
       context,
       controller: controller,

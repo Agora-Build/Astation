@@ -91,12 +91,20 @@ final class ChatRecall: ObservableObject {
     private func go(_ step: Int) -> Bool {
         let messages = walk?.messages ?? chat.map { Array(store.chat($0).messages.prefix(Self.most)) } ?? []
         guard step < 0 ? walk != nil : !messages.isEmpty else { return false }
+        if let walk, step > 0, walk.index == messages.count - 1 { showAll(); return true }
         let index = min((walk?.index ?? -1) + step, messages.count - 1)
         guard index >= 0 else { stopWalking(); return true }
         let next = Walk(messages: messages, index: index, typed: walk?.typed ?? prompt.wrappedValue)
         walk = next
         prompt.wrappedValue = next.text
         return true
+    }
+
+    /// Past the last one the list goes on. The box keeps what it has.
+    private func showAll() {
+        guard list != .history else { return }
+        willOpen()
+        list = .history
     }
 
     func stopWalking() {
@@ -145,7 +153,7 @@ final class ChatRecall: ObservableObject {
 
     func focusBox() { focus += 1 }
 
-    /// "Today, 7:58 AM", "Monday, 6:40 PM", or an earlier one with its date.
+    /// "Today, 7:58 AM PST", "Monday, 6:40 PM PST", or an earlier one with its date.
     static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
         let day = switch days {
@@ -154,7 +162,7 @@ final class ChatRecall: ObservableObject {
         case ...6: date.formatted(.dateTime.weekday(.wide))
         default: date.formatted(date: .abbreviated, time: .omitted)
         }
-        return day + ", " + date.formatted(date: .omitted, time: .shortened)
+        return day + ", " + date.formatted(date: .omitted, time: .shortened) + ActivityListView.zone(date)
     }
 }
 
@@ -226,6 +234,7 @@ struct EarlierPanel: View {
     /// SwiftUI draws this again only when one of its values differs, and the client stays the same object.
     private let changes: UInt64
     @State private var showsAll = false
+    @State private var wanted = ""
 
     init(_ recall: ChatRecall, list: ChatCommand, agent: String, client: AtemSessionClient?, target: AtemSessionTarget?) {
         (self.recall, store, self.list, self.agent) = (recall, recall.store, list, agent)
@@ -257,21 +266,48 @@ struct EarlierPanel: View {
         HStack(spacing: 0) { tab("This chat", all: false); tab("All chats", all: true) }
             .padding(2)
             .background(Color(WindowLook.chip), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.bottom, 6)
+            .padding(.bottom, 8)
+        search.padding(.bottom, 4)
         if showsAll {
-            let sent = store.sentMessages()
-            ForEach(Array(sent.enumerated()), id: \.offset) { _, sent in
-                row(sent.message.text, lines: 3, sent.chat + " · " + ChatRecall.when(sent.message.at)) { recall.pick(sent) }
+            let sent = store.sentMessages().compactMap { sent in Self.found(wanted, in: sent.message.text).map { (sent: sent, text: $0) } }
+            ForEach(Array(sent.enumerated()), id: \.offset) { _, found in
+                let sent = found.sent
+                row(found.text, lines: 3, sent.chat + " · " + ChatRecall.when(sent.message.at)) { recall.pick(sent) }
             }
-            if sent.isEmpty { empty("No messages yet.") }
+            if sent.isEmpty { empty(none) }
         } else {
-            let messages = chat.messages
-            ForEach(messages, id: \.text) { message in
-                row(message.text, lines: 3, ChatRecall.when(message.at)) { recall.pick(message) }
+            let messages = chat.messages.compactMap { message in Self.found(wanted, in: message.text).map { (message: message, text: $0) } }
+            ForEach(messages, id: \.message.text) { found in
+                row(found.text, lines: 3, ChatRecall.when(found.message.at)) { recall.pick(found.message) }
             }
-            if messages.isEmpty { empty("No messages yet.") }
+            if messages.isEmpty { empty(none) }
             older
         }
+    }
+
+    private var none: String { wanted.isEmpty ? "No messages yet." : "No messages found." }
+
+    private var search: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search your messages", text: $wanted).textFieldStyle(.plain)
+            if !wanted.isEmpty {
+                Button { wanted = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Clear").accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color(WindowLook.chip), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// The text to show for a message that has `wanted`: from a little before it, where it stands far down.
+    static func found(_ wanted: String, in text: String) -> String? {
+        let wanted = wanted.trimmingCharacters(in: .whitespaces)
+        if wanted.isEmpty { return text }
+        guard let place = text.range(of: wanted, options: .caseInsensitive) else { return nil }
+        guard let start = text.index(place.lowerBound, offsetBy: -40, limitedBy: text.startIndex),
+              text.index(start, offsetBy: -80, limitedBy: text.startIndex) != nil else { return text }
+        return "…" + text[start...]
     }
 
     @ViewBuilder

@@ -486,8 +486,8 @@ and `MobileChatFiles.kt` is its Kotlin twin. Commands never wait.
 ## Earlier messages and links
 
 A quick swipe up or down in the message box goes through the owner's last 10
-messages of the chat. `/history` lists them, of this chat or of all, and
-`/links` the chat's links. Every other command goes to the agent, and two
+messages of the chat, and one more swipe opens the list. `/history` opens it
+too: of this chat or of all, with a search. `/links` lists the chat's links. Every other command goes to the agent, and two
 slashes send it one of its own with these names: `//links` arrives as `/links`.
 A command the agent took is a small line in the chat, not a bubble, and has no
 files. An open menu of the agent, as after `/config`, would take a command's keys:

@@ -194,6 +194,7 @@ class EarlierWalk {
   /// Newest first.
   final List<Kept> messages;
   int at = -1;
+  bool get isAtEnd => at + 1 == messages.length;
   String get text => ChatCommand.asTyped(messages[at].text);
 }
 
