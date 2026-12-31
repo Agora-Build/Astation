@@ -344,11 +344,14 @@ async fn a_talk_ends_on_time_or_when_nobody_says_anything() {
 
 #[tokio::test]
 async fn an_account_has_so_many_talks_a_day() {
+    assert_eq!(daily(None), Ok(DAILY_TALKS));
+    assert_eq!(daily(Some("100".into())), Ok(100));
+    assert!(["0", "-1", "many"].iter().all(|wrong| daily(Some(wrong.to_string())).is_err()));
     let cloud = Cloud::new(vec![says("Hi.")]).await;
-    let talks = cloud.talks(Arc::new(InMemoryTalkStore::default()));
+    let talks = Talks { daily: 100, ..cloud.talks(Arc::new(InMemoryTalkStore::default())) };
     let (who, today) = (talks.who("owner"), now() / 86_400);
-    talks.store.count(&who, today, DAILY_TALKS - 1).await.unwrap();
-    talks.store.count(&who, today - 1, DAILY_TALKS).await.unwrap();
+    talks.store.count(&who, today, 99).await.unwrap();
+    talks.store.count(&who, today - 1, 100).await.unwrap();
     let station = station(Some(talks)).await;
     let (_app, _) = start(&station.ws, "owner").await;
     let mut more = open(&station.ws, "owner").await;
