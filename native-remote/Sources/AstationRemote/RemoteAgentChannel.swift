@@ -78,6 +78,16 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case workQuery(task: String)
     /// `host.messages`: a message's status, and one to Astation with its content.
     case messageQuery(id: String)
+    /// `host.commands`: the switch, on with the owner's signature and off without one, answered by `commands`.
+    case commandsSet(on: CredSigned?)
+    /// `host.commands`: a session's runs, answered by `command_runs`. The host then sends this channel their changes,
+    /// until the next one; nil ends them.
+    case commandOpen(session: String?)
+    /// `host.commands`: a command the owner has just confirmed, answered by its run.
+    case commandRun(CredSigned)
+    case commandStop(session: String, run: String)
+    /// `host.commands`: a run's output from this byte on, answered by `command_text`.
+    case commandRead(session: String, run: String, from: UInt64)
 }
 
 /// What a channel its owner wasn't asked for may carry: reading an unlock that waits on the host, answering it, and the
@@ -275,6 +285,21 @@ public final class RemoteAgentChannel {
         return outgoing.id
     }
 
+    /// What the owner confirms to turn commands on for this host. It fits this channel only.
+    public func commandsOnRequest() throws -> any CommandRequestProtocol { try commanding().commandsOnRequest() }
+
+    /// What the owner confirms to run `text` in the session's folder. It fits this channel only.
+    public func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try commanding().commandRunRequest(session: session, text: text)
+    }
+
+    private func commanding() throws -> RemoteChannelCore {
+        checkDeadline()
+        guard phase == .ready else { throw RemoteChannelError.notReady }
+        guard !unlockOnly else { throw RemoteChannelError.unlockOnly }
+        return core
+    }
+
     public func linkLost(generation: UUID) {
         guard generation == route.linkGeneration else { return }
         finish(RemoteChannelError.staleLink)
@@ -328,12 +353,16 @@ protocol RemoteChannelCore: AnyObject {
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent]
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing
+    func commandsOnRequest() throws -> any CommandRequestProtocol
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol
     func disconnect()
 }
 
 extension RemoteChannelCore {
     var sessions: [SessionInfo] { [] }
     var welcomeFeatures: [String]? { nil }
+    func commandsOnRequest() throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
 }
 
 @MainActor
@@ -361,6 +390,10 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         try connection.onWelcome(frame: frame, log: log, nowMs: now)
     }
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent] { try connection.onFrame(frame: frame, nowMs: now) }
+    func commandsOnRequest() throws -> any CommandRequestProtocol { try connection.commandsOnRequest(log: log) }
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try connection.commandRunRequest(log: log, sessionId: session, text: text)
+    }
     func disconnect() { connection.disconnect() }
 
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing {
@@ -398,6 +431,12 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
         case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
         case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
+        case let .commandsSet(signed): return try connection.sendCommandsSet(on: signed, nowMs: now)
+        case let .commandOpen(session): return try connection.sendCommandOpen(sessionId: session, nowMs: now)
+        case let .commandRun(signed): return try connection.sendCommandRun(signed: signed, nowMs: now)
+        case let .commandStop(session, run): return try connection.sendCommandStop(sessionId: session, runId: run, nowMs: now)
+        case let .commandRead(session, run, from):
+            return try connection.sendCommandRead(sessionId: session, runId: run, from: from, nowMs: now)
         }
     }
 }

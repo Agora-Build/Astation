@@ -1,0 +1,95 @@
+import AtemClient
+import Foundation
+
+// STAND-IN for the client's `host.commands` (session-v1 §R9.19), with the client's own names. The pinned client doesn't
+// have them yet, so nothing here reaches a host: with the first one that does, this whole file goes, and nothing else changes.
+
+public protocol CommandRequestProtocol: AnyObject, Sendable {
+    /// What is signed and what runs.
+    func statement() -> CommandStatement
+    func signRequest() -> SignRequest
+    func statementBytes() -> Data
+    func finish(signature: Data) throws -> CredSigned
+}
+
+public struct CommandStatement: Equatable, Hashable, Sendable {
+    public var account: String
+    public var signer: String
+    public var hostId: String
+    public var channelId: String
+    /// nil turns the switch on.
+    public var run: CommandRunStatement?
+
+    public init(account: String, signer: String, hostId: String, channelId: String, run: CommandRunStatement?) {
+        (self.account, self.signer, self.hostId, self.channelId, self.run) = (account, signer, hostId, channelId, run)
+    }
+}
+
+public struct CommandRunStatement: Equatable, Hashable, Sendable {
+    public var sessionId: String
+    public var processGen: String
+    public var runId: String
+    public var text: String
+
+    public init(sessionId: String, processGen: String, runId: String, text: String) {
+        (self.sessionId, self.processGen, self.runId, self.text) = (sessionId, processGen, runId, text)
+    }
+}
+
+public enum CommandTextProblem: Equatable, Hashable, Sendable { case empty, tooLong, controlCharacter, directionCharacter }
+
+public enum CommandMessage: Equatable, Hashable, Sendable {
+    case commands(re: String?, on: Bool)
+    case command(re: String?, sessionId: String, run: CommandRun)
+    case commandRuns(re: String, sessionId: String?, runs: [CommandRun])
+    case commandText(re: String, runId: String, from: UInt64, text: String, next: UInt64)
+}
+
+public enum CommandRunState: Equatable, Hashable, Sendable { case running, exited, stopped, timedOut, failed }
+
+public struct CommandRun: Equatable, Hashable, Sendable {
+    public var runId: String
+    public var deviceId: String
+    public var text: String
+    public var startedAt: UInt64
+    public var endedAt: UInt64?
+    public var elapsedMs: UInt64
+    public var state: CommandRunState
+    public var exitCode: UInt8?
+    public var size: UInt64
+
+    public init(runId: String, deviceId: String, text: String, startedAt: UInt64, endedAt: UInt64?, elapsedMs: UInt64,
+                state: CommandRunState, exitCode: UInt8?, size: UInt64) {
+        (self.runId, self.deviceId, self.text, self.startedAt, self.endedAt) = (runId, deviceId, text, startedAt, endedAt)
+        (self.elapsedMs, self.state, self.exitCode, self.size) = (elapsedMs, state, exitCode, size)
+    }
+}
+
+/// The first that applies. The client's own check decides again when the request is built.
+public func commandTextProblem(text: String) -> CommandTextProblem? {
+    if text.isEmpty { return .empty }
+    if text.utf8.count > 16_384 { return .tooLong }
+    if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control && $0 != "\n" && $0 != "\t" }) { return .controlCharacter }
+    if text.unicodeScalars.contains(where: { (0x202A...0x202E).contains($0.value) || (0x2066...0x2069).contains($0.value) }) {
+        return .directionCharacter
+    }
+    return nil
+}
+
+public func commandMessageRead(messageJson: String) throws -> CommandMessage { throw notInTheClientYet }
+
+public extension SigningPurpose {
+    static var command: SigningPurpose { .hostLock }
+}
+
+extension ClientConnection {
+    func commandsOnRequest(log: MembershipLog) throws -> any CommandRequestProtocol { throw notInTheClientYet }
+    func commandRunRequest(log: MembershipLog, sessionId: String, text: String) throws -> any CommandRequestProtocol { throw notInTheClientYet }
+    func sendCommandsSet(on: CredSigned?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+    func sendCommandOpen(sessionId: String?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+    func sendCommandRun(signed: CredSigned, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+    func sendCommandStop(sessionId: String, runId: String, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+    func sendCommandRead(sessionId: String, runId: String, from: UInt64, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
+}
+
+private let notInTheClientYet = AtemError.Request(detail: "host feature not available")

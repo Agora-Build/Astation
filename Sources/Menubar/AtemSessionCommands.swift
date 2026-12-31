@@ -1,0 +1,481 @@
+import AstationRemote
+import AtemClient
+import Combine
+import Foundation
+
+/// The open channel to a host, as its commands use it.
+@MainActor
+protocol AtemSessionCommandLink: AnyObject {
+    func commandsOnRequest() throws -> any CommandRequestProtocol
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol
+    /// The sent request's ID.
+    func perform(_ operation: RemoteAgentOperation) throws -> String
+}
+
+/// The shell commands of one host's sessions: the switch, the runs with their output, and what is typed. Kept over a new
+/// connection and in memory only: no command, no output and nothing typed goes to the disk, the log or the Station.
+@MainActor
+final class AtemSessionCommands: ObservableObject {
+    /// What the owner reads before Touch ID or Face ID. It has the text that is signed, not the one in the box.
+    struct Question: Identifiable {
+        let id = UUID()
+        /// nil: turn commands on.
+        let run: CommandRunStatement?
+        fileprivate let request: any CommandRequestProtocol
+
+        /// The start of the command, for the system's own window.
+        var start: String {
+            let text = (run?.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return text.count > 60 ? text.prefix(60) + "…" : text
+        }
+    }
+
+    struct Run: Identifiable, Equatable {
+        fileprivate(set) var info: CommandRun
+        fileprivate(set) var output = AtemCommandOutput()
+        /// When `info` came, by this device's own clock.
+        fileprivate var heardAt: TimeInterval
+        fileprivate(set) var isStopping = false
+        /// The size at which the host had nothing more to read.
+        fileprivate var readTo: UInt64?
+
+        var id: String { info.runId }
+        var isRunning: Bool { info.state == .running }
+        var isFailed: Bool { info.state == .exited && info.exitCode != 0 }
+        /// All there is of it so far is here.
+        var isRead: Bool { output.next >= info.size || readTo == info.size }
+
+        /// It counts on from what the host said, since the two clocks may differ.
+        func state(at now: TimeInterval) -> String {
+            let took = isRunning ? info.elapsedMs + UInt64(max(0, now - heardAt) * 1000) : info.elapsedMs
+            let time = String(format: "%d:%02d", took / 60_000, took / 1000 % 60)
+            switch info.state {
+            case .running: return "Running · \(time)"
+            case .exited: return info.exitCode == 0 ? "Done · \(time)" : "Exit \(info.exitCode ?? 1) · \(time)"
+            case .stopped: return "Stopped · \(time)"
+            case .timedOut: return "Stopped after 30 minutes"
+            case .failed: return "Couldn’t start"
+            }
+        }
+    }
+
+    /// One session's CMD tab.
+    struct Page {
+        var draft = "" { didSet { if draft != oldValue { note = nil } } }
+        fileprivate(set) var runs: [Run] = []
+        /// Why the last command didn't run.
+        fileprivate(set) var note: String?
+        /// The host's list came on this connection.
+        fileprivate(set) var isListed = false
+        /// Why it doesn't come.
+        fileprivate(set) var refusal: String?
+        /// The command on its way. Its text stays in the box until the host has it.
+        fileprivate(set) var sent: Sent?
+        var isRunning: Bool { runs.contains(where: \.isRunning) }
+    }
+    struct Sent {
+        let id: String
+        fileprivate let connection: UUID
+        fileprivate let runtime: String
+    }
+
+    private enum Pending: Equatable {
+        case set, open(String?), run(String, String), stop(String, String), read(String, String, from: UInt64)
+    }
+
+    static let maximumRuns = 20
+
+    /// The switch as the host last said it, kept while it connects again. nil: it runs no commands for this device.
+    @Published private(set) var on: Bool?
+    /// The host said it on this connection.
+    @Published private(set) var isReady = false
+    /// This device may turn the switch.
+    @Published private(set) var manages = false
+    /// The switch's change is on its way.
+    @Published private(set) var isChanging = false
+    /// Why the switch didn't change.
+    @Published private(set) var switchNote: String?
+    @Published private(set) var question: Question?
+    /// The system's window is open.
+    @Published private(set) var isConfirming = false
+    @Published private var pages: [String: Page] = [:]
+
+    private weak var link: AtemSessionCommandLink?
+    private var connection = UUID()
+    private var runtime = ""
+    private var pending: [String: Pending] = [:]
+    /// The session on the screen, and the one the host was asked for.
+    private var shown: String?
+    private var opened: String?
+    /// Runs whose card is or was on the screen.
+    private var seen: Set<String> = []
+    private let sign: (SignRequest, Question) async throws -> Data
+    private let now: () -> TimeInterval
+
+    /// `sign` asks the owner afresh each time, and throws `CancellationError` when the answer is no.
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         sign: @escaping (SignRequest, Question) async throws -> Data) {
+        (self.now, self.sign) = (now, sign)
+    }
+
+    // MARK: The connection
+
+    /// A new channel is ready. `offered`: the host runs commands and this device may control it, so it says next whether
+    /// they are on.
+    func connected(_ link: AtemSessionCommandLink, runtime: String, offered: Bool, manages: Bool) {
+        disconnected()
+        self.link = link
+        self.runtime = runtime
+        self.manages = manages
+        connection = UUID()
+        if !offered { on = nil }
+    }
+
+    /// `old`: only if it is still the one in use.
+    func disconnected(_ old: AtemSessionCommandLink? = nil) {
+        guard old == nil || old === link else { return }
+        link = nil
+        opened = nil
+        pending = [:]
+        isReady = false
+        if let question {
+            if let run = question.run { pages[run.sessionId]?.note = Self.lost } else { switchNote = Self.lostNow }
+            self.question = nil
+        }
+        if isChanging { isChanging = false; switchNote = Self.lostNow }
+        for id in pages.keys {
+            pages[id]?.isListed = false
+            for index in pages[id]!.runs.indices { pages[id]!.runs[index].isStopping = false }
+        }
+    }
+
+    /// Reads a `session` message of the commands; false: it isn't one.
+    func receive(op: String?, json: String) -> Bool {
+        guard ["commands", "command", "command_runs", "command_text"].contains(op) else { return false }
+        if let message = try? commandMessageRead(messageJson: json) { receive(message) }
+        return true
+    }
+
+    func receive(_ message: CommandMessage) {
+        switch message {
+        case .commands(let re, let on):
+            if let re, pending.removeValue(forKey: re) == .set { isChanging = false }
+            guard link != nil else { return }
+            (self.on, isReady) = (on, true)
+            if let question, on == (question.run == nil) { self.question = nil }
+            if !on {
+                opened = nil
+                for id in pages.keys { pages[id]?.isListed = false }
+            }
+            open()
+        case .command(let re, let session, let run):
+            if let re { pending[re] = nil }
+            take(run, session)
+        case .commandRuns(let re, let session, let runs):
+            guard pending.removeValue(forKey: re) == .open(session), let session, session == opened else { return }
+            list(runs, session)
+        case .commandText(let re, let id, let from, let text, let next):
+            guard case .read(let session, id, let asked)? = pending.removeValue(forKey: re) else { return }
+            change(id, session) { run in
+                if next > asked { run.output.add(text, from: from, next: next) } else { run.readTo = run.info.size }
+            }
+            read(id, session)
+        }
+    }
+
+    /// The host refused one of the requests sent here; false: it wasn't one.
+    func refused(re: String, code: String, detail: String?) -> Bool {
+        guard let request = pending.removeValue(forKey: re) else { return false }
+        let why = Self.reason(code, detail)
+        switch request {
+        case .set: (isChanging, switchNote) = (false, why)
+        case .open(let session?):
+            if let sent = pages[session]?.sent, sent.connection != connection { pages[session]?.sent = nil }
+            pages[session]?.refusal = why
+        case .open(nil): break
+        case .run(let session, let id) where pages[session]?.sent?.id == id:
+            pages[session]?.sent = nil
+            pages[session]?.note = why
+        case .run: break
+        case .stop(let session, let id):
+            change(id, session) { $0.isStopping = false }
+            pages[session]?.note = why
+        case .read(let session, let id, _): change(id, session) { $0.readTo = $0.info.size }
+        }
+        return true
+    }
+
+    /// The account is signed out, or another one is signed in.
+    func forget() {
+        disconnected()
+        (on, manages, switchNote, pages, seen, shown) = (nil, false, nil, [:], [], nil)
+    }
+
+    // MARK: The switch
+
+    func askToTurnOn() {
+        guard isReady, on == false, manages, !isChanging, question == nil, let link else { return }
+        switchNote = nil
+        do { question = Question(run: nil, request: try link.commandsOnRequest()) } catch { switchNote = Self.reason(error) }
+    }
+
+    func turnOff() {
+        guard isReady, on == true, manages, !isChanging, let link else { return }
+        switchNote = nil
+        do {
+            pending[try link.perform(.commandsSet(on: nil))] = .set
+            isChanging = true
+        } catch { switchNote = Self.reason(error) }
+    }
+
+    // MARK: Running
+
+    func page(_ session: String) -> Page { pages[session] ?? Page() }
+
+    func type(_ text: String, _ session: String) {
+        guard pages[session]?.sent == nil else { return }
+        pages[session, default: Page()].draft = text
+    }
+
+    /// The session's tab is on the screen, until it is hidden.
+    func show(_ session: String) {
+        shown = session
+        if pages[session] == nil { pages[session] = Page() }
+        open()
+    }
+
+    func hide(_ session: String) {
+        guard shown == session else { return }
+        shown = nil
+        guard opened != nil else { return }
+        opened = nil
+        pages[session]?.isListed = false
+        if let id = try? link?.perform(.commandOpen(session: nil)) { pending[id] = .open(nil) }
+    }
+
+    func canRun(_ session: String) -> Bool {
+        let page = page(session)
+        return isReady && on == true && page.isListed && page.sent == nil && !page.isRunning && question == nil
+            && page.draft.contains { !$0.isWhitespace } && commandTextProblem(text: page.draft) == nil
+    }
+
+    /// The line under the box: why Run is off, or why the last command didn't run.
+    func hint(_ session: String, host: String) -> String? {
+        let page = page(session)
+        if !isReady { return "Not connected to \(host)." }
+        if let why = page.refusal ?? page.note { return why }
+        if page.isRunning { return "One command runs at a time." }
+        return page.draft.isEmpty ? nil : commandTextProblem(text: page.draft).flatMap(Self.reason)
+    }
+
+    /// Asks the owner to confirm what is in the box.
+    func askToRun(_ session: String) {
+        guard canRun(session), let link else { return }
+        do {
+            let request = try link.commandRunRequest(session: session, text: page(session).draft)
+            guard let run = request.statement().run else { throw RemoteChannelError.invalidInput }
+            question = Question(run: run, request: request)
+        } catch { pages[session]?.note = Self.reason(error) }
+    }
+
+    func cancelQuestion() { if !isConfirming { question = nil } }
+
+    /// Touch ID or Face ID, and then the signed statement goes to the host. A no sends nothing.
+    func confirm(_ asked: Question) async {
+        guard !isConfirming, question?.id == asked.id else { return }
+        let request = asked.request, note: String?
+        isConfirming = true
+        do {
+            let signature = try await sign(request.signRequest(), asked)
+            isConfirming = false
+            // Its statement fits the connection it was made for and no other.
+            guard question?.id == asked.id else { return }
+            guard let link else { throw RemoteChannelError.notReady }
+            let signed = try request.finish(signature: signature)
+            if let run = asked.run {
+                pending[try link.perform(.commandRun(signed))] = .run(run.sessionId, run.runId)
+                pages[run.sessionId]?.sent = Sent(id: run.runId, connection: connection, runtime: runtime)
+            } else {
+                pending[try link.perform(.commandsSet(on: signed))] = .set
+                isChanging = true
+            }
+            note = nil
+        } catch is CancellationError {
+            note = nil
+        } catch { note = Self.reason(error) }
+        isConfirming = false
+        guard question?.id == asked.id else { return }
+        question = nil
+        if let run = asked.run { pages[run.sessionId]?.note = note } else { switchNote = note }
+    }
+
+    func stop(_ run: String, _ session: String) {
+        guard isReady, let link, let known = pages[session]?.runs.first(where: { $0.id == run }), known.isRunning, !known.isStopping else { return }
+        do {
+            pending[try link.perform(.commandStop(session: session, run: run))] = .stop(session, run)
+            change(run, session) { $0.isStopping = true }
+        } catch { pages[session]?.note = Self.reason(error) }
+    }
+
+    /// The run's card is on the screen, so its output is fetched.
+    func appeared(_ run: String, _ session: String) {
+        guard seen.insert(run).inserted else { return }
+        read(run, session)
+    }
+
+    // MARK: The host's runs
+
+    private func open() {
+        guard isReady, on == true, let link, let shown, opened != shown else { return }
+        pages[shown]?.refusal = nil
+        do {
+            pending[try link.perform(.commandOpen(session: shown))] = .open(shown)
+            opened = shown
+        } catch { pages[shown]?.refusal = Self.reason(error) }
+    }
+
+    /// The host's list is the truth. A command that was sent on an earlier connection and isn't in it never ran.
+    private func list(_ list: [CommandRun], _ session: String) {
+        var page = page(session)
+        page.isListed = true
+        page.runs = list.map { info in
+            var run = page.runs.first { $0.id == info.runId } ?? Run(info: info, heardAt: 0)
+            (run.info, run.heardAt, run.readTo) = (info, now(), nil)
+            return run
+        }
+        if let sent = page.sent {
+            if page.runs.contains(where: { $0.id == sent.id }) {
+                page.sent = nil
+                page.draft = ""
+            } else if sent.connection != connection {
+                page.sent = nil
+                page.note = sent.runtime == runtime ? Self.lost : Self.restarted
+            }
+        }
+        pages[session] = page
+        for run in page.runs { read(run.id, session) }
+    }
+
+    private func take(_ info: CommandRun, _ session: String) {
+        guard var page = pages[session] else { return }
+        if let index = page.runs.firstIndex(where: { $0.id == info.runId }) {
+            (page.runs[index].info, page.runs[index].heardAt) = (info, now())
+            if !page.runs[index].isRunning { page.runs[index].isStopping = false }
+        } else {
+            page.runs.append(Run(info: info, heardAt: now()))
+            page.runs.removeFirst(max(0, page.runs.count - Self.maximumRuns))
+        }
+        if page.sent?.id == info.runId {
+            page.sent = nil
+            page.draft = ""
+        }
+        pages[session] = page
+        read(info.runId, session)
+    }
+
+    private func change(_ id: String, _ session: String, _ body: (inout Run) -> Void) {
+        guard let index = pages[session]?.runs.firstIndex(where: { $0.id == id }) else { return }
+        body(&pages[session]!.runs[index])
+    }
+
+    /// Asks for the next part of a run's output, one at a time.
+    private func read(_ id: String, _ session: String) {
+        guard isReady, let link, seen.contains(id), let run = pages[session]?.runs.first(where: { $0.id == id }), !run.isRead,
+              !pending.values.contains(where: { if case .read(session, id, _) = $0 { return true } else { return false } }),
+              let sent = try? link.perform(.commandRead(session: session, run: id, from: run.output.next)) else { return }
+        pending[sent] = .read(session, id, from: run.output.next)
+    }
+
+    // MARK: Words
+
+    private static let lost = "The connection was lost before this ran."
+    private static let lostNow = "The connection was lost. Try again."
+    private static let restarted = "Atem was restarted, so it isn’t known whether this ran."
+
+    static func reason(_ problem: CommandTextProblem) -> String? {
+        switch problem {
+        case .empty: return nil
+        case .tooLong: return "This command is too long. It can have up to 16 KB."
+        case .controlCharacter: return "This text has hidden control characters, so it can’t run."
+        case .directionCharacter: return "This text has characters that change the reading direction, so it can’t run."
+        }
+    }
+
+    private static func reason(_ error: Error) -> String {
+        if case .Request(let detail)? = error as? AtemError { return reason("", detail) }
+        return error is RemoteChannelError ? lostNow : reason("", nil)
+    }
+
+    /// The host's refusals, and the client's own before it sends anything.
+    static func reason(_ code: String, _ detail: String?) -> String {
+        switch (code, detail) {
+        case (_, "commands are off on this host"?): return "Commands are off on this host."
+        case (_, "needs control"?), (_, "only the owner's devices"?): return "This device can’t control this host."
+        case (_, "needs manage"?): return "Only a manager can turn this on."
+        case (_, "the signature doesn't fit"?): return "The signature didn’t fit. Try again."
+        case (_, "not attached"?): return lostNow
+        case (_, "host feature not available"?): return "This host can’t run commands."
+        case ("unknown_session", _), ("session_closed", _), (_, "unknown session"?): return "This session is closed."
+        case ("busy", _): return "One command runs already."
+        case ("stale_target", _): return "The session was restarted. Try again."
+        default: return "This didn’t work. Try again."
+        }
+    }
+
+    /// What Send to Agent puts in front of the message box's text, and the output as a file when both together are longer
+    /// than a message may be.
+    static func message(_ run: Run, before typed: String) -> (text: String, file: String?) {
+        let whole = text(run) + "\n\n" + typed
+        guard whole.utf8.count > maximumMessage else { return (whole, nil) }
+        return ("$ \(run.info.text)\n\n" + typed, run.output.text)
+    }
+    static let maximumMessage = 32_768
+    static let outputFile = "Command output.txt"
+
+    /// The command and its output, as in a terminal.
+    static func text(_ run: Run) -> String {
+        let output = run.output.text
+        return output.isEmpty ? "$ \(run.info.text)" : "$ \(run.info.text)\n" + (output.hasSuffix("\n") ? String(output.dropLast()) : output)
+    }
+}
+
+/// A run's output as far as it is here. As on the host, a long one keeps its first and its last part.
+struct AtemCommandOutput: Equatable {
+    static let part = 131_072
+
+    private(set) var head = ""
+    /// The bytes that aren't here between `head` and `tail`.
+    private(set) var leftOut: UInt64 = 0
+    private(set) var tail = ""
+    /// Where the next part begins, in bytes of the whole output.
+    private(set) var next: UInt64 = 0
+
+    mutating func add(_ text: String, from: UInt64, next: UInt64) {
+        if from > self.next { leftOut += from - self.next }
+        self.next = next
+        if leftOut == 0, head.utf8.count + text.utf8.count <= Self.part { head += text; return }
+        tail += text
+        // Cut now and then, not at each part.
+        guard tail.utf8.count > Self.part * 2 else { return }
+        var cut = tail.utf8.index(tail.endIndex, offsetBy: -Self.part)
+        while cut.samePosition(in: tail.unicodeScalars) == nil { cut = tail.utf8.index(before: cut) }
+        leftOut += UInt64(tail.utf8.distance(from: tail.startIndex, to: cut))
+        tail = String(tail[cut...])
+    }
+
+    /// In the place of what was left out.
+    var gap: String? {
+        guard leftOut > 0 else { return nil }
+        return "… \(Self.sizes.string(fromByteCount: Int64(leftOut))) left out …"
+    }
+    var text: String {
+        guard let gap else { return head + tail }
+        return head + (head.isEmpty || head.hasSuffix("\n") ? "" : "\n") + gap + "\n" + tail
+    }
+
+    private static let sizes: ByteCountFormatter = {
+        let format = ByteCountFormatter()
+        format.countStyle = .memory
+        return format
+    }()
+}

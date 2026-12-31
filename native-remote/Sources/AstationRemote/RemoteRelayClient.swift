@@ -114,6 +114,16 @@ public final class RemoteRelayClient {
         return try channel.perform(operation)
     }
 
+    public func commandsOnRequest() throws -> any CommandRequestProtocol {
+        guard connected, let channel else { throw RemoteChannelError.notReady }
+        return try channel.commandsOnRequest()
+    }
+
+    public func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        guard connected, let channel else { throw RemoteChannelError.notReady }
+        return try channel.commandRunRequest(session: session, text: text)
+    }
+
     /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`.
     public func sendUnlock(_ operation: RemoteAgentOperation) -> String? {
         guard connected, let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return nil }

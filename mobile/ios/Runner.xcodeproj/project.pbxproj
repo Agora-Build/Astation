@@ -13,6 +13,7 @@
 		F12A006D91873445ABF1E802 /* AgentTalkChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E801 /* AgentTalkChat.swift */; };
 		F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E601 /* ChatPictures.swift */; };
 		F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010061 /* AtemSessionChat.swift */; };
+		F12A006D91873445AB010072 /* AtemSessionCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010071 /* AtemSessionCommands.swift */; };
 		F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010051 /* AtemApprovalActivity.swift */; };
 		F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010041 /* AgentChatWire.swift */; };
 		F12A006D91873445AB010032 /* AtemApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010031 /* AtemApproval.swift */; };
@@ -72,6 +73,7 @@
 		F12A006D91873445ABF1E801 /* AgentTalkChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AgentTalkChat.swift"; sourceTree = "<group>"; };
 		F12A006D91873445ABF1E601 /* ChatPictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatPictures.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010061 /* AtemSessionChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionChat.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010071 /* AtemSessionCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionCommands.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010051 /* AtemApprovalActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemApprovalActivity.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010041 /* AgentChatWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AgentChatWire.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB010031 /* AtemApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemApproval.swift"; sourceTree = "<group>"; };
@@ -176,6 +178,7 @@
 				F12A006D91873445ABF1E801 /* AgentTalkChat.swift */,
 				F12A006D91873445ABF1E601 /* ChatPictures.swift */,
 				F12A006D91873445AB010061 /* AtemSessionChat.swift */,
+				F12A006D91873445AB010071 /* AtemSessionCommands.swift */,
 				F12A006D91873445AB010051 /* AtemApprovalActivity.swift */,
 				F12A006D91873445AB010041 /* AgentChatWire.swift */,
 				F12A006D91873445AB010031 /* AtemApproval.swift */,
@@ -362,6 +365,7 @@
 				F12A006D91873445ABF1E802 /* AgentTalkChat.swift in Sources */,
 				F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */,
 				F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */,
+				F12A006D91873445AB010072 /* AtemSessionCommands.swift in Sources */,
 				F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */,
 				F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */,
 				F12A006D91873445AB010032 /* AtemApproval.swift in Sources */,

@@ -284,6 +284,21 @@ final class RemoteAppleDeviceIdentityTests: XCTestCase {
         XCTAssertEqual(f.crypto.signatures, 1)
     }
 
+    /// Each command needs a confirmation of its own.
+    @MainActor
+    func testACommandIsSignedOnlyWhenTheOwnerHasJustConfirmedIt() throws {
+        let f = DeviceIdentityFixture(), id = try f.load(), device = id.publicIdentity.deviceID
+        func request(_ purpose: SigningPurpose = .command, fresh: Bool = true, key: String? = nil, label: String = "atem-command-v1",
+                     body: String? = nil) -> SignRequest {
+            SignRequest(keyId: key ?? device, purpose: purpose, freshConfirmation: fresh, label: label, input: Data("command".utf8), bodyJson: body)
+        }
+        XCTAssertEqual(try id.signCommand(request(), keyID: device, confirmed: true).count, 64)
+        XCTAssertThrowsError(try id.signCommand(request(), keyID: device, confirmed: false))
+        for refused in [request(.channel), request(fresh: false), request(key: "other"), request(label: "atem-host-lock-v1"), request(body: "{}")] {
+            XCTAssertThrowsError(try id.signCommand(refused, keyID: device, confirmed: true), "\(refused)")
+        }
+    }
+
     @MainActor
     func testBackgroundAndLockCannotReuseOwnerPresenceOrSavedMaterial() async throws {
         let f = DeviceIdentityFixture(), identity = try f.load(), signer = f.signer(identity)
