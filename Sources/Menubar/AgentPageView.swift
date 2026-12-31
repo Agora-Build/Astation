@@ -2,7 +2,7 @@ import AstationRemote
 import SwiftUI
 
 enum AgentPageTab: String, CaseIterable, Identifiable {
-    case chat = "Chat", tasks = "Tasks", terminal = "Terminal"
+    case chat = "Chat", tasks = "Tasks", cmd = "CMD", terminal = "Terminal"
     var id: String { rawValue }
 }
 
@@ -16,6 +16,7 @@ struct AgentPageView: View {
     @ObservedObject var help: ChatHelp
     @ObservedObject var recall: ChatRecall
     @ObservedObject var talk: ChatTalk
+    @ObservedObject var commands: AtemSessionCommands
     let opened: AgentTerminalController.Opened
     /// Wide enough for a panel to stand beside the chat. In a narrower window it covers a part of it.
     @State private var isWide = true
@@ -36,6 +37,8 @@ struct AgentPageView: View {
     private var agent: AtemAgentInfo? {
         hub.agentsByClientId[opened.clientID]?.first { $0.id == opened.agentID }
     }
+
+    private var tabs: [AgentPageTab] { AgentPageTab.allCases.filter { $0 != .cmd || commands.on == true } }
 
     private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
 
@@ -59,6 +62,12 @@ struct AgentPageView: View {
                                 Divider()
                                 taskField
                             }
+                        } else if tab == .cmd {
+                            CommandsView(commands: commands, session: opened.agentID, host: hostName, device: { id in
+                                let name = hub.accountDeviceName(id)
+                                return id == AstationIdentity.shared.id || name == id ? nil : name
+                            }, sendToAgent: { [weak terminal] in terminal?.sendToAgent($0) })
+                            .id(opened.clientID + "/" + opened.agentID)
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
                                 files: terminal.files, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
@@ -103,6 +112,7 @@ struct AgentPageView: View {
         }
         .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
+        .onChange(of: tabs.contains(tab), initial: true) { _, there in if !there { terminal.tab = .chat } }
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
             if tab != .terminal, let view = terminal.terminalView, let window = view.window,
@@ -142,7 +152,7 @@ struct AgentPageView: View {
                 }
             }
             Picker("View", selection: $terminal.tab) {
-                ForEach(AgentPageTab.allCases) { tab in
+                ForEach(tabs) { tab in
                     let open = tab == .tasks ? tasks.filter { !$0.isFinal }.count : 0
                     Text(tab.rawValue + (open > 0 ? " (\(open))" : "")).tag(tab)
                 }
@@ -211,6 +221,11 @@ private struct ChatComposer: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
+        .onAppear {
+            guard terminal.boxTakesKeyboard else { return }
+            terminal.boxTakesKeyboard = false
+            recall.focusBox()
+        }
         .overlay(alignment: .topLeading) {
             if !recall.offered.isEmpty, terminal.composer.canSend {
                 // Above the line, over the chat.

@@ -48,6 +48,8 @@ final class AstationR9Connection {
     /// The host's messages and tasks, from its welcome until the channel closes.
     private(set) var items: RemoteHostItems?
     private let activityChanged: (AtemClient.ActivityEntry) -> Void
+    /// The host's shell commands, which outlive this connection.
+    private let commands: () -> AtemSessionCommands?
 
     deinit { preparation?.cancel() }
 
@@ -65,6 +67,7 @@ final class AstationR9Connection {
          credChanged: @escaping () -> Void = {},
          loadChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
+         commands: @escaping () -> AtemSessionCommands? = { nil },
          generation: UUID = UUID()) {
         self.context = context
         self.generation = generation
@@ -81,6 +84,7 @@ final class AstationR9Connection {
         self.credChanged = credChanged
         self.loadChanged = loadChanged
         self.activityChanged = activityChanged
+        self.commands = commands
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
         })
@@ -226,6 +230,7 @@ final class AstationR9Connection {
         channel = nil
         if hostCred != nil { hostCred = nil; credChanged() }
         loaded(nil)
+        commands()?.disconnected(self)
     }
 
     enum UnlockEvent {
@@ -274,6 +279,12 @@ final class AstationR9Connection {
             if !closed, current(), let cred = info.cred { reported(cred) }
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
+            if !closed, current() {
+                let device = String(info.principal.dropFirst("member:".count))
+                commands()?.connected(self, runtime: info.runtimeGen,
+                    offered: info.features.contains("host.commands") && info.permissions.contains("control"),
+                    manages: membershipLog.member(deviceId: device)?.roles.contains("manage") == true)
+            }
         case .update(let update):
             // A host held at a change its Atem doesn't know answers so and closes; nothing here asks it again.
             if case .error(_, _, _, let json) = update,
@@ -288,6 +299,8 @@ final class AstationR9Connection {
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
             case .credChanged(let cred): reported(cred)
+            case .family("session", let op, let json) where commands()?.receive(op: op, json: json) == true: break
+            case .error(let code, let re?, let detail, _) where commands()?.refused(re: re, code: code, detail: detail) == true: break
             case .family("session", "load", let json): if let load = try? loadRead(messageJson: json) { loaded(HostLoad(load)) }
             case .family("session", "host_lock_result", let json):
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
@@ -409,6 +422,18 @@ final class AstationR9Connection {
         disconnect(sendClose: sendClose)
         failed(message, kind)
     }
+}
+
+extension AstationR9Connection: AtemSessionCommandLink {
+    private func ready() throws -> RemoteAgentChannel {
+        guard isCurrent, let channel else { throw RemoteChannelError.staleLink }
+        return channel
+    }
+    func commandsOnRequest() throws -> any CommandRequestProtocol { try ready().commandsOnRequest() }
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try ready().commandRunRequest(session: session, text: text)
+    }
+    func perform(_ operation: RemoteAgentOperation) throws -> String { try ready().perform(operation) }
 }
 
 extension AstationR9Connection {

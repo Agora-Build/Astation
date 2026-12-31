@@ -430,6 +430,18 @@ final class AtemE2EIdentity {
         return try signature(request.input, record, whileLocked: routine)
     }
 
+    /// A command statement the shared core built, only when the caller has just confirmed it with the owner.
+    func signCommand(_ request: SignRequest, keyID: String, expectedPublicKey: Data, confirmed: Bool) throws -> Data {
+        guard request.purpose == .command, request.freshConfirmation, confirmed, request.keyId == keyID,
+              request.label == "atem-command-v1", request.bodyJson == nil else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try signature(request.input, record)
+    }
+
     /// K rotation v2's states and grants: routine, as `signChannel` is (owner decision: no Touch ID).
     func signKeyStatement(_ request: SignRequest, keyID: String, signer: String, expectedPublicKey: Data) throws -> Data {
         try RemoteKeySigner.validate(request, keyID: keyID, signer: signer)

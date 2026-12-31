@@ -237,7 +237,7 @@ struct OlderMessages: View {
 }
 
 /// macOS 26 draws an edge across the space above a short chat.
-private struct NoScrollEdge: ViewModifier {
+struct NoScrollEdge: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26, *) { content.scrollEdgeEffectHidden(true, for: .top) } else { content }
     }

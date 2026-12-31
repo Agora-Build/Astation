@@ -419,6 +419,18 @@ final class AgentTerminalController: NSObject, ObservableObject {
         refresh()
     }
 
+    /// The Chat tab's message box takes the keyboard when it comes up.
+    var boxTakesKeyboard = false
+
+    /// Puts a command and its output in front of what is in the Chat tab's message box. The owner sends it.
+    @MainActor func sendToAgent(_ run: AtemSessionCommands.Run) {
+        let message = AtemSessionCommands.message(run, before: prompt)
+        prompt = message.text
+        boxTakesKeyboard = true
+        tab = .chat
+        if let file = message.file { files.add([ChatFileSource(text: file, name: AtemSessionCommands.outputFile)]) }
+    }
+
     /// Sends the Chat tab's message. It waits in the chat until the agent has it.
     func send() {
         if let command = ChatCommand.of(prompt) { recall.open(command); return }

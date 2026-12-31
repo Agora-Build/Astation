@@ -64,6 +64,13 @@ struct ChatFileSource {
 extension ChatFileSource {
     init(_ url: URL) { self.init { File(url: url) } }
 
+    init(text: String, name: String) {
+        self.init {
+            guard let copy = try? Self.place(), (try? Data(text.utf8).write(to: copy)) != nil else { throw ChatFileDraft.Refusal.unreadable(name) }
+            return File(url: copy, name: name, isCopy: true)
+        }
+    }
+
     /// A photo from the system's chooser.
     init(photo provider: NSItemProvider) {
         self.init {

@@ -6,7 +6,7 @@ import XCTest
 @testable import Menubar
 
 @MainActor
-private final class NativeChannelFixture {
+final class NativeChannelFixture {
     let crypto = TestAtemCryptography()
     let storage = TestAtemStorage()
     let host = Curve25519.Signing.PrivateKey()

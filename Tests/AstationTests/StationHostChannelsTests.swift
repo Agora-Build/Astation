@@ -873,7 +873,8 @@ final class StationHostSessionRoutingTests: XCTestCase {
         controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
         defer { controller.close() }
         let hosting = NSHostingView(rootView: AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
-            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk, opened: try XCTUnwrap(controller.opened)))
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
+            commands: f.hub.commands(clientID: id), opened: try XCTUnwrap(controller.opened)))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting; window.orderBack(nil)
         defer { window.close() }

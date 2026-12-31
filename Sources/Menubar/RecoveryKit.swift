@@ -60,17 +60,18 @@ enum DeviceOwnerAuth {
         }
     }
 
-    /// Calls `completion` on the main queue with whether the user authenticated.
-    static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
+    /// Calls `completion` on the main queue with whether the user authenticated. `logged` stands for a reason that mustn't
+    /// be in the log.
+    static func authenticate(reason: String, logged: String? = nil, completion: @escaping (Bool) -> Void) {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            Log.error("[OwnerAuth] Unavailable (\(reason)): \(failure(error))")
+            Log.error("[OwnerAuth] Unavailable (\(logged ?? reason)): \(failure(error))")
             DispatchQueue.main.async { completion(false) }
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
-            if !ok { Log.warn("[OwnerAuth] Not confirmed (\(reason)): \(failure(error))") }
+            if !ok { Log.warn("[OwnerAuth] Not confirmed (\(logged ?? reason)): \(failure(error))") }
             DispatchQueue.main.async { completion(ok) }
         }
     }

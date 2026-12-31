@@ -120,6 +120,7 @@ struct AgentListPanel: View {
                 if let lockHost {
                     HostLockBarView(locks: hubManager.hostLocks, host: lockHost).padding(.horizontal, 22).padding(.bottom, 14)
                 }
+                RunCommandsRow(commands: hubManager.commands(clientID: id), host: title).id(id)
             }
             if let message = hubManager.remoteInputStatusMessage {
                 Text(message)
