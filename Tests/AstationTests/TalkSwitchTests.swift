@@ -129,6 +129,15 @@ final class TalkPages {
             "coverage": "complete", "truncated": false, "holes": [], "oldest_retained": NSNull()] as [String: Any]])
     }
 
+    /// The host has a message of the user's.
+    func take(_ message: ChatFileSender.Message) {
+        let client = clients[message.target.atem_device_id]!
+        var receipt = AtemSessionMessage(op: "receipt")
+        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (message.requestID, message.target, "prompt", .completed, 100)
+        client.receive(receipt, from: client.context!.route)
+        client.tick()
+    }
+
     // MARK: The window
 
     /// As a click on it in the list.
@@ -367,11 +376,7 @@ final class TalkSwitchTests: XCTestCase {
         XCTAssertTrue(pages.items.contains(.trouble("The message for Claude wasn’t sent.")))
         XCTAssertNil(pages.talk.openCard)
 
-        let client = try XCTUnwrap(pages.clients["genie"])
-        var receipt = AtemSessionMessage(op: "receipt")
-        (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (asked.requestID, pages.target(portal), "prompt", .completed, 100)
-        client.receive(receipt, from: try XCTUnwrap(client.context).route)
-        client.tick()
+        pages.take(asked)
         try pages.message(portal, "p2", "user", "Is a restore tested?", request: asked.requestID)
         try pages.message(portal, "p3", "assistant", "Not yet.")
         try await pages.until("the answer") { self.pages.made.link.told.last == "[Claude in Portal answered] Not yet." }
@@ -472,6 +477,10 @@ final class TalkSwitchTests: XCTestCase {
         pages.made.link.heard(.draw(call: "draw", changes: [add("v1", 100)]))
         pages.talk.go(to: pages.talk.others[0])
         try await pages.until("it switched") { !self.switched.isEmpty }
+        // The rest of it came too late.
+        pages.made.link.heard(.draw(call: "draw", changes: [add("v2", 300)]))
+        pages.call(.draw, id: "draw")
+        XCTAssertEqual(pages.made.link.results.last, .drew(drawn: 1, leftOut: 0))
         pages.made.link.heard(.draw(call: "draw-2", changes: [add("v3", 500)]))
         pages.call(.draw, id: "draw-2")
         XCTAssertEqual(pages.made.link.results.last, .drew(drawn: 1, leftOut: 0))

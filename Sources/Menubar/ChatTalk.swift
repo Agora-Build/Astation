@@ -24,6 +24,8 @@ final class ChatTalk: ObservableObject {
         case ask
         case refused(String)
         case talk(RemoteTalk)
+        /// What was said in earlier ones about a chat.
+        case earlier(chat: String, EarlierRounds)
     }
 
     struct Environment {
@@ -34,6 +36,8 @@ final class ChatTalk: ObservableObject {
         var allow: () -> Void
         var isSetUp: () async throws -> Bool
         var make: () throws -> RemoteTalk
+        /// The open chat's.
+        var earlier: () -> (chat: String, rounds: EarlierRounds)
     }
 
     @Published private(set) var page: Page?
@@ -67,6 +71,16 @@ final class ChatTalk: ObservableObject {
         }
     }
 
+    /// The sound wave was held.
+    func openEarlier() {
+        guard !isRunning else { return open() }
+        willOpen()
+        check?.cancel()
+        let (chat, rounds) = environment.earlier()
+        rounds.more()
+        (page, isShown) = (.earlier(chat: chat, rounds), true)
+    }
+
     func allow() {
         environment.allow()
         start()
@@ -80,6 +94,7 @@ final class ChatTalk: ObservableObject {
             isRunning = true
             watch = talk.$state.sink { [weak self] state in
                 guard case .over(let why) = state else { return }
+                self?.chats?.keep()
                 self?.isRunning = false
                 // The owner ended it. Any other end stays, with its reason.
                 if why.isEmpty { self?.leave() }

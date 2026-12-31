@@ -61,7 +61,8 @@ final class ChatTalkTests: XCTestCase {
 
     private func talk() -> ChatTalk {
         let talk = ChatTalk(.init(refusal: { self.refusal }, isAllowed: { self.allowed }, allow: { self.allowed = true },
-            isSetUp: { try self.setUp.get() }, make: { [made] in RemoteTalk(chat: Chat(), voice: made.voice, link: made.link) }))
+            isSetUp: { try self.setUp.get() }, make: { [made] in RemoteTalk(chat: Chat(), voice: made.voice, link: made.link) },
+            earlier: { ("Portal", EarlierRounds([EarlierTalk(at: Date(), length: 60, lines: [.user("Is it done?"), .voice("Yes.")])])) }))
         talk.willOpen = { self.opened += 1 }
         return talk
     }
@@ -72,6 +73,7 @@ final class ChatTalkTests: XCTestCase {
         case .checking: "checking"
         case .ask: "ask"
         case .refused(let why): why
+        case .earlier(let chat, let rounds): "earlier of \(chat): \(rounds.shown.count)"
         case .talk(let live): "\(live.state)"
         }
     }
@@ -100,6 +102,38 @@ final class ChatTalkTests: XCTestCase {
         talk.open()
         XCTAssertEqual(page(talk), "starting", "not asked again")
         XCTAssertEqual(opened, 2)
+    }
+
+    func testHoldingTheWaveStartsNothing() async throws {
+        let talk = talk()
+        for allowed in [false, true] {
+            self.allowed = allowed
+            talk.openEarlier()
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertEqual(page(talk), "earlier of Portal: 1")
+            XCTAssertTrue(talk.isShown && !talk.isRunning)
+            XCTAssertEqual(made.link.sent, [])
+        }
+        talk.pageChanged()
+        XCTAssertEqual(page(talk), "none", "it belongs to its page")
+
+        // While it is checked whether one can start, and from the earlier ones to a new one.
+        allowed = false
+        talk.open()
+        talk.openEarlier()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(page(talk), "earlier of Portal: 1")
+        talk.open()
+        try await settled(talk)
+        XCTAssertEqual(page(talk), "ask")
+
+        // While one runs it is a click.
+        talk.allow()
+        talk.hide()
+        talk.openEarlier()
+        XCTAssertEqual(page(talk), "starting")
+        XCTAssertTrue(talk.isShown)
+        talk.close()
     }
 
     func testThePermissionIsKeptPerAccountAndRepo() throws {

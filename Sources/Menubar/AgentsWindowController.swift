@@ -31,6 +31,11 @@ class AgentsWindowController: NSWindowController {
             [weak hubManager, weak terminal] _ in
             MainActor.assumeIsolated { hubManager?.hostListVisible(false); terminal?.closeTalk(); terminal?.close() }
         }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) {
+            [weak hubManager, weak terminal] _ in
+            terminal?.closeTalk()
+            hubManager?.earlierMessages.finishWriting()
+        }
         NotificationCenter.default.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) {
             [weak terminal] _ in MainActor.assumeIsolated { terminal?.releaseForegroundControl() }
         }

@@ -260,8 +260,8 @@ struct NoScrollEdge: ViewModifier {
 
 /// Keeps what one reads in place when older messages load above it, and the newest message in sight when the message
 /// box grows. SwiftUI's own scroll position does so only while nobody scrolls, and can pull the reader back later.
-private struct PlaceKeeper: NSViewRepresentable {
-    /// The oldest message shown.
+struct PlaceKeeper: NSViewRepresentable {
+    /// The oldest message shown, or round of a discussion.
     let first: String?
 
     func makeNSView(context: Context) -> Keeper { Keeper() }

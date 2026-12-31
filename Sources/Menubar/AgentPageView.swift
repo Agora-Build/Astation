@@ -231,7 +231,7 @@ private struct ChatComposer: View {
                 }, press: recall.press, focus: recall.focus)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                TalkButton(action: terminal.openTalk).disabled(!terminal.composer.canSend)
+                TalkButton(talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend)
                 Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)

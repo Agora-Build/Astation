@@ -20,9 +20,13 @@ final class TalkChats: ObservableObject, RemoteTalkChats {
     private(set) var about: About
     /// The last one the discussion went to. It takes no chat that was opened too late.
     private var last: About
+    /// All it went to. It is kept with each of them.
+    private var been: [EarlierMessages.ChatID] = []
+    /// What the owner can load, and has loaded, of discussions before it.
+    @Published private(set) var earlier = EarlierRounds([])
     private weak var page: AgentTerminalController?
     private weak var talk: RemoteTalk?
-    private var watch: AnyCancellable?
+    private var watch: Set<AnyCancellable> = []
     private var chats: [String: AgentTalkChat] = [:]
     private var listed: [String: Agent] = [:]
     private var opens = 0
@@ -43,16 +47,30 @@ final class TalkChats: ObservableObject, RemoteTalkChats {
         repos = { hub.talkRepos }
     }
 
-    private static func about(_ agent: Agent, _ hub: AstationHubManager) -> About {
+    static func about(_ agent: Agent, _ hub: AstationHubManager) -> About {
         About(agent: agent, chat: .init(host: hub.device(clientID: agent.clientID) ?? "", session: agent.agentID))
     }
 
     func follow(_ talk: RemoteTalk) {
         self.talk = talk
-        watch = talk.$chatName.dropFirst().sink { [weak self] _ in
-            guard let self else { return }
-            last = about
-        }
+        talk.$chatName.sink { [weak self] _ in self?.arrived() }.store(in: &watch)
+        // A crash loses little.
+        talk.$entries.dropFirst().removeDuplicates().throttle(for: 10, scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] in if self?.talk?.isOver == false { self?.keep($0) } }.store(in: &watch)
+    }
+
+    /// The discussion is about this one now.
+    private func arrived() {
+        last = about
+        if !been.contains(last.chat) { been.append(last.chat) }
+        guard earlier.shown.isEmpty else { return }
+        let talks = hub.earlierMessages.talks(in: last.chat).filter { $0.at != talk?.startedAt }
+        earlier = EarlierRounds(talks) { [weak self] in self?.talk?.remember($0) }
+    }
+
+    func keep(_ entries: [RemoteTalk.Entry]? = nil) {
+        guard let talk, let kept = EarlierTalk(talk, entries ?? talk.entries) else { return }
+        for chat in been { hub.earlierMessages.keep(kept, in: chat) }
     }
 
     // MARK: - Whom else it can be about

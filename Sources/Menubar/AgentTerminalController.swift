@@ -504,6 +504,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// The sound wave beside Send, and the one in the page's header.
     @MainActor func openTalk() { talk.open() }
+    @MainActor func openEarlierTalks() { talk.openEarlier() }
 
     func closeTalk() { MainActor.assumeIsolated { talk.close() } }
     private func talkStays() { MainActor.assumeIsolated { talk.pageChanged() } }
@@ -549,6 +550,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
                 chats.follow(talk)
                 self.talk.chats = chats
                 return talk
+            },
+            earlier: { [weak self, hubManager] in
+                guard let opened = self?.opened else { return ("", EarlierRounds([])) }
+                return (opened.name, EarlierRounds(hubManager.earlierMessages.talks(in: TalkChats.about(opened, hubManager).chat)))
             }))
         canvas.used = { [weak self, weak talk] in
             MainActor.assumeIsolated { if let chats = talk?.chats, self?.canvas.chat == chats.about.chat { talk?.usesCanvas() } }

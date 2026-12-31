@@ -466,6 +466,11 @@ title, or with a click on the agent. `TalkChats` opens the pages, and the voice 
 hears of a chat only after the owner's yes for its repo. The voice AI can also
 hang up, after its goodbye.
 
+The words of a discussion stay on the Mac it was held on, with the chat's earlier
+messages: the latest 50 discussions of each chat (`EarlierTalk`). Holding the sound
+wave shows them. "Load earlier discussion" gives the running one the latest 10
+rounds, and scrolling up 10 more.
+
 ## Messages that wait
 
 A message goes out also when the agent can't take it yet: the host keeps up to

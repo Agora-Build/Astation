@@ -2,7 +2,8 @@ import AstationRemote
 import CryptoKit
 import Foundation
 
-/// The owner's messages and the links of each chat, saved only on this Mac: one file per chat, in a folder per account.
+/// The owner's messages and the links of each chat, its canvas and its real-time discussions, saved only on this Mac: each
+/// in a file per chat, in a folder per account.
 final class EarlierMessages: ObservableObject {
     struct Message: Codable, Equatable, EarlierEntry {
         let text: String
@@ -48,7 +49,7 @@ final class EarlierMessages: ObservableObject {
         let unfinished: Bool
     }
 
-    static let most = 500
+    static let most = 500, mostTalks = 50
     private static let mostUnsent = 50, unsentFile = "unsent"
     /// What the phones' message boxes take.
     static let longest = 32_768
@@ -70,6 +71,8 @@ final class EarlierMessages: ObservableObject {
     private var canvases: [ChatID: ChatCanvas] = [:]
     /// Those the disk doesn't have yet.
     private var newCanvases: Set<ChatID> = []
+    private var talks: [ChatID: [EarlierTalk]] = [:]
+    private var newTalks: Set<ChatID> = []
     /// The messages no host has yet, by chat.
     private var underway: [ChatID: String] = [:]
     private let disk = DispatchQueue(label: "build.agora.EarlierMessages", qos: .utility)
@@ -104,7 +107,7 @@ final class EarlierMessages: ObservableObject {
     private func forget() {
         objectWillChange.send()
         (chats, seen, hasAll, all) = ([:], [:], false, nil)
-        (unsent, unsentWaits, underway, canvases, newCanvases) = (nil, false, [:], [:], [])
+        (unsent, unsentWaits, underway, canvases, newCanvases, talks, newTalks) = (nil, false, [:], [:], [], [:], [])
     }
 
     private static func remove(_ url: URL) {
@@ -135,11 +138,16 @@ final class EarlierMessages: ObservableObject {
     }
 
     private func chat(file: String) -> Chat {
-        guard let account = accountFolder else { return chats[file] ?? Chat() }
         if let chat = chats[file] { return chat }
-        let chat = (try? Data(contentsOf: account.appendingPathComponent(file))).flatMap { try? JSONDecoder().decode(Chat.self, from: $0) } ?? Chat()
+        guard accountFolder != nil else { return Chat() }
+        let chat: Chat = saved(file) ?? Chat()
         chats[file] = chat
         return chat
+    }
+
+    /// Nil without one, and for one that can't be read.
+    private func saved<Content: Decodable>(_ file: String) -> Content? {
+        accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(file)) }.flatMap { try? JSONDecoder().decode(Content.self, from: $0) }
     }
 
     // MARK: - Adding
@@ -202,8 +210,7 @@ final class EarlierMessages: ObservableObject {
     /// A chat's canvas, which has a file of its own.
     func canvas(in id: ChatID) -> ChatCanvas {
         if let canvas = canvases[id] { return canvas }
-        let canvas = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.canvasFile(id))) }
-            .flatMap { try? JSONDecoder().decode(ChatCanvas.self, from: $0) } ?? ChatCanvas()
+        let canvas: ChatCanvas = saved(Self.canvasFile(id)) ?? ChatCanvas()
         canvases[id] = canvas
         return canvas
     }
@@ -212,6 +219,22 @@ final class EarlierMessages: ObservableObject {
         guard account != nil, canvas != self.canvas(in: id) else { return }
         canvases[id] = canvas
         newCanvases.insert(id)
+        writeUnsentSoon()
+    }
+
+    /// A chat's real-time discussions, oldest first.
+    func talks(in id: ChatID) -> [EarlierTalk] {
+        if let talks = talks[id] { return talks }
+        let talks: [EarlierTalk] = saved(Self.talksFile(id)) ?? []
+        self.talks[id] = talks
+        return talks
+    }
+
+    /// A new one, or more of the newest.
+    func keep(_ talk: EarlierTalk, in id: ChatID) {
+        guard account != nil else { return }
+        talks[id] = (talks(in: id).filter { $0.at != talk.at } + [talk]).suffix(Self.mostTalks)
+        newTalks.insert(id)
         writeUnsentSoon()
     }
 
@@ -230,8 +253,7 @@ final class EarlierMessages: ObservableObject {
 
     private func unsentTexts() -> [String: Unsent] {
         if let unsent { return unsent }
-        let texts = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.unsentFile)) }
-            .flatMap { try? JSONDecoder().decode([String: Unsent].self, from: $0) } ?? [:]
+        let texts: [String: Unsent] = saved(Self.unsentFile) ?? [:]
         unsent = texts
         return texts
     }
@@ -251,6 +273,11 @@ final class EarlierMessages: ObservableObject {
             else if let url = accountFolder?.appendingPathComponent(Self.canvasFile(id)) { disk.async { Self.remove(url) } }
         }
         newCanvases = []
+        for id in newTalks {
+            let talks = talks(in: id)
+            write(Self.talksFile(id)) { talks }
+        }
+        newTalks = []
     }
 
     private static func key(_ id: ChatID, _ box: Box) -> String { name(id.host + "\n" + id.session) + " " + box.rawValue }
@@ -262,6 +289,8 @@ final class EarlierMessages: ObservableObject {
     private static func file(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".json" }
 
     private static func canvasFile(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".canvas" }
+
+    private static func talksFile(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".talks" }
 
     private static func name(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 
