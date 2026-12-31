@@ -462,6 +462,10 @@ final class CanvasTests: XCTestCase {
         canvas.use(.select); canvas.select("c2"); canvas.use(CanvasThing.Ink.red)
         draw(#"{"do":"change","id":"c2","words":"Mac"}"#, id: "m2")
         XCTAssertEqual([things[3].ink?.rawValue, things[3].words], ["red", "Mac"])
+        canvas.stepBack()
+        XCTAssertEqual([things[3].ink?.rawValue, things[3].words], [nil, "Mac"], "only the colour is the owner's")
+        canvas.stepForward()
+        XCTAssertEqual([things[3].ink?.rawValue, things[3].words], ["red", "Mac"])
         draw(#"{"do":"remove","id":"c2"}"#, id: "m3")
         XCTAssertNil(canvas.selected)
         canvas.stepBack()
@@ -470,6 +474,24 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(things.map(\.id), ["1", "2"])
         canvas.stepBack()
         XCTAssertEqual(things.map(\.id), ["1", "2", "c1"])
+
+        draw(#"{"do":"add","kind":"box","id":"c3","x":700,"y":100,"w":100,"h":80}"#, id: "m4")
+        canvas.select("c3"); canvas.use(CanvasThing.Ink.red)
+        time += 1000
+        draw(#"{"do":"remove","id":"c3"}"#, #"{"do":"add","kind":"circle","id":"c3","x":100,"y":400,"w":90,"h":90}"#, id: "m5")
+        let anew = things
+        canvas.stepBack()
+        XCTAssertEqual(things, anew, "the agent made it anew")
+    }
+
+    func testAnAIsThingMayHaveAnyID() throws {
+        canvas.add(box("", 100, 100))
+        sendCanvas()
+        draw(#"{"do":"add","kind":"box","id":"new","x":400,"y":100,"w":180,"h":100}"#)
+        canvas.use(.select)
+        try drag((490, 150), (590, 250))
+        XCTAssertEqual(things.map(\.id), ["1", "new"])
+        XCTAssertEqual(things[1].x, 500)
     }
 
     func testClearAndBackAgain() throws {

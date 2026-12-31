@@ -321,6 +321,8 @@ final class CanvasAnswerTests: XCTestCase {
         answer.parts?[0].markdown = "One.\n```canvas\n{\"do\":"
         XCTAssertEqual(answer.written, "One.")
         XCTAssertEqual(answer.canvasBlocks, [.init(text: "{\"do\":", isWhole: false)])
+        answer.parts?[0].markdown = "```Canvas\nA canvas\n```"
+        XCTAssertEqual(answer.canvasBlocks, [], "the phones read it so too")
         XCTAssertEqual(message("user", "u1", text).written, text.trimmingCharacters(in: .whitespacesAndNewlines))
         let plain = "Look:\n```swift\nlet a = 1\n```\nIt is `canvas`."
         XCTAssertEqual(message("assistant", "m2", plain).written, plain)

@@ -59,8 +59,8 @@ final class OpenCanvas: ObservableObject {
         var drawn = 0, out = 0
     }
 
-    /// The name of a thing that isn't on the canvas yet.
-    static let new = "new"
+    /// The ID of a thing that isn't on the canvas yet. No AI can give this one.
+    static let new = ""
 
     private(set) var chat: EarlierMessages.ChatID?
     @Published private(set) var canvas = ChatCanvas() {
@@ -269,10 +269,14 @@ final class OpenCanvas: ObservableObject {
         } else { new.sent?.isChanged = true }
         let now = Dictionary(canvas.things.map { ($0.id, $0) }) { first, _ in first }
         // A thing that the agent took away meanwhile, or made anew, is the agent's step.
-        let touched = step.touched.filter { (now[$0] == nil) == (from.things[$0] == nil) }
+        let touched = step.touched.filter { id in
+            guard let here = now[id], let left = from.things[id] else { return now[id] == nil && from.things[id] == nil }
+            return here.at == left.at
+        }
         new.things.removeAll { touched.contains($0.id) && to.things[$0.id] == nil }
-        for id in touched where to.things[id] != nil {
-            if let index = new.things.firstIndex(where: { $0.id == id }) { new.things[index] = to.things[id]! }
+        for id in touched {
+            guard let index = new.things.firstIndex(where: { $0.id == id }), let left = from.things[id], let thing = to.things[id] else { continue }
+            new.things[index].take(from: left, to: thing)
         }
         for (place, id) in to.order.enumerated() where touched.contains(id) && now[id] == nil {
             let below = to.order[..<place].last { before in new.things.contains { $0.id == before } }

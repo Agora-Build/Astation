@@ -347,7 +347,7 @@ enum CanvasBlocks {
                 } else { words.append(line) }
             } else if mark == "`" || mark == "~", count >= 3, !rest.contains("`") {
                 open = (mark, count)
-                if rest.split(whereSeparator: \.isWhitespace).first?.lowercased() == "canvas" { endWords(); block = [] } else { words.append(line) }
+                if rest.split(whereSeparator: \.isWhitespace).first == "canvas" { endWords(); block = [] } else { words.append(line) }
             } else { words.append(line) }
         }
         if let block { pieces.append(.block(Block(text: block.joined(separator: "\n"), isWhole: false))) }

@@ -469,6 +469,32 @@ void main() {
       expect(it.get('c2')!.to, 'c1');
     });
 
+    test('and never a thing that it made anew', () async {
+      final sent = asked('one');
+      it.put(const Thing('1', ThingKind.box));
+      send('one');
+      final first = message('a', block([box('c1')]));
+      show([sent, first]);
+      it.put(it.moved(it.get('c1')!, const Offset(0, 200)));
+      // Its time is another one.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      show([
+        sent,
+        first,
+        message(
+          'b',
+          block([
+            '{"do":"remove","id":"c1"}',
+            '{"do":"add","kind":"circle","id":"c1","x":100,"y":400,"w":90,"h":90}',
+          ]),
+        ),
+      ]);
+      final anew = it.get('c1')!.toJson();
+      it.goBack();
+      expect(it.get('c1')!.toJson(), anew);
+      expect(ids(), ['1', 'c1']);
+    });
+
     test('and Clear can’t be taken back over what it drew since', () {
       it
         ..put(const Thing('1', ThingKind.box))

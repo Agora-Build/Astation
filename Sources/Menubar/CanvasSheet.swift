@@ -47,6 +47,15 @@ struct CanvasThing: Codable, Equatable, Identifiable {
     var at: Int?, took: Int?
 
     init(_ kind: Kind, id: String, by: Maker = .owner) { (self.kind, self.id, self.by) = (kind, id, by) }
+
+    /// Takes over only what differs between the two, so what an AI changed meanwhile stays.
+    mutating func take(from old: Self, to new: Self) {
+        func change<Value: Equatable>(_ part: WritableKeyPath<Self, Value>) {
+            if old[keyPath: part] != new[keyPath: part] { self[keyPath: part] = new[keyPath: part] }
+        }
+        change(\.x); change(\.y); change(\.w); change(\.h); change(\.points); change(\.from); change(\.to)
+        change(\.words); change(\.size); change(\.ink); change(\.wide); change(\.dash); change(\.form)
+    }
 }
 
 /// The things on a canvas, in the order they were made, and the rules for them. The phones have the same ones.

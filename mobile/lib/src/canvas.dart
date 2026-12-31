@@ -826,7 +826,11 @@ class ChatCanvas extends ChangeNotifier {
     for (final MapEntry(key: id, value: (:was, :now)) in step.entries) {
       final here = get(id);
       // What the agent took away or made anew meanwhile stays so.
-      if (was == null || (here == null) != (now == null)) continue;
+      if (was == null ||
+          (here == null) != (now == null) ||
+          here?.at != now?.at) {
+        continue;
+      }
       _put(here == null ? was : here._putBack(was: was, now: now!));
     }
     Object end(Object end) =>
