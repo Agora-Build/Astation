@@ -272,6 +272,10 @@ abstract class AstationGateway {
 
   /// Whether the voice AI may read the chat it asks for.
   Future<void> allowTalkChat(bool allowed);
+
+  /// All the [rounds] of earlier discussions that the owner loaded, oldest
+  /// first.
+  Future<void> rememberTalk(List<TalkRound> rounds);
   Future<void> muteTalk(bool muted);
   Future<void> endTalk();
   Future<void> sendTalkCard();
@@ -1498,6 +1502,15 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> allowTalkChat(bool allowed) =>
       _invoke<void>('allowTalkChat', {'allowed': allowed});
+  @override
+  Future<void> rememberTalk(List<TalkRound> rounds) => _invoke<void>(
+    'rememberTalk',
+    {
+      'rounds': [
+        for (final round in rounds) {'user': round.user, 'voice': round.voice},
+      ],
+    },
+  );
   @override
   Future<void> muteTalk(bool muted) =>
       _invoke<void>('muteTalk', {'muted': muted});

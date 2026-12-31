@@ -116,6 +116,9 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         private set
     var startedAt: Long? by shown(null)
         private set
+    /** What it knows of earlier discussions, oldest first. */
+    var remembered: List<MobileTalkRound> by shown(emptyList())
+        private set
     private var isSpeaking by shown(false)
     private var sent: List<Sent> by shown(emptyList())
 
@@ -194,6 +197,15 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         isMuted = muted
         voice.setMuted(muted)
         isHere()
+    }
+
+    /** The user loaded these rounds of earlier discussions, oldest first, with those loaded before. The newest that fit count. */
+    fun remember(rounds: List<MobileTalkRound>) {
+        if (state != State.On) return
+        isHere()
+        remembered = MobileTalkRound.fitting(rounds)
+        known = context.about()
+        link.send(MobileTalkRequest.Context(known, sees))
     }
 
     private fun heard(reply: MobileTalkReply) {
@@ -632,7 +644,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     }
 
     /** The chat as it is now, with those the user can switch to. */
-    private val context get() = chat.context.copy(others = chats.others.lines)
+    private val context get() = chat.context.copy(others = chats.others.lines, earlier = remembered)
 
     /** What the panel shows of it, as `talk-state.json`, `talk-canvas.json` and `talk-switch.json` in the shared tests
      * have it. */
@@ -645,6 +657,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         put("muted", isMuted)
         startedAt?.let { put("startedAt", it) }
         knownUpTo?.let { put("knownUpTo", it) }
+        if (remembered.isNotEmpty()) put("remembers", remembered.size)
         put("entries", this@MobileTalk.entries.map { (id, item) ->
             when (item) {
                 is User -> mapOf("id" to id, "kind" to "user", "text" to item.text)

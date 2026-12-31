@@ -723,6 +723,11 @@ class _ConversationPaneState extends State<ConversationPane> {
                                           agent.target,
                                         )
                                       : null,
+                                  onEarlier: () => showEarlierTalks(
+                                    context,
+                                    controller,
+                                    agent.target,
+                                  ),
                                 ),
                               if (taskMode || written || withFiles)
                                 sendButton(

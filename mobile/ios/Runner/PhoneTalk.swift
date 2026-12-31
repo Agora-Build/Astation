@@ -63,6 +63,10 @@ final class PhoneTalk: NSObject, FlutterStreamHandler, RemoteTalkChats {
   func usesCanvas() { talk?.usesCanvas() }
   func leaveOutCanvas() { talk?.leaveOutCanvas() }
   func allowChat(_ allowed: Bool) { talk?.allowChat(allowed) }
+  /// Flutter's list of `user` and `voice`.
+  func remember(_ rounds: [[String: String]]) {
+    talk?.remember(rounds.map { .init(user: $0["user"] ?? "", voice: $0["voice"] ?? "") })
+  }
   func switchTo(_ target: [String: Any]) {
     if let agent = agents.first(where: { $0.other.id == Self.key(target) }) { talk?.go(to: agent.other) }
   }

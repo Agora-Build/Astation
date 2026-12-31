@@ -76,6 +76,10 @@ internal class MobileDiscussion(private val scope: CoroutineScope, private val a
     fun usesCanvas() { talk?.usesCanvas() }
     fun leaveOutCanvas() { talk?.leaveOutCanvas() }
     fun allowChat(allowed: Boolean) { talk?.allowChat(allowed) }
+    /** Flutter's list of `user` and `voice`. */
+    fun remember(rounds: List<*>) {
+        talk?.remember(rounds.mapNotNull { row -> (row as? Map<*, *>)?.let { MobileTalkRound(it["user"] as? String ?: "", it["voice"] as? String ?: "") } })
+    }
     fun switchTo(target: Map<*, *>) { agents.find { it.first.id == key(target) }?.let { talk?.go(it.first) } }
 
     /** Whether it is or was about this chat. */

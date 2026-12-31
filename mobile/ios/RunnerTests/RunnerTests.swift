@@ -130,6 +130,9 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(talk.others.map(\.chat), ["Atem", "Vox"])
     XCTAssertFalse(talk.discusses(target("Atem")))
     func until(_ met: () -> Bool) async throws { for _ in 0..<100 where !met() { try await Task.sleep(for: .milliseconds(10)) } }
+    talk.remember([["user": "Tested?", "voice": "Not yet."]])
+    try await until { shown.last?["remembers"] != nil }
+    XCTAssertEqual(shown.last?["remembers"] as? Int, 1)
 
     // Flutter says that the owner hasn't allowed it.
     talk.switchTo(target("Atem"))

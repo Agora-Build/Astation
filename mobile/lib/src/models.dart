@@ -792,6 +792,10 @@ enum AnywayResult { done, setAside, notPossible }
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});
 
+/// What the owner said in an earlier discussion, and what the voice AI said
+/// until they spoke again.
+typedef TalkRound = ({String user, String voice});
+
 /// An agent a discussion can be about: Atem, "Claude on Genie".
 typedef TalkAgent = ({AgentTarget target, String chat, String about});
 
@@ -894,6 +898,22 @@ class TalkEntry {
       knownUpTo: _moment(json, 'knownUpTo'),
     );
   }
+
+  /// Of a line that is kept.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'kind': kind.name,
+    if (text.isNotEmpty) 'text': text,
+    if (card case final card?) 'state': card.name,
+    if (hasCanvas) 'canvas': true,
+    if (drawing case final drawing?) ...{
+      'state': drawing.isDone ? 'done' : 'drawing',
+      'drawn': drawing.drawn,
+      'leftOut': drawing.leftOut,
+    },
+    if (chat.isNotEmpty) 'chat': chat,
+    'agent': ?agent,
+  };
 }
 
 /// A real-time discussion as the phone's native side has it.
@@ -910,6 +930,7 @@ class TalkState {
     this.entries = const [],
     this.target,
     this.firstAgent,
+    this.remembers = 0,
   });
 
   /// The number it was started with.
@@ -930,6 +951,9 @@ class TalkState {
   final AgentTarget? target;
   final String? firstAgent;
 
+  /// How many rounds of earlier discussions the voice AI knows.
+  final int remembers;
+
   factory TalkState.fromJson(Map<String, Object?> json) => TalkState(
     id: _integer(json, 'id'),
     phase: _enum(json, 'state', TalkPhase.values),
@@ -941,6 +965,7 @@ class TalkState {
     entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
     target: AgentTarget.fromJson(_object(json['target'])),
     firstAgent: _string(json, 'firstAgent'),
+    remembers: json['remembers'] as int? ?? 0,
   );
 }
 

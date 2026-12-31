@@ -491,7 +491,8 @@ void main() {
       startedAt: DateTime.now().subtract(const Duration(seconds: 83)),
     );
     await pump(tester);
-    expect(find.textContaining('1:2'), findsOneWidget);
+    // The chat's times may be 1:20 AM.
+    expect(find.textContaining(RegExp(r'^1:2\d$')), findsOneWidget);
     await tester.tap(find.byTooltip('Mute'));
     gateway.tell(activity: TalkActivity.muted);
     await pump(tester);
@@ -852,6 +853,7 @@ void main() {
       ]);
       await gateway.switchTalk(codex);
       await gateway.allowTalkChat(true);
+      await gateway.rememberTalk([(user: 'Tested?', voice: '')]);
       await gateway.muteTalk(true);
       await gateway.editTalkCard();
       await gateway.editTalkCard('Yes');
@@ -862,9 +864,9 @@ void main() {
       await gateway.endTalk();
       expect(calls.map((call) => call.$1), [
         'talkRepo', 'offersTalk', 'startTalk', 'tellTalkAgents', //
-        'switchTalk', 'allowTalkChat', 'muteTalk', 'editTalkCard', //
-        'editTalkCard', 'sendTalkCard', 'dropTalkCard', 'useTalkCanvas', //
-        'leaveOutTalkCanvas', 'endTalk',
+        'switchTalk', 'allowTalkChat', 'rememberTalk', 'muteTalk', //
+        'editTalkCard', 'editTalkCard', 'sendTalkCard', 'dropTalkCard', //
+        'useTalkCanvas', 'leaveOutTalkCanvas', 'endTalk',
       ]);
       expect(calls.first.$2, {'host': 'genie', 'folder': 'portal-2'});
       expect(calls[2].$2, {
@@ -898,8 +900,13 @@ void main() {
       });
       expect(calls[4].$2, {'target': codex.toJson()});
       expect(calls[5].$2, {'allowed': true});
-      expect(calls[7].$2, isEmpty);
-      expect(calls[8].$2, {'text': 'Yes'});
+      expect(calls[6].$2, {
+        'rounds': [
+          {'user': 'Tested?', 'voice': ''},
+        ],
+      });
+      expect(calls[8].$2, isEmpty);
+      expect(calls[9].$2, {'text': 'Yes'});
 
       // The other way: the native side asks for a chat and its canvas.
       Future<Object?> ask(String method, [Map<String, Object?>? more]) async {
@@ -1001,8 +1008,9 @@ void main() {
         ...json as Map<String, Object?>,
         'id': 1,
         'target': codex.toJson(),
+        'remembers': 3,
       });
-      expect(state.activity, TalkActivity.ending);
+      expect((state.activity, state.remembers), (TalkActivity.ending, 3));
       expect((state.target, state.firstAgent), (codex, 'Claude'));
       final time = DateTime.fromMillisecondsSinceEpoch(60000);
       expect(

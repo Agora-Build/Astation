@@ -454,6 +454,12 @@ side keeps following the chats a talk has left (`MobileFollowedChats` on Android
 switch still comes. Leaving the chat by hand ends the talk, as does saying
 goodbye in any language.
 
+Holding the sound wave shows the chat's earlier talks and starts nothing. In a
+talk, "Load earlier discussion" puts their latest 10 rounds above "Now" and tells
+them to the voice AI (`rememberTalk`), and scrolling to the top brings 10 more. A
+round is what the user said and all that the voice AI answered. The native side
+keeps the newest that fit in 12 KiB and says how many it knows (`remembers`).
+
 On the Mac the talk belongs to the Agents window and stays beside whatever page
 is open. It switches to another agent's chat by voice, from the menu under its
 title, or with a click on the agent. `TalkChats` opens the pages, and the voice AI
@@ -487,7 +493,10 @@ only on the phone and out of its backups; of more, the least recently used go.
 What is typed in each chat's box and not sent is in one more file, `drafts`,
 written half a second after the last change and when the app leaves the front, so
 it is back after the app was closed or crashed. Chosen files aren't kept there.
-The canvas of a chat is kept the same way, in a file of its own.
+The canvas of a chat is kept the same way, in a file of its own, and so are the
+chat's latest 50 talks (`earlier_talks.dart`): their lines, no sound and no
+pictures. A talk is written while it runs, at most every 10 seconds, and at its
+end, under every chat it was about.
 Signing out, or in with another account, deletes them all. `earlier_box.dart`
 shows the messages and links, and asks the agent's host for older messages as
 the list nears its end.

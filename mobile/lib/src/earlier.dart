@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'canvas.dart';
+import 'earlier_talks.dart';
 import 'gateway.dart';
 import 'models.dart';
 
@@ -196,8 +197,8 @@ class EarlierWalk {
   String get text => ChatCommand.asTyped(messages[at].text);
 }
 
-/// The owner's messages, the links, what is typed in the box and the canvas of
-/// every chat, kept only on this phone.
+/// The owner's messages, the links, what is typed in the box, the canvas and
+/// the discussions of every chat, kept only on this phone.
 class Earlier extends ChangeNotifier {
   Earlier(this._folder, {this.now = DateTime.now});
   final DateTime Function() now;
@@ -205,7 +206,7 @@ class Earlier extends ChangeNotifier {
   /// Where they are kept, out of backups. Null keeps them only in memory.
   final Future<String?> Function() _folder;
 
-  static const kept = 500;
+  static const kept = 500, keptTalks = 50;
   // The box takes no more.
   static const _longest = 32768;
 
@@ -333,7 +334,7 @@ class Earlier extends ChangeNotifier {
   }
 
   static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
-  static const _shown = 'rewrites', _drawn = 'canvas';
+  static const _shown = 'rewrites', _drawn = 'canvas', _said = 'discussions';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -383,6 +384,26 @@ class Earlier extends ChangeNotifier {
   /// The chat's canvas, once the chat is [read]. It is written with what is
   /// typed.
   ChatCanvas canvas(AgentTarget target) => _chat(target).canvas;
+
+  /// The chat's discussions, oldest first, once the chat is [read].
+  List<KeptTalk> talks(AgentTarget target) => [..._chat(target).talks];
+
+  /// Keeps [talk] as it is now, under each of the [chats] it was about.
+  void keepTalk(Iterable<AgentTarget> chats, KeptTalk talk) {
+    for (final chat in chats.map(_chat)) {
+      chat.keepTalk(talk);
+      _ready = _ready.then((_) async {
+        await _read(chat);
+        final file = _file(chat, _said);
+        if (file == null) return;
+        try {
+          await _write(file.path, [
+            for (final talk in chat.talks) talk.toJson(),
+          ]);
+        } on Exception catch (_) {}
+      });
+    }
+  }
 
   /// The host no longer has the chat.
   void ended(AgentTarget target) {
@@ -542,6 +563,7 @@ class Earlier extends ChangeNotifier {
     for (final (kind, add) in [
       ('json', chat.addSaved),
       (_drawn, chat.canvas.load),
+      (_said, chat.addSavedTalks),
     ]) {
       final file = _file(chat, kind);
       Object? saved;
@@ -607,6 +629,9 @@ class _Chat {
   String name = '';
   final messages = <String, Kept>{}, links = <String, Kept>{};
 
+  /// Oldest first.
+  final talks = <KeptTalk>[];
+
   /// The messages looked at, each with its length, which grows while the
   /// agent writes.
   final seen = <(String, int)>{};
@@ -661,6 +686,28 @@ class _Chat {
     all.remove(text);
     all[text] = Kept._(this, text, at, by, used, about ?? had?.about);
     return true;
+  }
+
+  /// In place of what was kept of it before.
+  void keepTalk(KeptTalk talk) {
+    talks
+      ..removeWhere((kept) => kept.startedAt == talk.startedAt)
+      ..add(talk)
+      ..sort((a, b) => a.startedAt.compareTo(b.startedAt));
+    if (talks.length > Earlier.keptTalks) talks.removeAt(0);
+  }
+
+  void addSavedTalks(Object? saved) {
+    if (saved is! List) return;
+    final now = [...talks];
+    for (final row in saved) {
+      try {
+        keepTalk(KeptTalk.fromJson(Map<String, Object?>.from(row as Map)));
+        // A file from a crash may have anything in it.
+        // ignore: avoid_catches_without_on_clauses
+      } catch (_) {}
+    }
+    now.forEach(keepTalk);
   }
 
   void addSaved(Object? saved) {

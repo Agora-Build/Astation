@@ -1940,6 +1940,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "switchTalk":
       discussion.switchTo(args["target"] as? [String: Any] ?? [:])
       reply(nil)
+    case "rememberTalk":
+      discussion.remember(args["rounds"] as? [[String: String]] ?? [])
+      reply(nil)
     case "allowTalkChat":
       discussion.allowChat(args["allowed"] as? Bool == true)
       reply(nil)

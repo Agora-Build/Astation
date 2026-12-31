@@ -8,6 +8,7 @@ import 'canvas.dart';
 import 'canvas_blocks.dart';
 import 'canvas_painting.dart';
 import 'controller.dart';
+import 'earlier_talks.dart';
 import 'gateway.dart';
 import 'models.dart';
 
@@ -85,6 +86,22 @@ class Discussion extends ChangeNotifier {
 
   /// The chats it went to.
   final _abouts = <AgentTarget, TalkAbout>{};
+
+  /// The rounds of earlier discussions the owner loaded into this one.
+  LoadedRounds? loaded;
+
+  /// Those the chat has and that aren't loaded.
+  bool get canLoad => loaded == null && _earlier.isNotEmpty;
+  Iterable<KeptTalk> get _earlier => _target == null
+      ? const []
+      : _controller.earlier
+            .talks(_target!)
+            .where((talk) => talk.startedAt != state?.startedAt);
+
+  /// The chats it was about, which each keep it, and the lines they have.
+  final _chats = <AgentTarget>{};
+  String _kept = '';
+  Timer? _keeping;
 
   /// The chat that opens under the panel, until the discussion is about it.
   bool isOpening(AgentTarget target) => _opening == target;
@@ -205,6 +222,39 @@ class Discussion extends ChangeNotifier {
       if (_opening == target) _opening = null;
       if (_opening == null) _back();
     }
+    if (running.value) {
+      _chats.add(_target!);
+      _keeping ??= Timer(const Duration(seconds: 10), _keep);
+    }
+    notifyListeners();
+  }
+
+  /// Keeps what was said so far, so that a crash loses little.
+  void _keep({bool isOver = false}) {
+    _keeping?.cancel();
+    _keeping = null;
+    final state = this.state;
+    if (state == null) return;
+    final talk = KeptTalk.of(state, agent, _controller.now());
+    if (talk == null) return;
+    final lines = jsonEncode(talk.toJson()['lines']);
+    if (lines == _kept && !isOver) return;
+    _kept = lines;
+    _controller.earlier.keepTalk(_chats, talk);
+  }
+
+  /// The newest rounds of the chat's earlier discussions, then older ones.
+  void load() {
+    if (state?.phase != TalkPhase.on) return;
+    if (loaded case final loaded?) {
+      if (loaded.isAll) return;
+      loaded.more();
+    } else {
+      loaded = LoadedRounds(_earlier);
+    }
+    _tell(
+      _gateway.rememberTalk([for (final round in loaded!.rounds) round.said]),
+    );
     notifyListeners();
   }
 
@@ -369,6 +419,7 @@ class Discussion extends ChangeNotifier {
     _stopped();
     page = null;
     state = null;
+    loaded = null;
     _abouts.clear();
     notifyListeners();
   }
@@ -376,6 +427,9 @@ class Discussion extends ChangeNotifier {
   void _stopped() {
     if (!running.value) return;
     running.value = false;
+    _keep(isOver: true);
+    _chats.clear();
+    _kept = '';
     _controller.removeListener(_tellAgents);
     _opens++;
     _opening = null;

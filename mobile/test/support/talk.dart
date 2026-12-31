@@ -62,6 +62,7 @@ extension NativeTalk on PreviewGateway {
     DateTime? startedAt,
     AgentTarget? target,
     String? firstAgent,
+    int remembers = 0,
   }) => talkStates.add(
     TalkState(
       id: talks.last.id,
@@ -76,6 +77,7 @@ extension NativeTalk on PreviewGateway {
       entries: entries,
       target: target,
       firstAgent: firstAgent,
+      remembers: remembers,
     ),
   );
 }

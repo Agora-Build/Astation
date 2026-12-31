@@ -922,6 +922,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "leaveOutTalkCanvas" -> { discussion.leaveOutCanvas(); result.success(null) }
             "tellTalkAgents" -> { discussion.tellAgents(call.argument<List<*>>("agents").orEmpty()); result.success(null) }
             "switchTalk" -> { call.argument<Map<*, *>>("target")?.let(discussion::switchTo); result.success(null) }
+            "rememberTalk" -> { discussion.remember(call.argument<List<*>>("rounds").orEmpty()); result.success(null) }
             "allowTalkChat" -> { discussion.allowChat(call.argument<Boolean>("allowed") == true); result.success(null) }
             "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
             "commandAppeared", "commandMessage", "commandText" -> commands(call, result)

@@ -636,6 +636,29 @@ class MobileTalkTest {
         assertEquals("[The message couldn’t be sent to Claude.] Genie is offline.", told.last())
     }
 
+    // Earlier discussions
+
+    @Test fun theUserLoadsEarlierRounds() {
+        val rounds = (1..20).map { MobileTalkRound("Question $it", "Answer $it") }
+        talk.remember(rounds.takeLast(10))
+        assertEquals(10, talk.remembered.size)
+        assertEquals(10, talk.presentation["remembers"])
+        talk.remember(rounds)
+        assertEquals(2, link.sent.size)
+        val (about, canvas) = link.sent[1] as MobileTalkRequest.Context
+        assertFalse(canvas)
+        assertTrue(about, "- The user: Question 1\n  You: Answer 1\n" in about && "Question 20" in about)
+
+        // They stay known when the chat goes on.
+        chat.add(MobileTalkContext.Message(true, now, "New."))
+        talk.tick()
+        val later = (link.sent[2] as MobileTalkRequest.Context).about
+        assertTrue(later, "Question 20" in later && later.endsWith("New."))
+        talk.end()
+        talk.remember(emptyList())
+        assertEquals(20, talk.remembered.size)
+    }
+
     // Another chat
 
     private val later = Later()

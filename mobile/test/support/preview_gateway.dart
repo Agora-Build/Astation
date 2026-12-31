@@ -185,6 +185,12 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> allowTalkChat(bool allowed) async =>
       talkCalls.add('allow $allowed');
+
+  /// The earlier rounds the newest discussion was given, each time.
+  final remembered = <List<TalkRound>>[];
+  @override
+  Future<void> rememberTalk(List<TalkRound> rounds) async =>
+      remembered.add(rounds);
   @override
   Future<void> muteTalk(bool muted) async => talkCalls.add('mute $muted');
   @override
