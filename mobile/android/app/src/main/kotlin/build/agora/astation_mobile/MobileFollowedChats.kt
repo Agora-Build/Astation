@@ -1,7 +1,7 @@
 package build.agora.astation_mobile
 
-/** The chats of a host that this phone follows: the open one, and those a running discussion has left, whose answers it
- * still waits for. */
+/** The chats of a host that this phone follows: the open one, and those a running discussion is or was about, whose answers
+ * it waits for. */
 internal class MobileFollowedChats(private val isDiscussed: (MobileAgentChat) -> Boolean) {
     var open: MobileAgentChat? = null
         private set
@@ -9,10 +9,21 @@ internal class MobileFollowedChats(private val isDiscussed: (MobileAgentChat) ->
     val all get() = listOfNotNull(open) + left
 
     fun open(chat: MobileAgentChat) {
+        // Opened again, it is read afresh.
+        val again = open?.session == chat.session
         leave()
         // The host has each session's chat open once.
-        left.find { it.session == chat.session }?.let { left -= it; it.close() }
+        val kept = left.find { it.session == chat.session }
+        if (kept != null) left -= kept
+        if (kept != null && !again && kept.process == chat.process && kept.isWhole) { open = kept; return }
+        kept?.close()
         open = chat
+        chat.open()
+    }
+
+    /** A discussion's, which another one hides or whose connection is a new one. */
+    fun follow(chat: MobileAgentChat) {
+        left += chat
         chat.open()
     }
 

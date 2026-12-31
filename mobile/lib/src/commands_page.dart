@@ -10,6 +10,7 @@ import 'commands.dart';
 import 'controller.dart';
 import 'line_icon.dart';
 import 'models.dart';
+import 'talk.dart';
 import 'theme.dart';
 
 const _mono = TextStyle(fontFamily: 'PlexMono', fontSize: 12, height: 1.5);
@@ -50,6 +51,7 @@ class _CommandThreadState extends State<CommandThread> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: commands,
     builder: (context, _) => ChatTimeline(
+      above: TalkPill.room(context, widget.controller),
       children: [
         for (final run in commands.page?.runs ?? const <CommandRun>[]) ...[
           CommandTitle(

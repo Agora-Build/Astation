@@ -90,15 +90,15 @@ class WorkspaceController extends ChangeNotifier {
   Timer? _openTargetExpiry;
   bool _openTargetChecked = false;
 
-  /// The open chat. Leaving it ends the reading aloud, the listening and the
-  /// discussion.
+  /// The open chat. Leaving it ends the reading aloud and the listening, and
+  /// makes the discussion small.
   AgentTarget? get selected => _selected;
   AgentTarget? _selected;
   set selected(AgentTarget? target) {
     if (target != _selected) {
       readAloud.stop();
       voice.done();
-      talk.close();
+      talk.hide();
     }
     _selected = target;
   }
@@ -834,6 +834,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       voice.cancel();
+      talk.close();
       rewriter.clear();
       _walks.clear();
       _askDrafts.clear();
@@ -935,6 +936,7 @@ class WorkspaceController extends ChangeNotifier {
         earlier.ended(old);
       }
     }
+    if (!next.enrolled) talk.close();
     _walks.removeWhere((target, _) => ended(target));
     _askDrafts.removeWhere((_, draft) => ended(draft.target));
     _files.removeWhere((target, files) {
@@ -1045,6 +1047,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
+    talk.close();
     rewriter.clear();
     _walks.clear();
     _clearFiles();
@@ -1731,6 +1734,14 @@ class WorkspaceController extends ChangeNotifier {
     error = null;
     notifyListeners();
     await _watchSelected(target);
+  }
+
+  /// The page of [target]'s chat can show: its agent runs, or its host is away.
+  bool hasChat(AgentTarget target) {
+    final machine = host(target.host);
+    return machine?.trustGeneration == target.trustGeneration &&
+        (machine!.status != HostStatus.connected ||
+            agent(target)?.canOpenChat == true);
   }
 
   /// Shows the chat that the discussion goes to, or went back to. It runs on,

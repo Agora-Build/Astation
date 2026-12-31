@@ -3,9 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:astation_mobile/src/app.dart';
+import 'package:astation_mobile/src/chat.dart';
+import 'package:astation_mobile/src/commands.dart';
+import 'package:astation_mobile/src/discussion.dart';
 import 'package:astation_mobile/src/earlier.dart';
 import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/talk.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -77,6 +82,8 @@ void main() {
   final title = find.text('Real-time discussion');
   final allow = find.text('Allow and start');
   final field = find.byKey(const ValueKey('discussion-card'));
+  final bar = find.byKey(const ValueKey('talk-pill'));
+  final paper = find.byKey(const ValueKey('paper'));
 
   // Its bars and its clock never settle.
   Future<void> pump(WidgetTester tester) async {
@@ -124,6 +131,11 @@ void main() {
     await pump(tester);
     expect(title, findsNothing);
   }
+
+  Discussion talkOf(WidgetTester tester) => tester
+      .widget<ConversationPane>(find.byType(ConversationPane))
+      .controller
+      .talk;
 
   void leave(WidgetTester tester) => tester.binding
     ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
@@ -313,42 +325,44 @@ void main() {
     await close(tester, gateway);
   });
 
-  testWidgets('swept down it goes on, and the sound wave brings it back', (
-    tester,
-  ) async {
-    final gateway = await open(tester);
-    expect(colour(tester, wave), AppColors.sage);
-    await start(tester, gateway);
-    expect(
-      find.textContaining('Knows Claude’s latest: this chat up to'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('Not yet. The backup works, but a restore was never tried.'),
-      findsOneWidget,
-    );
-    await sweepDown(tester);
-    expect(gateway.talkCalls, isEmpty);
-    expect(colour(tester, wave), AppColors.deep);
-    expect(find.byTooltip('Voice input'), findsNothing);
-    expect(find.byTooltip('Listen'), findsNothing);
+  testWidgets(
+    'swept down it goes on small, and the sound wave brings it back',
+    (tester) async {
+      final gateway = await open(tester);
+      expect(colour(tester, wave), AppColors.sage);
+      await start(tester, gateway);
+      expect(
+        find.textContaining('Knows Claude’s latest: this chat up to'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Not yet. The backup works, but a restore was never tried.'),
+        findsOneWidget,
+      );
+      await sweepDown(tester);
+      expect(gateway.talkCalls, isEmpty);
+      expect(bar, findsOneWidget);
+      expect(colour(tester, wave), AppColors.deep);
+      expect(find.byTooltip('Voice input'), findsNothing);
+      expect(find.byTooltip('Listen'), findsNothing);
 
-    // The way back stays when something is in the box.
-    await tester.enterText(composer, 'Meanwhile');
-    await tester.pump();
-    expect(send, findsOneWidget);
-    gateway.tell(activity: TalkActivity.asking);
-    await tester.tap(wave);
-    await pump(tester);
-    expect(find.text('Asking Claude'), findsOneWidget);
-    expect(gateway.talks, hasLength(1));
-    // The part of the screen above it is a way down too.
-    await tester.tapAt(const Offset(195, 20));
-    await pump(tester);
-    expect(title, findsNothing);
-    expect(gateway.talkCalls, isEmpty);
-    await close(tester, gateway);
-  });
+      // The way back stays when something is in the box.
+      await tester.enterText(composer, 'Meanwhile');
+      await tester.pump();
+      expect(send, findsOneWidget);
+      gateway.tell(activity: TalkActivity.asking);
+      await tester.tap(wave);
+      await pump(tester);
+      expect(find.text('Asking Claude'), findsOneWidget);
+      expect(gateway.talks, hasLength(1));
+      // The part of the screen above it is a way down too.
+      await tester.tapAt(const Offset(195, 20));
+      await pump(tester);
+      expect(title, findsNothing);
+      expect(gateway.talkCalls, isEmpty);
+      await close(tester, gateway);
+    },
+  );
 
   testWidgets('it ends the reading aloud', (tester) async {
     final gateway = await open(tester);
@@ -374,7 +388,7 @@ void main() {
     gateway.drop();
     await pump(tester);
     expect(find.byKey(const ValueKey('chat-host-away')), findsOneWidget);
-    await tester.tap(wave);
+    await tester.tap(find.text('Discussion'));
     await pump(tester);
     expect(title, findsOneWidget);
     await close(tester, gateway);
@@ -502,57 +516,195 @@ void main() {
     await close(tester, gateway);
   });
 
-  testWidgets('leaving the chat, another chat and signing out end it', (
+  testWidgets('small, it has the time, Mute, large and End', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    expect(find.byTooltip('Close'), findsNothing);
+    await tester.tap(find.byTooltip('Make it small'));
+    gateway.tell(
+      startedAt: DateTime.now().subtract(const Duration(seconds: 83)),
+    );
+    await pump(tester);
+    expect(title, findsNothing);
+    expect(gateway.awakeFor, hasLength(1));
+    Finder there(Finder what) => find.descendant(of: bar, matching: what);
+    expect(there(find.text('Discussion')), findsOneWidget);
+    expect(there(find.textContaining('1:2')), findsOneWidget);
+    await tester.tap(there(find.byTooltip('Mute')));
+    gateway.tell(activity: TalkActivity.muted);
+    await pump(tester);
+    expect(there(find.byTooltip('Unmute')), findsOneWidget);
+
+    // The same words as before.
+    await tester.tap(there(find.byTooltip('Make it large')));
+    await pump(tester);
+    expect(bar, findsNothing);
+    expect(find.text('那先测恢复，缓存放到后面。'), findsOneWidget);
+    await tester.tap(find.byTooltip('Make it small'));
+    await pump(tester);
+    await tester.tap(there(find.byTooltip('End')));
+    await pump(tester);
+    expect(bar, findsNothing);
+    expect(gateway.talkCalls, ['mute true', 'end']);
+    expect(gateway.awakeFor, isEmpty);
+    expect(gateway.talks, hasLength(1));
+    await close(tester, gateway);
+  });
+
+  testWidgets('it stands on every page and comes back at its own chat', (
     tester,
   ) async {
-    for (final leave in ['back', 'chat', 'account']) {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await sweepDown(tester);
+    await tester.tap(find.byTooltip('Back to chats'));
+    await tester.pump(const Duration(seconds: 1));
+    for (final tab in ['Agents', 'Account', 'Chats']) {
+      await tester.tap(find.text(tab).last);
+      await pump(tester);
+      expect(bar, findsOneWidget, reason: tab);
+    }
+
+    await tester.tap(find.text('Astation mobile').last);
+    await pump(tester);
+    expect(find.byTooltip('Back to chats'), findsOneWidget);
+    expect(bar, findsOneWidget);
+    expect(find.byTooltip('Voice input'), findsNothing);
+    // It hides neither the page's header nor the message box.
+    final place = tester.getRect(bar);
+    expect(
+      place.top,
+      greaterThan(tester.getRect(find.byTooltip('Back to chats')).bottom),
+    );
+    expect(place.bottom, lessThan(tester.getRect(composer).top));
+
+    await tester.tap(wave);
+    await pump(tester);
+    expect(title, findsOneWidget);
+    expect(
+      find.text('Did it ever test a restore from backup?'),
+      findsOneWidget,
+    );
+    expect(gateway.talks, hasLength(1));
+    expect(gateway.talkCalls, isEmpty);
+    await sweepDown(tester);
+    expect(find.text('Relay reliability'), findsOneWidget);
+    expect(find.text('Astation mobile'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('it stands over Tasks and CMD, clear of the first row', (
+    tester,
+  ) async {
+    final gateway = await open(
+      tester,
+      chat: 'Astation mobile',
+      setUp: (gateway) => gateway
+        ..canSendTask = true
+        ..tasks = [PreviewGateway.task('one', MessageStatus.sent, n: 0)],
+    );
+    gateway.commands.states.add(
+      const CommandsState(
+        hosts: {
+          'genie-preview': CommandSwitch(on: true, ready: true, manages: true),
+        },
+      ),
+    );
+    await start(tester, gateway);
+    await sweepDown(tester);
+    double above() =>
+        tester.widget<ChatTimeline>(find.byType(ChatTimeline)).above;
+    final page = find.byKey(const ValueKey('conversation-swipe'));
+    final ground = find.ancestor(
+      of: bar,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ColoredBox && widget.color == AppColors.surface,
+      ),
+    );
+    for (final tab in ['Tasks', 'CMD', 'Chat']) {
+      await tester.tap(find.byKey(ValueKey(('mode', tab))));
+      await pump(tester);
+      expect(bar, findsOneWidget, reason: tab);
+      expect(above(), greaterThan(tester.getSize(bar).height), reason: tab);
+      // No message shows around it.
+      final under = tester.getRect(ground.first);
+      expect(under.topLeft, tester.getRect(page).topLeft, reason: tab);
+      expect(under.right, tester.getRect(page).right, reason: tab);
+      expect(under.bottom, greaterThan(tester.getRect(bar).bottom));
+    }
+    await tester.tap(find.byTooltip('End'));
+    await pump(tester);
+    expect(above(), 0);
+    await close(tester, gateway);
+  });
+
+  testWidgets(
+    'it stands over another chat’s canvas, and large it closes that',
+    (tester) async {
       final gateway = await open(tester);
       await start(tester, gateway);
       await sweepDown(tester);
-      switch (leave) {
-        case 'back':
-          await tester.tap(find.byTooltip('Back to chats'));
-        case 'chat':
-          await tester.tap(find.text('Relay reliability'));
-          await pump(tester);
-          await tester.tap(find.text('Astation mobile').last);
-        default:
-          gateway
-            ..signedIn = false
-            ..emit();
+      Future<void> openCanvas() async {
+        await tester.tap(find.byTooltip('Add photos or files'));
+        await pump(tester);
+        await tester.tap(find.text('Canvas'));
+        await pump(tester);
+        await pump(tester);
+        expect(paper, findsOneWidget);
       }
+
+      // Its own chat's canvas has the bar with its words.
+      await openCanvas();
+      expect(find.byType(TalkBar), findsOneWidget);
+      expect(bar.hitTestable(), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await pump(tester);
+
+      await tester.tap(find.byTooltip('Back to chats'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('Astation mobile').last);
+      await pump(tester);
+      await openCanvas();
+      expect(find.byType(TalkBar), findsNothing);
+      expect(bar.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(bar.hitTestable()).bottom,
+        lessThanOrEqualTo(tester.getRect(paper).top),
+      );
+      expect(gateway.talkCalls, isNot(contains('end')));
+      await tester.tap(find.text('Discussion').hitTestable());
+      await pump(tester);
+      await pump(tester);
+      expect(paper, findsNothing);
+      expect(title, findsOneWidget);
+      expect(gateway.watched.last, claude);
+      await close(tester, gateway);
+    },
+  );
+
+  testWidgets('signing out or losing access ends it, small or large', (
+    tester,
+  ) async {
+    for (final (small, signedIn) in [
+      (true, false),
+      (false, false),
+      (true, true),
+      (false, true),
+    ]) {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      if (small) await sweepDown(tester);
+      gateway
+        ..signedIn = signedIn
+        ..access = DeviceAccess.revoked
+        ..emit();
       await tester.pumpAndSettle();
-      expect(gateway.talkCalls, ['end'], reason: leave);
+      expect(title, findsNothing);
+      expect(bar, findsNothing);
+      expect(gateway.talkCalls, ['end']);
       expect(gateway.awakeFor, isEmpty);
       await close(tester, gateway);
     }
-  });
-
-  testWidgets('the panel goes with the chat, and only the panel', (
-    tester,
-  ) async {
-    final gateway = await open(tester);
-    await start(tester, gateway);
-    gateway
-      ..signedIn = false
-      ..emit();
-    await tester.pumpAndSettle();
-    expect(title, findsNothing);
-    expect(gateway.talkCalls, ['end']);
-    await close(tester, gateway);
-  });
-
-  testWidgets('× ends it as End does', (tester) async {
-    final gateway = await open(tester);
-    await start(tester, gateway);
-    expect(gateway.awakeFor, hasLength(1));
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
-    expect(gateway.talkCalls, ['end']);
-    expect(gateway.awakeFor, isEmpty);
-    expect(composer, findsOneWidget);
-    expect(colour(tester, wave), AppColors.sage);
-    await close(tester, gateway);
   });
 
   for (final why in [
@@ -647,22 +799,59 @@ void main() {
     await close(tester, gateway);
   });
 
-  testWidgets('swept down, the chat says why it ended', (tester) async {
+  testWidgets('one that ended small waits there with its reason', (
+    tester,
+  ) async {
+    const why = 'The discussion ended because it was quiet.';
+    for (final way in ['Make it large', 'Close', 'Real-time discussion']) {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      await sweepDown(tester);
+      leave(tester);
+      gateway.tell(phase: TalkPhase.over, why: why);
+      await tester.idle();
+      comeBack(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('The discussion ended'), findsOneWidget);
+      expect(find.byTooltip('Mute'), findsNothing);
+      expect(colour(tester, wave), AppColors.sage);
+      expect(gateway.awakeFor, isEmpty);
+      await tester.tap(find.byTooltip(way));
+      await pump(tester);
+      expect(bar, findsNothing);
+      expect(find.text(why), findsNWidgets(way == 'Make it large' ? 1 : 0));
+      expect(gateway.talks, hasLength(way == 'Real-time discussion' ? 2 : 1));
+      if (way == 'Make it large') {
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(title, findsNothing);
+        expect(bar, findsNothing);
+      }
+      expect(gateway.talkCalls, isEmpty);
+      await close(tester, gateway);
+    }
+  });
+
+  testWidgets('one that ended small gives its reason over its own chat', (
+    tester,
+  ) async {
+    const why = 'The discussion ended because it was quiet.';
     final gateway = await open(tester);
     await start(tester, gateway);
     await sweepDown(tester);
-    const why = 'The discussion ended because it was quiet.';
-    leave(tester);
-    gateway.tell(phase: TalkPhase.over, why: why);
-    await tester.idle();
-    expect(find.text(why), findsNothing);
-    comeBack(tester);
+    final workspace = tester
+        .widget<ConversationPane>(find.byType(ConversationPane))
+        .controller;
+    workspace.selected = codex;
+    gateway
+      ..tell(phase: TalkPhase.over, why: why)
+      ..emit();
+    await pump(tester);
+    expect(workspace.selected, codex);
+    await tester.tap(find.text('The discussion ended'));
     await pump(tester);
     expect(find.text(why), findsOneWidget);
-    expect(colour(tester, wave), AppColors.sage);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    expect(find.text(why), findsNothing);
+    expect(workspace.selected, claude);
     await close(tester, gateway);
   });
 
@@ -749,6 +938,17 @@ void main() {
           gateway.tell(activity: TalkActivity.asking);
           await pump(tester);
           expect(tester.takeException(), isNull);
+          talkOf(tester).hide();
+          tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          await pump(tester);
+          expect(tester.takeException(), isNull);
+          // What there is no room for is behind the message box.
+          await tester.tap(composer);
+          await pump(tester);
+          expect(title, findsNothing);
+          tester.view.viewInsets = FakeViewPadding.zero;
+          await pump(tester);
+          await tester.tap(find.byTooltip('Make it large'));
           gateway.tell(
             activity: TalkActivity.confirming,
             entries: [...talked, card(TalkCardState.open)],

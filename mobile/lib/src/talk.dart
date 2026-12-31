@@ -17,19 +17,25 @@ import 'reveal.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 
-/// Starts a discussion about [target]'s chat, or comes back to the one that
-/// runs.
+/// Starts a discussion about [target]'s chat. The one that runs comes back at
+/// its own chat instead.
 Future<void> showTalk(
   BuildContext context,
-  WorkspaceController controller,
-  AgentTarget target,
-) async {
+  WorkspaceController controller, [
+  AgentTarget? target,
+]) async {
   // The voice AI may draw before the owner opens the canvas.
   final talk = controller.talk..paper = paperHeight(context);
-  unawaited(talk.open(target));
-  if (talk.page == null) return;
-  talk.shown = true;
-  await _showSheet(context, _TalkPanel(controller));
+  // [context] may go with its page.
+  final navigator = Navigator.of(context);
+  if (target == null || talk.running.value) {
+    navigator.popUntil((page) => page.isFirst);
+  } else {
+    unawaited(talk.open(target));
+  }
+  if (talk.page == null || talk.shown) return;
+  talk.show();
+  await _showSheet(navigator.context, _TalkPanel(controller));
   talk.hide();
 }
 
@@ -71,8 +77,8 @@ String _doing(Discussion talk) =>
 bool _waits(TalkState? state) =>
     state?.entries.any((entry) => entry.kind == TalkEntryKind.allow) == true;
 
-/// The sound wave in the message box. It keeps the accent colour while a
-/// discussion [running] behind the chat waits for the owner.
+/// The sound wave in the message box. It has the accent colour while a
+/// discussion is [running], and brings that one back.
 class TalkButton extends StatelessWidget {
   const TalkButton({
     super.key,
@@ -152,7 +158,7 @@ class _TalkPanelState extends State<_TalkPanel> {
   }
 
   void _changed() {
-    if (_talk.page != null) return setState(() => _page = _content());
+    if (_talk.shown) return setState(() => _page = _content());
     // The menu of the chats goes with it.
     final panel = ModalRoute.of(context);
     Navigator.popUntil(
@@ -183,7 +189,8 @@ class _TalkPanelState extends State<_TalkPanel> {
   Widget build(BuildContext context) => _Panel(
     title: 'Real-time discussion',
     hint: 'In any language. The agents don’t hear it.',
-    onClose: _talk.close,
+    shrinks: _talk.running.value,
+    onClose: _talk.running.value ? _talk.hide : _talk.close,
     row: _page is _Live ? _ChatRow(_talk) : null,
     child: _page,
   );
@@ -237,11 +244,13 @@ class _Panel extends StatelessWidget {
   const _Panel({
     required this.title,
     required this.hint,
+    this.shrinks = false,
     required this.onClose,
     this.row,
     required this.child,
   });
   final String title, hint;
+  final bool shrinks;
   final VoidCallback onClose;
 
   /// Between two lines under the title.
@@ -275,6 +284,7 @@ class _Panel extends StatelessWidget {
                 SheetHeader(
                   title: title,
                   hint: small ? null : hint,
+                  shrinks: shrinks,
                   onClose: onClose,
                 ),
                 const Divider(height: 1),
@@ -530,7 +540,7 @@ class _LiveState extends State<_Live> {
       agent: _talk.agent,
     );
     // It was ended on the canvas's page.
-    if (mounted && _talk.page == null) Navigator.pop(context);
+    if (mounted && !_talk.shown) Navigator.pop(context);
   }
 
   /// Some of the loaded rounds come into sight above "Now".
@@ -1085,13 +1095,11 @@ class _Bottom extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final on = state?.phase == TalkPhase.on;
-    final muted = state?.muted == true;
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
       child: Row(
         children: [
-          ExcludeSemantics(child: _Bars(moving: on && !muted)),
+          ExcludeSemantics(child: _Bars(moving: talk.isLive)),
           const SizedBox(width: 12),
           Expanded(
             // The buttons leave little room for larger words.
@@ -1104,13 +1112,7 @@ class _Bottom extends StatelessWidget {
                     _doing(talk),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  switch (state?.startedAt) {
-                    final since? => RunningClock(since),
-                    null => const Text(
-                      '0:00',
-                      style: TextStyle(fontSize: 12.5, color: AppColors.muted),
-                    ),
-                  },
+                  _Time(state),
                 ],
               ),
             ),
@@ -1124,31 +1126,56 @@ class _Bottom extends StatelessWidget {
   }
 }
 
-/// A round button of a discussion. A [small] one is in the bar over the canvas.
+/// How long it has been going on.
+class _Time extends StatelessWidget {
+  const _Time(this.state);
+  final TalkState? state;
+
+  @override
+  Widget build(BuildContext context) => switch (state?.startedAt) {
+    final since? => RunningClock(since),
+    null => const Text(
+      '0:00',
+      style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+    ),
+  };
+}
+
+/// A round button of a discussion. A [small] one is in a bar.
 class _Round extends StatelessWidget {
   const _Round.canvas(this.onPressed)
     : label = 'Canvas',
       icon = null,
+      line = LineIcon.canvas,
       isRed = false,
       small = false;
+  const _Round.large(this.onPressed)
+    : label = 'Make it large',
+      icon = null,
+      line = LineIcon.large,
+      isRed = false,
+      small = true;
   _Round.mute(Discussion talk, {this.small = false})
     : label = talk.state?.muted == true ? 'Unmute' : 'Mute',
       icon = talk.state?.muted == true
           ? Icons.mic_off_rounded
           : Icons.mic_none_rounded,
+      line = null,
       isRed = false,
       onPressed = talk.state?.phase == TalkPhase.on ? talk.mute : null;
   _Round.end(Discussion talk, {this.small = false})
-    : label = 'End',
+    : label = talk.running.value ? 'End' : 'Close',
       icon = Icons.close_rounded,
-      isRed = true,
+      line = null,
+      isRed = talk.running.value,
       onPressed = talk.close;
 
   final String label;
   final VoidCallback? onPressed;
 
-  /// The canvas's own when null.
+  /// The design's own [line] when null.
   final IconData? icon;
+  final Path Function()? line;
   final bool isRed, small;
 
   @override
@@ -1173,12 +1200,13 @@ class _Round extends StatelessWidget {
           color: isRed ? const Color(0xFFD0302A) : AppColors.sage,
           shape: BoxShape.circle,
         ),
-        child: icon == null
-            ? CustomPaint(
-                size: const Size.square(20),
-                painter: LineIcon(LineIcon.canvas, color: ink),
-              )
-            : Icon(icon, size: small ? 17 : 20, color: ink),
+        child: switch (line) {
+          final line? => CustomPaint(
+            size: Size.square(small ? 17 : 20),
+            painter: LineIcon(line, color: ink),
+          ),
+          null => Icon(icon, size: small ? 17 : 20, color: ink),
+        },
       ),
     );
   }
@@ -1227,11 +1255,7 @@ class TalkBar extends StatelessWidget {
           child: Row(
             children: [
               ExcludeSemantics(
-                child: _Bars(
-                  moving: state?.phase == TalkPhase.on && state?.muted == false,
-                  count: 4,
-                  height: 14,
-                ),
+                child: _Bars(moving: talk.isLive, count: 4, height: 14),
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -1272,6 +1296,93 @@ class TalkBar extends StatelessWidget {
       },
     ),
   );
+}
+
+/// The small bar of the discussion whose panel is away: a tap makes it large
+/// again. It takes no room while there is none.
+class TalkPill extends StatelessWidget {
+  const TalkPill(this.controller, {super.key});
+  final WorkspaceController controller;
+
+  static const _gap = 12.0;
+
+  /// With the room around it.
+  static double height(BuildContext context) =>
+      _gap + TalkBar.height(context) + _gap;
+
+  /// What the first row of a chat leaves free for it.
+  static double room(BuildContext context, WorkspaceController controller) =>
+      controller.talk.small.value ? height(context) - _gap : 0;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller.talk,
+    builder: (context, _) => controller.talk.small.value
+        ? Padding(padding: const EdgeInsets.all(_gap), child: _bar(context))
+        : const SizedBox.shrink(),
+  );
+
+  Widget _bar(BuildContext context) {
+    final talk = controller.talk;
+    final over = !talk.running.value;
+    void large() => unawaited(showTalk(context, controller));
+    return Material(
+      key: const ValueKey('talk-pill'),
+      color: AppColors.surface,
+      elevation: 6,
+      shadowColor: AppColors.ink.withValues(alpha: .5),
+      shape: const StadiumBorder(side: BorderSide(color: AppColors.line)),
+      clipBehavior: Clip.antiAlias,
+      child: MediaQuery.withClampedTextScaling(
+        // As in the bar over the canvas.
+        maxScaleFactor: 1.5,
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: large,
+                child: Container(
+                  constraints: BoxConstraints(
+                    minHeight: TalkBar.height(context),
+                  ),
+                  padding: const EdgeInsets.only(left: 15),
+                  child: Row(
+                    children: [
+                      ExcludeSemantics(
+                        child: _Bars(moving: talk.isLive, count: 5, height: 14),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              over ? 'The discussion ended' : 'Discussion',
+                              maxLines: over ? 2 : 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TalkBar._style.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (!over) _Time(talk.state),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (!over) _Round.mute(talk, small: true),
+            _Round.large(large),
+            _Round.end(talk, small: true),
+            const SizedBox(width: 3),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// They say that it is on, not how loud it is.

@@ -39,13 +39,15 @@ final class SessionFixture {
     var files: ChatFileSender?
     let disk: SessionDisk
     lazy var client = makeClient()
+    /// False on a phone.
+    var observeAllChats = true
     func makeClient() -> AtemSessionClient { AtemSessionClient(context: { self.source }, send: { message, _ in
         self.sent.append(message)
         return self.canSend
     }, journal: disk.journal(), makeID: {
         defer { self.nextID = nil }
         return self.nextID ?? UUID().uuidString.lowercased()
-    }, now: { self.time }, files: files, reconnect: { context in
+    }, now: { self.time }, observeAllChats: observeAllChats, files: files, reconnect: { context in
         self.reconnects.append(context)
         return true
     }, sendChat: { message, _ in
@@ -1097,6 +1099,48 @@ final class AtemSessionWireTests: XCTestCase {
 }
 
 final class AtemSessionClientTests: XCTestCase {
+    func testAPhoneFollowsTheDiscussedChatWhileAnotherIsOpen() throws {
+        let f = SessionFixture(), other = ("ses-bbbbbbbbbbbb", "99999999-9999-4999-8999-999999999999")
+        f.observeAllChats = false
+        func agents(_ sequence: UInt64) throws {
+            try f.snapshot(sequence: sequence, descriptors: [SessionFixture.descriptor(), SessionFixture.descriptor(session: other.0, process: other.1)])
+        }
+        try f.handshake(); try agents(1)
+        let otherTarget = AtemSessionTarget(account_id: f.target.account_id, atem_device_id: f.target.atem_device_id,
+            host_trust_gen: f.target.host_trust_gen, session_id: other.0, process_gen: other.1)
+        func closed() -> [String] { f.chats.filter { $0.op == "close" }.map(\.agentId) }
+        XCTAssertNotNil(f.client.readChat(f.target))
+        f.client.isDiscussed = { $0 == f.target }
+        XCTAssertNotNil(f.client.readChat(otherTarget))
+        XCTAssertNotNil(f.client.chatSnapshot(f.target))
+        XCTAssertEqual(closed(), [])
+        try agents(2)
+        XCTAssertNotNil(f.client.chatSnapshot(f.target))
+        // Back in its own chat, and out of every chat.
+        XCTAssertNotNil(f.client.readChat(f.target))
+        XCTAssertEqual(closed(), [other.0])
+        XCTAssertEqual(f.chats.filter { $0.op == "open" }.count, 2, "it was never opened again")
+        f.client.leaveChat(f.target)
+        XCTAssertNotNil(f.client.chatSnapshot(f.target))
+        f.client.isDiscussed = { _ in false }
+        f.client.syncChats()
+        XCTAssertNil(f.client.chatSnapshot(f.target))
+        XCTAssertEqual(closed(), [other.0, sessionID])
+        // Without one, only the open chat is followed.
+        XCTAssertNotNil(f.client.readChat(f.target))
+        XCTAssertNotNil(f.client.readChat(otherTarget))
+        XCTAssertNil(f.client.chatSnapshot(f.target))
+    }
+
+    func testTheDiscussedChatIsReadAgainAfterALostConnection() throws {
+        let f = SessionFixture()
+        f.observeAllChats = false
+        f.client.isDiscussed = { $0 == f.target }
+        try f.ready()
+        XCTAssertNotNil(f.client.chatSnapshot(f.target), "no chat is open")
+        XCTAssertEqual(f.chats.map(\.op), ["open"])
+    }
+
     @MainActor func testServiceHostApprovalDistinguishesReconnectFromMissingFeatures() throws {
         func validate(_ clients: [AtemSessionClient], trust: UInt64 = 1) throws {
             try AstationHubManager.requireServiceHost("host-a", account: "account-a", trust: trust,

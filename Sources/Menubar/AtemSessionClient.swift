@@ -135,8 +135,9 @@ final class AtemSessionClient {
     private var resyncing = true
     private let observeAllChats: Bool
     private var selectedChat: AtemSessionTarget?
-    /// Those a discussion on the iPhone has left, whose answers it still waits for.
-    private var discussedChats: Set<AtemSessionTarget> = []
+    /// Whether a discussion on the iPhone is or was about a chat. It is followed while another one is open too: the
+    /// discussion waits for its answers.
+    var isDiscussed: (AtemSessionTarget) -> Bool = { _ in false }
     private var tombstones: [String: Set<String>] = [:]
     private var started = false
     private var lastReceiptQuery: TimeInterval = 0
@@ -277,7 +278,7 @@ final class AtemSessionClient {
     }
 
     private func clearAttachment() {
-        (selectedChat, discussedChats) = (nil, [])
+        selectedChat = nil
         awaitingChannelAuthorization = false
         retriedAfterVerification = false
         chat.reset(sendClose: false)
@@ -676,8 +677,7 @@ final class AtemSessionClient {
         guard hasChat(target), let binding = binding(for: target, mutation: false) else { return nil }
         if !observeAllChats && selectedChat != target {
             selectedChat = target
-            discussedChats.remove(target)
-            closeOtherChats()
+            syncChats()
         }
         let isNew = chat.snapshot(target) == nil
         chat.requestView(binding, retryFailed: retryFailed)
@@ -691,28 +691,19 @@ final class AtemSessionClient {
         return chat.history(target, before: before, next: next, turn: turn, request: request, replacing: replacing, features: features)
     }
 
-    func leaveChat(_ target: AtemSessionTarget, isDiscussed: Bool = false) {
+    func leaveChat(_ target: AtemSessionTarget) {
         guard !observeAllChats, selectedChat == target else { return }
         selectedChat = nil
-        if isDiscussed { discussedChats.insert(target) }
-        closeOtherChats()
+        syncChats()
         release(target)
     }
 
-    func leaveDiscussedChats() {
-        guard !discussedChats.isEmpty else { return }
-        discussedChats = []
-        syncChats()
-    }
-
-    private func closeOtherChats() { if discussedChats.isEmpty { chat.reset() } else { syncChats() } }
-
-    /// Only these are followed.
-    private func syncChats() {
+    /// Only these are followed. Also called when the discussion is over.
+    func syncChats() {
         chat.sync(features.contains("chat.history_end") ? registry.values.compactMap { descriptor in
             guard descriptor.state == "running", descriptor.capabilities.contains("chat-v1"),
                   let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen),
-                  observeAllChats || selectedChat == target || discussedChats.contains(target) else { return nil }
+                  observeAllChats || selectedChat == target || isDiscussed(target) else { return nil }
             return binding(for: target, mutation: false)
         } : [])
     }

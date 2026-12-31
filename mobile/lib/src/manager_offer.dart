@@ -6,6 +6,7 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'reveal.dart';
+import 'talk.dart';
 import 'theme.dart';
 
 /// A manager phone's offer of manager access to [device], made as the Mac
@@ -245,6 +246,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
     ];
     return Scaffold(
       appBar: AppBar(title: const Text('Manager access')),
+      bottomNavigationBar: SafeArea(child: TalkPill(widget.controller)),
       body: SafeArea(
         child: RevealNewContent(
           child: ListView(

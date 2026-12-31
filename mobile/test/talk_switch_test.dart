@@ -65,6 +65,7 @@ void main() {
   final title = find.text('Real-time discussion');
   final wave = find.byTooltip('Real-time discussion');
   final row = find.byKey(const ValueKey('discussion-chats'));
+  final pill = find.byKey(const ValueKey('talk-pill'));
   final question = find.text('Let the voice AI read Atem’s chat?');
 
   // Its bars and its clock never settle.
@@ -267,14 +268,14 @@ void main() {
     expect(find.text('Send this to Claude?'), findsOneWidget);
     expect(gateway.talkCalls, isEmpty);
 
-    // Back goes to the Chats list. Leaving the chat by hand ends it.
+    // Back goes to the Chats list, where it goes on small.
     await sweepDown(tester);
-    final agents = controller(tester)..tab = WorkspaceTab.chats;
+    final workspace = controller(tester);
     await tester.tap(find.byTooltip('Back to chats'));
-    await tester.pumpAndSettle();
-    expect(agents.selected, isNull);
-    expect(gateway.talkCalls, ['end']);
-    expect(agents.talk.running.value, isFalse);
+    await pump(tester);
+    expect((workspace.selected, workspace.tab), (null, WorkspaceTab.chats));
+    expect(pill, findsOneWidget);
+    expect(gateway.talkCalls, isEmpty);
     await close(tester, gateway);
   });
 
@@ -307,6 +308,68 @@ void main() {
       find.descendant(of: row, matching: find.text('Atem')),
       findsOneWidget,
     );
+    await close(tester, gateway);
+  });
+
+  testWidgets('small, it leaves the owner where they are', (tester) async {
+    final gateway = await open(tester);
+    await sweepDown(tester);
+    final workspace = controller(tester);
+    await tester.tap(find.byTooltip('Back to chats'));
+    await pump(tester);
+    workspace.selected = codex;
+    await pump(tester);
+    gateway.tell(target: claude, activity: TalkActivity.speaking);
+    await pump(tester);
+    expect(workspace.selected, codex);
+
+    // Not allowed yet, and then its host goes away before the chat is there.
+    expect(await asks(gateway, atem), isNull);
+    await pump(tester);
+    expect(workspace.selected, codex);
+    expect(title, findsNothing);
+    gateway
+      ..openChats = {claude, codex}
+      ..emit();
+    final answer = asks(gateway, atem, yes: true);
+    await pump(tester);
+    expect(workspace.selected, atem);
+    gateway
+      ..truck(status: HostStatus.offline)
+      ..moreAgents = const []
+      ..emit();
+    await pump(tester);
+    expect(await answer, 'Atem couldn’t be opened. Try again.');
+    expect(workspace.selected, claude);
+    expect(pill, findsOneWidget);
+    expect(gateway.talkCalls, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('it goes on when its agent ends', (tester) async {
+    final gateway = await open(tester);
+    unawaited(asks(gateway, atem, yes: true));
+    await pump(tester);
+    gateway.tell(target: atem, entries: switched);
+    await pump(tester);
+    await sweepDown(tester);
+    final workspace = controller(tester);
+    gateway
+      ..moreAgents = const []
+      ..emit();
+    await pump(tester);
+    expect(workspace.selected, isNull);
+    expect(workspace.talk.running.value, isTrue);
+    expect(pill, findsOneWidget);
+    // Large, there is no chat to open under it.
+    await tester.tap(find.byTooltip('Make it large'));
+    await pump(tester);
+    expect(title, findsOneWidget);
+    expect(find.text('Listening'), findsOneWidget);
+    await tester.tap(find.byTooltip('End'));
+    await pump(tester);
+    expect(title, findsNothing);
+    expect(gateway.talkCalls, ['end']);
     await close(tester, gateway);
   });
 
@@ -565,14 +628,14 @@ void main() {
     expect(title, findsNothing);
     expect(controller(tester).selected, claude);
 
-    // Swept down, nobody is told.
+    // Small, its bar goes too.
     await tester.tap(wave);
     await pump(tester);
     gateway.tell(target: claude);
     await sweepDown(tester);
     gateway.tell(target: claude, phase: TalkPhase.over);
     await tester.pumpAndSettle();
-    expect(controller(tester).talk.endedUnseen, isNull);
+    expect(pill, findsNothing);
     expect(controller(tester).talk.page, isNull);
     await close(tester, gateway);
   });
