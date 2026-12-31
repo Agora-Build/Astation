@@ -496,6 +496,8 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertFalse(picker.canPaste)
     board.setData(try Data(contentsOf: picture("shot.png", .png)), forPasteboardType: UTType.png.identifier)
     XCTAssertTrue(picker.canPaste)
+    // iOS needs a moment when one copy follows another at once.
+    try await Task.sleep(for: .milliseconds(300))
     let picked = try await picker.pick("paste", from: UIViewController())
     let file = try XCTUnwrap(picked.first).get()
     XCTAssertEqual(file.mediaType, "image/png")
