@@ -453,9 +453,10 @@ final class CanvasTests: XCTestCase {
         sendCanvas()
         draw(#"{"do":"add","kind":"arrow","id":"c1","from":"1","to":"2"}"#, #"{"do":"add","kind":"box","id":"c2","x":700,"y":100,"w":100,"h":80}"#)
         XCTAssertEqual(things.map(\.id), ["1", "2", "c1", "c2"])
+        let second = CanvasSheet(things: things, height: 600).rect(things[1])
         canvas.stepBack()
         XCTAssertEqual(things.map(\.id), ["1", "c1", "c2"], "only the owner's")
-        guard case .at = things[1].to else { return XCTFail("on nothing") }
+        XCTAssertEqual(things[1].to, .at(CanvasSheet.tenth(CGPoint(x: second.midX, y: second.midY))), "where the thing was")
         canvas.stepForward()
         XCTAssertEqual(things.map(\.id), ["1", "2", "c1", "c2"], "at its old place")
 

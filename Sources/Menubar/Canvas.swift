@@ -34,6 +34,8 @@ struct ChatCanvas: Codable, Equatable {
     var sent: Sent?
     /// The agent's blocks that were read, the newest last.
     var drawings: [Drawing] = []
+    /// The AI that drew or changed something last.
+    var last: CanvasThing.Maker?
 }
 
 /// The canvas of the open chat, also while its window is closed.
@@ -262,10 +264,11 @@ final class OpenCanvas: ObservableObject {
 
     private func take(_ step: Step, from: Step.Side, to: Step.Side, isBack: Bool) -> Step {
         var step = step, new = canvas
+        let old = sheet
         if let other = step.other {
-            (step.other, new.next, new.sent, new.drawings) = (canvas, other.next, other.sent, other.drawings)
+            (step.other, new.next, new.sent, new.drawings, new.last) = (canvas, other.next, other.sent, other.drawings, other.last)
             // What the agent drew since then stays.
-            if isBack { (new.sent, new.drawings) = (other.sent ?? canvas.sent, other.drawings + canvas.drawings) }
+            if isBack { (new.sent, new.drawings, new.last) = (other.sent ?? canvas.sent, other.drawings + canvas.drawings, canvas.last ?? other.last) }
         } else { new.sent?.isChanged = true }
         let now = Dictionary(canvas.things.map { ($0.id, $0) }) { first, _ in first }
         // A thing that the agent took away meanwhile, or made anew, is the agent's step.
@@ -285,20 +288,21 @@ final class OpenCanvas: ObservableObject {
         }
         let ids = Set(new.things.map(\.id))
         for index in new.things.indices {
-            let old = now[new.things[index].id]
-            new.things[index].from = kept(new.things[index].from, ids, else: old?.from)
-            new.things[index].to = kept(new.things[index].to, ids, else: old?.to)
+            let here = now[new.things[index].id]
+            new.things[index].from = kept(new.things[index].from, ids, else: here?.from, old)
+            new.things[index].to = kept(new.things[index].to, ids, else: here?.to, old)
         }
         canvas = new
         if let selected, !ids.contains(selected) { self.selected = nil }
         return step
     }
 
-    /// An arrow's end on a thing that is gone stays where the arrow has it now.
-    private func kept(_ end: CanvasThing.End?, _ ids: Set<String>, else now: CanvasThing.End?) -> CanvasThing.End? {
+    /// An arrow's end on a thing that is gone stays where the arrow has it now, or in the middle of the thing.
+    private func kept(_ end: CanvasThing.End?, _ ids: Set<String>, else now: CanvasThing.End?, _ old: CanvasSheet) -> CanvasThing.End? {
         guard case .on(let id) = end, !ids.contains(id) else { return end }
         if case .at = now { return now }
-        return .at(CGPoint(x: 500, y: sheet.height / 2))
+        let place = old[id].map(old.rect) ?? CGRect(x: 0, y: 0, width: 1000, height: old.height)
+        return .at(CanvasSheet.tenth(CGPoint(x: place.midX, y: place.midY)))
     }
 
     // MARK: - Tools
@@ -408,17 +412,18 @@ final class OpenCanvas: ObservableObject {
     }
 
     private func take(_ changes: [Any], isLast: Bool) {
-        var voice = voice ?? Voice(), sheet = sheet
+        var voice = voice ?? Voice(), sheet = sheet, new = canvas
         sheet.height = max(sheet.height, told)
         for change in changes {
             switch sheet.take(change, by: .voice, at: now) {
-            case .drawn: voice.drawn += 1
+            case .drawn: (voice.drawn, new.last) = (voice.drawn + 1, .voice)
             case .waits where !isLast: voice.late.append(change)
             case .out, .waits: voice.out += 1
             }
         }
         self.voice = voice
-        canvas.things = sheet.things
+        new.things = sheet.things
+        canvas = new
         if let selected, sheet[selected] == nil { self.selected = nil }
     }
 
@@ -483,6 +488,7 @@ final class OpenCanvas: ObservableObject {
                 guard taken.insert(place).inserted else { continue }
                 let outcome = sheet.take(block.text, at: now)
                 new.drawings.append(.init(block: place, things: outcome?.things, out: outcome?.out ?? 0))
+                if let things = outcome?.things, things > 0 { new.last = .agent }
             }
         }
         let old = Set(canvas.things.map(\.id))
@@ -510,10 +516,10 @@ final class OpenCanvas: ObservableObject {
     var isAgentDrawing: Bool { writing != nil || !coming.isEmpty }
     var isDrawing: Bool { voice != nil || isAgentDrawing }
 
-    /// The AI that draws now, or else the one that drew last.
+    /// The AI that draws now, or else the one that drew last, of those that have something here.
     var drawer: CanvasThing.Maker? {
         guard !isDrawing else { return voice != nil ? .voice : .agent }
-        return canvas.things.reversed().filter { $0.by != .owner }.max { $0.at ?? 0 < $1.at ?? 0 }?.by
+        return [canvas.last, .agent, .voice].compactMap { $0 }.first { by in canvas.things.contains { $0.by == by } }
     }
 
     /// What can be seen of it now.
