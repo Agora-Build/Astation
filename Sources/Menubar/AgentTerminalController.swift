@@ -158,11 +158,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
         // One panel at a time stands beside the chat.
         help.willExplain = { [weak self] in
             self?.recall.close()
-            MainActor.assumeIsolated { self?.talk.hide() }
+            MainActor.assumeIsolated { self?.talk.giveWay() }
         }
         recall.willOpen = { [weak self] in
             self?.help.closeExplanation()
-            MainActor.assumeIsolated { self?.talk.hide() }
+            MainActor.assumeIsolated { self?.talk.giveWay() }
         }
         messagesBack = hubManager.chatFiles.$messages.receive(on: DispatchQueue.main).sink { [weak self] _ in
             guard let self, let chat else { return }
@@ -514,8 +514,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
         canvas.read(messages.messages, writing: client.registry[chat.session_id]?.activity == "working")
     }
 
-    /// The sound wave beside Send, and the one in the page's header.
+    /// The sound wave beside Send. In any chat it brings back the discussion that runs.
     @MainActor func openTalk() { talk.open() }
+    /// Large again, at its own chat.
+    @MainActor func showTalk() {
+        if let agent = talk.chats?.about.agent { show(agent) }
+        talk.show()
+    }
     @MainActor func openEarlierTalks() { talk.openEarlier() }
 
     func closeTalk() { MainActor.assumeIsolated { talk.close() } }

@@ -269,7 +269,7 @@ final class EarlierTalksTests: XCTestCase {
 
     func testHoldingTheWave() throws {
         var did: [String] = []
-        let window = window(TalkButton(talk: { did.append("talk") }, earlier: { did.append("earlier") }).frame(maxWidth: .infinity, maxHeight: .infinity), height: 60)
+        let window = window(TalkButton(isRunning: false, talk: { did.append("talk") }, earlier: { did.append("earlier") }).frame(maxWidth: .infinity, maxHeight: .infinity), height: 60)
         defer { window.close() }
         wait(0.05)
         func mouse(_ type: NSEvent.EventType, x: CGFloat = ExplainPanel.width / 2) throws {

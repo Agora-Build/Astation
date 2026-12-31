@@ -1106,7 +1106,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (call.method == "leaveConversation") agentWorkspace(target)?.leave(target)
                     else {
                         val workspace = requireNotNull(agentWorkspace(target))
-                        // Only one chat is followed at a time. A connection that can't send its leaving is ending.
+                        // Only one chat is open at a time. A connection that can't send its leaving is ending.
                         if (call.method == "watchConversation") agentWorkspaces.values.filter { it !== workspace }
                             .forEach { runCatching { it.leaveChat() } }
                         workspace.watch(target, call.method == "loadEarlier")
@@ -1862,7 +1862,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             ?.let { markUsed(it); return it }
         disconnectAgents(listOf(host))
         val connected = agentWorkspaces.values.filter { it.online || it.connecting }
-        MobileAgentLimit.toClose(connected.map { it.host }, chat = connected.find { it.openedConversation != null }?.host)
+        MobileAgentLimit.toClose(connected.map { it.host },
+            chats = listOfNotNull(connected.find { it.openedConversation != null }?.host, discussion.host))
             ?.let { disconnectAgents(listOf(it)) }
         val previous = agentJobs[host]
         lateinit var workspace: MobileAgentWorkspace

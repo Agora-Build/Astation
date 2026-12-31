@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'talk.dart';
 import 'theme.dart';
 import 'reveal.dart';
 
@@ -303,6 +304,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
               ),
           ],
         ),
+        bottomNavigationBar: SafeArea(child: TalkPill(widget.controller)),
         body: SafeArea(
           child: RevealNewContent(
             child: ListView(
@@ -790,6 +792,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
 
     return Scaffold(
       appBar: AppBar(title: Text(widget.change.label)),
+      bottomNavigationBar: SafeArea(child: TalkPill(widget.controller)),
       body: SafeArea(
         child: RevealNewContent(
           child: ListView(

@@ -23,8 +23,9 @@ enum TalkPage {
   talk,
 }
 
-/// "Real-time discussion": the owner talks with the voice AI about the open
-/// chat, one at a time. The phone's native side carries it; this has its panel.
+/// "Real-time discussion": the owner talks with the voice AI about one agent's
+/// chat, one at a time. The phone's native side carries it; this has its panel
+/// and says when a small bar stands in its place.
 class Discussion extends ChangeNotifier {
   Discussion(this._controller);
   final WorkspaceController _controller;
@@ -51,17 +52,17 @@ class Discussion extends ChangeNotifier {
 
   bool isAbout(AgentTarget target) => running.value && _target == target;
 
-  /// The panel is on the screen. Swept down, the discussion goes on.
-  bool shown = false;
+  /// The panel is on the screen.
+  bool get shown => _shown;
+  bool _shown = false;
 
-  /// Why it ended while the panel was away.
-  String? get endedUnseen => shown || running.value
-      ? null
-      : switch (page) {
-          TalkPage.refused => refusal,
-          TalkPage.talk => state?.why,
-          _ => null,
-        };
+  /// Nothing shows of it but the sound wave, which brings it back.
+  bool get hidden => _hidden;
+  bool _hidden = false;
+
+  /// The small bar stands for it. One that ended by itself waits there with
+  /// its reason.
+  final small = ValueNotifier(false);
 
   /// Whose chat it is about.
   AgentTarget? get target => _target;
@@ -120,6 +121,7 @@ class Discussion extends ChangeNotifier {
     if (running.value || agent == null || !_controller.canOperate(target)) {
       return;
     }
+    _leave();
     final run = ++_run;
     _target = target;
     page = TalkPage.checking;
@@ -209,6 +211,10 @@ class Discussion extends ChangeNotifier {
 
   void _changed(TalkState next) {
     if (next.id != _run || page != TalkPage.talk) return;
+    // One that needs the owner isn't hidden.
+    if (next.waiting.difference(state?.waiting ?? const {}).isNotEmpty) {
+      _hidden = false;
+    }
     state = next;
     if (next.phase == TalkPhase.over) {
       _stopped();
@@ -220,7 +226,8 @@ class Discussion extends ChangeNotifier {
         about = _abouts[target] ?? about;
       }
       if (_opening == target) _opening = null;
-      if (_opening == null) _back();
+      // Small, the owner can be anywhere.
+      if (_opening == null && _shown) _back();
     }
     if (running.value) {
       _chats.add(_target!);
@@ -313,9 +320,10 @@ class Discussion extends ChangeNotifier {
       );
     } finally {
       if (about == null && open == _opens) {
+        final opened = _opening != null;
         _opens++;
         _opening = null;
-        _back();
+        if (opened) _back();
       }
     }
   }
@@ -369,10 +377,13 @@ class Discussion extends ChangeNotifier {
     }
   }
 
-  /// Shows the chat it is about, when another one was opened in vain.
+  /// Shows the chat it is about, when another one was opened in vain or the
+  /// owner left it.
   void _back() {
     final target = _target;
-    if (!running.value || target == null || _controller.selected == target) {
+    if (target == null ||
+        _controller.selected == target ||
+        !_controller.hasChat(target)) {
       return;
     }
     _tell(
@@ -388,6 +399,9 @@ class Discussion extends ChangeNotifier {
     refusal = why;
     notifyListeners();
   }
+
+  /// The microphone is open.
+  bool get isLive => state?.phase == TalkPhase.on && state?.muted != true;
 
   void mute() => _tell(_gateway.muteTalk(state?.muted != true));
   void sendCard() => _tell(_gateway.sendTalkCard());
@@ -407,10 +421,27 @@ class Discussion extends ChangeNotifier {
     _leave();
   }
 
-  /// The panel was swept down.
+  /// Its panel opens, over the chat it is about.
+  void show() {
+    _shown = true;
+    _hidden = false;
+    _back();
+    notifyListeners();
+  }
+
+  /// "Make it small", or another chat opens. There is nothing to keep before
+  /// it runs.
+  void shrink() {
+    if (!_shown) return;
+    _shown = false;
+    running.value ? notifyListeners() : _leave();
+  }
+
+  /// The small bar's dash, or the panel was pulled down.
   void hide() {
-    shown = false;
-    if (!running.value) _leave();
+    _hidden = running.value;
+    _shown = false;
+    running.value ? notifyListeners() : _leave();
   }
 
   void _leave() {
@@ -419,6 +450,7 @@ class Discussion extends ChangeNotifier {
     _stopped();
     page = null;
     state = null;
+    _shown = false;
     loaded = null;
     _abouts.clear();
     notifyListeners();
@@ -427,6 +459,7 @@ class Discussion extends ChangeNotifier {
   void _stopped() {
     if (!running.value) return;
     running.value = false;
+    _hidden = false;
     _keep(isOver: true);
     _chats.clear();
     _kept = '';
@@ -441,7 +474,12 @@ class Discussion extends ChangeNotifier {
 
   @override
   void notifyListeners() {
-    if (!_disposed) super.notifyListeners();
+    if (_disposed) return;
+    small.value =
+        !_shown &&
+        !_hidden &&
+        (page == TalkPage.talk || page == TalkPage.refused);
+    super.notifyListeners();
   }
 
   @override
@@ -450,6 +488,7 @@ class Discussion extends ChangeNotifier {
     _disposed = true;
     unawaited(_changes?.cancel());
     running.dispose();
+    small.dispose();
     super.dispose();
   }
 }

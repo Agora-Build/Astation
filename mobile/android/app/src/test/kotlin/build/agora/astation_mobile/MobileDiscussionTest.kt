@@ -58,6 +58,7 @@ class MobileDiscussionTest {
         assertEquals(listOf("Atem", "Vox"), (link.sent[0] as MobileTalkRequest.Start).names)
         assertTrue(discussion.discusses(names("Portal")))
         assertFalse(discussion.discusses(names("Atem")))
+        assertEquals("a sixth host closes another one", names("Portal").host, discussion.host)
 
         assertTrue(call(Tool.SwitchChat("Atem")) is Outcome.Switched)
         assertEquals(listOf<Pair<Any?, Boolean>>("Atem" to false), asked)
@@ -73,6 +74,7 @@ class MobileDiscussionTest {
         assertEquals(target("Portal"), shown.last()["target"])
         assertEquals(1, ended)
         assertFalse(discussion.discusses(names("Portal")))
+        assertNull(discussion.host)
     }
 
     @Test fun flutterSaysNo() {

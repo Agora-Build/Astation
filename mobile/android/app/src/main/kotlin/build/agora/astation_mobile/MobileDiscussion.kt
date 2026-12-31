@@ -20,7 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-/** The real-time discussion of the open chat. Flutter hears of it on a channel of its own: words come often. The twin of
+/** The real-time discussion of one agent's chat. Flutter hears of it on a channel of its own: words come often. The twin of
  * the iPhone's `PhoneTalk`. */
 internal class MobileDiscussion(private val scope: CoroutineScope, private val app: App) : EventChannel.StreamHandler, MobileTalkChats {
     /** A chat it is or was about. [target] is Flutter's name for it. */
@@ -84,6 +84,9 @@ internal class MobileDiscussion(private val scope: CoroutineScope, private val a
 
     /** Whether it is or was about this chat. */
     fun discusses(target: MobileChatTarget) = isRunning && chats.any { it.key == key(target.host, target.session, target.process) }
+
+    /** The host of the chat it is about now. */
+    val host get() = if (isRunning) current?.target?.get("host") as? String else null
 
     /** Flutter's list of `{target, chat, about}`. */
     fun tellAgents(rows: List<*>) {

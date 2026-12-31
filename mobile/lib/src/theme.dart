@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'line_icon.dart';
+
 abstract final class AppColors {
   static const paper = Color(0xFFF7F6F2);
   static const surface = Color(0xFFFFFEFA);
@@ -149,10 +151,14 @@ class SheetHeader extends StatelessWidget {
     required this.title,
     this.hint,
     required this.onClose,
+    this.shrinks = false,
   });
   final String title;
   final String? hint;
   final VoidCallback onClose;
+
+  /// What it is about goes on small.
+  final bool shrinks;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -185,9 +191,14 @@ class SheetHeader extends StatelessWidget {
           ),
         ),
         IconButton(
-          tooltip: 'Close',
+          tooltip: shrinks ? 'Make it small' : 'Close',
           onPressed: onClose,
-          icon: const Icon(Icons.close_rounded, size: 20),
+          icon: shrinks
+              ? const CustomPaint(
+                  size: Size.square(20),
+                  painter: LineIcon(LineIcon.small),
+                )
+              : const Icon(Icons.close_rounded, size: 20),
         ),
       ],
     ),

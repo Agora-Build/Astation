@@ -364,6 +364,7 @@ final class PhoneAgentWorkspace {
     commands.connected(relay, runtime: welcome.runtimeGen,
       offered: welcome.features.contains("host.commands") && welcome.permissions.contains("control"),
       manages: log.member(deviceId: deviceID)?.roles.contains("manage") == true)
+    client.isDiscussed = { [weak self] target in self.map { $0.discusses($0.presentationTarget(target)) } == true }
     client.keepsControl = { [weak self] target in
       self?.selected == target && UIApplication.shared.applicationState == .active
     }
@@ -708,7 +709,7 @@ final class PhoneAgentWorkspace {
       }
       earlierPage = page
     } else {
-      if let selected, selected != target { client.leaveChat(selected, isDiscussed: discusses(presentationTarget(selected))) }
+      if let selected, selected != target { client.leaveChat(selected) }
       guard client.readChat(target, retryFailed: true) != nil else { throw RemoteChannelError.notReady }
       if selected != target { earlierPage = nil }
       selected = target
@@ -725,11 +726,11 @@ final class PhoneAgentWorkspace {
     guard let selected else { return }
     self.selected = nil
     earlierPage = nil
-    sessionClient?.leaveChat(selected, isDiscussed: discusses(presentationTarget(selected)))
+    sessionClient?.leaveChat(selected)
     changed()
   }
 
-  func leaveDiscussedChats() { sessionClient?.leaveDiscussedChats() }
+  func leaveDiscussedChats() { sessionClient?.syncChats() }
 
   private func record(_ requestID: String) -> AtemSessionRequestRecord? {
     sessionClient?.journal.snapshot.requests.last { $0.requestId == requestID }

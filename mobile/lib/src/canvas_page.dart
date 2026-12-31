@@ -141,9 +141,10 @@ class _CanvasPageState extends State<_CanvasPage> {
   /// Where a finger is down on a tool that can be dragged onto the paper.
   ({int finger, Offset at})? _lift;
 
-  /// Whether the discussion and the line about an AI's things show. They don't
-  /// come or go under a finger: the paper would move.
-  bool _talkLine = false, _artistLine = false;
+  /// Whether the discussion, its small bar when it isn't about this chat, and
+  /// the line about an AI's things show. They don't come or go under a finger:
+  /// the paper would move.
+  bool _talkLine = false, _talkPill = false, _artistLine = false;
 
   /// Android took the last finger, which it does for its back swipe.
   bool _taken = false;
@@ -667,11 +668,15 @@ class _CanvasPageState extends State<_CanvasPage> {
               listenable: Listenable.merge([
                 _controller,
                 _controller.talk.running,
+                _controller.talk.small,
                 _canvas,
               ]),
               builder: (context, _) {
                 if (_finger == null) {
-                  _talkLine = _controller.talk.isAbout(widget.target);
+                  _talkLine =
+                      _controller.talk.isAbout(widget.target) &&
+                      !_controller.talk.hidden;
+                  _talkPill = !_talkLine && _controller.talk.small.value;
                   _artistLine =
                       _canvas.isAgentDrawing ||
                       _canvas.isVoiceDrawing ||
@@ -914,6 +919,8 @@ class _CanvasPageState extends State<_CanvasPage> {
   /// Over the paper.
   List<Widget> _lines() => [
     if (_talkLine) ...[TalkBar(_controller.talk), const Divider(height: 1)],
+    if (_talkPill)
+      SizedBox(height: TalkPill.height(context), child: TalkPill(_controller)),
     if (_artistLine) ...[_artistsLine(), const Divider(height: 1)],
   ];
 

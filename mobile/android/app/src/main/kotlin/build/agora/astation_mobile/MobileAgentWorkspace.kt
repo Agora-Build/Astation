@@ -78,10 +78,10 @@ internal fun List<MobileRecentChat>.andNew(more: List<MobileRecentChat>) = (this
 internal object MobileAgentLimit {
     const val HOSTS = 5
 
-    /** The host to close before one more connects. [connected] starts with the one used longest ago; [chat] has the open
-     * chat and stays. Null while there is room. */
-    fun toClose(connected: List<String>, chat: String?): String? =
-        if (connected.size < HOSTS) null else connected.first { it != chat }
+    /** The host to close before one more connects. [connected] starts with the one used longest ago; [chats] have the open
+     * chat and a discussion's and stay. Null while there is room. */
+    fun toClose(connected: List<String>, chats: List<String>): String? =
+        if (connected.size < HOSTS) null else connected.first { it !in chats }
 }
 
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos],
@@ -561,6 +561,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             reviews?.sync(sessions)
             if (chats.keep { sessions[it.session]?.processGen == it.process }) prompts?.select(null, null)
             listRequest = null; notice = null; ready = true; update = true
+            followDiscussed()
             if (ended) listener.sessionsEnded()
         }
         for (event in events) when (event) {
@@ -645,22 +646,29 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     fun watch(input: Map<*, *>, earlier: Boolean) {
         val item = checkTarget(input)
-        require("chat-v1" in item.capabilities && welcome?.features?.contains("chat.history_end") == true)
+        require(canChat(item))
         if (earlier) {
             val active = requireNotNull(chat)
             require(active.session == item.sessionId && active.process == item.processGen && welcome?.features?.contains("chat.history") == true)
             active.loadEarlier()
         } else {
-            val connection = requireNotNull(core)
-            val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
-            val active = MobileAgentChat(item.sessionId, item.processGen, binding,
-                { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
-                fileRows, files::arrived, waits(MobileChatTarget(host, trust, item.sessionId, item.processGen)))
-            chats.open(active)
+            chats.open(newChat(item))
             prompts?.select(item.sessionId, item.processGen)
         }
         changed()
     }
+    private fun canChat(item: SessionInfo) = "chat-v1" in item.capabilities && welcome?.features?.contains("chat.history_end") == true
+    private fun newChat(item: SessionInfo): MobileAgentChat {
+        val connection = requireNotNull(core)
+        val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
+        return MobileAgentChat(item.sessionId, item.processGen, binding,
+            { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
+            fileRows, files::arrived, waits(MobileChatTarget(host, trust, item.sessionId, item.processGen)))
+    }
+    /** After a lost connection a discussion's chats are read again, also those that aren't open. */
+    private fun followDiscussed() = sessions.values.map { it to MobileChatTarget(host, trust, it.sessionId, it.processGen) }
+        .filter { (item, target) -> listener.discusses(target) && chats.find(target) == null && canChat(item) }
+        .forEach { (item, _) -> chats.follow(newChat(item)) }
     fun leave(input: Map<*, *>) {
         if (!online) return
         val active = chat ?: return

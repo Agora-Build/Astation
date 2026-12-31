@@ -18,7 +18,6 @@ import 'chat_files.dart';
 import 'commands.dart';
 import 'commands_page.dart';
 import 'controller.dart';
-import 'discussion.dart';
 import 'earlier.dart';
 import 'earlier_box.dart';
 import 'gateway.dart';
@@ -80,8 +79,11 @@ class _ConversationPaneState extends State<ConversationPane> {
   final _typing = FocusNode();
   final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
-  Discussion get _talk => widget.controller.talk;
-  Listenable get _switches => widget.controller.commands.switches;
+  late final _others = Listenable.merge([
+    widget.controller.talk.running,
+    widget.controller.talk.small,
+    widget.controller.commands.switches,
+  ]);
 
   // As they last stood, for while the host is away and until the chat is back.
   AgentSummary? _agent;
@@ -91,8 +93,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   void initState() {
     super.initState();
     _voice.addListener(_spoke);
-    _talk.running.addListener(_changed);
-    _switches.addListener(_changed);
+    _others.addListener(_changed);
     // What was typed when the app last ran shows once it is read.
     widget.controller.earlier.read(widget.target).then((_) {
       if (mounted) setState(() {});
@@ -102,8 +103,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   @override
   void dispose() {
     _voice.removeListener(_spoke);
-    _talk.running.removeListener(_changed);
-    _switches.removeListener(_changed);
+    _others.removeListener(_changed);
     _draft.dispose();
     _typing.dispose();
     _boxScroll.dispose();
@@ -126,20 +126,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (mounted) setState(() {});
   }
 
-  /// The discussion ended by itself while its panel was swept down.
-  void _sayWhyTalkEnded() {
-    final why = _talk.endedUnseen;
-    if (why == null || !widget.controller.foreground) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _talk.endedUnseen != why) return;
-      _talk.close();
-      _problem(why);
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
-    _sayWhyTalkEnded();
     final controller = widget.controller;
     final live = controller.agent(widget.target);
     if (live == null && _voice.listeningIn == widget.target) {
@@ -171,6 +159,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                   onPressed: controller.closeConversation,
                   icon: const Icon(Icons.chevron_left),
                 ),
+                TalkPill(controller),
                 Expanded(
                   child: Center(
                     child: Column(
@@ -260,7 +249,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     final files = controller.files(widget.target);
     final withFiles =
         files.isNotEmpty || controller.pickingFiles == agent.target;
-    final talking = _talk.running.value;
+    final talking = controller.talk.running.value;
     final addsFiles =
         controller.pickingFiles == null && controller.canOperate(agent.target);
     final draft = controller.draft(widget.target);
@@ -399,7 +388,20 @@ class _ConversationPaneState extends State<ConversationPane> {
                   switchOutCurve: Curves.easeInCubic,
                   layoutBuilder: (current, previous) => Stack(
                     fit: StackFit.expand,
-                    children: [...previous, ?current],
+                    children: [
+                      ...previous,
+                      ?current,
+                      // Messages disappear under its ground.
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: ColoredBox(
+                          color: AppColors.surface,
+                          child: TalkPill(controller),
+                        ),
+                      ),
+                    ],
                   ),
                   // Each slides in from its own side, and out to it.
                   transitionBuilder: (child, animation) {
@@ -437,6 +439,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           canvas: widget.controller.earlier.canvas(
                             agent.target,
                           ),
+                          above: TalkPill.room(context, controller),
                           children: [
                             if (loaded &&
                                 current.earlier != EarlierMessages.none)
@@ -1577,6 +1580,7 @@ class _TaskThread extends StatelessWidget {
     final dates = MaterialLocalizations.of(context);
     final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
     return ChatTimeline(
+      above: TalkPill.room(context, controller),
       children: [
         const SizedBox(height: 8),
         for (final task in tasks.reversed)
@@ -1843,10 +1847,18 @@ class EmptyConversation extends StatelessWidget {
 }
 
 class ChatTimeline extends StatefulWidget {
-  const ChatTimeline({super.key, this.canvas, required this.children});
+  const ChatTimeline({
+    super.key,
+    this.canvas,
+    this.above = 0,
+    required this.children,
+  });
 
   /// It draws thing by thing when the end of the chat is in sight.
   final ChatCanvas? canvas;
+
+  /// Room above the first row.
+  final double above;
   final List<Widget> children;
 
   @override
@@ -1924,7 +1936,7 @@ class _ChatTimelineState extends State<ChatTimeline> {
               delegate: SliverChildListDelegate(
                 [
                   ...rows.sublist(0, split).reversed,
-                  const SizedBox(height: 18),
+                  SizedBox(height: 18 + widget.above),
                 ],
                 semanticIndexCallback: (_, i) =>
                     i < split ? split - 1 - i : null,

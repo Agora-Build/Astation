@@ -174,6 +174,26 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('hidden, its bar comes back when it needs the owner', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await tester.fling(title, const Offset(0, 500), 2000);
+    await pump(tester);
+    await tap(tester, find.byTooltip('Add photos or files'));
+    await tap(tester, find.text('Canvas'));
+    expect(paper, findsOneWidget);
+    expect(bar, findsNothing);
+    gateway.tell(
+      activity: TalkActivity.confirming,
+      entries: [...talked, card(TalkCardState.open)],
+    );
+    await pump(tester);
+    expect(bar, findsOneWidget);
+    expect(find.text('Say “send it”'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
   testWidgets('its bar over the canvas says what goes on', (tester) async {
     final gateway = await open(tester);
     await tap(tester, openCanvas);

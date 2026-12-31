@@ -12,7 +12,7 @@ struct TalkPanel: View {
             if case .earlier(let chat, _) = talk.page {
                 PanelHeader(title: "Earlier discussions", hint: "What you and the voice AI said about \(chat).", close: talk.close)
             } else {
-                PanelHeader(title: "Real-time discussion", hint: "In any language. The agents don’t hear it.", close: talk.close)
+                PanelHeader(title: "Real-time discussion", hint: "In any language. The agents don’t hear it.", shrinks: talk.isRunning, close: talk.shrink)
             }
             TalkLine()
             switch talk.page {
@@ -207,16 +207,12 @@ private struct LiveTalk: View {
             TalkBars(isStill: talk.isMuted || talk.state == .starting || asks).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(doing).fontWeight(.semibold)
-                Group {
-                    if let startedAt = talk.startedAt { Text(startedAt, style: .timer) } else { Text("0:00") }
-                }
-                .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+                TalkTime(talk: talk)
             }
             Spacer(minLength: 0)
-            round("scribble", "Canvas", Color(WindowLook.chip), .primary, canvas.open)
-            round(talk.isMuted ? "mic.slash" : "mic", talk.isMuted ? "Unmute" : "Mute", Color(WindowLook.chip), .primary) { talk.setMuted(!talk.isMuted) }
-                .disabled(talk.state != .on)
-            round("xmark", "End", Color(WindowLook.rgb(0xD0302A)), .white, end)
+            RoundButton(symbol: "scribble", name: "Canvas", action: canvas.open)
+            MuteButton(talk: talk)
+            RoundButton(symbol: "xmark", name: "End", isRed: true, action: end)
         }
         .padding(EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16))
     }
@@ -234,13 +230,30 @@ private struct LiveTalk: View {
         case .ending: "Ending…"
         }
     }
+}
 
-    private func round(_ symbol: String, _ name: String, _ fill: Color, _ color: Color, _ action: @escaping () -> Void) -> some View {
+/// The discussion's buttons, in the panel and in the small bar.
+struct RoundButton: View {
+    let symbol: String
+    let name: String
+    var isRed = false
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(color)
-                .frame(width: 31, height: 31).background(fill, in: Circle()).contentShape(Circle())
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(isRed ? Color.white : .primary)
+                .frame(width: 31, height: 31).background(Color(isRed ? WindowLook.rgb(0xD0302A) : WindowLook.chip), in: Circle()).contentShape(Circle())
         }
         .buttonStyle(.plain).help(name).accessibilityLabel(name)
+    }
+}
+
+struct MuteButton: View {
+    @ObservedObject var talk: RemoteTalk
+
+    var body: some View {
+        RoundButton(symbol: talk.isMuted ? "mic.slash" : "mic", name: talk.isMuted ? "Unmute" : "Mute") { talk.setMuted(!talk.isMuted) }
+            .disabled(talk.state != .on)
     }
 }
 
@@ -395,25 +408,29 @@ private struct TalkCard: View {
     }
 }
 
-private struct TalkBars: NSViewRepresentable {
+struct TalkBars: NSViewRepresentable {
     let isStill: Bool
+    var count = 7
+    var height: CGFloat = 18
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
-    func makeNSView(context: Context) -> Bars { Bars() }
+    func makeNSView(context: Context) -> Bars { Bars(count: count, height: height) }
     func updateNSView(_ bars: Bars, context: Context) { bars.show(moves: !isStill && !reducesMotion, rest: reducesMotion ? 0.6 : 0.3) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Bars, context: Context) -> CGSize? { Bars.size }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Bars, context: Context) -> CGSize? { nsView.size }
 
     /// Core Animation moves them. SwiftUI would go through the whole page again for every frame.
     final class Bars: NSView {
-        static let size = CGSize(width: 39, height: 18)
-        private let bars = (0..<7).map { _ in CALayer() }
+        let size: CGSize
+        private let bars: [CALayer]
         private var moves = false
 
-        init() {
-            super.init(frame: CGRect(origin: .zero, size: Self.size))
+        init(count: Int, height: CGFloat) {
+            size = CGSize(width: CGFloat(count) * 6 - 3, height: height)
+            bars = (0..<count).map { _ in CALayer() }
+            super.init(frame: CGRect(origin: .zero, size: size))
             wantsLayer = true
             for (index, bar) in bars.enumerated() {
-                bar.frame = CGRect(x: index * 6, y: 0, width: 3, height: 18)
+                bar.frame = CGRect(x: CGFloat(index) * 6, y: 0, width: 3, height: height)
                 bar.cornerRadius = 1.5
                 layer?.addSublayer(bar)
             }
@@ -448,6 +465,7 @@ private struct TalkBars: NSViewRepresentable {
 
 /// Starts a discussion, or comes back to the one that runs. Held, it shows the earlier ones.
 struct TalkButton: View {
+    let isRunning: Bool
     let talk: () -> Void
     let earlier: () -> Void
     @State private var hold: Task<Void, Never>?
@@ -455,8 +473,8 @@ struct TalkButton: View {
 
     var body: some View {
         Button { if !wasHeld { talk() } } label: {
-            Image(systemName: "waveform").font(.system(size: 13, weight: .medium))
-                .frame(width: 26, height: 26).background(Color(WindowLook.chip), in: Circle()).contentShape(Circle())
+            Image(systemName: "waveform").font(.system(size: 13, weight: .medium)).foregroundStyle(isRunning ? Color.white : .primary)
+                .frame(width: 26, height: 26).background(Color(isRunning ? WindowLook.chosenItem : WindowLook.chip), in: Circle()).contentShape(Circle())
         }
         .buttonStyle(Press { isPressed in
             hold?.cancel()

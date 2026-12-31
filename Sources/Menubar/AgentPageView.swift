@@ -90,7 +90,7 @@ struct AgentPageView: View {
                             if !approvals.isEmpty { ApprovalCards(entries: approvals, inbox: inbox).layoutPriority(1) }
                             Divider()
                             ChatComposer(terminal: terminal, help: help, files: terminal.files, recall: recall, commands: commands, host: hostName,
-                                agent: AgentAuthText.provider(opened.kind))
+                                agent: AgentAuthText.provider(opened.kind), talk: talk)
                         }
                     }
                     .padding(.trailing, beside)
@@ -131,10 +131,6 @@ struct AgentPageView: View {
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
                         if let load = hub.hostLoad(clientID: opened.clientID) { HostLoadView(parts: load.parts(session: opened.agentID)) }
                         if let group = groups.name(agent?.groupID) { GroupPill(group) }
-                        if talk.isRunning, !talk.isShown {
-                            Button(action: terminal.openTalk) { Image(systemName: "waveform").foregroundStyle(Color(WindowLook.chosenItem)) }
-                                .buttonStyle(.plain).help("Real-time discussion").accessibilityLabel("Real-time discussion")
-                        }
                     }
                     .font(.callout)
                 }
@@ -220,6 +216,7 @@ private struct ChatComposer: View {
     @ObservedObject var commands: AtemSessionCommands
     let host: String
     let agent: String
+    @ObservedObject var talk: ChatTalk
 
     var body: some View {
         let isShell = AtemSessionCommands.chatCommand(terminal.prompt) != nil
@@ -239,7 +236,7 @@ private struct ChatComposer: View {
                 }, press: recall.press, focus: recall.focus, isFixedWidth: isShell)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                TalkButton(talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend)
+                TalkButton(isRunning: talk.isRunning, talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend && !talk.isRunning)
                 Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)

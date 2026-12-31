@@ -245,6 +245,8 @@ final class RunnerTests: XCTestCase {
     client.receive(list, from: route)
     let targets = try ids.map { try XCTUnwrap(client.target(sessionId: $0, process: process)) }
     let (a, b, c) = (targets[0], targets[1], targets[2])
+    var discussed: Set<AtemSessionTarget> = []
+    client.isDiscussed = { discussed.contains($0) }
     func news() -> [String] { defer { chats = [] }; return chats }
 
     XCTAssertNotNil(client.readChat(a))
@@ -252,18 +254,21 @@ final class RunnerTests: XCTestCase {
     XCTAssertNotNil(client.readChat(b))
     XCTAssertEqual(news(), ["open \(ids[0])", "close \(ids[0])", "open \(ids[1])"], "one at a time")
 
-    client.leaveChat(b, isDiscussed: true)
+    discussed = [b]
+    client.leaveChat(b)
     XCTAssertNotNil(client.readChat(c))
     XCTAssertEqual(news(), ["open \(ids[2])"])
     XCTAssertNotNil(client.activitySnapshot(b), "its answers are waited for")
     // Back to it, and to one that nobody discusses.
-    client.leaveChat(c, isDiscussed: true)
+    discussed = [b, c]
+    client.leaveChat(c)
     XCTAssertNotNil(client.readChat(b))
-    client.leaveChat(b, isDiscussed: true)
+    client.leaveChat(b)
     XCTAssertNotNil(client.readChat(a))
     XCTAssertEqual(news(), ["open \(ids[0])"])
 
-    client.leaveDiscussedChats()
+    discussed = []
+    client.syncChats()
     XCTAssertEqual(Set(news()), ["close \(ids[1])", "close \(ids[2])"])
     XCTAssertNotNil(client.activitySnapshot(a))
     XCTAssertNil(client.activitySnapshot(b))
@@ -326,6 +331,16 @@ final class RunnerTests: XCTestCase {
         "name": "Genie", "agent": "Codex", "files": false])
       XCTAssertEqual(why as? String, "Not connected to Genie.")
     }
+  }
+
+  /// A sixth host closes another one.
+  func testTheDiscussionsHostStaysUntilItsEnd() throws {
+    let (bridge, _, _) = try talking()
+    XCTAssertFalse(bridge.agents[0].hasOpenChat, "another chat was opened, or none is")
+    XCTAssertTrue(bridge.discussion.isAbout(host: genie.atem_device_id))
+    XCTAssertFalse(bridge.discussion.isAbout(host: "studio"))
+    bridge.discussion.end()
+    XCTAssertFalse(bridge.discussion.isAbout(host: genie.atem_device_id))
   }
 
   func testWithoutADiscussionTheHostsGoAsBefore() throws {

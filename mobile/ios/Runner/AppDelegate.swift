@@ -1691,8 +1691,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           closeAgents(open)
         }
         let open = agents.filter { $0.online || $0.connecting }
-        // One chat is followed at a time, so another host is always free to close.
-        if open.count >= Self.openHosts, let unused = open.first(where: { !$0.hasOpenChat }) { closeAgents(unused) }
+        // One chat is open and one discussed at most, so another host is always free to close.
+        if open.count >= Self.openHosts,
+           let unused = open.first(where: { !$0.hasOpenChat && !discussion.isAbout(host: $0.host.atem_device_id) }) { closeAgents(unused) }
         let generation = agentGeneration
         let epoch = contextID
         let membership = try applicant.localMembership()
@@ -1824,7 +1825,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       do {
         try agents.watch(target, earlier: call.method == "loadEarlier")
-        // One chat is followed at a time, on whichever host.
+        // One chat is open at a time, on whichever host.
         for other in self.agents where other !== agents { other.leaveChat() }
         used(agents)
         if call.method == "watchConversation", let opened = agents.openedConversation, let login = accountLogin,

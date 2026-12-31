@@ -75,6 +75,36 @@ class LineIcon extends CustomPainter {
     ..moveTo(15, 20)
     ..relativeLineTo(-1.5, -3.5);
 
+  static Path hide() => Path()
+    ..moveTo(5.5, 12)
+    ..lineTo(18.5, 12);
+
+  static Path small() => _corners(const [
+    Offset(4.5, 10),
+    Offset(10, 10),
+    Offset(10, 4.5),
+  ], const Offset(4.5, 4.5));
+
+  static Path large() => _corners(const [
+    Offset(14, 4.5),
+    Offset(19.5, 4.5),
+    Offset(19.5, 10),
+  ], const Offset(13.5, 10.5));
+
+  /// An arrow's head with its tail, and the same from the opposite corner.
+  static Path _corners(List<Offset> head, Offset tail) {
+    final path = Path();
+    for (final Offset Function(Offset) at in [
+      (point) => point,
+      (point) => const Offset(24, 24) - point,
+    ]) {
+      path
+        ..addPolygon([...head.map(at)], false)
+        ..addPolygon([at(head[1]), at(tail)], false);
+    }
+    return path;
+  }
+
   static Path eraser() {
     const round = Radius.circular(1.5);
     return Path()

@@ -4,7 +4,7 @@ import AVFoundation
 import Combine
 import Flutter
 
-/// The real-time discussion of the open chat. Flutter hears of it on a channel of its own: words come often.
+/// The real-time discussion of one agent's chat. Flutter hears of it on a channel of its own: words come often.
 @MainActor
 final class PhoneTalk: NSObject, FlutterStreamHandler, RemoteTalkChats {
   /// A chat it is or was about. `target` is Flutter's name for it.
@@ -73,6 +73,9 @@ final class PhoneTalk: NSObject, FlutterStreamHandler, RemoteTalkChats {
 
   /// Whether it is or was about this chat.
   func discusses(_ target: [String: Any]) -> Bool { isRunning && chats.contains { $0.key == Self.key(target) } }
+
+  /// Whether the chat it is about now is on this host.
+  func isAbout(host: String) -> Bool { isRunning && current?.target["host"] as? String == host }
 
   /// Flutter's list of `target`, `chat` and `about`.
   func tellAgents(_ rows: [[String: Any]]) {

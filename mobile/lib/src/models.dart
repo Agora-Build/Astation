@@ -996,6 +996,13 @@ class TalkState {
   final DateTime? knownUpTo;
   final List<TalkEntry> entries;
 
+  /// The cards that need the owner: a message to send, or a chat to allow.
+  Set<int> get waiting => {
+    for (final entry in entries)
+      if (entry.kind == TalkEntryKind.allow || entry.card == TalkCardState.open)
+        entry.id,
+  };
+
   /// Whose chat it is about now, and whose it was about first.
   final AgentTarget? target;
   final String? firstAgent;

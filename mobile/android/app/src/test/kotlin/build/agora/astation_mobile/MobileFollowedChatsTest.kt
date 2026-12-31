@@ -15,6 +15,17 @@ class MobileFollowedChatsTest {
     }, { 0 }, MobileChatFileRows { null }, {})
     private fun target(session: String, process: String = "process-1") = MobileChatTarget("genie", 1, session, process)
 
+    /** Its newest page has come. */
+    private fun answers(chat: MobileAgentChat) {
+        fun event(op: String, sequence: Int, vararg more: Pair<String, Any>) = assertTrue(chat.receive(JSONObject()
+            .put("type", "agentChat").put("data", JSONObject().put("v", 1).put("op", op).put("agentId", chat.session)
+                .put("conversationId", chat.conversation).put("generation", chat.process).put("sequence", sequence)
+                .apply { more.forEach { (key, value) -> put(key, value) } }).toString()))
+        event("opened", 0)
+        event("history_end", 1, "page" to JSONObject().put("selector", "newest").put("count", 0).put("end", true))
+        assertTrue(chat.isWhole)
+    }
+
     @Test fun oneAtATimeWithoutADiscussion() {
         chats.open(chat("a"))
         chats.open(chat("b"))
@@ -57,5 +68,36 @@ class MobileFollowedChatsTest {
         assertTrue(chats.keep { false })
         assertEquals("nothing to close", listOf("open a", "open b"), sent)
         assertNull(chats.open)
+    }
+
+    @Test fun aDiscussionsChatThatWasReadIsThereAtOnce() {
+        discussed += "a"
+        val first = chat("a")
+        chats.open(first)
+        answers(first)
+        chats.open(chat("b"))
+        chats.open(chat("a"))
+        assertSame(first, chats.open)
+        assertEquals(listOf("open a", "open b", "close b"), sent)
+        assertEquals(listOf(first), chats.all)
+
+        // Opened again, it is read afresh.
+        chats.open(chat("a"))
+        assertEquals(listOf("close a", "open a"), sent.drop(3))
+        assertNotSame(first, chats.open)
+    }
+
+    @Test fun aDiscussionsChatIsFollowedWithoutBeingOpen() {
+        discussed += "a"
+        chats.follow(chat("a"))
+        assertEquals(listOf("open a"), sent)
+        assertNull(chats.open)
+        assertNotNull(chats.find(target("a")))
+        chats.open(chat("b"))
+        assertNotNull(chats.find(target("a")))
+        chats.forgetDiscussed()
+        assertNull(chats.find(target("a")))
+        assertEquals("b", chats.open?.session)
+        assertEquals(listOf("open a", "open b", "close a"), sent)
     }
 }

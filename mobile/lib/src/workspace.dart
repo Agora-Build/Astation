@@ -23,6 +23,7 @@ import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
 import 'pair_host.dart';
+import 'talk.dart';
 import 'questions.dart';
 import 'theme.dart';
 import 'unlock_custody.dart';
@@ -78,6 +79,8 @@ class WorkspaceMaster extends StatelessWidget {
               ),
             ),
           ),
+        // The chat beside it has the bar then.
+        if (controller.selected == null) TalkPill(controller),
         Expanded(
           child: switch (controller.tab) {
             WorkspaceTab.chats => ChatsHome(
