@@ -1729,6 +1729,25 @@ void main() {
       await close(tester, gateway);
     });
 
+    testWidgets('has the sent canvas open with a tap', (tester) async {
+      final gateway = await sent(tester);
+      final picture = find.byType(MessageFiles);
+      await tester.tap(picture);
+      await tester.pumpAndSettle();
+      expect(ids(tester), ['1']);
+      await tap(tester, 'Clear');
+      await tap(tester, 'Close');
+      await tester.tap(picture);
+      await tester.pump();
+      expect(
+        find.text('This canvas was cleared, or is on another device.'),
+        findsOneWidget,
+      );
+      expect(paper, findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      await close(tester, gateway);
+    });
+
     testWidgets('says so when there is nothing to show', (tester) async {
       final gateway = await open(tester);
       gateway.sent[_codex] = [

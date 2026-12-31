@@ -535,6 +535,104 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(store.chat(chat).messages.count, 1)
     }
 
+    func testAShellCommandLeavesTheBoxOnlyWithTheOwnersYes() async throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), store = f.hub.earlierMessages, link = FakeCommandLink()
+        let copies = ChatFileSource.folder
+        ChatFileSource.folder = f.directory.appendingPathComponent("copies")
+        defer { ChatFileSource.folder = copies }
+        store.use(account: "owner")
+        _ = try f.identity.remotePublicKeys()
+        link.keyID = AstationIdentity.shared.id
+        let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id]), commands = f.hub.commands(clientID: id)
+        controller.open(clientId: id, agent: agents[0])
+        defer { controller.close() }
+        let chat = EarlierMessages.ChatID(try XCTUnwrap(controller.session?.target)), sender = f.hub.chatFiles
+        var reasons: [String] = [], yes = false
+        f.hub.confirmCommand = { reasons.append($0); return yes }
+        func refused(_ why: String, line: UInt = #line) {
+            let typed = controller.prompt
+            controller.send()
+            XCTAssertEqual(controller.files.notes, [why], line: line)
+            XCTAssertNil(commands.question, line: line)
+            XCTAssertEqual(controller.prompt, typed, line: line)
+        }
+
+        controller.prompt = "!npm test \n"
+        refused("Not connected to \(host).")
+        commands.connected(link, runtime: "r", offered: true, manages: true)
+        commands.receive(.commands(re: nil, on: false))
+        refused("Commands are off on \(host). Switch them on, on the host’s page.")
+        controller.prompt = "!npm test"
+        XCTAssertEqual(controller.files.notes, [], "it was about the other text")
+        commands.receive(.commands(re: nil, on: true))
+
+        let file = f.directory.appendingPathComponent("a.txt")
+        try Data("text".utf8).write(to: file)
+        controller.files.add([ChatFileSource(file)])
+        for _ in 0..<400 where controller.files.reading > 0 { try await Task.sleep(for: .milliseconds(5)) }
+        refused("A ! command can’t have files.")
+        XCTAssertEqual(controller.files.drafts.count, 1)
+        controller.files.drafts.forEach { controller.files.remove($0.id) }
+        controller.openCanvas()
+        controller.canvas.press(.box)
+        await controller.sendCanvas()
+        XCTAssertEqual(controller.files.notes, ["A ! command can’t have files."])
+        XCTAssertEqual(controller.canvas.canvas.things.count, 1)
+        controller.canvas.close()
+
+        controller.send()
+        XCTAssertEqual(controller.files.notes, [])
+        XCTAssertEqual(commands.question?.isInChat, true)
+        commands.cancelQuestion()
+        controller.send()
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertEqual(reasons, ["run “!npm test” on \(host) in \(agents[0].name)"])
+        XCTAssertEqual(controller.prompt, "!npm test")
+        XCTAssertEqual(controller.files.notes, [], "a no needs no words")
+        XCTAssertEqual(sender.messages.count, 0)
+
+        yes = true
+        controller.send()
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertEqual(controller.prompt, "")
+        XCTAssertEqual(store.unsentText(in: chat), "")
+        XCTAssertEqual(store.chat(chat).messages.map(\.text), [], "as nothing typed in the terminal")
+        let message = try XCTUnwrap(sender.messages.first)
+        XCTAssertEqual(message.text, "!npm test")
+        XCTAssertEqual(message.requestID, link.requests.last)
+        XCTAssertEqual(client.journal.snapshot.requests.map(\.digest), [try AtemSessionJSON.object(["text": .string("!npm test")]).digest()])
+
+        // Another chat's box doesn't hear of it.
+        controller.open(clientId: id, agent: agents[1])
+        controller.prompt = "!ls"
+        controller.send()
+        controller.open(clientId: id, agent: agents[0])
+        controller.prompt = "!ls"
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertEqual(controller.prompt, "!ls")
+        XCTAssertEqual(sender.messages.map(\.target.session_id), agents.map(\.id))
+    }
+
+    func testTryAgainAsksTheOwnerAnew() async throws {
+        let (f, _, _) = try hub(), link = FakeCommandLink(), commands = f.hub.commands(clientID: id), sender = f.hub.chatFiles
+        _ = try f.identity.remotePublicKeys()
+        link.keyID = AstationIdentity.shared.id
+        f.hub.confirmCommand = { _ in true }
+        let (client, process) = try welcomed(f), target = try XCTUnwrap(client.target(sessionId: "ses-aaaaaaaaaaaa", process: process))
+        commands.connected(link, runtime: "r", offered: true, manages: true)
+        commands.receive(.commands(re: nil, on: true))
+        commands.askInChat("!ls", in: f.hub.commandChat(target, clientID: id))
+        await commands.confirm(try XCTUnwrap(commands.question))
+        let first = try XCTUnwrap(sender.messages.first)
+        sender.notRun(first.requestID, AtemSessionCommands.lost)
+        sender.retry(first.id, through: client)
+        XCTAssertEqual(commands.question?.run?.text, "!ls")
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertEqual(sender.messages.count, 1)
+        XCTAssertNotEqual(sender.messages.first?.requestID, first.requestID)
+        XCTAssertEqual(sender.messages.first?.requestID, link.requests.last)
+    }
+
     func testTheCanvasGoesWithTheMessageInTheBox() async throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), canvas = controller.canvas, store = f.hub.earlierMessages
         let copies = ChatFileSource.folder, pictures = ChatPictures.folder

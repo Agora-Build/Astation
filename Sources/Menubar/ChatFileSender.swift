@@ -1,3 +1,4 @@
+import AstationRemote
 import AtemClient
 import Combine
 import CryptoKit
@@ -82,6 +83,8 @@ final class ChatFileSender: ObservableObject {
         let text: String
         /// A real-time discussion sent it.
         let discussed: Bool
+        /// A shell command the owner confirmed. It goes to the host once: trying again needs another yes.
+        fileprivate(set) var isShell = false
         /// Another device sent it. It is here only while the owner takes it back.
         fileprivate(set) var isAnothers = false
         /// The host keeps it until the agent can take it.
@@ -142,6 +145,8 @@ final class ChatFileSender: ObservableObject {
     /// The requests of a discussion's messages that the agent has, by the message's ID. Only while the app runs.
     private(set) var discussed: [String: String] = [:]
     var onChange: (() -> Void)?
+    /// Asks the owner once more for a shell command that didn't run.
+    var askAgain: ((Message, AtemSessionClient?) -> Void)?
     private var uploads: [String: Upload] = [:]
     private var reading: (file: String, handle: FileHandle)?
     private let now: () -> TimeInterval
@@ -162,6 +167,56 @@ final class ChatFileSender: ObservableObject {
         onChange?()
         if let client { advance(client) }
         return id
+    }
+
+    /// Sends a shell command right after the owner's yes, `again` in the place of the message that didn't get through.
+    /// False: it can't go now, and nothing was sent.
+    func run(_ text: String, _ signed: CredSigned, request: String, to target: AtemSessionTarget,
+             through client: AtemSessionClient, again: String? = nil) -> Bool {
+        let old = messages.firstIndex { $0.id == again }
+        guard client.submit(target, kind: "prompt", text: text, command: signed, requestID: request,
+                            takeover: client.controls(target) ? nil : old.flatMap { messages[$0].takeover }) != nil else { return false }
+        var message = Message(id: old.map { messages[$0].id } ?? request, target: target, text: text, discussed: false, files: [], requestID: request)
+        (message.isShell, message.given) = (true, true)
+        message.submitted = .init(at: now(), attachment: client.welcome?.attachment_gen)
+        if let old { messages[old] = message } else { messages.append(message) }
+        onChange?()
+        return true
+    }
+
+    /// Keeps a shell command in the chat until its owner takes over the agent from `holder`. False: they are doing that.
+    func hold(_ text: String, for target: AtemSessionTarget, by holder: AtemSessionController, again: String? = nil) -> Bool {
+        if let old = messages.firstIndex(where: { $0.id == again }) {
+            guard messages[old].takeover == nil else { return false }
+            change(old, .held(holder))
+        } else {
+            let id = UUID().uuidString.lowercased()
+            var message = Message(id: id, target: target, text: text, discussed: false, files: [], requestID: id)
+            (message.isShell, message.state) = (true, .held(holder))
+            messages.append(message)
+            onChange?()
+        }
+        return true
+    }
+
+    /// Why a shell command couldn't be tried again.
+    func notRun(_ id: String, _ why: String) {
+        guard let index = messages.firstIndex(where: { $0.id == id && $0.isShell }) else { return }
+        messages[index].takeover = nil
+        change(index, .failed(why))
+    }
+
+    /// The host doesn't know these requests. The shell commands among them never ran, unless one was sent just now.
+    func neverArrived(_ requests: Set<String>, through client: AtemSessionClient) -> Set<String> {
+        let lost = messages.filter { message in
+            guard message.isShell, requests.contains(message.requestID), let submitted = message.submitted else { return false }
+            return submitted.attachment != client.welcome?.attachment_gen || now() - submitted.at >= Self.patience
+        }
+        for message in lost {
+            guard let index = messages.firstIndex(where: { $0.id == message.id }) else { continue }
+            refuse(index, .failed(AtemSessionCommands.lost))
+        }
+        return Set(lost.map(\.requestID))
     }
 
     /// Takes back a message the host doesn't have yet. Its text and files go back into the box; the copies stay.
@@ -246,6 +301,7 @@ final class ChatFileSender: ObservableObject {
         case .menu, .failed: break
         default: return
         }
+        if messages[index].isShell { askAgain?(messages[index], client); return }
         let closes = messages[index].state == .menu || messages[index].closing != nil
         messages[index].closing = closes ? .init() : nil
         messages[index].state = .sending
@@ -286,7 +342,7 @@ final class ChatFileSender: ObservableObject {
         // One without files doesn't wait for another one's files.
         for hasFiles in [false, true] {
             if let index = messages.firstIndex(where: {
-                $0.state == .sending && $0.files.isEmpty != hasFiles
+                $0.state == .sending && !$0.isShell && $0.files.isEmpty != hasFiles
                     && $0.target.atem_device_id == context.device && $0.target.account_id == context.account
             }) { proceed(index, client, context) }
         }
@@ -298,6 +354,12 @@ final class ChatFileSender: ObservableObject {
               client.registry[message.target.session_id]?.state == "running" else {
             messages[index].given = false
             stop(index, "This agent isn’t running any more.")
+            return
+        }
+        if isChatCommand(text: message.text) {
+            // A discussion may write one. Tried again, it asks its owner.
+            messages[index].isShell = true
+            stop(index, AtemSessionCommands.chatReason("", "a ! command needs its confirmation"))
             return
         }
         if !message.files.isEmpty, message.text.first(where: { !$0.isWhitespace }) == "/" {
@@ -469,6 +531,7 @@ final class ChatFileSender: ObservableObject {
             && message.target.account_id == context.account {
             guard let index = messages.firstIndex(where: { $0.id == message.id }) else { continue }
             let record = client.journal.snapshot.requests.first { $0.requestId == message.requestID }
+            if message.isShell { followShell(index, record); continue }
             if let receipt = record?.receipt {
                 switch receipt.state {
                 case .rejected where receipt.detail == Self.menuOpen: refuse(index, .menu)
@@ -509,6 +572,23 @@ final class ChatFileSender: ObservableObject {
         }
     }
 
+    /// Nothing here sends a shell command a second time.
+    private func followShell(_ index: Int, _ record: AtemSessionRequestRecord?) {
+        if let receipt = record?.receipt {
+            switch receipt.state {
+            case .rejected: refuse(index, .failed(AtemSessionCommands.chatReason("", receipt.detail)))
+            case .outcome_unknown where receipt.detail == "write interrupted": refuse(index, .failed(Self.unclear))
+            case .completed, .outcome_unknown: arrived(request: messages[index].requestID)
+            case .accepted, .executing: change(index, .sent)
+            }
+        } else if let refusal = record?.refusal {
+            if refusal.code == "lease_held", let holder = refusal.controller {
+                messages[index].given = false
+                change(index, .held(holder))
+            } else { refuse(index, .failed(AtemSessionCommands.chatReason(refusal.code, refusal.detail))) }
+        }
+    }
+
     /// The host's words when a menu is in the way.
     private static let menuOpen = "a menu is open in the agent; close it, then send"
     private static let unclear = "It isn’t clear whether the agent got this message."
@@ -516,7 +596,7 @@ final class ChatFileSender: ObservableObject {
     private static let noCommands = "Commands can’t be sent from the chat yet."
 
     /// Of these the host gives only the code.
-    static func isCommand(_ text: String) -> Bool { ["/", "!"].contains(text.first { !$0.isWhitespace }) }
+    private static func isCommand(_ text: String) -> Bool { text.first { !$0.isWhitespace } == "/" }
 
     private static func sentence(_ detail: String) -> String { detail.prefix(1).uppercased() + detail.dropFirst() + "." }
 

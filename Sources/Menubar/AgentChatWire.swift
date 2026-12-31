@@ -48,12 +48,16 @@ struct AgentChatPart: Codable, Equatable {
     var reason: String?
     var questions: [AtemQuestion]?
     var plan: String?
-    /// Once the state is `answered`, one for each question.
+    /// Once the state is `answered`, one for each question. Also beside `answered_terminal`.
     var answers: [AtemAnswer]?
+    /// What a `!` command printed.
+    var text: String?
+    /// Only where the agent says it.
+    var exit_code: Int?
 
     var contentBytes: Int {
         if id == "atem:truncated", kind == "text", markdown == "\u{2026} (truncated)" { return 0 }
-        let textBytes = [markdown, name, summary, tool, note, plan].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+        let textBytes = [markdown, name, summary, tool, note, plan, text].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let ruleBytes = (always_rules ?? []).reduce(0) { total, rule in
             total + rule.rule_id.utf8.count + rule.label.utf8.count + rule.scope.utf8.count
         }
@@ -77,21 +81,25 @@ struct AgentChatPart: Codable, Equatable {
                     && Set($0.map(\.rule_id)).count == $0.count } == true
                 && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed", "answered"].contains(state ?? "")
                 && AtemApprovalRequest.validAsk(questions, plan, rules: always_rules)
-                && (state == "answered" ? questions.map { AtemAnswer.fit(answers ?? [], $0) } == true : answers == nil)
+                && (answers == nil ? state != "answered"
+                    : ["answered", "answered_terminal"].contains(state) && AtemAnswer.tell(answers ?? [], questions ?? []) && questions != nil)
                 && rule_id.map(AtemSessionWire.opaque) != false
                 && (state != "auto_allowed" || (rule_id != nil && always_rules?.isEmpty == true))
                 && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true, tabs: true) } != false
                 && reason.map { AtemApprovalRequest.closeReasons.contains($0) } != false
                 && (state != "pending" || reason == nil)
+        case "output":
+            return id == "output" && markdown == nil && name == nil && summary == nil
+                && text.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 16_384, newlines: true, tabs: true) } == true
         default: return false
         }
     }
 
     var historyBytes: Int {
-        let strings = [markdown, name, summary, tool, note, approval_id, rule_id, plan]
-        let text = strings.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+        let strings = [markdown, name, summary, tool, note, approval_id, rule_id, plan, text]
+        let words = strings.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let rules = (always_rules ?? []).reduce(0) { $0 + $1.rule_id.utf8.count + $1.label.utf8.count + $1.scope.utf8.count }
-        return id.utf8.count + (kind == "approval" ? 1024 : 64) + text + rules + askBytes
+        return id.utf8.count + (kind == "approval" ? 1024 : 64) + words + rules + askBytes
     }
 }
 
@@ -167,7 +175,7 @@ struct AgentChatWire: Codable, Equatable {
     var sequence: UInt64?
     var requestId: String?
     var messageId: String?
-    /// The user's message is a command of the agent's own, such as /compact.
+    /// The user's message is a command of the agent's own, such as /compact, or a shell command that begins with `!`.
     var command: Bool?
     var text: String?
     var state: String?
@@ -272,17 +280,30 @@ extension AgentChatWire {
         return FramedTask.parse(parts.compactMap(\.markdown).joined())
     }
 
-    /// The parts somebody sent, and a line for each note Claude Code put among them. What was run in its terminal is a tool.
+    /// The parts are ones a message like this may have.
+    var hasValidParts: Bool {
+        guard let parts, parts.count <= 2048, parts.allSatisfy(\.isValid), Set(parts.map(\.id)).count == parts.count else { return false }
+        return (role == "user" && command == true) || !parts.contains { $0.kind == "output" }
+    }
+
+    /// The first byte says so, as on the host.
+    static func isShell(_ text: String) -> Bool { text.utf8.first == UInt8(ascii: "!") }
+
+    /// A shell command somebody ran in the agent, without its `!`, and what it printed once that is known. Nil for every
+    /// other message.
+    var ran: (command: String, output: AgentChatPart?)? {
+        guard role == "user", command == true else { return nil }
+        let text = (parts ?? []).filter { $0.kind == "text" }.compactMap(\.markdown).joined(separator: "\n\n")
+        guard Self.isShell(text) else { return nil }
+        return (String(text.unicodeScalars.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines), parts?.first { $0.kind == "output" })
+    }
+
+    /// The parts somebody sent, and a line for each note Claude Code put among them. A shell command isn't one of them.
     var shown: (parts: [AgentChatPart], notes: [PromptNote]) {
         guard role == "user" else { return (parts ?? [], []) }
-        var notes: [PromptNote] = [], sent = parts ?? []
-        // Atem says in a part of its own that it cut a text short.
-        let text = sent.compactMap(\.markdown).joined(separator: "\n\n"), (ran, rest) = TerminalText.split(text)
-        if rest != text {
-            sent = ran.enumerated().map { AgentChatPart(id: "terminal-\($0.offset)", kind: "tool", name: $0.element.kind.rawValue, summary: $0.element.text) }
-                + [AgentChatPart(id: "rest", kind: "text", markdown: rest.trimmingCharacters(in: .whitespacesAndNewlines))] + sent.filter { $0.kind != "text" }
-        }
-        let parts = sent.compactMap { part -> AgentChatPart? in
+        guard ran == nil else { return ([], []) }
+        var notes: [PromptNote] = []
+        let shown = (parts ?? []).compactMap { part -> AgentChatPart? in
             guard part.kind == "text", let markdown = part.markdown else { return part }
             let split = PromptNote.split(markdown)
             notes += split.notes
@@ -290,7 +311,7 @@ extension AgentChatWire {
             part.markdown = split.words
             return split.words.isEmpty ? nil : part
         }
-        return (parts, notes)
+        return (shown, notes)
     }
 
     /// What its text parts say, without the framing and the notes, and without what an agent draws.
@@ -310,7 +331,31 @@ extension AgentChatWire {
     }
 }
 
+/// An MCP server's tool in words: `mcp__atem_agora_docs_mcp__search_docs` is “Agora Docs MCP”, and “Search docs” below
+/// what it was asked. Any other tool stays as it is.
+struct ToolWords: Equatable {
+    private(set) var name: String
+    private(set) var detail: String
+
+    init(_ tool: String, _ summary: String) {
+        (name, detail) = (tool, summary)
+        let parts = tool.components(separatedBy: "__")
+        guard parts.count > 2, parts[0] == "mcp" else { return }
+        // Atem's own mark on the servers it gives an agent.
+        let server = Self.split(parts[1].hasPrefix("atem_") || parts[1].hasPrefix("atem-") ? String(parts[1].dropFirst(5)) : parts[1])
+        let use = Self.split(parts.dropFirst(2).joined(separator: "_"))
+        guard !server.isEmpty, !use.isEmpty else { return }
+        name = server.map { $0.lowercased() == "mcp" ? "MCP" : Self.capital($0) }.joined(separator: " ")
+        detail = (summary.isEmpty || summary == tool ? "" : summary + "\n") + Self.capital(use.joined(separator: " "))
+    }
+
+    private static func split(_ text: String) -> [String] { text.split { $0 == "_" || $0 == "-" }.map(String.init) }
+    private static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+}
+
 extension AgentChatPart {
+    var toolWords: ToolWords { ToolWords(name ?? tool ?? "Approval", summary ?? "") }
+
     /// An agent's text, and between it what the agent draws.
     var canvasPieces: [CanvasBlocks.Piece] { kind == "text" ? CanvasBlocks.split(markdown ?? "") : [] }
 }

@@ -1,7 +1,10 @@
 package build.agora.astation_mobile
 
 import java.io.IOException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -46,6 +49,8 @@ class MobileHostLocksTest {
         var stores = 0
         /** Runs before a store is judged: what another device did meanwhile. */
         val meanwhile = ArrayDeque<() -> Unit>()
+        /** How long a store takes. */
+        var storing = 0L
         var failure: Exception? = null
         var readFailure: Exception? = null
 
@@ -62,6 +67,7 @@ class MobileHostLocksTest {
         override suspend fun hostLink(genesis: String, host: String) = MobileHostLink(connected = true, "same", copies, held)
 
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
+            delay(storing)
             meanwhile.removeFirstOrNull()?.invoke()
             failure?.let { throw it }
             stores += 1
@@ -375,6 +381,16 @@ class MobileHostLocksTest {
         station.held = core.signed(3, locked = false, auto = true, signer = "mgr-old")
         locks.unlock(host) { app.events += "granted" }
         assertEquals("a statement nobody can check is replaced", Triple(4, false, true), station.flags)
+    }
+
+    @Test fun anUnlockWaitsForTheLockThisPhoneIsSetting() = runBlocking {
+        station.storing = 150
+        val locking = launch { locks.lockByItself(host) }
+        yield()
+        locks.unlock(host) { app.events += "granted" }
+        locking.join()
+        assertEquals("the lock came first, and is cleared", listOf("stored", "stored", "granted"), app.events)
+        assertEquals(Triple(2, false, true), station.flags)
     }
 
     @Test fun nothingIsGrantedWhenTheClearingStatementIsntStored() = run {

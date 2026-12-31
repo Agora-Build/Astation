@@ -326,6 +326,10 @@ struct AtemSessionMessage: Codable, Equatable {
                     let ids = values.compactMap(\.string)
                     try AtemSessionWire.check(fields.count == 2 && ids.count == values.count && (1...10).contains(ids.count)
                         && Set(ids).count == ids.count && ids.allSatisfy(AtemSessionWire.uuid))
+                } else if let command = fields["command"] {
+                    guard case .object(let signed) = command else { throw AtemSessionJSON.Invalid.json }
+                    try AtemSessionWire.check(fields.count == 2 && signed.count == 2 && deliver == nil && AgentChatWire.isShell(text)
+                        && [signed["statement"], signed["signature"]].allSatisfy { $0?.string?.isEmpty == false })
                 } else { try AtemSessionWire.check(fields.count == 1) }
             } else if kind == "model" {
                 guard case .object(let fields) = payload!, let name = fields["model"]?.string else { throw AtemSessionJSON.Invalid.json }

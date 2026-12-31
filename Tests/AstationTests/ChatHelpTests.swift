@@ -45,6 +45,23 @@ final class ChatHelpTests: XCTestCase {
         XCTAssertEqual(ChatAction.lookUp.title(words: "the new\ndatabase image comes"), "Look Up “the new database image…”")
     }
 
+    func testAnMCPServersToolReadsInWords() {
+        let raw = "mcp__atem_agora_docs_mcp__algolia_search_index_docs_portal_en"
+        for (tool, summary, name, detail) in [
+            (raw, raw, "Agora Docs MCP", "Algolia search index docs portal en"),
+            (raw, "", "Agora Docs MCP", "Algolia search index docs portal en"),
+            (raw, "token server", "Agora Docs MCP", "token server\nAlgolia search index docs portal en"),
+            ("mcp__github__create__issue", "", "Github", "Create issue"),
+            ("mcp__atem-portal__list-projects", "", "Portal", "List projects"),
+            ("mcp__atem__status", "", "Atem", "Status"),
+            ("Bash", "npm test", "Bash", "npm test"), ("mcp__github", "", "mcp__github", ""),
+            ("mcp____x", "a", "mcp____x", "a"), ("my__mcp__tool", "", "my__mcp__tool", ""),
+        ] {
+            let words = ToolWords(tool, summary)
+            XCTAssertEqual([words.name, words.detail], [name, detail], tool)
+        }
+    }
+
     func testButtonsStandUnderAnswersOnly() throws {
         func message(_ role: String, _ kinds: String...) throws -> AgentChatWire {
             let parts: [[String: Any]] = kinds.enumerated().map { ["id": "p\($0.offset)", "kind": $0.element, "markdown": $0.element == "text" ? "Words" : ""] }

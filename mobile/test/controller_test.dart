@@ -558,13 +558,33 @@ void main() {
       );
       expect(
         latestLine([
-          message(
-            '',
+          message('Done.'),
+          ChatMessage(
+            id: 'shell',
             role: MessageRole.user,
-            tools: const [ToolActivity(title: 'Command', detail: 'echo hi')],
+            markdown: '!echo hi',
+            createdAt: clock,
+            command: true,
           ),
         ]),
         'Command: echo hi',
+      );
+      expect(
+        latestLine([
+          ChatMessage(
+            id: 'shell',
+            role: MessageRole.user,
+            markdown: '!echo hi',
+            createdAt: clock,
+            command: true,
+            output: const ShellOutput('hi\nthere\n', exitCode: 0),
+          ),
+        ]),
+        'Output: hi there',
+      );
+      expect(
+        latestLine([message('!important', role: MessageRole.user)]),
+        'You: !important',
       );
       expect(
         latestLine([message('2*3 and snake_case_name')]),

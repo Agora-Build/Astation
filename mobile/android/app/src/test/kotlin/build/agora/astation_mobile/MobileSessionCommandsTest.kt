@@ -1,6 +1,8 @@
 package build.agora.astation_mobile
 
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AtemException
@@ -19,7 +21,7 @@ internal class FakeCommandRequest(private val statement: CommandStatement, priva
     private val finished: MutableList<String>) : CommandRequestInterface {
     private val run get() = statement.run
     override fun statement() = statement
-    override fun statementBytes() = "statement:${run?.text ?: "on"}".toByteArray()
+    override fun statementBytes() = "${if (run?.inChat == true) "chat" else "statement"}:${run?.text ?: "on"}".toByteArray()
     override fun signRequest() = SignRequest("phone", SigningPurpose.COMMAND, true, "atem-command-v1", statementBytes(), null)
     override fun finish(signature: ByteArray): CredSigned {
         if (refusesSignature) throw AtemException.Invalid("bad_signature", "")
@@ -31,6 +33,9 @@ internal class FakeCommandRequest(private val statement: CommandStatement, priva
 /** A made-up client: it builds the statements and keeps what is sent. */
 internal class FakeCommandLink(private val name: String = "a") : MobileSessionCommandLink {
     val sent = mutableListOf<MobileCommandOperation>()
+    /** The first request, which ends the older connections, came. It isn't in [sent]. */
+    var isOpened = false
+        private set
     var refusal: Exception? = null
     var refusesSignature = false
     /** When each request was built. */
@@ -42,17 +47,21 @@ internal class FakeCommandLink(private val name: String = "a") : MobileSessionCo
     /** The ID of the last one's run. */
     val run get() = "run-$name${built.size}"
 
-    override fun commandsOnRequest(now: Long) = request(null, now)
-    override fun commandRunRequest(session: String, text: String, now: Long) = request(session to text, now)
-    private fun request(asked: Pair<String, String>?, now: Long): CommandRequestInterface {
+    override fun commandsOnRequest(now: Long) = FakeCommandRequest(statement(null, now), refusesSignature, finished)
+    override fun commandRunRequest(session: String, text: String, now: Long) =
+        FakeCommandRequest(statement(session to text, now), refusesSignature, finished)
+    override fun chatCommandRequest(session: String, text: String, now: Long) =
+        FakeCommandRequest(statement(session to text, now, UUID.randomUUID().toString()), refusesSignature, finished)
+    /** [id]: of a chat's message. */
+    private fun statement(asked: Pair<String, String>?, now: Long, id: String? = null): CommandStatement {
         refusal?.let { throw it }
         built += now
-        val statement = CommandStatement("account", "phone", "genie", "channel", now.toULong(), run,
-            asked?.let { (session, text) -> CommandRunStatement(session, "process", text) })
-        return FakeCommandRequest(says(statement), refusesSignature, finished)
+        return says(CommandStatement("account", "phone", "genie", "channel", now.toULong(), id ?: run,
+            asked?.let { (session, text) -> CommandRunStatement(session, "process", text, inChat = id != null) }))
     }
     override fun perform(operation: MobileCommandOperation): String {
         refusal?.let { throw it }
+        if (sent.isEmpty() && !isOpened && operation == MobileCommandOperation.Open(null)) { isOpened = true; return "$name-opening" }
         sent += operation
         return last
     }
@@ -672,6 +681,185 @@ class MobileSessionCommandsTest {
         assertEquals("", commands.page(s).draft)
         commands.receive(CommandMessage.Command(null, s, commandRun(link.run, "secret")))
         assertTrue(commands.page(s).runs.isEmpty())
+    }
+
+    // From the chat
+
+    /** What went to the sender: the text, the request and what was signed. */
+    private val given = mutableListOf<Triple<String, String, CredSigned>>()
+    private var takes = true
+    /** What the message that is tried again hears. */
+    private val refused = mutableListOf<String>()
+    private fun chat(text: String, files: Boolean = false, controls: Boolean = true, ready: Boolean = true, hold: () -> Boolean = { false }) =
+        MobileSessionCommands.Chat(s, text, "Genie", "Claude", files, controls, ready, { refused += it }, hold) { said, request, signed ->
+            takes && given.add(Triple(said, request, signed))
+        }
+
+    @Test fun aChatsCommandGoesAsItWasReadAndSigned() {
+        val commands = commands()
+        val before = link.sent.size
+        assertNull(commands.askInChat(chat("!cargo test  --all")))
+        val question = requireNotNull(commands.question)
+        assertEquals("!cargo test  --all", question.run?.text)
+        assertTrue("not before the owner's yes", given.isEmpty() && asked.isEmpty())
+        commands.confirmAsked()
+        val (text, request, signed) = given.single()
+        assertEquals("!cargo test  --all", text)
+        assertEquals("chat:!cargo test  --all" to "signature", String(signed.statement) to String(signed.signature))
+        assertEquals("the message has the run's ID", link.finished.single(), request)
+        assertTrue(MobileHostPairing.uuid(request))
+        assertEquals("!cargo test  --all", asked.single().second)
+        assertTrue(question.isSent)
+        assertNull(question.why)
+        assertNull(commands.question)
+        assertEquals("nothing for the CMD tab", before, link.sent.size)
+        assertEquals("", commands.page(s).draft)
+
+        // The same once more is another one.
+        assertNull(commands.askInChat(chat("!cargo test  --all")))
+        commands.confirmAsked()
+        assertNotEquals(request, given.last().second)
+    }
+
+    @Test fun aChatsCommandSaysWhyItCannotGoBeforeAnybodyIsAsked() {
+        fun why(commands: MobileSessionCommands, chat: MobileSessionCommands.Chat) =
+            commands.askInChat(chat).also { assertNull(commands.question) }
+        val commands = commands()
+        for ((chat, why) in listOf(
+            chat("!ls", controls = false) to "This device can’t control this host.",
+            chat("!ls", files = true) to "A ! command can’t have files.",
+            chat("!ls\n!pwd") to "A ! command is one line.",
+            chat("!") to "Write a command after the !.",
+            chat("!  ") to "Write a command after the !.",
+            chat("!" + "a".repeat(16_384)) to "This command is too long. It can have up to 16 KB.",
+            chat("!ls \u001B[31m") to "This text has hidden control characters, so it can’t run.",
+            chat("!ls \u202E") to "This text has hidden characters, so it can’t run.",
+            chat("!ls", ready = false) to "A ! command runs only while Claude is ready.",
+            chat("!ls\n!pwd", files = true, ready = false) to "A ! command is one line.",
+        )) {
+            assertEquals(why, why(commands, chat))
+            assertEquals(why, refused.last())
+        }
+        assertEquals("Commands are off on Genie. Switch them on, on the host’s page.", why(commands(on = false), chat("!ls", ready = false)))
+        assertEquals("Commands are off on Genie. A manager can switch them on, on the host’s page.",
+            why(commands(on = false, manages = false), chat("!ls", files = true)))
+        assertEquals("the host hasn't said it yet", "Not connected to Genie.", why(commands(on = null), chat("!ls")))
+        commands.connected(link, "runtime-1", offered = false, manages = true)
+        assertEquals("This host can’t run commands.", why(commands, chat("!ls")))
+        commands.disconnected()
+        assertEquals("Not connected to Genie.", why(commands, chat("!ls", controls = false)))
+        assertTrue(asked.isEmpty() && given.isEmpty())
+    }
+
+    @Test fun takingOverComesBeforeTheQuestion() {
+        val commands = commands()
+        var held = 0
+        assertNull(commands.askInChat(chat("!ls") { held++ == 0 }))
+        assertNull("it waits in the chat", commands.question)
+        assertNull(commands.askInChat(chat("!ls") { held++ == 0 }))
+        assertNotNull("its owner takes over", commands.question)
+        assertEquals(2, held)
+        commands.cancelQuestion()
+        assertNotNull("a command that can't run says why first", commands.askInChat(chat("!ls", ready = false) { held++; true }))
+        assertEquals(2, held)
+        assertEquals(1, refused.size)
+    }
+
+    @Test fun aNewConnectionEndsTheOlderOnesFirst() {
+        val commands = commands(on = null)
+        val next = FakeCommandLink("b")
+        commands.connected(next, "runtime-1", offered = true, manages = true)
+        assertTrue(next.isOpened && next.sent.isEmpty())
+        assertTrue("commands may be off there", commands.refused("b-opening", "forbidden", "commands are off on this host"))
+        val without = FakeCommandLink("c")
+        commands.connected(without, "runtime-1", offered = false, manages = true)
+        assertFalse(without.isOpened)
+    }
+
+    @Test fun whatTheHostTakesForACommandOfTheChat() {
+        for (text in listOf("!ls", "!", "!!", " !ls", "\n\t!ls", "\u00a0\u200b !ls", "\u2028!ls", "\ufeff!ls", "\u200e!ls", "\udb40\udc01!ls", "\u2800!ls", "\u3164!ls",
+            "\uffa0!ls", "\u115f!ls", "\u1160!ls", "\u034f!ls", "\u17b4!ls", "\u180b!ls", "\ufe0f!ls", "\udb40\udd00!ls", " \u2800\ufe0f\n\u3164!ls"))
+            assertTrue(JSONObject.quote(text), MobileSessionCommands.isInChat(text))
+        for (text in listOf("", " \u2800\n", "ls", "ls !", "\u2800ls!", "/config", "\\!ls", "\u001b!ls", "\uff01ls", "\u00a1ls"))
+            assertFalse(JSONObject.quote(text), MobileSessionCommands.isInChat(text))
+    }
+
+    @Test fun otherSpacesInAChatsCommandBecomeOrdinaryOnes() {
+        val commands = commands()
+        assertNull(commands.askInChat(chat(" !ls\u00A0-la ")))
+        commands.confirmAsked()
+        assertEquals("!ls -la", given.single().first)
+        assertEquals("chat:!ls -la", String(given.single().third.statement))
+    }
+
+    @Test fun aNoAndCancelSendNothingFromTheChat() {
+        val commands = commands()
+        commands.askInChat(chat("!ls"))
+        val cancelled = requireNotNull(commands.question)
+        commands.cancelQuestion()
+        commands.askInChat(chat("!ls"))
+        val declined = requireNotNull(commands.question)
+        answer = { null }
+        commands.confirmAsked()
+        for (question in listOf(cancelled, declined)) assertEquals(false to null, question.isSent to question.why)
+        assertTrue(given.isEmpty() && refused.isEmpty())
+    }
+
+    @Test fun whatEndsAChatsQuestionSaysWhy() {
+        fun why(during: Boolean = false, end: (MobileSessionCommands) -> Unit): String? {
+            val commands = commands()
+            assertNull(commands.askInChat(chat("!ls")))
+            val question = requireNotNull(commands.question)
+            if (during) { beforeAnswer = { end(commands) }; commands.confirmAsked(); beforeAnswer = {} } else end(commands)
+            assertNull(commands.question)
+            assertFalse(question.isSent)
+            assertNull("the CMD tab says nothing of it", commands.page(s).note)
+            assertEquals(question.why, refused.last())
+            return question.why
+        }
+        for (during in listOf(false, true)) {
+            assertEquals("The connection was lost before this ran.", why(during) { it.disconnected() })
+            assertEquals("Commands are off on this host.", why(during) { it.receive(CommandMessage.Commands(null, false)) })
+        }
+        takes = false
+        assertEquals("This didn’t work. Try again.", why { it.confirmAsked() })
+        takes = true
+        link.says = { it.copy(run = it.run?.copy(processGen = "another")) }
+        val commands = commands()
+        commands.askInChat(chat("!ls"))
+        link.says = { it }
+        val question = requireNotNull(commands.question)
+        commands.confirmAsked()
+        assertEquals("The agent was started again. Try again.", question.why)
+        assertTrue(given.isEmpty())
+    }
+
+    @Test fun whyAChatsCommandDidNotRun() {
+        for ((detail, words) in listOf(
+            null to "The connection was lost before this ran.",
+            "commands are off on this host" to "Commands are off on this host.",
+            "a ! command needs all five permissions" to "This needs all five permissions.",
+            "a ! command needs its confirmation" to "This needs your confirmation. Try again.",
+            "a ! command starts with the !" to "A ! command starts with the !.",
+            "a ! command is empty" to "Write a command after the !.",
+            "a command is one line" to "A ! command is one line.",
+            "a ! command takes no files" to "A ! command can’t have files.",
+            "a ! command never waits" to "A ! command never waits. Try again.",
+            "the agent is busy; wait for the current turn to finish" to "The agent is working. Try again when it is ready.",
+            "a task is running; send when it ends" to "A task is running. Try again when it ends.",
+            "an approval is waiting; answer it, then send" to "An approval comes first. Answer it, then try again.",
+            "the agent is asking a question in the terminal; answer it there, then send" to
+                "A question in the terminal comes first. Answer it there, then try again.",
+            "a menu is open in the agent; close it, then send" to "The agent has a menu open. Close it, then try again.",
+            "the terminal has unsent input; finish or clear it there" to
+                "Text is typed in the terminal. Send or clear it there, then try again.",
+            "other messages wait" to "Other messages wait. Try again when the agent has them.",
+            "busy" to "A ! command runs only while the agent is ready.",
+            "confirmed too long ago" to "That took too long. Run it again.",
+            "the signature doesn't fit" to "The signature didn’t fit. Try again.",
+            "session_closed" to "This agent has stopped.",
+            "anything else" to "This didn’t work. Try again.",
+        )) assertEquals(words, MobileSessionCommands.reasonInChat(detail))
     }
 
     // Words

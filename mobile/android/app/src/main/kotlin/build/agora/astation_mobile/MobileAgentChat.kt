@@ -42,7 +42,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var before: String? = null
     private val pageRows = linkedMapOf<String, Row>()
     private val order = mutableListOf<String>()
-    private data class Row(val value: Map<String, Any>, val said: Said, val bytes: Int, val predecessor: String?, val sequence: Long)
+    private data class Row(val value: Map<String, Any?>, val said: Said, val bytes: Int, val predecessor: String?, val sequence: Long)
     private val messages = mutableMapOf<String, Row>()
     private var total = 0
     private var received = 0
@@ -319,7 +319,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
         }
     }
 
-    private fun presentMessage(id: String, data: JSONObject): Pair<Map<String, Any>, Said> {
+    private fun presentMessage(id: String, data: JSONObject): Pair<Map<String, Any?>, Said> {
         val role = data.getString("role")
         require(role == "user" || role == "assistant")
         val (created, at) = when (val value = data.get("createdAt")) {
@@ -332,6 +332,8 @@ internal class MobileAgentChat(val session: String, val process: String, private
         val text = mutableListOf<String>()
         val tools = mutableListOf<Map<String, String>>()
         val asks = mutableListOf<Map<String, Any?>>()
+        val isCommand = data.opt("command") == true
+        var output: Map<String, Any?>? = null
         var textBytes = 0
         val used = mutableListOf<MobileTalkContext.Tool>()
         for (i in 0 until parts.length()) {
@@ -342,6 +344,10 @@ internal class MobileAgentChat(val session: String, val process: String, private
             when {
                 ask != null -> if (asks.size < 64) asks.add(ask)
                 kind == "text" -> text.add(part.getString("markdown"))
+                kind == "output" -> {
+                    require(output == null && role == "user" && isCommand)
+                    output = shellOutput(part)
+                }
                 kind == "tool" || kind == "approval" -> if (tools.size < 64) {
                     val title = ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096)
                     val detail = part.getString("summary").take(4096)
@@ -353,9 +359,18 @@ internal class MobileAgentChat(val session: String, val process: String, private
         val markdown = text.joinToString("\n\n")
         require(textBytes <= 131_072)
         val files = presentFiles(data.optJSONArray("files"))
+        // A shell command isn't something that was said.
+        val said = if (isCommand && markdown.startsWith("!")) "" else markdown
         return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "asks" to asks, "files" to files,
-            "command" to (data.opt("command") == true)) to
-            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
+            "command" to isCommand, "output" to output) to
+            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, said, used, files.map { it["name"] as String })
+    }
+
+    /** What a `!` command printed, and how it ended where the agent says so. */
+    private fun shellOutput(part: JSONObject): Map<String, Any?> {
+        require(part.opt("id") == "output")
+        val code = if (part.has("exit_code")) part.get("exit_code").also { require(it is Int || it is Long) } else null
+        return mapOf("text" to boundedText(part, "text", 0, 16_384, "\n\t"), "exitCode" to code)
     }
 
     private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {

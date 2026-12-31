@@ -51,7 +51,11 @@ private final class FakeCore: RemoteChannelCore {
     }
     func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
         commandTimes.append(now)
-        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", text: text))
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", text: text, inChat: false))
+    }
+    func chatCommandRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        commandTimes.append(now)
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", text: text, inChat: true))
     }
     func disconnect() { disconnects += 1; isClosed = true }
 }
@@ -159,12 +163,15 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(request.statement().run?.text, "ls\n-la")
         h.now = 900
         XCTAssertNil(try h.channel.commandsOnRequest().statement().run)
-        XCTAssertEqual(h.core.commandTimes, [100, 900], "by the clock the welcome was heard with")
+        let chat = try h.channel.chatCommandRequest(session: "s", text: "!ls").statement().run
+        XCTAssertEqual(chat, CommandRunStatement(sessionId: "s", processGen: "process", text: "!ls", inChat: true))
+        XCTAssertEqual(h.core.commandTimes, [100, 900, 900], "by the clock the welcome was heard with")
         let signed = try request.finish(signature: Data("signature".utf8))
         XCTAssertEqual(try h.channel.perform(.commandRun(signed)), "request-1")
         XCTAssertEqual(h.core.operations, [.commandRun(CredSigned(statement: Data("ls\n-la".utf8), signature: Data("signature".utf8)))])
         h.channel.disconnect()
         XCTAssertThrowsError(try h.channel.commandsOnRequest())
+        XCTAssertThrowsError(try h.channel.chatCommandRequest(session: "s", text: "!ls"))
     }
 
     /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
@@ -202,6 +209,7 @@ final class RemoteAgentChannelTests: XCTestCase {
         }
         XCTAssertThrowsError(try h.channel.commandsOnRequest()) { XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly) }
         XCTAssertThrowsError(try h.channel.commandRunRequest(session: "s", text: "ls")) { XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly) }
+        XCTAssertThrowsError(try h.channel.chatCommandRequest(session: "s", text: "!ls")) { XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly) }
         XCTAssertTrue(h.core.operations.isEmpty)
         XCTAssertEqual(h.channel.phase, .ready)
         let sent = h.sent.count

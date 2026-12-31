@@ -924,7 +924,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "switchTalk" -> { call.argument<Map<*, *>>("target")?.let(discussion::switchTo); result.success(null) }
             "rememberTalk" -> { discussion.remember(call.argument<List<*>>("rounds").orEmpty()); result.success(null) }
             "allowTalkChat" -> { discussion.allowChat(call.argument<Boolean>("allowed") == true); result.success(null) }
-            "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
+            "showCommands", "hideCommands", "typeCommand", "askCommand", "askInChat", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
             "commandAppeared", "commandMessage", "commandText" -> commands(call, result)
             "folder" -> when (val name = call.argument<String>("name")) {
                 "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
@@ -1183,6 +1183,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "hideCommands" -> commands.hide(host, session)
             "typeCommand" -> commands.type(host, session, call.argument<String>("text").orEmpty(), call.argument<Int>("number") ?: 0)
             "askCommand" -> commands.ask(host, call.argument<String>("session"))
+            "askInChat" -> {
+                val name = call.argument<String>("name").orEmpty()
+                val again = call.argument<String>("again")
+                val workspace = agentWorkspaces[host]?.takeIf { it.online }
+                val chat = runCatching {
+                    workspace?.command(requireNotNull(call.argument<Map<*, *>>("target")), call.argument<String>("text").orEmpty(),
+                        name, call.argument<String>("agent").orEmpty(), call.argument<Boolean>("files") == true, again)
+                }.getOrNull()
+                if (chat != null) return result.success(commands.askInChat(host, chat))
+                val why = if (workspace == null) "Not connected to $name." else MobileSessionCommands.STOPPED
+                again?.let { fileSender.notRun(it, why) }
+                return result.success(why)
+            }
             "confirmCommand" -> {
                 val names = MobileCommands.Names(call.argument<String>("name").orEmpty(), call.argument<String>("chat").orEmpty())
                 accountScope.launch { commands.confirm(host, call.argument<String>("question").orEmpty(), names) }

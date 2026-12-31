@@ -51,11 +51,6 @@ class MobileChatTextTest {
             "$done\n$done\nIs it done?" to "Is it done?",
             "Is it done?\n<system-reminder>\nnote\n</system-reminder>" to "Is it done?",
             "Why does this crash?\n<command-palette open />\nTell me" to "Why does this crash?\n<command-palette open />\nTell me",
-            // What was run in the agent's terminal, and what it printed.
-            "<bash-input> echo '&lt;' && ls</bash-input>" to "",
-            "\n<bash-stdout>Started.\n</bash-stdout><bash-stderr>\nno disk\n</bash-stderr>" to "",
-            "<bash-stdout>cut short by Atem" to "",
-            "<bash-input>ls</bash-input>\nIs it done?" to "Is it done?",
             "What is <bash-input>ls</bash-input>?" to "What is <bash-input>ls</bash-input>?",
         )) assertEquals(text, words, users(text))
         assertEquals("the agent's own words stay as they are", done, MobileChatText.written(byUser = false, "$done\n"))
@@ -63,7 +58,6 @@ class MobileChatTextTest {
 
     @Test fun tagsThatNeverCloseDontHoldUpTheChat() {
         val started = System.nanoTime()
-        users("<bash-stdout>\n".repeat(25_000))
         users("<system-reminder\n".repeat(15_000))
         assertTrue(System.nanoTime() - started < 2_000_000_000)
     }

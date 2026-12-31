@@ -131,6 +131,49 @@ void main() {
     await close();
   });
 
+  test('an MCP server\'s tool reads in words', () {
+    const raw = 'mcp__atem_agora_docs_mcp__algolia_search_index_docs_portal_en';
+    const use = 'Algolia search index docs portal en';
+    for (final (tool, summary, name, detail) in [
+      (raw, raw, 'Agora Docs MCP', use),
+      (raw, '', 'Agora Docs MCP', use),
+      (raw, 'token server', 'Agora Docs MCP', 'token server\n$use'),
+      ('mcp__github__create__issue', '', 'Github', 'Create issue'),
+      ('mcp__atem-portal__list-projects', '', 'Portal', 'List projects'),
+      ('mcp__atem__status', '', 'Atem', 'Status'),
+      ('Bash', 'npm test', 'Bash', 'npm test'),
+      ('mcp__github', '', 'mcp__github', ''),
+      ('mcp____x', 'a', 'mcp____x', 'a'),
+      ('my__mcp__tool', '', 'my__mcp__tool', ''),
+    ]) {
+      final shown = ToolActivity.fromJson({'title': tool, 'detail': summary});
+      expect([shown.title, shown.detail], [name, detail], reason: tool);
+    }
+  });
+
+  testWidgets('what an MCP server was asked stands beside its name', (
+    tester,
+  ) async {
+    final close = await _show(tester, [
+      _message('u', MessageRole.user, 'Search the docs'),
+      _message('a', MessageRole.assistant, 'I will search.', [
+        ToolActivity.fromJson(const {
+          'title': 'mcp__atem_agora_docs_mcp__search_docs',
+          'detail': 'token server',
+        }),
+      ]),
+    ]);
+    final name = find.text('Agora Docs MCP');
+    expect(name, findsOneWidget);
+    expect(tester.getSize(name).height, lessThan(24));
+    final asked = find.textContaining('token server');
+    expect(tester.widget<Text>(asked).maxLines, 1);
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    expect(find.text('token server\nSearch docs'), findsOneWidget);
+    await close();
+  });
+
   testWidgets('a note from Claude Code is a line, not the owner\'s message', (
     tester,
   ) async {
@@ -191,43 +234,95 @@ void main() {
     );
   });
 
-  testWidgets(
-    'a command from the terminal shows as one, not as the owner\'s message',
-    (tester) async {
-      ChatMessage sent(String id, String text) =>
-          _message(id, MessageRole.user, text).withoutNotes!;
+  group('a shell command', () {
+    ChatMessage ran(String text, [ShellOutput? output]) => ChatMessage(
+      id: text,
+      role: MessageRole.user,
+      markdown: text,
+      createdAt: DateTime(2026, 12, 28, 12, 51),
+      command: true,
+      output: output,
+    );
+    final red = const Color(0xFFF2A79D);
+    Color? colour(WidgetTester tester, String text) =>
+        tester.widget<Text>(find.text(text)).style?.color;
+
+    testWidgets('shows as one, not as the owner’s message', (tester) async {
       final close = await _show(tester, [
-        sent('i', '<bash-input> bash ~/x/check.sh</bash-input>'),
-        sent(
-          'o',
-          '<bash-stdout>Started.\nIt takes 4 minutes.</bash-stdout>'
-              '<bash-stderr>no disk</bash-stderr>',
+        ran(
+          '!bash ~/x/check.sh',
+          const ShellOutput('Started.\nIt takes\t4 minutes.\n\n', exitCode: 0),
         ),
         _message('a', MessageRole.assistant, 'I will wait.'),
-        sent('l', '<bash-stdout>${'line\n' * 11}the end</bash-stdout>'),
+        ran('! make', ShellOutput('${'line\n' * 11}the end', exitCode: 1)),
       ]);
-      expect(find.textContaining('bash-'), findsNothing);
       // Only the agent's answer is a message.
       expect(find.byType(MarkdownBody), findsOneWidget);
-      expect(find.bySemanticsLabel('Command'), findsOneWidget);
+      expect(find.textContaining('You sent'), findsNothing);
+      expect(find.bySemanticsLabel('Command'), findsNWidgets(2));
       expect(find.text('bash ~/x/check.sh'), findsOneWidget);
-      expect(find.text('Started.\nIt takes 4 minutes.'), findsOneWidget);
-      expect(find.text('no disk'), findsOneWidget);
-      // One card, though they are two messages.
-      final cards = find.byType(SelectionArea);
-      expect(
-        tester.getTopLeft(cards.at(1)).dy -
-            tester.getBottomLeft(cards.first).dy,
-        lessThan(8),
-      );
+      expect(find.text('Started.\nIt takes        4 minutes.'), findsOneWidget);
+      expect(find.text('make'), findsOneWidget);
+      expect(colour(tester, 'Exit 1'), red);
+      expect(find.text('Exit 0'), findsNothing);
 
       expect(find.textContaining('the end'), findsNothing);
       await tester.tap(find.text('Show all'));
       await tester.pumpAndSettle();
       expect(find.textContaining('the end'), findsOneWidget);
       await close();
-    },
-  );
+    });
+
+    testWidgets(
+      'says when it printed nothing, and stands alone when that isn’t '
+      'known',
+      (tester) async {
+        final close = await _show(tester, [
+          ran('!true', const ShellOutput('')),
+          ran('!false', const ShellOutput('\n  \n', exitCode: 1)),
+          ran('!wc', const ShellOutput('\n  12  a.txt\n\n')),
+          ran('!sleep 100'),
+        ]);
+        expect(find.text('No output'), findsNWidgets(2));
+        expect(find.text('Exit 1'), findsOneWidget);
+        expect(find.text('  12  a.txt'), findsOneWidget);
+        expect(find.text('sleep 100'), findsOneWidget);
+        expect(find.text('Running'), findsNothing);
+        await close();
+      },
+    );
+
+    testWidgets('runs until its output is there', (tester) async {
+      Future<void> show(ChatMessage message) async {
+        final gateway = PreviewGateway(signedIn: true);
+        final controller = WorkspaceController(gateway);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MessageView(
+                message: message,
+                provider: 'claude',
+                controller: controller,
+                writing: true,
+              ),
+            ),
+          ),
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await gateway.dispose();
+        });
+      }
+
+      await show(ran('!cargo test'));
+      expect(find.text('Running'), findsOneWidget);
+      // The agent answers now.
+      await show(ran('!cargo test', const ShellOutput('ok')));
+      expect(find.text('Running'), findsNothing);
+      expect(find.text('ok'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
 
   testWidgets('a long message starts folded', (tester) async {
     final long = '${'word ' * 400}end of it';

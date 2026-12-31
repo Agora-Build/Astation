@@ -834,23 +834,29 @@ void main() {
   test('an item of today shows its time, and an earlier one its date too', () {
     const dates = DefaultMaterialLocalizations();
     final now = DateTime(2026, 12, 24, 23, 5);
+    // The zone the tests run in.
+    final zone = now.timeZoneName;
+    expect(zone, isNotEmpty);
     expect(
       activityTime(DateTime(2026, 12, 24, 22, 41), now, dates),
-      '10:41 PM',
+      '10:41 PM $zone',
     );
     expect(
       activityTime(DateTime(2026, 12, 24, 22, 41), now, dates, use24Hour: true),
-      '22:41',
+      '22:41 $zone',
     );
-    expect(activityTime(DateTime(2026, 12, 24, 0, 0), now, dates), '12:00 AM');
+    expect(
+      activityTime(DateTime(2026, 12, 24, 0, 0), now, dates),
+      '12:00 AM $zone',
+    );
     expect(
       activityTime(DateTime(2026, 12, 23, 22, 41), now, dates),
-      'Dec 23 · 10:41 PM',
+      'Dec 23 · 10:41 PM $zone',
     );
     // The same time, however it is written.
     expect(
       activityTime(DateTime(2026, 12, 24, 22, 41).toUtc(), now, dates),
-      '10:41 PM',
+      '10:41 PM $zone',
     );
   });
 

@@ -10,6 +10,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.atem_client_ffi.CredSigned
 
 class MobileChatFilesTest {
     @get:Rule val folder = TemporaryFolder()
@@ -24,6 +25,7 @@ class MobileChatFilesTest {
     private class Host : MobileChatFileHost {
         class Asked(val id: String, val op: String, val file: String, val size: Long = 0, val offset: Long = 0, val piece: ByteArray? = null)
         class Prompt(val request: String, val text: String, val files: List<String>, val takeover: Boolean)
+        class Run(val request: String, val text: String, val command: CredSigned, val takeover: MobileController?)
 
         var time = 0L
         val renamed = mutableListOf<Pair<String, String>>()
@@ -60,6 +62,14 @@ class MobileChatFilesTest {
             became(request, "pending")
             return true
         }
+        val runs = mutableListOf<Run>()
+        var takesRuns = true
+        override fun run(target: MobileChatTarget, request: String, text: String, command: CredSigned, takeover: MobileController?): Boolean {
+            if (!takesRuns) return false
+            runs += Run(request, text, command, takeover)
+            became(request, "pending")
+            return true
+        }
         override fun request(id: String) = records[id]
         var menu = false
         var control: Boolean? = null
@@ -67,6 +77,8 @@ class MobileChatFilesTest {
         val closing = mutableListOf<String>()
         override fun menuOpen(target: MobileChatTarget) = menu
         override fun controls(target: MobileChatTarget) = control
+        var controller: MobileController? = null
+        override fun controller(target: MobileChatTarget) = controller
         override fun takeControl(target: MobileChatTarget, takeover: Boolean) { closing += if (takeover) "take over" else "control" }
         override fun closeMenu(target: MobileChatTarget): String { closing += "close"; return "close-${closing.size}" }
 
@@ -531,7 +543,7 @@ class MobileChatFilesTest {
     private val another = "99999999-9999-4999-8999-999999999999"
 
     @Test fun onlyAMessageMayWaitOnTheHost() {
-        assertEquals(listOf("queue", "queue", null), listOf("Go on", "!ls", "/compact").map { MobileAgentPrompts.delivery(listOf("chat.queue"), it) })
+        assertEquals(listOf("queue", null, null), listOf("Go on", "!ls", "/compact").map { MobileAgentPrompts.delivery(listOf("chat.queue"), it) })
         assertNull(MobileAgentPrompts.delivery(listOf("chat.send_acquire"), "Go on"))
     }
 
@@ -685,7 +697,7 @@ class MobileChatFilesTest {
     }
 
     @Test fun aCommandSaysThatTheChatDoesNotTakeIt() {
-        for ((text, reason) in listOf("/model" to "Commands can’t be sent from the chat yet.", " !ls" to "Commands can’t be sent from the chat yet.",
+        for ((text, reason) in listOf("/model" to "Commands can’t be sent from the chat yet.",
             "Run it" to "The host didn’t take this message. Try again.")) {
             val host = Host()
             host.sender.send(text, emptyList(), target, host)
@@ -781,6 +793,179 @@ class MobileChatFilesTest {
         host.became(host.prompts[0].request, "completed", "sent as a command")
         host.sender.advance(host)
         assertEquals("only the first one waits", 1, host.sender.messages.size)
+    }
+
+    // `!` commands
+
+    private val signed = CredSigned("statement".toByteArray(), "signature".toByteArray())
+    /** Sends one that the owner confirmed. */
+    private fun Host.run(request: String, text: String = "!ls", again: String? = null) = sender.run(text, request, signed, target, this, again)
+
+    @Test fun aConfirmedCommandGoesAtOnceAndOnce() {
+        val host = Host()
+        host.run("run-1")
+        val run = host.runs.single()
+        assertEquals(listOf("run-1", "!ls", signed, null), listOf(run.request, run.text, run.command, run.takeover))
+        assertEquals(MobileChatFileSender.State.Sending, host.message.state)
+        assertFalse("the host may have it", host.message.canCancel)
+        assertTrue(host.sender.hasUnderway(target))
+        for (step in 1..3) { host.time += 1_000; host.sender.advance(host) }
+        host.reconnect()
+        host.time += 1_000
+        host.sender.advance(host)
+        assertEquals("sending", MobileChatFileRows { null }.row(host.message, reached = false)["state"])
+        host.became("run-1", "completed", "sent as a command")
+        host.sender.advance(host)
+        assertTrue(host.sender.messages.isEmpty())
+        assertFalse(host.sender.hasUnderway(target))
+        assertEquals("never twice, and never as a plain message", 1 to 0, host.runs.size to host.prompts.size)
+    }
+
+    @Test fun aCommandThatNeverArrivedCanBeConfirmedAgain() {
+        val host = Host()
+        host.run("run-1")
+        host.reconnect()
+        host.sender.advance(host)
+        host.became("run-1", "refused") // The journal's word for a request the host doesn't know.
+        host.sender.advance(host)
+        assertEquals(failed("The connection was lost before this ran."), host.message.state)
+        val id = host.message.id
+        host.sender.retry(id, takeover = false, through = host)
+        host.time += 60_000
+        host.sender.advance(host)
+        assertEquals("not without the owner", 1, host.runs.size)
+        host.run("run-2", again = id)
+        assertEquals(listOf("run-1", "run-2"), host.runs.map { it.request })
+        assertEquals("the same message", id, host.sender.messages.single().id)
+        host.became("run-2", "accepted")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Sent, host.message.state)
+        host.sender.arrived("run-2")
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun aRefusedCommandSaysWhyInOurWords() {
+        for (status in listOf("refused", "rejected")) {
+            val host = Host()
+            host.run("run-1")
+            host.became("run-1", status, "the terminal has unsent input; finish or clear it there")
+            host.sender.advance(host)
+            assertEquals(failed("Text is typed in the terminal. Send or clear it there, then try again."), host.message.state)
+            assertEquals("!ls", host.sender.cancel(host.message.id, host)?.text)
+        }
+        val host = Host()
+        host.run("run-1")
+        host.became("run-1", "refused", "a menu is open in the agent; close it, then send")
+        host.sender.advance(host)
+        assertEquals("no Close Menu and Send", failed("The agent has a menu open. Close it, then try again."), host.message.state)
+        host.became("run-1", "refused", "files_not_ready")
+        host.sender.advance(host)
+        assertEquals(1, host.runs.size)
+    }
+
+    @Test fun aDiscussionStartsNoCommand() {
+        val host = Host()
+        val id = host.sender.send(" !ls", emptyList(), target, host, discussed = true)
+        assertTrue("nothing goes to the host", host.runs.isEmpty() && host.prompts.isEmpty())
+        assertEquals(failed("This needs your confirmation. Try again."), host.message.state)
+        host.sender.retry(id, takeover = false, through = host)
+        assertEquals("only as a command", failed("This needs your confirmation. Try again."), host.message.state)
+        // Its owner can.
+        host.run("run-1", again = id)
+        assertEquals(listOf("run-1") to id, host.runs.map { it.request } to host.sender.messages.single().id)
+    }
+
+    @Test fun aCommandWaitsForItsReceipt() {
+        val unclear = failed("It isn’t clear whether the agent got this message.")
+        val host = Host()
+        host.run("run-1")
+        host.time = 60_000
+        host.sender.advance(host)
+        assertEquals("the journal asks for it", MobileChatFileSender.State.Sending, host.message.state)
+        assertFalse(host.message.canCancel)
+        host.became("run-1", "completed", "sent as a command")
+        host.sender.advance(host)
+        assertTrue("its late answer", host.sender.messages.isEmpty())
+        host.run("run-2")
+        host.became("run-2", "outcome_unknown", "write interrupted")
+        host.sender.advance(host)
+        assertEquals(unclear, host.message.state)
+        host.run("run-3", again = host.message.id)
+        host.sender.forgotten(target)
+        assertEquals(unclear, host.message.state)
+    }
+
+    @Test fun aCommandForAnAgentAnotherDeviceControlsWaitsForItsOwner() {
+        val host = Host()
+        assertFalse("nobody else controls it", host.sender.hold("!ls", target, host, again = null))
+        assertTrue(host.sender.messages.isEmpty())
+        val another = MobileController("99999999-9999-4999-8999-999999999999", 7)
+        host.controller = another
+        assertTrue(host.sender.hold("!ls", target, host, again = null))
+        assertEquals("held", MobileChatFileRows { null }.row(host.message, reached = true)["state"])
+        host.time += 60_000
+        host.sender.advance(host)
+        assertTrue("nothing goes to the host", host.runs.isEmpty() && host.prompts.isEmpty())
+        val id = host.message.id
+        assertFalse("its owner takes over", host.sender.hold("!ls", target, host, again = id))
+        host.run("run-1", again = id)
+        assertEquals(another, host.runs.single().takeover)
+        assertEquals(id, host.sender.messages.single().id)
+
+        // One that failed for another reason waits too, and one that waits goes back into the box.
+        host.became("run-1", "refused", "busy")
+        host.sender.advance(host)
+        assertTrue(host.sender.hold("!ls", target, host, again = id))
+        assertEquals(MobileChatFileSender.State.Held, host.message.state)
+        assertEquals("!ls", host.sender.cancel(id, host)?.text)
+    }
+
+    @Test fun takingOverACommandNamesTheDeviceThatStoppedIt() {
+        val host = Host()
+        val another = MobileController("99999999-9999-4999-8999-999999999999", 7)
+        host.run("run-1")
+        host.records["run-1"] = MobilePromptJournal.Record("run-1", target.session, target.process, "digest", "takeoverRequired", controller = another.session, epoch = another.epoch)
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Held, host.message.state)
+        host.sender.retry(host.message.id, takeover = true, through = host)
+        assertEquals("only once it is confirmed again", 1, host.runs.size)
+        host.run("run-2", again = host.message.id)
+        assertEquals("run-2" to another, host.runs.last().let { it.request to it.takeover })
+
+        // Its yes came to nothing. What stopped it is forgotten then.
+        host.became("run-2", "takeoverRequired")
+        host.sender.advance(host)
+        host.sender.notRun(host.message.id, "Not connected to Genie.")
+        assertEquals(failed("Not connected to Genie."), host.message.state)
+        host.run("run-3", again = host.message.id)
+        assertNull(host.runs.last().takeover)
+    }
+
+    @Test fun aCommandThatCannotGoNowLeavesNoMessage() {
+        val host = Host().apply { takesRuns = false }
+        assertFalse(host.run("run-1"))
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun aCommandDoesNotHoldUpAnotherMessage() {
+        val host = Host()
+        host.run("run-1")
+        host.sender.send("Go on", emptyList(), target, host)
+        assertEquals(listOf("Go on"), host.prompts.map { it.text })
+    }
+
+    @Test fun whatACommandSendsAndWhatIsSavedOfIt() {
+        val sent = MobileAgentPrompts.payload("!ls", signed)
+        assertEquals(setOf("text", "command"), sent.keys().asSequence().toSet())
+        assertEquals("!ls", sent.getString("text"))
+        assertEquals("c3RhdGVtZW50" to "c2lnbmF0dXJl", sent.getJSONObject("command").let { it.getString("statement") to it.getString("signature") })
+        val saved = MobilePromptJournal.Record("run-1", "session", "process", "digest", once = true)
+        assertEquals(setOf("id", "session", "process", "digest", "status", "kind", "once"), saved.json().keys().asSequence().toSet())
+        assertFalse("nothing new for other messages", saved.copy(once = false).json().has("once"))
+        assertFalse(saved.goesAgain(true))
+        assertFalse(saved.copy(status = "takeoverRequired").goesAgain(true))
+        assertEquals(setOf("text"), MobileAgentPrompts.payload("Go on").keys().asSequence().toSet())
+        assertEquals(1, MobileAgentPrompts.payload("Look", listOf("file")).getJSONArray("files").length())
     }
 
     @Test fun anotherAccountStartsWithNothing() {

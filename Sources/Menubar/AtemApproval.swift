@@ -49,10 +49,11 @@ struct AtemAnswer: Codable, Equatable {
     var options: [Int] = []
     var text: String?
 
-    var valid: Bool {
+    var valid: Bool { isReadable && (!options.isEmpty || text != nil) }
+
+    private var isReadable: Bool {
         options.allSatisfy { (0..<AtemQuestion.mostOptions).contains($0) } && zip(options, options.dropFirst()).allSatisfy { $0 < $1 }
             && text.map { AtemApprovalRequest.text($0, minimum: 1, maximum: Self.mostBytes, newlines: true, tabs: true) } != false
-            && (!options.isEmpty || text != nil)
     }
 
     func fits(_ question: AtemQuestion) -> Bool {
@@ -62,6 +63,11 @@ struct AtemAnswer: Codable, Equatable {
 
     static func fit(_ answers: [Self], _ questions: [AtemQuestion]) -> Bool {
         answers.count == questions.count && zip(answers, questions).allSatisfy { $0.fits($1) }
+    }
+
+    /// Whether these can stand in the chat as given. The terminal also takes words beside one choice, and no answer.
+    static func tell(_ answers: [Self], _ questions: [AtemQuestion]) -> Bool {
+        answers.count == questions.count && zip(answers, questions).allSatisfy { $0.isReadable && $0.options.allSatisfy($1.options.indices.contains) }
     }
 }
 
@@ -132,14 +138,16 @@ struct AtemApprovalAnswer {
     static let tooLong = "This text is too long. It can have up to 2 KB."
 
     /// Why the host didn't take an answer to a question or a plan, in our words. The phones have the same.
-    static func words(for refusal: AtemSessionRefusal?) -> String {
-        if refusal?.code == "stale_target" { return "Claude no longer waits for this answer." }
+    static func words(for refusal: AtemSessionRefusal?, from agent: String) -> String {
+        if refusal?.code == "stale_target" { return "\(agent) no longer waits for this answer." }
         switch refusal?.detail {
         case "own words need the prompt permission": return "This device can’t send your own words. Choose one of the answers."
-        case "one answer for each question", "a question has no answer": return "Answer every question first."
+        case "one answer for each question", "a question has no answer", "the text is empty": return "Answer every question first."
+        case "an answer is stuck in the terminal; finish it there":
+            return "An answer is stuck in the terminal. Finish it there, or choose Don’t Answer."
         case "the text is over 2048 bytes": return tooLong
         case "the text has a control character": return "This text has hidden control characters, so it can’t be sent."
-        default: return "Claude couldn’t take this answer. Try again."
+        default: return "\(agent) couldn’t take this answer. Try again."
         }
     }
 

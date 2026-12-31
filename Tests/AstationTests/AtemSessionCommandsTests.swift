@@ -29,6 +29,8 @@ final class FakeCommandRequest: CommandRequestProtocol {
 @MainActor
 final class FakeCommandLink: AtemSessionCommandLink {
     private(set) var sent: [RemoteAgentOperation] = []
+    /// The first request, which ends the older connections, came. It isn't in `sent`.
+    private(set) var isOpened = false
     var refusal: Error?
     var refusesSignature = false
     var keyID = "mac"
@@ -49,11 +51,21 @@ final class FakeCommandLink: AtemSessionCommandLink {
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
         built += 1
-        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, text: self.text ?? text),
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, text: self.text ?? text, inChat: false),
                                   id: id, keyID: keyID, channel: channel, refusesSignature: refusesSignature)
+    }
+    /// The IDs of a chat's `!` commands, each the request ID of its message.
+    private(set) var requests: [String] = []
+    func chatCommandRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        if let refusal { throw refusal }
+        built += 1
+        requests.append(UUID().uuidString.lowercased())
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, text: self.text ?? text, inChat: true), id: requests.last!,
+                                  keyID: keyID, channel: channel, refusesSignature: refusesSignature)
     }
     func perform(_ operation: RemoteAgentOperation) throws -> String {
         if let refusal { throw refusal }
+        if sent.isEmpty, !isOpened, operation == .commandOpen(session: nil) { isOpened = true; return "\(name)-opening" }
         sent.append(operation)
         return last
     }
@@ -517,6 +529,17 @@ final class AtemSessionCommandsTests: XCTestCase {
     }
 
     // MARK: The connection
+
+    /// The host ends the older ones when it reads this. Only then "no receipt" means that a command never ran.
+    func testANewConnectionEndsTheOlderOnesFirst() {
+        let commands = commands(on: nil), next = FakeCommandLink("b"), without = FakeCommandLink("c")
+        XCTAssertTrue(link.isOpened)
+        commands.connected(next, runtime: "runtime-1", offered: true, manages: true)
+        XCTAssertTrue(next.isOpened)
+        XCTAssertTrue(commands.refused(re: "b-opening", code: "forbidden", detail: "commands are off on this host"), "they may be off there")
+        commands.connected(without, runtime: "runtime-1", offered: false, manages: true)
+        XCTAssertFalse(without.isOpened)
+    }
 
     func testALostCommandIsFoundAgain() async throws {
         let commands = commands()

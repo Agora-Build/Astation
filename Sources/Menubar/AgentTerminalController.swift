@@ -46,6 +46,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published var prompt = "" {
         didSet {
             if prompt.isEmpty != oldValue.isEmpty { help.clearNote() }
+            if prompt != oldValue { files.textChanged() }
             recall.boxChanged(prompt)
         }
     }
@@ -461,8 +462,18 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func send() {
         if let command = ChatCommand.of(prompt) { recall.open(command); return }
         guard files.reading == 0, composer.canSend, let target = promptTarget else { return }
+        if run(for: target) { return }
         if let text = files.send(to: target, through: sessions) { sent(text, to: target) }
         refresh()
+    }
+
+    /// Asks for the `!` command in the message box. False: it says something else.
+    private func run(for target: AtemSessionTarget, hasDrawing: Bool = false) -> Bool {
+        guard let command = AtemSessionCommands.chatCommand(prompt), let id = targetClientId else { return false }
+        MainActor.assumeIsolated {
+            files.run(command, hubManager.commands(clientID: id), in: hubManager.commandChat(target, clientID: id), hasDrawing: hasDrawing)
+        }
+        return true
     }
 
     private func sent(_ text: String, to target: AtemSessionTarget) {
@@ -483,6 +494,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @MainActor func sendCanvas() async {
         canvas.finish()
         guard canSendCanvas, let chat = canvas.chat else { return }
+        if let target = promptTarget, run(for: target, hasDrawing: true) { return }
         canvas.isSending = true
         var drafts: [ChatFileDraft] = []
         do { drafts = try await canvas.drafts() } catch { files.say(error.localizedDescription) }

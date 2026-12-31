@@ -180,6 +180,11 @@ public final class RemoteHostLocks {
     /// confirmation.
     private static func locked(_ held: Statement) -> (locked: Bool, auto: Bool) { (true, held.current && held.auto) }
 
+    /// Waits for a lock that this app is setting by itself. Stored after a person's unlock, it would lock the host again.
+    func settled(_ host: String) async {
+        for _ in 0..<50 where locking.contains(host) { await env.pause(0.1) }
+    }
+
     /// Before a person's grant, under the same confirmation: clears a lock by hand, or signs again the flags of a
     /// signer that isn't a manager any more. `shown` is what the owner approved over.
     func clear(_ host: String, shown: Statement?) async throws {

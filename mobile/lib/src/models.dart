@@ -573,7 +573,8 @@ class AskRecord {
   final Ask ask;
   final AskState state;
 
-  /// One for each question once it is [AskState.answered].
+  /// One for each question once it is [AskState.answered], also of the
+  /// terminal where the host tells them.
   final List<AskAnswer> answers;
 
   /// The words a denial had.
@@ -629,23 +630,55 @@ class ApprovalRequest {
       state == ApprovalState.pending &&
       (expiresAt == null || now.isBefore(expiresAt!));
   String get key => '${target.key}:$id';
-  factory ApprovalRequest.fromJson(Map<String, Object?> json) =>
-      ApprovalRequest(
-        id: _string(json, 'id'),
-        target: AgentTarget.fromJson(_object(json['target'])),
-        summary: _string(json, 'summary'),
-        command: _string(json, 'command', empty: true),
-        expiresAt: _optionalDate(json['expiresAt']),
-        reviewId: _string(json, 'reviewId'),
-        canAnswer: _bool(json, 'canAnswer'),
-        receipt: json['receipt'] == null
-            ? null
-            : ChatRequestStatus.fromJson(_object(json['receipt'])),
-        state: _enum(json, 'state', ApprovalState.values),
-        rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
-        closeReason: json['closeReason'] as String?,
-        ask: Ask.fromJson(json),
+  factory ApprovalRequest.fromJson(Map<String, Object?> json) {
+    final words = toolWords(
+      _string(json, 'summary'),
+      _string(json, 'command', empty: true),
+    );
+    return ApprovalRequest(
+      id: _string(json, 'id'),
+      target: AgentTarget.fromJson(_object(json['target'])),
+      summary: words.name,
+      command: words.detail,
+      expiresAt: _optionalDate(json['expiresAt']),
+      reviewId: _string(json, 'reviewId'),
+      canAnswer: _bool(json, 'canAnswer'),
+      receipt: json['receipt'] == null
+          ? null
+          : ChatRequestStatus.fromJson(_object(json['receipt'])),
+      state: _enum(json, 'state', ApprovalState.values),
+      rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
+      closeReason: json['closeReason'] as String?,
+      ask: Ask.fromJson(json),
+    );
+  }
+}
+
+/// An MCP server's tool in words: `mcp__atem_agora_docs_mcp__search_docs` is
+/// "Agora Docs MCP", and "Search docs" below what it was asked. Any other tool
+/// stays as it is. The twin of the Mac's `ToolWords`.
+({String name, String detail}) toolWords(String tool, String summary) {
+  List<String> split(String text) =>
+      text.split(RegExp('[_-]')).where((word) => word.isNotEmpty).toList();
+  String capital(String text) => text[0].toUpperCase() + text.substring(1);
+  final parts = tool.split('__');
+  if (parts.length > 2 && parts.first == 'mcp') {
+    // Atem's own mark on the servers it gives an agent.
+    final server = split(parts[1].replaceFirst(RegExp('^atem[_-]'), ''));
+    final use = split(parts.skip(2).join('_'));
+    if (server.isNotEmpty && use.isNotEmpty) {
+      return (
+        name: server
+            .map((word) => word.toLowerCase() == 'mcp' ? 'MCP' : capital(word))
+            .join(' '),
+        detail: [
+          if (summary.isNotEmpty && summary != tool) summary,
+          capital(use.join(' ')),
+        ].join('\n'),
       );
+    }
+  }
+  return (name: tool, detail: summary);
 }
 
 @immutable
@@ -653,10 +686,13 @@ class ToolActivity {
   const ToolActivity({required this.title, required this.detail});
   final String title;
   final String detail;
-  factory ToolActivity.fromJson(Map<String, Object?> json) => ToolActivity(
-    title: _string(json, 'title'),
-    detail: _string(json, 'detail', empty: true),
-  );
+  factory ToolActivity.fromJson(Map<String, Object?> json) {
+    final words = toolWords(
+      _string(json, 'title'),
+      _string(json, 'detail', empty: true),
+    );
+    return ToolActivity(title: words.name, detail: words.detail);
+  }
 }
 
 /// A file of a message, or one picked for the next.
@@ -728,6 +764,16 @@ enum SendingState {
   failed,
 }
 
+final _shellCommand = RegExp(
+  r'^[\s\p{Z}\p{Cf}\u0085\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800'
+  r'\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}]*!',
+  unicode: true,
+);
+
+/// Whether a host takes a message for a `!` command: its first character that
+/// shows something is one. As `isChatCommand` of the apps' client.
+bool isShellCommand(String text) => _shellCommand.hasMatch(text);
+
 /// A message the chat doesn't show yet.
 @immutable
 class SendingMessage {
@@ -769,6 +815,9 @@ class SendingMessage {
 
   /// False once the host may have it, unless it is kept there.
   final bool canCancel;
+
+  /// A `!` command. The owner confirms each try.
+  bool get isCommand => isShellCommand(text);
 
   factory SendingMessage.fromJson(Map<String, Object?> json) => SendingMessage(
     requestId: _string(json, 'requestId'),
@@ -983,6 +1032,19 @@ class ChatNote {
   final NoteOutcome outcome;
 }
 
+/// What a `!` command printed, and how it ended where the agent says so.
+@immutable
+class ShellOutput {
+  const ShellOutput(this.text, {this.exitCode});
+  final String text;
+  final int? exitCode;
+
+  factory ShellOutput.fromJson(Map<String, Object?> json) => ShellOutput(
+    _string(json, 'text', empty: true, maximum: 16384),
+    exitCode: json['exitCode'] as int?,
+  );
+}
+
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -996,6 +1058,7 @@ class ChatMessage {
     this.files = const [],
     this.discussed = false,
     this.command = false,
+    this.output,
   });
   final String id;
   final MessageRole role;
@@ -1009,12 +1072,20 @@ class ChatMessage {
   /// A real-time discussion sent it.
   final bool discussed;
 
-  /// A command of the agent's own, such as /compact.
+  /// A command of the agent's own, such as /compact, or a shell command that
+  /// it ran.
   final bool command;
 
   /// [markdown] as people read it: what the agent draws isn't text.
   String get words =>
       role == MessageRole.assistant ? withoutCanvas(markdown) : markdown;
+
+  /// Null while a shell command runs, and when its output isn't known.
+  final ShellOutput? output;
+
+  /// Somebody ran it in the agent with `!`, here or in its terminal.
+  bool get isShell =>
+      role == MessageRole.user && command && markdown.startsWith('!');
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is
@@ -1028,12 +1099,6 @@ class ChatMessage {
     r'|^\[Image: (?:original|source)[^\n]*\]$'
     r'|^</?pasted_content[^>\n]*>$',
     multiLine: true,
-  );
-
-  // What somebody ran in Claude Code's terminal with `!`, and what it printed.
-  // The Mac's twin is `TerminalText.split`.
-  static final _terminal = RegExp(
-    r'\s*<bash-(input|stdout|stderr)>([\s\S]*?)(?:</bash-\1>|(?![\s\S]))',
   );
 
   static String? _field(String note, String name) {
@@ -1057,36 +1122,14 @@ class ChatMessage {
     });
   }
 
-  /// The words its sender wrote, a line for each note that has one and a tool
-  /// for a command it begins with, or null when that leaves nothing.
+  /// The words its sender wrote and a line for each note that has one, or null
+  /// when that leaves nothing.
   ChatMessage? get withoutNotes {
-    if (role != MessageRole.user) return this;
-    final tools = [...this.tools];
-    var start = 0;
-    while (true) {
-      final part = _terminal.matchAsPrefix(markdown, start);
-      if (part == null) break;
-      start = part.end;
-      var detail = part[2]!.trim();
-      if (detail.isEmpty) continue;
-      // Claude Code escapes what a command printed, not the command.
-      if (part[1] != 'input') {
-        detail = detail
-            .replaceAll('&lt;', '<')
-            .replaceAll('&gt;', '>')
-            .replaceAll('&amp;', '&');
-      }
-      final title = switch (part[1]) {
-        'input' => 'Command',
-        'stdout' => 'Output',
-        _ => 'Errors',
-      };
-      tools.add(ToolActivity(title: title, detail: detail));
+    if (role != MessageRole.user || isShell || !_notes.hasMatch(markdown)) {
+      return this;
     }
-    final sent = markdown.substring(start);
-    if (start == 0 && !_notes.hasMatch(sent)) return this;
-    final words = sent.replaceAll(_notes, '').trim();
-    final notes = _notes.allMatches(sent).map(_note).nonNulls.toList();
+    final words = markdown.replaceAll(_notes, '').trim();
+    final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
     if (words.isEmpty && tools.isEmpty && notes.isEmpty && files.isEmpty) {
       return null;
     }
@@ -1112,6 +1155,9 @@ class ChatMessage {
     files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
     discussed: _bool(json, 'discussed'),
     command: json['command'] == true,
+    output: json['output'] == null
+        ? null
+        : ShellOutput.fromJson(_object(json['output'])),
   );
 }
 

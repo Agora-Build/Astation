@@ -12,7 +12,8 @@ import 'models.dart';
 import 'note.dart';
 import 'theme.dart';
 
-/// The time for an item of today, with its date for an earlier one.
+/// The time for an item of today, with its date for an earlier one, and the
+/// phone's time zone: "10:41 PM PST".
 String activityTime(
   DateTime created,
   DateTime now,
@@ -20,10 +21,9 @@ String activityTime(
   bool use24Hour = false,
 }) {
   final local = created.toLocal();
-  final time = dates.formatTimeOfDay(
-    TimeOfDay.fromDateTime(local),
-    alwaysUse24HourFormat: use24Hour,
-  );
+  final time =
+      '${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local), alwaysUse24HourFormat: use24Hour)}'
+      ' ${local.timeZoneName}';
   return DateUtils.isSameDay(local, now)
       ? time
       : '${dates.formatShortMonthDay(local)} · $time';

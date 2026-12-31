@@ -1007,6 +1007,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "hideCommands": commands.hide(host, session)
     case "typeCommand": commands.type(host, session, args["text"] as? String ?? "", number: args["number"] as? Int ?? 0)
     case "askCommand": commands.ask(host, args["session"] as? String)
+    case "askInChat":
+      let name = args["name"] as? String ?? "", again = args["again"] as? String
+      guard let chat = connection(host)?.commandChat(args["target"] as? [String: Any] ?? [:], host: name) else {
+        let why = "Not connected to \(name)."
+        if let again { fileSender.notRun(again, why) }
+        reply(why)
+        return
+      }
+      // Another device's control may have stopped it, and then it takes over. The question comes with the next call.
+      if let again { fileSender.retry(again, takeover: true, through: nil) }
+      reply(commands.askInChat(args["text"] as? String ?? "", hasFiles: args["files"] as? Bool == true, in: chat, again: again))
+      return
     case "confirmCommand":
       let names = PhoneCommands.Names(host: args["name"] as? String ?? "", session: args["chat"] as? String ?? "")
       Task { await commands.confirm(host, question: args["question"] as? String ?? "", names: names) }
@@ -1910,8 +1922,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           link: try login.talkLink(), language: args["language"] as? String ?? "en")
         reply(nil)
       } catch { refuseTalk(error, reply: reply) }
-    case "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
-         "commandAppeared", "commandMessage", "commandText":
+    case "showCommands", "hideCommands", "typeCommand", "askCommand", "askInChat", "confirmCommand", "cancelCommand", "turnCommandsOff",
+         "stopCommand", "commandAppeared", "commandMessage", "commandText":
       commandCall(call.method, args, reply: reply)
     case "endTalk":
       discussion.end()

@@ -31,6 +31,7 @@ internal interface MobileSessionCommandLink {
     /** [now]: the host counts the statement's age from its own welcome, so it is the clock the channel has. */
     fun commandsOnRequest(now: Long): CommandRequestInterface
     fun commandRunRequest(session: String, text: String, now: Long): CommandRequestInterface
+    fun chatCommandRequest(session: String, text: String, now: Long): CommandRequestInterface
     /** The sent request's ID. */
     fun perform(operation: MobileCommandOperation): String
 }
@@ -52,9 +53,18 @@ internal class MobileSessionCommands(
 
     /** What the owner reads before the fingerprint. It has the text that is signed, not the one in the box. Without [run]
      * it turns commands on. */
-    class Question(internal val statement: CommandStatement) {
+    class Question(internal val statement: CommandStatement, internal val chat: Chat? = null) {
         val id = UUID.randomUUID().toString()
         val run get() = statement.run
+        /** A chat's command is on its way. */
+        var isSent = false
+            internal set
+        /** Or why nothing came of it, unless the owner said no. */
+        var why: String? = null
+            internal set(why) {
+                field = why
+                if (why != null) chat?.refused?.invoke(why)
+            }
 
         /** The start of the command, for the system's own window. */
         val start get(): String {
@@ -69,6 +79,20 @@ internal class MobileSessionCommands(
             return "$lines ${if (lines == 1) "line" else "lines"}. Scroll to read all of it."
         }
     }
+
+    /** A `!` command of [session]'s chat, which the agent itself runs. [host] and [agent] are their names. */
+    class Chat(val session: String, val text: String, val host: String, val agent: String, val hasFiles: Boolean,
+        /** This phone may control the agent. */
+        val controls: Boolean,
+        /** The agent waits for nothing, and nothing for it. */
+        val isReady: Boolean,
+        /** Hears why it didn't go. */
+        val refused: (why: String) -> Unit = {},
+        /** While another device controls the agent, the command waits in the chat until its owner takes over. False: nobody
+         * else does, or they are taking over. */
+        val hold: () -> Boolean = { false },
+        /** It goes as the message [request], with what the owner signed. False: it can't go now. */
+        val send: (text: String, request: String, signed: CredSigned) -> Boolean)
 
     class Run(info: CommandRun, /** When [info] came. */ private var heardAt: Long) {
         var info = info
@@ -154,6 +178,7 @@ internal class MobileSessionCommands(
     private val pages = mutableMapOf<String, Page>()
 
     private var link: MobileSessionCommandLink? = null
+    private var isOffered = false
     private var connection = Any()
     private var runtime = ""
     private val pending = mutableMapOf<String, Pending>()
@@ -172,8 +197,12 @@ internal class MobileSessionCommands(
         this.link = link
         this.runtime = runtime
         this.manages = manages
+        isOffered = offered
         connection = Any()
-        if (!offered) on = null
+        // The host ends this phone's older connections when it reads this. What they sent and it doesn't know by then never
+        // ran, so it goes out before anything asks for receipts.
+        if (offered) runCatching { link.perform(MobileCommandOperation.Open(null)) }.getOrNull()?.let { pending[it] = Pending.Open(null) }
+        else on = null
         changed()
     }
 
@@ -208,7 +237,10 @@ internal class MobileSessionCommands(
                 if (link == null) return
                 on = message.on
                 isReady = true
-                if (message.on == (question?.run == null)) question = null
+                question?.takeIf { message.on == (it.run == null) }?.let {
+                    it.why = OFF
+                    question = null
+                }
                 if (!message.on) {
                     opened = null
                     for (page in pages.values) page.isListed = false
@@ -276,7 +308,7 @@ internal class MobileSessionCommands(
         val link = link
         if (!isReady || on != false || !manages || isChanging || question != null || link == null) return
         switchNote = null
-        try { question = Question(request(null, link).statement()) } catch (error: Exception) { switchNote = reason(error) }
+        try { question = Question(make(null, null, link).statement) } catch (error: Exception) { switchNote = reason(error) }
         changed()
     }
 
@@ -346,9 +378,41 @@ internal class MobileSessionCommands(
             if (!canRun(session)) return changed()
         }
         try {
-            question = Question(link.commandRunRequest(session, page.draft, now()).statement())
+            question = Question(make(session to page.draft, null, link).statement)
         } catch (error: Exception) { page.note = reason(error) }
         changed()
+    }
+
+    /** Asks the owner to confirm a chat's `!` command. Why it can't go now, or null: then the question is there, or the
+     * command waits in the chat for them to take over. */
+    fun askInChat(chat: Chat): String? {
+        val why = problem(chat) ?: try {
+            check(question == null)
+            if (chat.hold()) return null
+            // As in the CMD tab, other spaces become ordinary ones.
+            question = Question(make(chat.session to chat.text.trim().replace(OTHER_SPACES, " "), chat, requireNotNull(link)).statement, chat)
+            changed()
+            return null
+        } catch (error: Exception) { reason(error, inChat = true) }
+        chat.refused(why)
+        return why
+    }
+
+    /** Why it can't go. The host looks again, in the same order. */
+    private fun problem(chat: Chat): String? {
+        val away = "Not connected to ${chat.host}."
+        return when {
+            link == null -> away
+            !chat.controls -> CANT_CONTROL
+            !isOffered -> NOT_HERE
+            !isReady -> away
+            on != true -> "Commands are off on ${chat.host}. " +
+                if (manages) "Switch them on, on the host’s page." else "A manager can switch them on, on the host’s page."
+            chat.text.drop(1).isBlank() -> NOTHING
+            '\n' in chat.text -> ONE_LINE
+            chat.hasFiles -> NO_FILES
+            else -> problem(chat.text)?.let(::reason) ?: if (chat.isReady) null else "A ! command runs only while ${chat.agent} is ready."
+        }
     }
 
     fun cancelQuestion() {
@@ -364,28 +428,20 @@ internal class MobileSessionCommands(
         changed()
         var note: String? = null
         try {
-            val signed = try {
+            val (fresh, signature) = try {
                 // The host takes a statement for five minutes and the page may have been read for longer, so this is a new
                 // one. It is signed only when it says what was read.
-                val fresh = request(asked.run, requireNotNull(link))
-                if (!isSame(fresh.statement(), asked.statement)) throw Changed()
-                sign(fresh.signRequest(), asked)?.let { fresh.statement().runId to fresh.finish(it) }
+                val fresh = make(asked.run?.let { it.sessionId to it.text }, asked.chat, requireNotNull(link))
+                if (!isSame(fresh.statement, asked.statement)) throw Changed()
+                fresh to sign(fresh.toSign, asked)
             } finally { isConfirming = false }
             // Its statement fits the connection it was made for and no other.
-            if (question === asked && signed != null) {
-                val link = requireNotNull(link)
-                val (id, statement) = signed
-                val run = asked.run
-                if (run != null) {
-                    pending[link.perform(MobileCommandOperation.Run(statement))] = Pending.Run(run.sessionId, id)
-                    pages[run.sessionId]?.sent = Sent(id, connection, runtime)
-                } else {
-                    pending[link.perform(MobileCommandOperation.Set(statement))] = Pending.Set
-                    isChanging = true
-                }
+            if (question === asked && signature != null) {
+                fresh.send(signature)
+                asked.isSent = true
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (error: Exception) { note = reason(error) }
+        catch (error: Exception) { note = reason(error, inChat = asked.chat != null) }
         finally {
             if (question === asked) {
                 question = null
@@ -397,9 +453,33 @@ internal class MobileSessionCommands(
 
     private class Changed : Exception()
 
-    /** What the owner reads, or [run] again as it is now. */
-    private fun request(run: CommandRunStatement?, link: MobileSessionCommandLink) =
-        if (run == null) link.commandsOnRequest(now()) else link.commandRunRequest(run.sessionId, run.text, now())
+    /** What the client made for a question, and what goes to the host with its signature. */
+    private class Made(val statement: CommandStatement, val toSign: SignRequest, val send: (ByteArray) -> Unit)
+
+    /** For the switch, or for a [command]: its session and its text. */
+    private fun make(command: Pair<String, String>?, chat: Chat?, link: MobileSessionCommandLink): Made {
+        if (command == null) {
+            val request = link.commandsOnRequest(now())
+            return Made(request.statement(), request.signRequest()) {
+                pending[link.perform(MobileCommandOperation.Set(request.finish(it)))] = Pending.Set
+                isChanging = true
+            }
+        }
+        val (session, text) = command
+        if (chat != null) {
+            val request = link.chatCommandRequest(session, text, now())
+            val statement = request.statement()
+            return Made(statement, request.signRequest()) {
+                check(chat.send(requireNotNull(statement.run).text, statement.runId, request.finish(it)))
+            }
+        }
+        val request = link.commandRunRequest(session, text, now())
+        val id = request.statement().runId
+        return Made(request.statement(), request.signRequest()) {
+            pending[link.perform(MobileCommandOperation.Run(request.finish(it)))] = Pending.Run(session, id)
+            pages[session]?.sent = Sent(id, connection, runtime)
+        }
+    }
 
     /** In all but its age and its ID, which are new each time. */
     private fun isSame(one: CommandStatement, other: CommandStatement) =
@@ -408,7 +488,8 @@ internal class MobileSessionCommands(
     /** Why nothing came of [asked]: for a command under its box, for the switch under it. */
     private fun note(asked: Question, note: String?, forSwitch: String? = note) {
         val run = asked.run
-        if (run != null) pages[run.sessionId]?.note = note else switchNote = forSwitch
+        if (asked.chat != null) asked.why = note
+        else if (run != null) pages[run.sessionId]?.note = note else switchNote = forSwitch
     }
 
     fun stop(run: String, session: String) {
@@ -496,7 +577,19 @@ internal class MobileSessionCommands(
         private const val LOST_NOW = "The connection was lost. Try again."
         private const val RESTARTED = "Atem was restarted, so it isn’t known whether this ran."
         private const val OTHER_AGENT = "The agent was started again. Try again."
+        const val STOPPED = "This agent has stopped."
+        private const val OFF = "Commands are off on this host."
+        private const val NOT_HERE = "This host can’t run commands."
+        private const val CANT_CONTROL = "This device can’t control this host."
+        private const val NO_FILES = "A ! command can’t have files."
+        private const val ONE_LINE = "A ! command is one line."
+        private const val NOTHING = "Write a command after the !."
         private val OTHER_SPACES = Regex("\\p{Zs}")
+        private val IN_CHAT = Regex("^[\\s\\p{Z}\\p{Cf}\\u0085\\u034F\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180F\\u2065\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\uFFF0-\\uFFF8\\x{E0000}-\\x{E0FFF}]*!")
+
+        /** Whether the host takes a message for a `!` command: its first character that shows something is one. As the
+         * client's `isChatCommand`, which only a phone can call. */
+        fun isInChat(text: String) = IN_CHAT.containsMatchIn(text)
 
         fun reason(problem: CommandTextProblem) = when (problem) {
             CommandTextProblem.EMPTY, CommandTextProblem.OTHER_SPACE -> null
@@ -506,8 +599,8 @@ internal class MobileSessionCommands(
             CommandTextProblem.BLANK_AFTER_BACKSLASH -> "There is a space after the \\ at the end of a line. Take it out."
         }
 
-        private fun reason(error: Exception) = when (error) {
-            is AtemException.Request -> reason("", error.detail)
+        private fun reason(error: Exception, inChat: Boolean = false) = when (error) {
+            is AtemException.Request -> if (inChat) reasonInChat(error.detail) else reason("", error.detail)
             is MobileCommandLinkClosed -> LOST_NOW
             is Changed -> OTHER_AGENT
             else -> reason("", null)
@@ -515,17 +608,41 @@ internal class MobileSessionCommands(
 
         /** The host's refusals, and the client's own before it sends anything. */
         fun reason(code: String, detail: String?) = when {
-            detail == "commands are off on this host" -> "Commands are off on this host."
-            detail == "needs control" || detail == "only the owner's devices" -> "This device can’t control this host."
+            detail == "commands are off on this host" -> OFF
+            detail == "needs control" || detail == "only the owner's devices" -> CANT_CONTROL
             detail == "needs manage" -> "Only a manager can turn this on."
             detail == "the signature doesn't fit" -> "The signature didn’t fit. Try again."
             detail == "not attached" -> LOST_NOW
-            detail == "host feature not available" -> "This host can’t run commands."
-            code == "unknown_session" || code == "session_closed" || detail == "unknown session" -> "This agent has stopped."
+            detail == "host feature not available" -> NOT_HERE
+            code == "unknown_session" || code == "session_closed" || detail == "unknown session" -> STOPPED
             code == "busy" -> "One command runs already."
             detail == "confirmed too long ago" -> "That took too long. Run it again."
             code == "stale_target" && detail != "its time doesn't fit" -> OTHER_AGENT
             else -> "This didn’t work. Try again."
+        }
+
+        /** Why a chat's `!` command didn't run, from the host's words or its code. null: it never arrived. */
+        fun reasonInChat(detail: String?) = when (detail) {
+            null -> LOST
+            "a ! command needs all five permissions" -> "This needs all five permissions."
+            "a ! command needs its confirmation" -> "This needs your confirmation. Try again."
+            "a ! command starts with the !" -> "A ! command starts with the !."
+            "a ! command is empty" -> NOTHING
+            "a command is one line" -> ONE_LINE
+            "a ! command takes no files" -> NO_FILES
+            "a ! command never waits" -> "A ! command never waits. Try again."
+            "the agent is busy; wait for the current turn to finish" -> "The agent is working. Try again when it is ready."
+            "a task is running; send when it ends" -> "A task is running. Try again when it ends."
+            "an approval is waiting; answer it, then send" -> "An approval comes first. Answer it, then try again."
+            "the agent is asking a question in the terminal; answer it there, then send" ->
+                "A question in the terminal comes first. Answer it there, then try again."
+            "a menu is open in the agent; close it, then send" -> "The agent has a menu open. Close it, then try again."
+            "the terminal has unsent input; finish or clear it there" ->
+                "Text is typed in the terminal. Send or clear it there, then try again."
+            "other messages wait" -> "Other messages wait. Try again when the agent has them."
+            "busy" -> "A ! command runs only while the agent is ready."
+            // Of the statement, as for the CMD tab.
+            else -> reason(detail, detail)
         }
 
         /** What Send to Agent puts in front of the message box's text, and the output as a file when both together are

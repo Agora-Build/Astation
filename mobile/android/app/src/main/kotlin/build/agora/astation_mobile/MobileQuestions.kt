@@ -19,10 +19,11 @@ internal data class MobileAsk(val questions: List<Question>, val plan: String?) 
     data class Answer(val options: List<Int>, val text: String?) {
         fun fits(question: Question): Boolean {
             val given = options.size + (if (text == null) 0 else 1)
-            return (if (question.several) given > 0 else given == 1) &&
-                options.zipWithNext().all { (one, next) -> one < next } && options.all { it in question.options.indices } &&
-                (text == null || isBoundedText(text, 1, MOST_WORDS, "\n\t"))
+            return (if (question.several) given > 0 else given == 1) && isAbout(question)
         }
+        /** Whether it can stand in the chat as given. The terminal also takes words beside one choice, and no answer. */
+        fun isAbout(question: Question) = options.zipWithNext().all { (one, next) -> one < next } &&
+            options.all { it in question.options.indices } && (text == null || isBoundedText(text, 1, MOST_WORDS, "\n\t"))
         fun json(): JSONObject = JSONObject().put("options", JSONArray(options)).put("text", text)
         fun presentation() = mapOf("options" to options, "text" to text)
     }
@@ -78,7 +79,8 @@ internal data class MobileAsk(val questions: List<Question>, val plan: String?) 
             val ask = read(part)
             val state = part.opt("state")
             val answers = if (part.isNull("answers")) null else answers(part.getJSONArray("answers"))
-            require(if (state == "answered") ask?.takes(answers.orEmpty()) == true else answers == null)
+            require(if (answers == null) state != "answered" else state in GIVEN && ask != null && ask.plan == null &&
+                answers.size == ask.questions.size && answers.zip(ask.questions).all { (answer, question) -> answer.isAbout(question) })
             if (ask == null) return null
             val id = part.getString("approval_id")
             require(MobileHostPairing.uuid(id) && state in STATES)
@@ -91,13 +93,14 @@ internal data class MobileAsk(val questions: List<Question>, val plan: String?) 
             fun bytes(json: JSONObject, vararg keys: String) = keys.sumOf { (json.opt(it) as? String)?.toByteArray()?.size ?: 0 }
             if (part.opt("id") == "atem:truncated" && part.opt("markdown") == "\u2026 (truncated)") return 0
             fun rows(json: JSONObject, key: String) = json.optJSONArray(key)?.let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.orEmpty()
-            return bytes(part, "markdown", "name", "summary", "tool", "note", "plan") +
+            return bytes(part, "markdown", "name", "summary", "tool", "note", "plan", "text") +
                 rows(part, "always_rules").sumOf { bytes(it, "rule_id", "label", "scope") } +
                 rows(part, "questions").sumOf { question ->
                     bytes(question, "header", "question") + rows(question, "options").sumOf { bytes(it, "label", "description") }
                 } + rows(part, "answers").sumOf { bytes(it, "text") }
         }
 
+        private val GIVEN = setOf("answered", "answered_terminal")
         private val STATES = setOf("pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed",
             "auto_allowed", "answered")
     }

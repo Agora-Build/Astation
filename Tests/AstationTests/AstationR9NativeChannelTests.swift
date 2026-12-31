@@ -484,10 +484,10 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
             account: "account-a", device: "host-a", pairingSession: "pairing-a")
         for cred in [CredState(state: .unlocked, since: 1, cause: .grant, by: "manager-a", lock: 0, defaults: [], tools: nil), nil] {
-            var changes = 0
+            var changes = 0, told: [String] = []
             let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
-                welcomed: { _ in }, receive: { _ in }, failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in },
-                credChanged: { changes += 1 }, generation: f.generation)
+                welcomed: { _ in told.append("sessions") }, receive: { _ in }, failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in },
+                credChanged: { changes += 1 }, commands: { told.append("commands"); return nil }, generation: f.generation)
             try channel.start(identity: ClientIdentity(kind: .native, deviceId: "manager-a", keyId: "manager-a", grantJson: nil),
                 log: f.log, signer: AstationChannelSigner(identity: f.identity, keyID: "manager-a", active: { true }, confirm: { true }))
             channel.observe(.ready(WelcomeInfo(principal: "member:manager-a", clientKind: "native", permissions: ["view", "control"],
@@ -498,6 +498,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
                 cred: cred, json: "{}")))
             XCTAssertEqual(channel.hostCred, cred)
             XCTAssertEqual(changes, cred == nil ? 0 : 1)
+            XCTAssertEqual(told, ["commands", "sessions"], "the older connections end before anything asks for receipts")
             XCTAssertFalse(channel.isClosed)
             channel.disconnect()
         }

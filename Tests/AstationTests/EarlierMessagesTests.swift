@@ -20,11 +20,11 @@ final class EarlierMessagesTests: XCTestCase {
         return self.store().chat(chat ?? id)
     }
     private func time(_ seconds: Int) -> Date { Date(timeIntervalSince1970: 1_760_500_000 + Double(seconds)) }
-    private func wire(_ id: String, _ role: String, _ text: String, at: Int, sequence: Int = 1, tool: String? = nil) throws -> AgentChatWire {
+    private func wire(_ id: String, _ role: String, _ text: String, at: Int, sequence: Int = 1, tool: String? = nil, command: Bool = false) throws -> AgentChatWire {
         var parts: [[String: Any]] = [["id": "p1", "kind": "text", "markdown": text]]
         if let tool { parts.append(["id": "p2", "kind": "tool", "name": "Bash", "input": tool, "output": tool]) }
         return try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: ["v": 1, "op": "message",
-            "conversationId": "c", "agentId": "a", "messageId": id, "role": role, "sequence": sequence,
+            "conversationId": "c", "agentId": "a", "messageId": id, "role": role, "sequence": sequence, "command": command,
             "createdAt": (1_760_500_000 + at) * 1000, "parts": parts]))
     }
     private func framed(_ kind: String, from sender: String, _ text: String) -> String {
@@ -129,7 +129,7 @@ final class EarlierMessagesTests: XCTestCase {
                     try wire("m4", "assistant", "See https://a.com/1", at: 4),
                     try wire("m5", "user", "Look at https://a.com/1", at: 5),
                     try wire("m6", "user", " ", at: 6),
-                    try wire("m7", "user", "<bash-input>open https://a.com/4</bash-input>", at: 7)], of: id, name: "Project setup", working: false)
+                    try wire("m7", "user", "!open https://a.com/4", at: 7, command: true)], of: id, name: "Project setup", working: false)
         let chat = saved(store)
         XCTAssertEqual(chat, store.chat(id))
         XCTAssertEqual(chat.messages.map(\.text), ["Look at https://a.com/1", "go on"])
@@ -350,9 +350,18 @@ final class ChatRecallTests: XCTestCase {
         XCTAssertTrue(up())
         XCTAssertEqual(box.text, "m12")
         XCTAssertTrue(recall.walk?.title.hasPrefix("Your message 1 of 10 · Today, ") == true, recall.walk?.title ?? "")
-        for _ in 0..<20 { XCTAssertTrue(up()) }
+        XCTAssertTrue(recall.walk?.title.hasSuffix(ActivityListView.zone(Date())) == true)
+        var opened = 0
+        recall.willOpen = { opened += 1 }
+        for _ in 0..<9 { XCTAssertTrue(up()) }
+        XCTAssertEqual(box.text, "m3")
+        XCTAssertNil(recall.list)
+        for _ in 0..<3 { XCTAssertTrue(up()) }
+        XCTAssertEqual(recall.list, .history, "the list has the others")
+        XCTAssertEqual(opened, 1)
         XCTAssertEqual(box.text, "m3")
         XCTAssertEqual(recall.walk?.index, 9)
+        recall.close()
         XCTAssertFalse(recall.press(.down(onLastLine: false)))
         for _ in 0..<9 { XCTAssertTrue(down()) }
         XCTAssertEqual(box.text, "m12")
@@ -477,6 +486,15 @@ final class ChatRecallTests: XCTestCase {
         XCTAssertEqual(box.text, "https://a.com/1")
         box.text = "Two lines\n"; recall.put(link)
         XCTAssertEqual(box.text, "Two lines\nhttps://a.com/1")
+    }
+
+    func testSearchShowsWhereTheWordsStand() {
+        XCTAssertEqual(EarlierPanel.found(" ", in: "Merge it"), "Merge it")
+        XCTAssertEqual(EarlierPanel.found("MERGE ", in: "Then merge it"), "Then merge it")
+        XCTAssertNil(EarlierPanel.found("merge", in: "Install it"))
+        XCTAssertEqual(EarlierPanel.found("画布", in: "打开画布"), "打开画布")
+        let long = String(repeating: "a", count: 200) + "👩‍👩‍👧" + String(repeating: "b", count: 39) + "Canvas, please"
+        XCTAssertEqual(EarlierPanel.found("canvas", in: long), "…👩‍👩‍👧" + String(repeating: "b", count: 39) + "Canvas, please")
     }
 
     func testDaysHaveNames() throws {

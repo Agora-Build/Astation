@@ -298,6 +298,7 @@ class WorkspaceController extends ChangeNotifier {
     _walks.remove(target);
     earlier.type(target, text);
     if (text.trim().isEmpty) rewriter.forget(target);
+    if (_commandNotes.remove(target) != null) notifyListeners();
   }
 
   /// What was in it is on its way.
@@ -329,7 +330,7 @@ class WorkspaceController extends ChangeNotifier {
       if (!older) return;
       walk = EarlierWalk(earlier.messages(target).take(10).toList());
     }
-    if (older && walk.at + 1 == walk.messages.length) return;
+    if (older && walk.isAtEnd) return;
     walk.at += older ? 1 : -1;
     if (walk.at < 0) return endWalk(target);
     _walks[target] = walk;
@@ -348,7 +349,14 @@ class WorkspaceController extends ChangeNotifier {
   List<ChatFile> files(AgentTarget target) => _files[target] ?? const [];
 
   /// Why other files weren't added to it.
-  List<String> fileNotes(AgentTarget target) => _fileNotes[target] ?? const [];
+  List<String> fileNotes(AgentTarget target) => [
+    ...?_fileNotes[target],
+    ?commandNote(target),
+  ];
+
+  /// Why the last `!` command didn't go, until the box says something else.
+  String? commandNote(AgentTarget target) => _commandNotes[target];
+  final _commandNotes = <AgentTarget, String>{};
 
   /// The chat files are being picked for, until the phone has read them.
   AgentTarget? pickingFiles;
@@ -442,9 +450,9 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
     // It is still on the paper, so not in the box too.
-    final why = fileNotes(target);
+    final why = _fileNotes[target];
     removeFile(target, picture);
-    if (why.isNotEmpty) {
+    if (why != null) {
       _fileNotes[target] = why;
       notifyListeners();
     }
@@ -504,6 +512,7 @@ class WorkspaceController extends ChangeNotifier {
     _files.values.forEach(_dropFiles);
     _files.clear();
     _fileNotes.clear();
+    _commandNotes.clear();
   }
 
   /// How much of a message's files the host has, from 0 to 1.
@@ -743,6 +752,7 @@ class WorkspaceController extends ChangeNotifier {
             .skip(1)) {
       final agent = earlier.role == MessageRole.assistant;
       if (!agent && earlier.role != MessageRole.user) continue;
+      if (earlier.isShell) continue;
       final text = FramedPrompt.parse(earlier.markdown)?.text ?? earlier.words;
       if (text.trim().isEmpty) continue;
       room -= size(text);
@@ -1854,13 +1864,50 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.watchConversation(snapshot!.context, target));
   }
 
+  /// Runs a `!` command in the agent, once the owner says yes in [confirm].
+  /// [again]: the message that is tried once more. False when it didn't go:
+  /// then [commandNote] or that message says why, unless the owner said no.
+  Future<bool> runCommand(
+    AgentTarget target,
+    String text, {
+    required Future<void> Function(CommandQuestion asked) confirm,
+    SendingMessage? again,
+  }) async {
+    final (:sent, :why) = await commands.runInChat(
+      target,
+      text,
+      confirm: confirm,
+      files: (again?.files ?? files(target)).isNotEmpty,
+      again: again?.requestId,
+    );
+    if (_disposed) return false;
+    if (again == null) {
+      why == null ? _commandNotes.remove(target) : _commandNotes[target] = why;
+      notifyListeners();
+    }
+    return sent;
+  }
+
   /// Sends what is in the box. The message shows in the chat's `sending` until
-  /// the agent has it. False when it stays in the box.
-  Future<bool> send(AgentTarget target) async {
+  /// the agent has it. False when it stays in the box. [confirm] is for a `!`
+  /// command, and only the box has it.
+  Future<bool> send(
+    AgentTarget target, {
+    Future<void> Function(CommandQuestion asked)? confirm,
+  }) async {
     if (!canOperate(target)) return false;
     final typed = draft(target).trim();
     final text = ChatCommand.forAgent(typed);
     final files = this.files(target);
+    if (isShellCommand(text)) {
+      final sent = await runCommand(
+        target,
+        text,
+        confirm: confirm ?? (asked) async => commands.cancel(asked),
+      );
+      if (sent) _boxSent(target, typed, text);
+      return sent;
+    }
     final long = utf8.encode(text).length > 32768;
     if (long && files.isNotEmpty) {
       _fileNotes[target] = const ['This message is too long.'];
@@ -1885,11 +1932,15 @@ class WorkspaceController extends ChangeNotifier {
     });
     if (sent != true) return false;
     _files.remove(target);
+    _boxSent(target, typed, text);
+    return true;
+  }
+
+  void _boxSent(AgentTarget target, String typed, String text) {
     _fileNotes.remove(target);
     earlier.sent(target, agent(target)?.name, text, now());
     if (draft(target).trim() == typed) _emptyBox(target);
     notifyListeners();
-    return true;
   }
 
   static const taskDeadlines = [
@@ -2851,8 +2902,13 @@ String latestLine(List<ChatMessage> messages) {
   for (final message in messages.reversed) {
     final user = message.role == MessageRole.user;
     final framed = user ? FramedPrompt.parse(message.markdown) : null;
-    var text = plainLine(framed?.text ?? message.words);
-    final written = text.isNotEmpty;
+    final output = plainLine(message.output?.text ?? '');
+    var text = output.isNotEmpty
+        ? 'Output: $output'
+        : message.isShell
+        ? 'Command: ${plainLine(message.markdown.substring(1))}'
+        : plainLine(framed?.text ?? message.words);
+    final written = text.isNotEmpty && !message.isShell;
     if (!written && message.tools.isNotEmpty) {
       final tool = message.tools.last;
       text = plainLine(

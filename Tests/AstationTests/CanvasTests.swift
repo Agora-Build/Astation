@@ -453,9 +453,10 @@ final class CanvasTests: XCTestCase {
         sendCanvas()
         draw(#"{"do":"add","kind":"arrow","id":"c1","from":"1","to":"2"}"#, #"{"do":"add","kind":"box","id":"c2","x":700,"y":100,"w":100,"h":80}"#)
         XCTAssertEqual(things.map(\.id), ["1", "2", "c1", "c2"])
+        let second = CanvasSheet(things: things, height: 600).rect(things[1])
         canvas.stepBack()
         XCTAssertEqual(things.map(\.id), ["1", "c1", "c2"], "only the owner's")
-        guard case .at = things[1].to else { return XCTFail("on nothing") }
+        XCTAssertEqual(things[1].to, .at(CanvasSheet.tenth(CGPoint(x: second.midX, y: second.midY))), "where the thing was")
         canvas.stepForward()
         XCTAssertEqual(things.map(\.id), ["1", "2", "c1", "c2"], "at its old place")
 
@@ -573,6 +574,22 @@ final class CanvasTests: XCTestCase {
         window.sendEvent(try event(.leftMouseDown, at))
         if NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil { window.sendEvent(up) }
         settle()
+    }
+
+    func testASentCanvasOpensTheChats() throws {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(false, forAttribute: enhanced) }
+        let files = ["a.log", ChatCanvas.picture].map {
+            ChatFileItem(AgentChatFile(file_id: "file-" + $0, name: $0, size: 2_048, media_type: "image/png"))
+        }
+        show(ChatFileRow(files: files, host: "Genie").environment(\.chatCanvas, canvas).frame(width: 500, height: 120))
+        func buttons() throws -> [String] { try named().map(\.name).filter { !$0.isEmpty } }
+        XCTAssertEqual(try buttons(), [], "nothing is on it here")
+        canvas.add(box("", 200, 200)); settle()
+        XCTAssertEqual(try buttons().count, 1)
+        try click(XCTUnwrap(buttons().first { $0.hasPrefix(ChatCanvas.picture) }))
+        XCTAssertTrue(canvas.isOpen)
     }
 
     func testTheRowTheBarAndThePanels() throws {

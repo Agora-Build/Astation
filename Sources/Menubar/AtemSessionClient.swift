@@ -1,3 +1,5 @@
+import AstationRemote
+import AtemClient
 import Foundation
 
 struct RemoteTerminalConnection: Hashable {
@@ -445,9 +447,10 @@ final class AtemSessionClient {
     }
 
     /// `text` is the prompt, or the model name for `model`. `files` are already on the host. `again` sends a request
-    /// that got no answer once more; the host answers the same request with its first receipt.
+    /// that got no answer once more; the host answers the same request with its first receipt. `command` is the owner's yes
+    /// to a prompt that is a shell command.
     @discardableResult
-    func submit(_ target: AtemSessionTarget, kind: String, text: String? = nil, files: [String] = [],
+    func submit(_ target: AtemSessionTarget, kind: String, text: String? = nil, files: [String] = [], command: CredSigned? = nil,
                 requestID: String = UUID().uuidString.lowercased(), takeover: AtemSessionController? = nil,
                 again: Bool = false, owner: String = "native") -> String? {
         guard pending.count < 64, welcome?.permissions?.contains("control") == true,
@@ -462,6 +465,9 @@ final class AtemSessionClient {
         }
         var prompt: AtemSessionJSON.Object = ["text": .string(text ?? "")]
         if !files.isEmpty { prompt["files"] = .array(files.map { .string($0) }) }
+        if let command {
+            prompt["command"] = .object(["statement": .string(command.statement.base64EncodedString()), "signature": .string(command.signature.base64EncodedString())])
+        }
         let payload: AtemSessionJSON = kind == "prompt" ? .object(prompt)
             : kind == "model" ? .object(["model": .string(text ?? "")]) : .object([:])
         let held = binding(for: target, mutation: true, owner: owner)
@@ -473,7 +479,7 @@ final class AtemSessionClient {
         message.kind = kind
         message.payload = payload
         // A command goes at once or not at all.
-        if kind == "prompt", features.contains("chat.queue"), !(text ?? "").hasPrefix("/") { message.deliver = "queue" }
+        if kind == "prompt", features.contains("chat.queue"), ![UInt8(ascii: "/"), UInt8(ascii: "!")].contains(text?.utf8.first) { message.deliver = "queue" }
         if held == nil {
             message.acquire = true
             if let takeover { message.takeover = true; message.expected_controller = takeover }
@@ -718,7 +724,9 @@ final class AtemSessionClient {
 
     private func submitDurably(_ message: AtemSessionMessage, approvalID: String? = nil, again: Bool = false,
                                adopt: Bool = true, owner: String = "native") -> String? {
-        guard let target = message.binding?.target, let payload = message.payload, let kind = message.kind else { return nil }
+        guard let target = message.binding?.target, var payload = message.payload, let kind = message.kind else { return nil }
+        // The journal is on the disk, and nothing of a shell command's statement or signature goes there.
+        if case .object(var fields) = payload, fields["command"] != nil { fields["command"] = nil; payload = .object(fields) }
         do {
             try message.validate()
             let record = AtemSessionRequestRecord(requestId: message.request_id!, target: target, kind: kind,
@@ -847,11 +855,14 @@ final class AtemSessionClient {
                           operation.message.request_ids?.contains(receipt.request_id) == true else { throw AtemSessionJSON.Invalid.json }
                     try acceptReceipt(receipt)
                 }
-                // The host doesn't know the rest, so an answer among them never arrived. A question can be answered again then.
+                // The host doesn't know the rest, so an answer among them never arrived. A question can be answered again then,
+                // and a shell command confirmed again.
                 let lost = Set(operation.message.request_ids ?? []).subtracting((message.receipts ?? []).map(\.request_id))
+                let commands = files?.neverArrived(lost, through: self) ?? []
                 for index in journal.snapshot.requests.indices {
                     let record = journal.snapshot.requests[index]
-                    guard record.approvalID != nil, record.receipt == nil, record.refusal == nil, lost.contains(record.requestId) else { continue }
+                    guard record.approvalID != nil || commands.contains(record.requestId), record.receipt == nil, record.refusal == nil,
+                          lost.contains(record.requestId) else { continue }
                     try journal.update { $0.requests[index].refusal = AtemSessionRefusal(code: "invalid_request") }
                 }
             case "error":

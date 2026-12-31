@@ -94,7 +94,16 @@ class MobileQuestionsTest {
         assertEquals(listOf(mapOf("options" to listOf(0), "text" to null), mapOf("options" to listOf(1), "text" to "and the Mac")),
             answered["answers"])
         refused { MobileAsk.record(part("answered")) }
-        refused { MobileAsk.record(part("answered", answers = answers.reversed())) }
+        for (state in listOf("answered", "answered_terminal")) {
+            // The terminal also takes both, and nothing.
+            val given = MobileAsk.record(part(state, answers = listOf(chosen(0, text = "and the Mac"), chosen())))
+            assertEquals(listOf(mapOf("options" to listOf(0), "text" to "and the Mac"), mapOf("options" to emptyList<Int>(), "text" to null)),
+                given?.get("answers"))
+            for (bad in listOf(answers.take(1), listOf(chosen(2), answers[1]), listOf(answers[0], chosen(1, 0)), listOf(answers[0], chosen(text = "a\rb"))))
+                refused("$bad") { MobileAsk.record(part(state, answers = bad)) }
+            refused { MobileAsk.record(part(state, card(), emptyList())) }
+            refused { MobileAsk.record(part(state, card(plan = PLAN), emptyList())) }
+        }
         refused { MobileAsk.record(part("pending", answers = answers)) }
         refused { MobileAsk.record(part("answered", card(plan = PLAN), answers)) }
         refused("an ordinary approval is allowed or denied") { MobileAsk.record(part("answered", card())) }

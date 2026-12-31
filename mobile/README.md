@@ -324,14 +324,14 @@ agent. Open the agent's details to revoke a session rule. Decisions require
 control permission and leave the current chat controller in place. If the
 connection drops after a decision, the phone checks its saved receipt on reconnect.
 
-When Claude asks you something or shows a plan, the list has its first line and
-**Open Chat**, and the card is at the end of the chat. Tap a choice, or
-**Something else…** for your own words, then **Send** once every question has an
-answer, or **Don’t Answer**. For a plan, choose **Go Ahead**, or **Change It…** and
-write what should be different. What you chose and typed stays in the phone's
-memory while the card is open. Afterwards the chat shows the answer on every
-device. Android needs an Atem client with the decision `answer` to send answers;
-until then `MobileQuestionClient.kt` refuses them on the phone.
+When Claude or Codex asks you something, or Claude shows a plan, the list has
+its first line and **Open Chat**, and the card is at the end of the chat. Tap a
+choice, or **Something else…** for your own words, then **Send** once every
+question has an answer, or **Don’t Answer**. For a plan, choose **Go Ahead**, or
+**Change It…** and write what should be different. What you chose and typed
+stays in the phone's memory while the card is open. Afterwards the chat shows
+the answer on every device, also one given in the terminal where the host tells
+it.
 
 Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. On a host and
@@ -486,8 +486,8 @@ and `MobileChatFiles.kt` is its Kotlin twin. Commands never wait.
 ## Earlier messages and links
 
 A quick swipe up or down in the message box goes through the owner's last 10
-messages of the chat. `/history` lists them, of this chat or of all, and
-`/links` the chat's links. Every other command goes to the agent, and two
+messages of the chat, and one more swipe opens the list. `/history` opens it
+too: of this chat or of all, with a search. `/links` lists the chat's links. Every other command goes to the agent, and two
 slashes send it one of its own with these names: `//links` arrives as `/links`.
 A command the agent took is a small line in the chat, not a bubble, and has no
 files. An open menu of the agent, as after `/config`, would take a command's keys:
@@ -561,7 +561,7 @@ screen. Send to Agent makes a file of an output that is too long for a message.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`d51288452e381db76b3f488c4ee2ee208f7205ff`** on both platforms.
+- Atem SDK **`2faec22e6f975fba4adca68e3197185d5a9c9fe2`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

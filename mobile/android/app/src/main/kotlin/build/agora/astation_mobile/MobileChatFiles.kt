@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
+import uniffi.atem_client_ffi.CredSigned
 
 /** A file picked for a message: this app's own copy, removed once the host has the message. */
 internal data class MobileChatFile(val id: String, val file: File, val name: String, val size: Long, val digest: String,
@@ -114,6 +115,9 @@ internal class MobileChatPictures(private val folder: File, private val small: (
     }
 }
 
+/** Another device that controls an agent, until it lets go. */
+internal data class MobileController(val session: String, val epoch: Long)
+
 /** What [MobileChatFileSender] needs of a host's connection. */
 internal interface MobileChatFileHost {
     val host: String
@@ -128,11 +132,15 @@ internal interface MobileChatFileHost {
     fun dropFile(target: MobileChatTarget, id: String)
     /** False when it can't go now. The same request again is safe: the host answers it with the first one's receipt. */
     fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
+    /** Gives the host a `!` command, once. [takeover]: whose control of the agent it takes over. */
+    fun run(target: MobileChatTarget, request: String, text: String, command: CredSigned, takeover: MobileController?): Boolean
     fun request(id: String): MobilePromptJournal.Record?
     /** A menu of the agent takes the keys. */
     fun menuOpen(target: MobileChatTarget): Boolean
     /** Whether this phone controls the agent, or null when nobody does. */
     fun controls(target: MobileChatTarget): Boolean?
+    /** The other device that does. */
+    fun controller(target: MobileChatTarget): MobileController?
     /** Asks for control, which comes later. */
     fun takeControl(target: MobileChatTarget, takeover: Boolean)
     /** Answers the ID of the [request], or null when it can't go now. */
@@ -182,6 +190,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         /** The bytes the host has of all files. */
         var received = 0L
         val total get() = files.sumOf { it.size }
+        /** A `!` command. Its owner confirms each try, so it never goes again by itself. */
+        var isCommand = false
         /** Not while the host may have the message: sent again, the agent would get it twice. */
         val canCancel get() = state != State.Sent && state != State.Queued && !given
         var request = id
@@ -190,6 +200,8 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         var given = false
         var tries = 0
         var takeover = false
+        /** The device that stopped a `!` command. */
+        var controller: MobileController? = null
         /** The agent's menu closes before the message goes. */
         var closing: Closing? = null
         /** The host keeps it until the agent can take it. */
@@ -230,7 +242,6 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         const val MAXIMUM_TRIES = 5
         /** Of UTF-8. The host refuses a longer prompt. */
         const val MAXIMUM_TEXT = 32_768
-        val COMMANDS = setOf('/', '!')
         val REFUSED = setOf("rejected", "refused", "takeoverRequired")
         /** The host's words when a menu is in the way. */
         const val MENU_OPEN = "a menu is open in the agent; close it, then send"
@@ -254,6 +265,42 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         through?.let(::advance)
         return message.id
     }
+
+    /** Sends a `!` command right after its owner's yes, [again] in the place of the message that didn't get through. If
+     * another device's control stopped that one, this takes over. False: it can't go now, and nothing was sent. */
+    fun run(text: String, request: String, command: CredSigned, target: MobileChatTarget, through: MobileChatFileHost,
+        again: String?): Boolean {
+        val old = messages.find { it.id == again }
+        if (!through.run(target, request, text, command, takeover = old?.takeIf { it.state == State.Held }?.controller)) return false
+        val message = old ?: Message(request, target, text, emptyList(), discussed = false).also { messages = messages + it }
+        message.isCommand = true
+        message.request = request
+        message.state = State.Sending
+        message.submitted = Submission(now(), through.attachment)
+        message.given = true
+        changed()
+        return true
+    }
+
+    /** Keeps a `!` command in the chat until its owner takes over the agent. False: no other device controls it, or they
+     * are doing that. */
+    fun hold(text: String, target: MobileChatTarget, through: MobileChatFileHost, again: String?): Boolean {
+        val old = messages.find { it.id == again }
+        val controller = through.controller(target)?.takeIf { old?.state != State.Held } ?: return false
+        val message = old ?: Message(UUID.randomUUID().toString(), target, text, emptyList(), discussed = false).also { messages = messages + it }
+        message.isCommand = true
+        message.controller = controller
+        message.state = State.Held
+        changed()
+        return true
+    }
+
+    /** Why a `!` command couldn't be tried again. */
+    fun notRun(id: String, why: String) { messages.find { it.id == id }?.let { change(it, State.Failed(why)) } }
+
+    /** One of an agent's messages is on its way or waits on the host. */
+    fun hasUnderway(target: MobileChatTarget) =
+        messages.any { it.target == target && (it.state == State.Sending || it.state == State.Sent || it.state == State.Queued) }
 
     /** Takes back a message the host doesn't have yet. Its text and files go back into the box; the copies stay. */
     fun cancel(id: String, through: MobileChatFileHost?): Message? {
@@ -317,7 +364,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
 
     /** Goes on with a message that stopped; [takeover] moves control of the agent here. A menu that is in the way is closed. */
     fun retry(id: String, takeover: Boolean, through: MobileChatFileHost?) {
-        val message = messages.find { it.id == id } ?: return
+        val message = messages.find { it.id == id && !it.isCommand } ?: return
         if (message.state == State.Held) message.takeover = takeover
         else if (message.state != State.Menu && message.state !is State.Failed) return
         message.closing = if (message.state == State.Menu || message.closing != null) Closing() else null
@@ -363,7 +410,7 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         }
         // One without files doesn't wait for another one's files.
         for (hasFiles in listOf(false, true))
-            messages.find { it.state == State.Sending && it.files.isNotEmpty() == hasFiles && it.target.host == through.host }
+            messages.find { it.state == State.Sending && !it.isCommand && it.files.isNotEmpty() == hasFiles && it.target.host == through.host }
                 ?.let { proceed(it, through, attachment) }
     }
 
@@ -371,6 +418,12 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         if (!through.runs(message.target)) {
             message.given = false
             stop(message, "This agent isn’t running any more.")
+            return
+        }
+        if (MobileSessionCommands.isInChat(message.text)) {
+            // A discussion may write one. Tried again, it asks its owner.
+            message.isCommand = true
+            stop(message, MobileSessionCommands.reasonInChat("a ! command needs its confirmation"))
             return
         }
         if (message.files.isNotEmpty() && message.text.trimStart().startsWith('/')) {
@@ -519,10 +572,11 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
             if (record?.status in REFUSED) message.given = false
             when (record?.status) {
                 "rejected" -> when {
+                    message.isCommand -> refuse(message, MobileSessionCommands.reasonInChat(record.detail))
                     record.detail == MENU_OPEN -> refuse(message, State.Menu)
                     // Whoever took it back has its text.
                     record.detail == "cancelled" -> if (message.isAskedBack) giveBack(message) else remove(message)
-                    message.state == State.Sent && message.text.trimStart().firstOrNull() !in COMMANDS ->
+                    message.state == State.Sent && !message.text.trimStart().startsWith('/') ->
                         giveBack(message, record.detail?.let(::sentence) ?: "The host couldn’t give this message to the agent.")
                     else -> refuse(message, record.detail?.let(::sentence) ?: "The host refused this message.")
                 }
@@ -533,21 +587,23 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
                     if (record.detail == "write interrupted") refuse(message, UNCLEAR)
                     else arrived(message.request)
                 "accepted", "executing" -> change(message, State.Sent)
-                "takeoverRequired" -> change(message, State.Held)
+                "takeoverRequired" -> { message.controller = record.holder; change(message, State.Held) }
                 "refused" -> if (message.state == State.Sending) {
                     message.submitted = null
-                    if (record.detail == "files_not_ready" && message.tries < MAXIMUM_TRIES) {
+                    if (message.isCommand) refuse(message, MobileSessionCommands.reasonInChat(record.detail))
+                    else if (record.detail == "files_not_ready" && message.tries < MAXIMUM_TRIES) {
                         message.tries++
                         uploads.remove(through.host)
                     } else if (record.detail == MENU_OPEN) refuse(message, State.Menu)
                     else {
                         // Without words from the host there is only a code.
                         refuse(message, record.detail?.takeIf { ' ' in it }?.let(::sentence)
-                            ?: if (record.detail == "invalid_request" && message.text.trimStart().firstOrNull() in COMMANDS) "Commands can’t be sent from the chat yet."
+                            ?: if (record.detail == "invalid_request" && message.text.trimStart().startsWith('/')) "Commands can’t be sent from the chat yet."
                             else "The host didn’t take this message. Try again.")
                     }
                 }
-                else -> {
+                // Only its receipt says what became of a command: it doesn't go again.
+                else -> if (!message.isCommand) {
                     val submitted = requireNotNull(message.submitted)
                     if (submitted.attachment != attachment) message.submitted = Submission(now(), attachment)
                     else if (message.state == State.Sending && now() - submitted.at >= PATIENCE)
@@ -604,7 +660,8 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
         "requestId" to message.id, "text" to message.text, "files" to message.files.map(::row),
         "sent" to message.received, "total" to message.total,
         "state" to when (message.state) {
-            MobileChatFileSender.State.Sending -> if (reached) "sending" else "waiting"
+            // A command doesn't wait for its host.
+            MobileChatFileSender.State.Sending -> if (reached || message.isCommand) "sending" else "waiting"
             MobileChatFileSender.State.Sent -> if (message.isKept) "kept" else "sent"
             MobileChatFileSender.State.Queued -> "queued"
             MobileChatFileSender.State.Held -> "held"

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'agent_auth.dart';
 import 'controller.dart';
 import 'models.dart';
 
@@ -62,6 +63,10 @@ typedef CommandQuestion = ({
   String? length,
   bool confirming,
 });
+
+/// What came of a question that a chat asked. [why] it didn't go is null when
+/// the owner said no.
+typedef CommandAnswer = ({String id, bool sent, String? why});
 
 @immutable
 class CommandRun {
@@ -212,9 +217,15 @@ class CommandPage {
 
 @immutable
 class CommandsState {
-  const CommandsState({this.hosts = const {}, this.question, this.page});
+  const CommandsState({
+    this.hosts = const {},
+    this.question,
+    this.answer,
+    this.page,
+  });
   final Map<String, CommandSwitch> hosts;
   final CommandQuestion? question;
+  final CommandAnswer? answer;
   final CommandPage? page;
 
   factory CommandsState.fromJson(Map<Object?, Object?> json) => CommandsState(
@@ -230,6 +241,14 @@ class CommandsState {
         text: question['text'] as String?,
         length: question['length'] as String?,
         confirming: question['confirming'] == true,
+      ),
+      _ => null,
+    },
+    answer: switch (json['answer']) {
+      final Map<Object?, Object?> answer => (
+        id: answer['id']! as String,
+        sent: answer['sent'] == true,
+        why: answer['why'] as String?,
       ),
       _ => null,
     },
@@ -254,6 +273,19 @@ abstract interface class CommandLink {
   /// Whether to run what is typed, or without [session] whether to turn
   /// commands on. The question comes with [changes] before this answers.
   Future<void> ask(String host, [String? session]);
+
+  /// Whether to run a chat's `!` command. Why it can't go, or null: then the
+  /// question came with [changes], or the command waits in the chat until its
+  /// owner takes over the agent. [host] and [agent]: their names. [again]:
+  /// the message that is tried once more.
+  Future<String?> askInChat(
+    AgentTarget target,
+    String text, {
+    required String host,
+    required String agent,
+    required bool files,
+    String? again,
+  });
 
   /// Asks for Face ID or the fingerprint. [host] and [chat]: their names.
   Future<void> confirm(
@@ -312,6 +344,22 @@ class NativeCommandLink implements CommandLink {
   @override
   Future<void> ask(String host, [String? session]) =>
       _call('askCommand', host, {'session': ?session});
+  @override
+  Future<String?> askInChat(
+    AgentTarget target,
+    String text, {
+    required String host,
+    required String agent,
+    required bool files,
+    String? again,
+  }) => _of('askInChat', target, {
+    'target': target.toJson(),
+    'text': text,
+    'name': host,
+    'agent': agent,
+    'files': files,
+    'again': ?again,
+  });
   @override
   Future<void> confirm(
     CommandQuestion question, {
@@ -372,7 +420,13 @@ class Commands extends ChangeNotifier {
       switches.value[host] ?? const CommandSwitch();
   bool offered(AgentTarget target) => of(target.host).on == true;
 
+  /// What begins with `!` in [target]'s message box runs in its agent.
+  bool runsInChat(AgentTarget target) =>
+      offered(target) && of(target.host).ready;
+
   CommandQuestion? question;
+  CommandAnswer? _answer;
+  bool _isAskingInChat = false;
 
   /// Null until the open tab is there.
   CommandPage? page;
@@ -426,6 +480,47 @@ class Commands extends ChangeNotifier {
     ),
   );
 
+  /// Runs a `!` command in [target]'s agent, once the owner says yes in
+  /// [confirm]. [files]: some are in the box with it.
+  Future<({bool sent, String? why})> runInChat(
+    AgentTarget target,
+    String text, {
+    required Future<void> Function(CommandQuestion asked) confirm,
+    bool files = false,
+    String? again,
+  }) async {
+    const failed = (sent: false, why: 'This didn’t work. Try again.');
+    if (_isAskingInChat) return (sent: false, why: null);
+    _isAskingInChat = true;
+    try {
+      final why = await _link.askInChat(
+        target,
+        text,
+        host: _controller.hostName(target.host),
+        agent: providerName(_controller.agent(target)?.provider ?? ''),
+        files: files,
+        again: again,
+      );
+      if (why != null) return (sent: false, why: why);
+      final asked = question;
+      // Another device controls the agent, so the command waits in the chat
+      // until its owner takes over.
+      if (asked == null) return (sent: true, why: null);
+      await confirm(asked);
+      return switch (_answer) {
+        (:final id, :final sent, :final why) when id == asked.id => (
+          sent: sent,
+          why: why,
+        ),
+        _ => failed,
+      };
+    } on Exception catch (_) {
+      return failed;
+    } finally {
+      _isAskingInChat = false;
+    }
+  }
+
   void cancel(CommandQuestion asked) {
     if (question?.id == asked.id) _tell(_link.cancel(asked.host));
   }
@@ -471,6 +566,7 @@ class Commands extends ChangeNotifier {
   void _changed(CommandsState next) {
     final before = switches.value;
     question = next.question;
+    _answer = next.answer;
     final page = next.page;
     if (page == null) {
       this.page = null;

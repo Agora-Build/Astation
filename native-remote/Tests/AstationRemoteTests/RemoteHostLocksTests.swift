@@ -13,6 +13,8 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     var linkReads = 0
     /// Runs before the next store is weighed: another manager's change, or an outage.
     var beforeStore: (() throws -> Void)?
+    /// How long a store takes.
+    var storing: TimeInterval = 0
     var readError: Error?
     /// The answers to the next reports; none is a 204.
     var reportErrors: [Error] = []
@@ -33,6 +35,7 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     func storeHostLock(_ lock: RemoteCredentialSigned, genesis: String, host: String) async throws -> RemoteHostLockStore {
         // Counted once it's stored or refused: tests wait for it, then read the lock.
         defer { stores += 1 }
+        if storing > 0 { try await Task.sleep(nanoseconds: UInt64(storing * 1_000_000_000)) }
         if let run = beforeStore { beforeStore = nil; try run() }
         do {
             let checked = try verifyHostLock(log: log, statement: lock.statement, signature: lock.signature,

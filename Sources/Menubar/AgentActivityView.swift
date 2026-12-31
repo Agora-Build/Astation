@@ -36,7 +36,6 @@ struct AgentChatTimeline: View {
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
     @State private var spots = ChatSpots()
-    private static let spacing: CGFloat = 9
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
          canvas: OpenCanvas? = nil, host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
@@ -51,7 +50,7 @@ struct AgentChatTimeline: View {
         let _ = connect(spots)
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
-            VStack(alignment: .leading, spacing: Self.spacing) {
+            VStack(alignment: .leading, spacing: 9) {
                 if let client {
                     chat(client, snapshot, messages)
                 } else {
@@ -66,6 +65,7 @@ struct AgentChatTimeline: View {
             .overlay(ChatMenuArea(spots: spots, narrow: narrow, explained: help.explanation?.message.id))
             .coordinateSpace(.named(ChatMenuArea.space))
         }
+        .environment(\.chatCanvas, canvas)
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
         .modifier(NoScrollEdge())
@@ -152,12 +152,11 @@ struct AgentChatTimeline: View {
                 ProgressView("Loading messages...")
             }
             OlderMessages(client: client, target: target, snapshot: snapshot)
-            let joins = messages.indices.map { TerminalJoin(messages, at: $0) }
-            ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
-                AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host,
+            let newest = messages.last?.messageId, writing = Self.writing(client, target)
+            ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
+                AgentActivityMessageView(message: message, foot: foot, isUnfinished: writing && message.messageId == newest, narrow: narrow, host: host,
                     agent: client.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "the agent",
-                    discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, canvas: canvas, spots: spots).equatable()
-                    .padding(.top, join.above ? -Self.spacing : 0)
+                    discussed: files?.sender.isDiscussed(request: message.requestId) == true, canvas: canvas, spots: spots).equatable()
             }
             // The first page shows as a whole, and may have one of these.
             if snapshot.loaded || snapshot.closed {
@@ -339,27 +338,23 @@ extension AgentChatWire {
             let notes = shown.notes
             return ChatWords(id: spot.message, text: notes.indices.contains(note) ? notes[note].summary : "", fromAgent: false)
         }
+        if let ran {
+            return ChatWords(id: spot.message, text: [ran.command, ran.output?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"), fromAgent: false)
+        }
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
         if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.withoutCanvasList(\.name).map(\.name).joined(separator: "\n"), fromAgent: false) }
         let tools = shown.parts.map {
-            AskOutcome($0, agent: "")?.text ?? [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n")
+            AskOutcome($0, agent: "")?.text ?? [$0.toolWords.name, $0.toolWords.detail].filter { !$0.isEmpty }.joined(separator: "\n")
         }
         return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
     }
 
     fileprivate var rowID: String { messageId ?? "" }
 
-    /// Only what was run in the agent's terminal, or what that printed.
-    fileprivate var isTerminal: Bool {
-        guard role == "user", parts?.contains(where: { $0.markdown?.contains("<bash-") == true }) == true else { return false }
-        let shown = shown
-        return shown.notes.isEmpty && files?.isEmpty != false && !shown.parts.isEmpty && shown.parts.allSatisfy { $0.kind == "tool" }
-    }
-
     fileprivate var isShown: Bool {
         let shown = shown
-        return role != "user" || !shown.parts.isEmpty || !shown.notes.isEmpty || files?.isEmpty == false
+        return role != "user" || ran != nil || !shown.parts.isEmpty || !shown.notes.isEmpty || files?.isEmpty == false
     }
 }
 
@@ -428,21 +423,11 @@ extension View {
     }
 }
 
-/// Claude Code writes a command and what it printed as messages of their own. They share one card.
-private struct TerminalJoin: Equatable {
-    var above = false, below = false
-
-    init(_ messages: [AgentChatWire], at index: Int) {
-        guard messages[index].isTerminal else { return }
-        above = index > 0 && messages[index - 1].isTerminal
-        below = index + 1 < messages.count && messages[index + 1].isTerminal
-    }
-}
-
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
     let foot: MessageFoot
-    let join: TerminalJoin
+    /// The agent works on it or on what follows it.
+    let isUnfinished: Bool
     let narrow: Bool
     let host: String
     let agent: String
@@ -451,12 +436,17 @@ private struct AgentActivityMessageView: View, Equatable {
     let spots: ChatSpots
 
     static func == (a: Self, b: Self) -> Bool {
-        a.message == b.message && a.foot == b.foot && a.join == b.join && a.narrow == b.narrow && a.host == b.host && a.agent == b.agent
+        a.message == b.message && a.foot == b.foot && a.isUnfinished == b.isUnfinished && a.narrow == b.narrow && a.host == b.host && a.agent == b.agent
             && a.discussed == b.discussed
     }
 
     var body: some View {
-        if message.command == true { command } else { content }
+        if let ran = message.ran {
+            TerminalCard(command: ran.command, output: ran.output, isRunning: isUnfinished && ran.output == nil)
+                .spot(ChatSpot(message: message.rowID), in: spots)
+                .padding(.trailing, narrow ? 40 : 90)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if message.command == true { command } else { content }
     }
 
     /// A command of the agent's own is no message to it.
@@ -481,14 +471,7 @@ private struct AgentActivityMessageView: View, Equatable {
             let outcomes = parts.compactMap { AskOutcome($0, agent: agent) }
             ForEach(Array(outcomes.enumerated()), id: \.offset) { AskOutcomeView(outcome: $1).spot(ChatSpot(message: message.rowID), in: spots) }
             let parts = outcomes.isEmpty ? parts : parts.filter { AskOutcome($0, agent: "") == nil }
-            let ran = own ? parts.filter { $0.kind == "tool" } : [], sent = own ? parts.filter { $0.kind != "tool" } : parts
-            if !ran.isEmpty {
-                TerminalCard(lines: ran, join: join)
-                    .spot(ChatSpot(message: message.rowID), in: spots)
-                    .padding(.trailing, narrow ? 40 : 90)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if framed != nil || !sent.isEmpty || !files.isEmpty { bubble(framed, sent, files, own: own) }
+            if framed != nil || !parts.isEmpty || !files.isEmpty { bubble(framed, parts, files, own: own) }
         }
     }
 
@@ -550,10 +533,11 @@ private struct AgentActivityMessageView: View, Equatable {
     }
 
     private func tool(_ part: AgentChatPart) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(part.name ?? part.tool ?? "Approval", systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
+        let words = part.toolWords
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(words.name, systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
                 .font(.callout.weight(.medium))
-            if let summary = part.summary { Text(summary).font(.callout.monospaced()) }
+            if !words.detail.isEmpty { Text(words.detail).font(.callout.monospaced()) }
             if let state = part.state {
                 Text(state.replacingOccurrences(of: "_", with: " ").capitalized)
                     .font(.caption).foregroundStyle(.secondary)
@@ -566,35 +550,40 @@ private struct AgentActivityMessageView: View, Equatable {
     }
 }
 
-/// What somebody ran in the agent's terminal, as a terminal shows it: the command, then what it printed.
+/// A `!` command, as a terminal shows it, and what it printed.
 private struct TerminalCard: View {
-    let lines: [AgentChatPart]
-    let join: TerminalJoin
+    let command: String
+    let output: AgentChatPart?
+    let isRunning: Bool
+
+    /// The host may know no exit code.
+    private var state: (text: String, isFailed: Bool)? {
+        if isRunning { return ("Running", false) }
+        guard let code = output?.exit_code, code != 0 else { return nil }
+        return ("Exit \(code)", true)
+    }
 
     var body: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: join.above ? 0 : 12, bottomLeadingRadius: join.below ? 0 : 12,
-            bottomTrailingRadius: join.below ? 0 : 12, topTrailingRadius: join.above ? 0 : 12)
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(lines, id: \.id) { line in
-                let text = line.summary ?? ""
-                switch line.name.flatMap(TerminalText.Kind.init) {
-                case .command, nil:
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(WindowLook.terminalPrompt)
-                            .accessibilityLabel("Command")
-                        Text(text).fontWeight(.semibold).foregroundStyle(WindowLook.terminalText)
-                    }
-                case .output: Printed(text: text).foregroundStyle(WindowLook.terminalOutput)
-                case .errors: Printed(text: text).foregroundStyle(WindowLook.terminalErrors)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(WindowLook.terminalPrompt)
+                    .accessibilityLabel("Command")
+                Text(command).fontWeight(.semibold).foregroundStyle(WindowLook.terminalText).frame(maxWidth: .infinity, alignment: .leading)
+                if let state {
+                    Text(state.text).font(.callout).fixedSize()
+                        .foregroundStyle(state.isFailed ? WindowLook.terminalErrors : WindowLook.terminalOutput)
                 }
+            }
+            if let text = output?.text {
+                if text.contains(where: { !$0.isWhitespace }) { Printed(text: text.trimmingCharacters(in: .newlines)).foregroundStyle(WindowLook.terminalOutput) }
+                else { Text("No output").font(.callout).foregroundStyle(WindowLook.terminalOutput) }
             }
         }
         .font(.callout.monospaced())
         .textSelection(.enabled)
-        // As wide as a terminal, so the cards that belong together are one.
         .frame(maxWidth: 640, alignment: .leading)
-        .padding(EdgeInsets(top: join.above ? 0 : 10, leading: 14, bottom: join.below ? 6 : 11, trailing: 14))
-        .background(WindowLook.terminal, in: shape)
+        .padding(EdgeInsets(top: 10, leading: 14, bottom: 11, trailing: 14))
+        .background(WindowLook.terminal, in: RoundedRectangle(cornerRadius: 12))
     }
 
     /// Much output starts folded, so the reply after it is near.

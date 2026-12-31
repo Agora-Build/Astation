@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/earlier.dart';
+import 'package:astation_mobile/src/earlier_box.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
@@ -179,7 +180,14 @@ void main() {
         _message(6, _framed('task', 'service:chisel', 'a mark')),
         _message(7, _framed('message', 'member:phone', 'a note')),
         _message(8, 'continue'),
-        _message(9, '<bash-input>ls</bash-input>').withoutNotes!,
+        ChatMessage(
+          id: '9',
+          role: MessageRole.user,
+          markdown: '!ls',
+          createdAt: _at(9),
+          command: true,
+          output: const ShellOutput('https://example.org'),
+        ),
       ]);
       expect(texts(earlier, _chat), ['continue', 'check the build', 'fix it']);
       expect(texts(earlier, _target('two')), isEmpty);
@@ -789,10 +797,52 @@ void main() {
       await swipe(tester, 60);
       expect(written(tester), 'half a thou');
 
-      for (var i = 0; i < 12; i++) {
+      for (var i = 0; i < 10; i++) {
         await swipe(tester, -60);
       }
       expect(written(tester), 'message 3');
+      expect(find.text('Your messages'), findsNothing);
+      final zone = DateTime.now().timeZoneName;
+      expect(
+        find.textContaining(RegExp('Your message 10 of 10 · .* $zone\$')),
+        findsOneWidget,
+      );
+
+      // Past the last one the list has the others.
+      await swipe(tester, -60);
+      expect(find.text('Your messages'), findsOneWidget);
+      expect(written(tester), 'message 3');
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(written(tester), 'message 3');
+      await swipe(tester, -60);
+      final search = find.byKey(const ValueKey('search-messages'));
+      await tester.enterText(search, 'MESSAGE 1');
+      await tester.pumpAndSettle();
+      final sheet = find.byType(BottomSheet);
+      Finder listed(String text) =>
+          find.descendant(of: sheet, matching: find.text(text));
+      expect(listed('message 12'), findsOneWidget);
+      expect(listed('message 1'), findsOneWidget);
+      expect(listed('message 2'), findsNothing);
+      await tester.enterText(search, 'nowhere');
+      await tester.pumpAndSettle();
+      expect(find.text('No messages found.'), findsOneWidget);
+      await tester.tap(find.byTooltip('Clear'));
+      await tester.pumpAndSettle();
+      expect(listed('message 12'), findsOneWidget);
+      await tester.enterText(search, 'message 2');
+      await tester.pumpAndSettle();
+      await tester.tap(listed('message 2').last);
+      await tester.pumpAndSettle();
+      expect(written(tester), 'message 2');
+      expect(find.textContaining('Your message'), findsNothing);
+
+      await tester.enterText(composer, 'half a thou');
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await swipe(tester, -60);
+      }
       await tester.tap(find.byTooltip('Back to what you were writing'));
       await tester.pumpAndSettle();
       expect(written(tester), 'half a thou');
@@ -808,6 +858,43 @@ void main() {
       expect(written(tester), 'message 12, again');
       expect(gateway.prompts, hasLength(12));
       await close(tester, gateway);
+    });
+
+    testWidgets('the search fits above the keyboard, also turned', (
+      tester,
+    ) async {
+      final gateway = await open(tester);
+      await sendText(tester, '//links');
+      await tester.enterText(composer, '/history');
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      for (final (size, keyboard) in const [
+        (Size(390, 844), 336.0),
+        (Size(844, 390), 220.0),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await tester.pumpAndSettle();
+        final search = find.byKey(const ValueKey('search-messages'));
+        await tester.enterText(search, 'links ${size.width}');
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(search).bottom,
+          lessThanOrEqualTo(size.height - keyboard),
+        );
+      }
+      await close(tester, gateway);
+    });
+
+    test('a message found far down starts near the words', () {
+      expect(foundIn('Merge it', ' '), 'Merge it');
+      expect(foundIn('Then merge it', 'MERGE '), 'Then merge it');
+      expect(foundIn('Install it', 'merge'), isNull);
+      expect(foundIn('打开画布', '画布'), '打开画布');
+      expect(foundIn('What (now)?', '(now)?'), 'What (now)?');
+      final long = '${'a' * 200}👩‍👩‍👧${'b' * 39}Canvas, please';
+      expect(foundIn(long, 'canvas'), '…👩‍👩‍👧${'b' * 39}Canvas, please');
     });
 
     testWidgets('a long text scrolls first', (tester) async {

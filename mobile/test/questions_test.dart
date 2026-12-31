@@ -503,6 +503,19 @@ void main() {
     await close(tester, gateway);
   });
 
+  test('the words are about the agent that asks', () {
+    expect(askLabel(_two, 'codex'), 'Codex asks two things');
+    expect(askLabel(_one, null), 'The agent asks');
+    expect(
+      askRefusal(null, 'codex'),
+      'Codex couldn’t take this answer. Try again.',
+    );
+    expect(
+      askRefusal('stale_target', null),
+      'The agent no longer waits for this answer.',
+    );
+  });
+
   testWidgets('a refusal has its own words', (tester) async {
     for (final (detail, line) in const [
       (
@@ -511,6 +524,11 @@ void main() {
       ),
       ('stale_target', 'Claude no longer waits for this answer.'),
       ('a question has no answer', 'Answer every question first.'),
+      ('the text is empty', 'Answer every question first.'),
+      (
+        'an answer is stuck in the terminal; finish it there',
+        'An answer is stuck in the terminal. Finish it there, or choose Don’t Answer.',
+      ),
       (null, 'Claude couldn’t take this answer. Try again.'),
     ]) {
       final gateway = PreviewGateway(signedIn: true);
@@ -524,6 +542,8 @@ void main() {
         ..emit();
       await tester.pumpAndSettle();
       expect(find.text(line), findsOneWidget);
+      await tap(tester, button('Don’t Answer'));
+      expect(gateway.lastDecision, 'deny');
       await close(tester, gateway);
     }
   });
@@ -739,6 +759,38 @@ void main() {
         'You didn’t answer',
         mergeQuestion.text,
         'No answer',
+      ]);
+      await shows(tester, _record(_two, AskState.denied, note: 'Later'), [
+        'You answered',
+        mergeQuestion.text,
+        'Later',
+        testsQuestion.text,
+        'Later',
+      ]);
+    });
+
+    testWidgets('also one given in the terminal', (tester) async {
+      await shows(
+        tester,
+        _record(
+          _two,
+          AskState.terminal,
+          answers: const [
+            (options: [1], words: 'tomorrow'),
+            (options: <int>[], words: ''),
+          ],
+        ),
+        [
+          'Answered in the terminal',
+          mergeQuestion.text,
+          '${mergeQuestion.options[1].label}, tomorrow',
+          testsQuestion.text,
+          'No answer',
+        ],
+      );
+      await shows(tester, _record(_one, AskState.terminal), [
+        'Answered in the terminal',
+        mergeQuestion.text,
       ]);
     });
 

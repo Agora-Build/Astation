@@ -162,11 +162,30 @@ Future<String?> showEarlier(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (_) => FractionallySizedBox(
-    heightFactor: .8,
-    child: _EarlierSheet(controller, target, command),
+  builder: (context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: FractionallySizedBox(
+      heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0 ? 1 : .8,
+      child: _EarlierSheet(controller, target, command),
+    ),
   ),
 );
+
+/// The text to show for a message that has [wanted]: from a little before it,
+/// where it stands far down.
+String? foundIn(String text, String wanted) {
+  wanted = wanted.trim();
+  if (wanted.isEmpty) return text;
+  final place = RegExp(
+    RegExp.escape(wanted),
+    caseSensitive: false,
+    unicode: true,
+  ).firstMatch(text)?.start;
+  if (place == null) return null;
+  if (place < 120) return text;
+  final before = text.substring(0, place).characters;
+  return '…${before.takeLast(40)}${text.substring(place)}';
+}
 
 class _EarlierSheet extends StatefulWidget {
   const _EarlierSheet(this.controller, this.target, this.command);
@@ -180,7 +199,16 @@ class _EarlierSheet extends StatefulWidget {
 
 class _EarlierSheetState extends State<_EarlierSheet> {
   bool _all = false;
+  final _wanted = TextEditingController();
+  final _scroll = ScrollController();
   bool get _links => widget.command == ChatCommand.links;
+
+  @override
+  void dispose() {
+    _wanted.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Column(
@@ -223,22 +251,6 @@ class _EarlierSheetState extends State<_EarlierSheet> {
           ],
         ),
       ),
-      if (!_links)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-          child: SegmentedButton<bool>(
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(value: false, label: Text('This chat')),
-              ButtonSegment(value: true, label: Text('All chats')),
-            ],
-            selected: {_all},
-            onSelectionChanged: (picked) {
-              setState(() => _all = picked.first);
-              if (_all) widget.controller.earlier.read();
-            },
-          ),
-        ),
       const Divider(height: 1),
       Expanded(
         child: ListenableBuilder(
@@ -252,38 +264,101 @@ class _EarlierSheetState extends State<_EarlierSheet> {
     ],
   );
 
+  /// Goes along with the list: with the keyboard open there is little room.
+  Widget _choice() => Padding(
+    padding: const EdgeInsets.fromLTRB(0, 12, 12, 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: false, label: Text('This chat')),
+            ButtonSegment(value: true, label: Text('All chats')),
+          ],
+          selected: {_all},
+          onSelectionChanged: (picked) {
+            setState(() => _all = picked.first);
+            _scroll.jumpTo(0);
+            if (_all) widget.controller.earlier.read();
+          },
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const ValueKey('search-messages'),
+          controller: _wanted,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: 'Search your messages',
+            prefixIcon: const Icon(Icons.search, size: 19),
+            suffixIcon: _wanted.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear',
+                    onPressed: () => setState(_wanted.clear),
+                    icon: const Icon(Icons.cancel, size: 18),
+                  ),
+          ),
+        ),
+      ],
+    ),
+  );
+
   Widget _list(BuildContext context) {
     final earlier = widget.controller.earlier;
-    final kept = _links
-        ? earlier.links(widget.target)
-        : earlier.messages(_all ? null : widget.target);
+    final kept = [
+      if (_links)
+        for (final link in earlier.links(widget.target)) (link, link.text)
+      else
+        for (final message in earlier.messages(_all ? null : widget.target))
+          if (foundIn(message.text, _wanted.text) case final text?)
+            (message, text),
+    ];
     final chat = widget.controller.conversation(widget.target);
     final more = !_all && chat != null && chat.earlier != EarlierMessages.none;
-    if (kept.isEmpty && !more) {
-      return Center(
-        child: Text(
-          _links ? 'No links yet.' : 'No messages yet.',
-          style: const TextStyle(color: AppColors.muted),
+    final none = kept.isEmpty && !more;
+    final rows = [
+      if (!_links) _choice(),
+      if (none)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(0, 28, 12, 28),
+          child: Text(
+            _links
+                ? 'No links yet.'
+                : _wanted.text.trim().isEmpty
+                ? 'No messages yet.'
+                : 'No messages found.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppColors.muted),
+          ),
         ),
-      );
-    }
+    ];
     return ListView.separated(
-      key: ValueKey(_all),
+      controller: _scroll,
       padding: EdgeInsets.fromLTRB(
         20,
         0,
         8,
         MediaQuery.paddingOf(context).bottom + 12,
       ),
-      itemCount: kept.length + (more ? 1 : 0),
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, index) => index < kept.length
-          ? (_links ? _link : _message)(context, kept[index])
-          : OlderMessages(
-              state: chat!.earlier,
-              oldest: chat.messages.firstOrNull?.id,
-              load: () => widget.controller.loadEarlier(widget.target),
-            ),
+      itemCount: rows.length + kept.length + (more ? 1 : 0),
+      separatorBuilder: (_, index) => index < rows.length
+          ? const SizedBox.shrink()
+          : const Divider(height: 1),
+      itemBuilder: (context, index) {
+        if (index < rows.length) return rows[index];
+        index -= rows.length;
+        return index < kept.length
+            ? _links
+                  ? _link(context, kept[index].$1)
+                  : _message(context, kept[index].$1, kept[index].$2)
+            : OlderMessages(
+                state: chat!.earlier,
+                oldest: chat.messages.firstOrNull?.id,
+                load: () => widget.controller.loadEarlier(widget.target),
+              );
+      },
     );
   }
 
@@ -292,9 +367,9 @@ class _EarlierSheetState extends State<_EarlierSheet> {
     Navigator.pop(context, text);
   }
 
-  Widget _message(BuildContext context, Kept message) => _row(
+  Widget _message(BuildContext context, Kept message, String text) => _row(
     context,
-    message.text,
+    text,
     lines: 3,
     below: [
       if (_all && message.chat.isNotEmpty) message.chat,

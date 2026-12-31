@@ -509,6 +509,8 @@ public final class RemoteUnlockCustodian {
         unlock.phase = .approving(cancel: cancel)
         let confirmed: [UnlockConfirmation]
         do {
+            await env.locks?.settled(host)
+            guard case .approving = unlock.phase else { throw RemoteRecoveryError.confirmationRequired }
             let shown = env.locks?.statement(host)
             confirmed = try await confirm()
             guard case .approving = unlock.phase else { throw RemoteRecoveryError.confirmationRequired }

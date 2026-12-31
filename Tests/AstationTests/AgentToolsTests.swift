@@ -8,7 +8,7 @@ import XCTest
 /// A SwiftUI view in an invisible window, read and pressed through its accessibility elements.
 @MainActor
 final class HostedPage {
-    private let window: NSWindow
+    let window: NSWindow
     private static let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
 
     init(_ view: some View, width: CGFloat = 612, height: CGFloat = 1200) {

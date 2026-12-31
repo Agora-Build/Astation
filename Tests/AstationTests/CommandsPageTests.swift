@@ -226,6 +226,73 @@ final class CommandsPageTests: XCTestCase {
         }
     }
 
+    // MARK: In a chat
+
+    func testTheChatsBoxSaysWhereAShellCommandRuns() async throws {
+        let fixture = try TerminalHubFixture(verified: false), hub = fixture.hub, link = FakeCommandLink()
+        let controller = AgentTerminalController(hubManager: hub), commands = hub.commands(clientID: fixture.clientId)
+        controller.open(clientId: fixture.clientId, agent: try agent())
+        defer { controller.close() }
+        let page = HostedPage(AgentPageView(hub: hub, terminal: controller, inbox: hub.approvalInbox, activity: hub.activity, groups: hub.accountGroups,
+            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, opened: try XCTUnwrap(controller.opened)), height: 600)
+        defer { page.close() }
+        let host = hub.hostName(clientID: fixture.clientId, device: nil), line = "Shell command on \(host), run by Claude"
+        func check(_ typed: String, says: Bool, isFixedWidth: Bool, file: StaticString = #filePath, at place: UInt = #line) async throws {
+            controller.prompt = typed
+            try await settle()
+            XCTAssertEqual(page.texts.contains(line), says, typed, file: file, line: place)
+            let editor = try XCTUnwrap(page.window.contentView.map(descendants)?.compactMap { $0 as? MessageTextView }.first)
+            XCTAssertEqual(editor.string, typed, file: file, line: place)
+            XCTAssertEqual(editor.font?.isFixedPitch, isFixedWidth, typed, file: file, line: place)
+        }
+        try await check("!ls", says: false, isFixedWidth: true)
+        commands.connected(link, runtime: "r", offered: true, manages: true)
+        commands.receive(.commands(re: nil, on: false))
+        try await check("!ls", says: false, isFixedWidth: true)
+        commands.receive(.commands(re: nil, on: true))
+        try await check("!ls", says: true, isFixedWidth: true)
+        try await check("ls", says: false, isFixedWidth: false)
+        try await check(" !", says: true, isFixedWidth: true)
+        try await check("//ls", says: false, isFixedWidth: false)
+        try await check("Look at !ls", says: false, isFixedWidth: false)
+        try await check("!ls", says: true, isFixedWidth: true)
+        controller.files.run("!ls", commands, in: .init(target: SessionFixture().target, client: nil, sender: hub.chatFiles, host: host))
+        try await settle()
+        XCTAssertTrue(page.texts.contains("Not connected to \(host)."))
+        XCTAssertFalse(page.texts.contains(line), "the reason stands there now")
+        try await check("!l", says: true, isFixedWidth: true)
+        commands.disconnected()
+        try await check("!ls", says: false, isFixedWidth: true)
+        try await check("", says: false, isFixedWidth: false)
+    }
+
+    func testTheSheetSaysWhatTheAgentDoesWithIt() async throws {
+        let f = SessionFixture(), sender = ChatFileSender(), commands = AtemSessionCommands { _, _ in Data() }, link = FakeCommandLink()
+        try f.handshake()
+        commands.connected(link, runtime: "r", offered: true, manages: true)
+        func texts() throws -> [String] {
+            let sheet = HostedPage(CommandSheet(commands: commands, question: try XCTUnwrap(commands.question), host: "Genie"), height: 400)
+            defer { sheet.close(); commands.cancelQuestion() }
+            return sheet.texts
+        }
+        commands.receive(.commands(re: nil, on: false))
+        commands.askToTurnOn()
+        XCTAssertTrue(try texts().contains(RunCommandsRow.integrations))
+        commands.receive(.commands(re: nil, on: true))
+        for (sequence, provider, line) in [(1, "claude", "Claude runs it and reads the output."),
+                                           (2, "codex", "Codex runs it. It keeps the output for your next message.")] as [(UInt64, String, String)] {
+            try f.snapshot(sequence: sequence, descriptors: [SessionFixture.descriptor(provider: provider)])
+            commands.askInChat("!npm test", in: .init(target: f.target, client: f.client, sender: sender, host: "Genie"))
+            let shown = try texts()
+            for text in ["Run this on Genie?", "!npm test", line, "Touch ID", "Cancel"] { XCTAssertTrue(shown.contains(text), "\(text) in \(shown)") }
+        }
+        commands.show(session)
+        commands.receive(.commandRuns(re: link.last, sessionId: session, runs: []))
+        commands.type("npm test", session)
+        commands.askToRun(session)
+        XCTAssertFalse(try texts().contains { $0.contains("runs it") }, "the host runs it, not an agent")
+    }
+
     // MARK: Send to Agent
 
     func testSendToAgentPutsItInFrontOfTheMessage() async throws {

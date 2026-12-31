@@ -35,6 +35,19 @@ class MobilePromptJournalTest {
         open().use { assertEquals(2, it.unresolved().size) }
     }
 
+    @Test fun aCommandThatNeverArrivedCanBeConfirmedAgain() {
+        val process = UUID.randomUUID().toString()
+        val command = open().use { journal ->
+            journal.newRecord("ses-aaaaaaaaaaaa", process, MobilePromptJournal.digest("!ls")).copy(once = true).also(journal::save)
+        }
+        open().use { journal ->
+            assertEquals("after the app was closed too", command, journal[command.id])
+            assertEquals(false, journal[command.id]?.goesAgain(false))
+            journal.neverArrived(listOf(command.id))
+            assertEquals("refused", journal[command.id]?.status)
+        }
+    }
+
     @Test fun anAnswerThatNeverArrivedCanBeGivenAgain() {
         val process = UUID.randomUUID().toString()
         val digest = MobilePromptJournal.digest("answer")

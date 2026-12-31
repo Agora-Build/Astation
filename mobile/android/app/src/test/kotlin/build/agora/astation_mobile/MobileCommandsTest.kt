@@ -43,7 +43,7 @@ class MobileCommandsTest {
     private suspend fun settle() = delay(80)
 
     @Test fun theSwitchAndItsQuestion() = test { commands ->
-        assertEquals(mapOf("hosts" to emptyMap<String, Any>(), "question" to null, "page" to null), last)
+        assertEquals(mapOf("hosts" to emptyMap<String, Any>(), "question" to null, "answer" to null, "page" to null), last)
         commands.connect(on = false)
         assertEquals("changes come together, a moment later", 1, events.size)
         settle()
@@ -96,13 +96,40 @@ class MobileCommandsTest {
         assertTrue("and for a page that opens again", "output" in runs.single())
     }
 
+    @Test fun aChatHearsWhatCameOfItsCommand() = test { commands ->
+        commands.connect(on = true)
+        val given = mutableListOf<String>()
+        fun chat(text: String) = MobileSessionCommands.Chat(s, text, "Genie", "Claude", hasFiles = false, controls = true, isReady = true) { said, _, _ ->
+            given.add(said)
+        }
+        assertEquals("Write a command after the !.", commands.askInChat("genie", chat("!")))
+        assertNull(last["question"])
+        assertNull(last["answer"])
+        assertNull(commands.askInChat("genie", chat("!ls")))
+        val question = last["question"] as Map<*, *>
+        assertEquals("genie" to "!ls", question["host"] to question["text"])
+        assertEquals(mapOf("id" to question["id"], "sent" to false, "why" to null), last["answer"])
+        commands.confirm("genie", question["id"] as String, MobileCommands.Names("Genie", "Portal"))
+        settle()
+        assertNull(last["question"])
+        assertEquals(mapOf("id" to question["id"], "sent" to true, "why" to null), last["answer"])
+        assertEquals(listOf("!ls"), given)
+
+        assertNull(commands.askInChat("genie", chat("!pwd")))
+        commands.host("genie").disconnected()
+        settle()
+        assertEquals("The connection was lost before this ran.", (last["answer"] as Map<*, *>)["why"])
+        commands.forget()
+        assertNull(last["answer"])
+    }
+
     @Test fun afterSigningOutNothingIsLeft() = test { commands ->
         commands.connect(on = true)
         commands.show("genie", s, "Genie")
         commands.type("genie", s, "secret", 1)
         val old = commands.host("genie")
         commands.forget()
-        assertEquals(mapOf("hosts" to emptyMap<String, Any>(), "question" to null, "page" to null), last)
+        assertEquals(mapOf("hosts" to emptyMap<String, Any>(), "question" to null, "answer" to null, "page" to null), last)
         old.receive(CommandMessage.Commands(null, true))
         settle()
         assertEquals(emptyMap<String, Any>(), last["hosts"])

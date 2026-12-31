@@ -1041,6 +1041,13 @@ class AstationHubManager: ObservableObject {
         return commands
     }
     @MainActor private var hostCommands: [String: AtemSessionCommands] = [:]
+
+    /// An agent's chat, for a `!` command.
+    @MainActor func commandChat(_ target: AtemSessionTarget, clientID: String) -> AtemSessionCommands.Chat {
+        .init(target: target, client: sessionClient(for: clientID, atemId: target.atem_device_id), sender: chatFiles,
+            host: hostName(clientID: clientID, device: target.atem_device_id),
+            hasTask: tasks(clientID: clientID).contains { $0.status == .working && $0.sessions.contains(target.session_id) })
+    }
     /// Asks for Touch ID, each time anew.
     var confirmCommand: @MainActor (_ reason: String) async -> Bool = { reason in
         await withCheckedContinuation { done in
@@ -1625,6 +1632,13 @@ class AstationHubManager: ObservableObject {
             screenLocked: { ManagerRequestWatcher.sessionPauses.contains(.locked) })
         self.sessionJournal = sessionJournal
         Log.info("Initializing Astation Hub Manager")
+        chatFiles.askAgain = { [weak self] message, client in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let id = client?.context?.route.clientId ?? StationHostSessions.clientID(message.target.atem_device_id)
+                self.commands(clientID: id).askInChat(message.text, in: self.commandChat(message.target, clientID: id), again: message.id)
+            }
+        }
         deviceSessionStore.onSessionGranted = { [weak self] sessionId in
             self?.sendRelayBind(sessionId: sessionId)
         }

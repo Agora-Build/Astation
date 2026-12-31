@@ -311,8 +311,11 @@ final class ActivityListTests: XCTestCase {
 
     func testAnItemOfTodayShowsItsTimeAndAnEarlierOneItsDate() {
         let calendar = Calendar.current, earlier = t0.addingTimeInterval(-3 * 86_400)
-        XCTAssertEqual(ActivityListView.when(t0, now: t0, calendar: calendar), t0.formatted(date: .omitted, time: .shortened))
-        XCTAssertEqual(ActivityListView.when(earlier, now: t0, calendar: calendar), earlier.formatted(date: .abbreviated, time: .shortened))
+        XCTAssertEqual(ActivityListView.when(t0, now: t0, calendar: calendar), t0.formatted(date: .omitted, time: .shortened) + ActivityListView.zone(t0))
+        XCTAssertEqual(ActivityListView.when(earlier, now: t0, calendar: calendar), earlier.formatted(date: .abbreviated, time: .shortened) + ActivityListView.zone(earlier))
+        let zone = TimeZone.current.abbreviation(for: t0) ?? ""
+        XCTAssertFalse(zone.isEmpty)
+        XCTAssertTrue(ActivityListView.when(t0, now: t0).hasSuffix(" " + zone))
     }
 
     // MARK: - Reading and deciding through the seam

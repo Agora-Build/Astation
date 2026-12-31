@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.atem_client_ffi.CredSigned
 
 /** A discussion about an agent's real chat: what it reads there, and what becomes of its messages. */
 class MobileAgentTalkChatTest {
@@ -43,8 +44,8 @@ class MobileAgentTalkChatTest {
             event("history_end", JSONObject().put("page", JSONObject().put("selector", "newest").put("count", messages.size).put("end", true)))
         }
         fun says(id: String, role: String, text: String, request: String? = null, at: Any = 60_000, history: Boolean = false,
-            turn: String = "turn-1", vararg more: JSONObject) = event("message", JSONObject().put("messageId", id).put("role", role).put("createdAt", at)
-                .put("history", history).put("requestId", request).put("turnId", turn)
+            turn: String = "turn-1", command: Boolean? = null, vararg more: JSONObject) = event("message", JSONObject().put("messageId", id).put("role", role).put("createdAt", at)
+                .put("history", history).put("requestId", request).put("turnId", turn).put("command", command)
                 .put("parts", JSONArray(listOf(JSONObject().put("kind", "text").put("markdown", text)) + more)))
 
         override val host = target.host
@@ -55,6 +56,7 @@ class MobileAgentTalkChatTest {
         override fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray) = null
         override fun dropFile(target: MobileChatTarget, id: String) {}
         override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) = true
+        override fun run(target: MobileChatTarget, request: String, text: String, command: CredSigned, takeover: MobileController?) = true
         override fun request(id: String) = records[id]
         override fun canSend(target: MobileChatTarget) = true
         override fun activity(target: MobileChatTarget) = activity
@@ -62,6 +64,7 @@ class MobileAgentTalkChatTest {
         override fun approvals(target: MobileChatTarget) = approvals
         override fun menuOpen(target: MobileChatTarget) = chat.menuOpen
         override fun controls(target: MobileChatTarget): Boolean? = null
+        override fun controller(target: MobileChatTarget) = null
         override fun takeControl(target: MobileChatTarget, takeover: Boolean) {}
         override fun closeMenu(target: MobileChatTarget): String? = null
         override fun kept(request: String) = null
@@ -144,7 +147,8 @@ class MobileAgentTalkChatTest {
             { host.says("m2", "assistant", "", at = "2026-12-30T10:46:00+02:00", history = true, more = arrayOf(
                 JSONObject().put("kind", "tool").put("name", "Bash").put("summary", "npm test"),
                 JSONObject().put("kind", "approval").put("tool", "Bash").put("summary", "npm test --token=secret"))) },
-            { host.says("m3", "user", "<bash-input>env</bash-input>", at = 0, history = true) })
+            { host.says("m3", "user", "!env", at = 0, history = true, command = true,
+                more = arrayOf(JSONObject().put("kind", "output").put("id", "output").put("text", "TOKEN=secret"))) })
         val context = chat.context
         assertEquals(listOf(MobileTalkContext.Message(false, 1_798_620_390_000, "Test a restore"),
             MobileTalkContext.Message(true, 1_798_620_360_000, "", listOf(MobileTalkContext.Tool("Bash", "npm test")))), context.messages)

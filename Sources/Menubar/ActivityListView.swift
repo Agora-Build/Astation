@@ -84,9 +84,12 @@ struct ActivityListView: View {
         .modifier(ActivityFailureAlert(model: model))
     }
 
+    /// " PST", as the Mac had it at that time.
+    static func zone(_ date: Date) -> String { TimeZone.current.abbreviation(for: date).map { " " + $0 } ?? "" }
+
     /// The time for an item of today, with its date for an earlier one.
     static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        date.formatted(date: calendar.isDate(date, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
+        date.formatted(date: calendar.isDate(date, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened) + zone(date)
     }
 }
 
