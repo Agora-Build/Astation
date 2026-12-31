@@ -390,7 +390,9 @@ enum ChatLinks {
             if let said = after.firstMatch(of: #/^[)>\]*_`]*\s*[-–—:(|（：]\s*(.+)/#)?.1,
                let words = checked(clean(String(said), cell: { $0.first }, sentence: #/(?:[.!?](?:\s|$)|[。！？]).*$/#)) { return words }
         }
-        let above = text.substring(to: line.location).trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        let written = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: NSRange(location: 0, length: line.location))
+        let above = written.location == NSNotFound ? ""
+            : text.substring(with: text.lineRange(for: written)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard above.utf16.count <= 100, !above.contains("://"), !above.contains(#/[.!?。！？]$/#) else { return nil }
         return checked(clean(above, cell: { $0.last }, sentence: #/^.*(?:[.!?]\s+|[。！？]\s*)/#))
     }

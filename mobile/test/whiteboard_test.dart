@@ -540,10 +540,10 @@ void main() {
     String box() => tester.widget<TextField>(composer).controller!.text;
     await tester.enterText(composer, 'Move this\nunder that');
     await board(tester);
-    expect(line(), 'Move this under that');
-    // Unchanged, it is still in two lines.
+    expect(line(), 'Move this\nunder that');
+    await tester.enterText(words, 'Move this\nunder the title');
     await tap(tester, 'Close');
-    expect(box(), 'Move this\nunder that');
+    expect(box(), 'Move this\nunder the title');
 
     await board(tester);
     await tester.enterText(words, 'Make it wider');

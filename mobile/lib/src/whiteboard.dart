@@ -372,7 +372,7 @@ class _WhiteboardState extends State<_Whiteboard> {
   );
 
   Widget _wordsAndSend(double half) {
-    final words = _controller.draft(widget.target).replaceAll('\n', ' ');
+    final words = _controller.draft(widget.target);
     if (_words.text != words) {
       _words.value = TextEditingValue(
         text: words,
@@ -394,6 +394,9 @@ class _WhiteboardState extends State<_Whiteboard> {
               onChanged: (words) => _controller.saveDraft(widget.target, words),
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              // The box's own line breaks stay.
+              minLines: 1,
+              maxLines: 3,
               style: const TextStyle(fontSize: 15),
               decoration: InputDecoration(
                 hintText: 'What should ${widget.agent} do?',

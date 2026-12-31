@@ -72,6 +72,7 @@ final class EarlierMessagesTests: XCTestCase {
             ("Design page:\n\nhttps://a.com/1", "Design page"),
             ("## Design page\nhttps://a.com/1", "Design page"),
             ("All tests pass.\nhttps://a.com/1", "-"),
+            ("\n \nhttps://a.com/1", "-"),
             ("VPN: https://a.com/1, LAN: https://b.com/2", "VPN | LAN"),
             ("https://a.com/1 https://b.com/2", "- | -"),
             ("Pages:\n- https://a.com/1\n- https://b.com/2", "Pages | -"),
