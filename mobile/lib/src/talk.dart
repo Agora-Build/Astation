@@ -4,8 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'activity.dart';
+import 'canvas_card.dart';
+import 'canvas_page.dart';
 import 'controller.dart';
 import 'discussion.dart';
+import 'line_icon.dart';
 import 'models.dart';
 import 'reveal.dart';
 import 'theme.dart';
@@ -19,6 +22,11 @@ Future<void> showTalk(
   AgentTarget target,
 ) async {
   final talk = controller.talk;
+  if (!talk.running.value) {
+    // The voice AI may draw before the owner opens the canvas.
+    final canvas = controller.earlier.canvas(target);
+    if (canvas.isBlank) canvas.height = paperHeight(context);
+  }
   unawaited(talk.open(target));
   if (talk.page == null) return;
   talk.shown = true;
@@ -31,6 +39,18 @@ Future<void> showTalk(
   );
   talk.hide();
 }
+
+/// What it does now.
+String _doing(Discussion talk) =>
+    switch (talk.state?.activity ?? TalkActivity.starting) {
+      TalkActivity.starting => 'Starting…',
+      TalkActivity.listening => 'Listening',
+      TalkActivity.speaking => 'Speaking',
+      TalkActivity.drawing => 'Drawing',
+      TalkActivity.asking => 'Asking ${talk.agent}',
+      TalkActivity.confirming => 'Say “send it”',
+      TalkActivity.muted => 'Muted',
+    };
 
 /// The sound wave in the message box. It keeps the accent colour while a
 /// discussion [running] behind the chat waits for the owner.
@@ -265,6 +285,17 @@ class _LiveState extends State<_Live> {
     super.dispose();
   }
 
+  Future<void> _openCanvas() async {
+    await showCanvas(
+      context,
+      widget.controller,
+      _talk.target!,
+      agent: _talk.agent,
+    );
+    // It was ended on the canvas's page.
+    if (mounted && _talk.page == null) Navigator.pop(context);
+  }
+
   void _edit(TalkEntry card) {
     _talk.editCard();
     setState(() => _edited = card.id);
@@ -320,7 +351,7 @@ class _LiveState extends State<_Live> {
               child: _Reason(state!.why),
             )
           else
-            _Bottom(_talk, state),
+            _Bottom(_talk, state, onCanvas: _openCanvas),
         ],
       ),
     );
@@ -344,11 +375,35 @@ class _LiveState extends State<_Live> {
     TalkEntryKind.news => _Line(Icons.check_rounded, entry.text),
     TalkEntryKind.trouble => _Line(Icons.error_outline_rounded, entry.text),
     TalkEntryKind.card => _Card(
-      _talk,
+      widget.controller,
       entry,
       onEdit: _edited == entry.id ? null : () => _edit(entry),
+      onCanvas: _openCanvas,
     ),
+    TalkEntryKind.drawing => _drawing(entry),
   };
+
+  /// The newest one has the card.
+  Widget _drawing(TalkEntry entry) {
+    final (:isDone, :drawn, :leftOut) = entry.drawing!;
+    final newest = widget.state!.entries.lastWhere(
+      (entry) => entry.kind == TalkEntryKind.drawing,
+    );
+    final canvas = widget.controller.earlier.canvas(_talk.target!);
+    return ListenableBuilder(
+      listenable: canvas,
+      builder: (context, _) => entry.id != newest.id || isDone && canvas.isEmpty
+          ? CanvasLine('Drew on the canvas', _openCanvas)
+          : CanvasCard(
+              canvas,
+              isDone
+                  ? drew(voiceAI, (things: drawn, out: leftOut))
+                  : '$voiceAI is drawing',
+              drawing: !isDone,
+              onPressed: _openCanvas,
+            ),
+    );
+  }
 }
 
 class _Line extends StatelessWidget {
@@ -385,9 +440,16 @@ class _Line extends StatelessWidget {
 
 /// What the voice AI wants to send. Nothing goes without the owner's yes.
 class _Card extends StatefulWidget {
-  const _Card(this.talk, this.entry, {required this.onEdit});
-  final Discussion talk;
+  const _Card(
+    this.controller,
+    this.entry, {
+    required this.onEdit,
+    required this.onCanvas,
+  });
+  final WorkspaceController controller;
+  Discussion get talk => controller.talk;
   final TalkEntry entry;
+  final VoidCallback onCanvas;
 
   /// Null while the owner writes in it.
   final VoidCallback? onEdit;
@@ -469,6 +531,17 @@ class _CardState extends State<_Card> {
               )
             else
               Text(text, style: _body),
+            if (widget.entry.hasCanvas)
+              // The keyboard leaves no room for the picture.
+              if (open && widget.onEdit != null)
+                CanvasCard(
+                  widget.controller.earlier.canvas(widget.talk.target!),
+                  'With the canvas',
+                  onLeaveOut: widget.talk.leaveOutCanvas,
+                  onPressed: widget.onCanvas,
+                )
+              else
+                const CanvasLine('With the canvas'),
             if (problem != null)
               Text(
                 open ? problem : '$problem It waits in the chat.',
@@ -500,9 +573,10 @@ class _CardState extends State<_Card> {
 }
 
 class _Bottom extends StatelessWidget {
-  const _Bottom(this.talk, this.state);
+  const _Bottom(this.talk, this.state, {required this.onCanvas});
   final Discussion talk;
   final TalkState? state;
+  final VoidCallback onCanvas;
 
   @override
   Widget build(BuildContext context) {
@@ -515,70 +589,186 @@ class _Bottom extends StatelessWidget {
           ExcludeSemantics(child: _Bars(moving: on && !muted)),
           const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(switch (state?.activity ?? TalkActivity.starting) {
-                  TalkActivity.starting => 'Starting…',
-                  TalkActivity.listening => 'Listening',
-                  TalkActivity.speaking => 'Speaking',
-                  TalkActivity.asking => 'Asking ${talk.agent}',
-                  TalkActivity.confirming => 'Say “send it”',
-                  TalkActivity.muted => 'Muted',
-                }, style: const TextStyle(fontWeight: FontWeight.w600)),
-                switch (state?.startedAt) {
-                  final since? => RunningClock(since),
-                  null => const Text(
-                    '0:00',
-                    style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+            // The buttons leave little room for larger words.
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.5,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _doing(talk),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                },
-              ],
+                  switch (state?.startedAt) {
+                    final since? => RunningClock(since),
+                    null => const Text(
+                      '0:00',
+                      style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+                    ),
+                  },
+                ],
+              ),
             ),
           ),
-          _round(
-            label: muted ? 'Unmute' : 'Mute',
-            icon: muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
-            color: AppColors.sage,
-            ink: AppColors.ink,
-            onPressed: on ? talk.mute : null,
-          ),
-          _round(
-            label: 'End',
-            icon: Icons.close_rounded,
-            color: const Color(0xFFD0302A),
-            ink: Colors.white,
-            onPressed: talk.close,
-          ),
+          _Round.canvas(onCanvas),
+          _Round.mute(talk),
+          _Round.end(talk),
         ],
       ),
     );
   }
+}
 
-  Widget _round({
-    required String label,
-    required IconData icon,
-    required Color color,
-    required Color ink,
-    required VoidCallback? onPressed,
-  }) => IconButton.filled(
-    tooltip: label,
-    onPressed: onPressed,
-    style: IconButton.styleFrom(
-      backgroundColor: color,
-      foregroundColor: ink,
-      disabledBackgroundColor: color,
-      minimumSize: const Size(40, 40),
-      fixedSize: const Size(40, 40),
+/// A round button of a discussion. A [small] one is in the bar over the canvas.
+class _Round extends StatelessWidget {
+  const _Round.canvas(this.onPressed)
+    : label = 'Canvas',
+      icon = null,
+      isRed = false,
+      small = false;
+  _Round.mute(Discussion talk, {this.small = false})
+    : label = talk.state?.muted == true ? 'Unmute' : 'Mute',
+      icon = talk.state?.muted == true
+          ? Icons.mic_off_rounded
+          : Icons.mic_none_rounded,
+      isRed = false,
+      onPressed = talk.state?.phase == TalkPhase.on ? talk.mute : null;
+  _Round.end(Discussion talk, {this.small = false})
+    : label = 'End',
+      icon = Icons.close_rounded,
+      isRed = true,
+      onPressed = talk.close;
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  /// The canvas's own when null.
+  final IconData? icon;
+  final bool isRed, small;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = isRed ? Colors.white : AppColors.ink;
+    return IconButton(
+      tooltip: label,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      style: small
+          ? IconButton.styleFrom(
+              fixedSize: const Size(40, 44),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            )
+          : null,
+      icon: Container(
+        width: small ? 31 : 40,
+        height: small ? 31 : 40,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isRed ? const Color(0xFFD0302A) : AppColors.sage,
+          shape: BoxShape.circle,
+        ),
+        child: icon == null
+            ? CustomPaint(
+                size: const Size.square(20),
+                painter: LineIcon(LineIcon.canvas, color: ink),
+              )
+            : Icon(icon, size: small ? 17 : 20, color: ink),
+      ),
+    );
+  }
+}
+
+/// The discussion about a chat, over the chat's canvas.
+class TalkBar extends StatelessWidget {
+  const TalkBar(this.talk, {super.key});
+  final Discussion talk;
+
+  static const _size = 12.5, _line = 1.35;
+  static double _words(TextScaler scaler) => scaler.scale(_size) * _line * 2;
+
+  /// Always the same, so that no word moves the paper.
+  static double height(BuildContext context) =>
+      math.max(46, 14 + _words(_scaler(context)));
+  static TextScaler _scaler(BuildContext context) =>
+      MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5);
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: height(context),
+    child: ListenableBuilder(
+      listenable: talk,
+      builder: (context, _) {
+        final TalkState? state = talk.state;
+        final activity = state?.activity;
+        final said = state?.entries
+            .where(
+              (entry) =>
+                  entry.kind == TalkEntryKind.user ||
+                  entry.kind == TalkEntryKind.voice,
+            )
+            .lastOrNull;
+        final words = switch (activity) {
+          TalkActivity.listening ||
+          TalkActivity.speaking ||
+          TalkActivity.drawing when said?.kind == TalkEntryKind.voice =>
+            said!.text,
+          _ => _doing(talk),
+        };
+        return Padding(
+          padding: const EdgeInsets.only(left: 14, right: 6),
+          child: Row(
+            children: [
+              ExcludeSemantics(
+                child: _Bars(
+                  moving: state?.phase == TalkPhase.on && state?.muted == false,
+                  count: 4,
+                  height: 14,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                // Of many words the last ones show.
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: _words(_scaler(context)),
+                  ),
+                  child: SingleChildScrollView(
+                    reverse: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          const TextSpan(
+                            text: 'Voice AI ',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          TextSpan(text: words),
+                        ],
+                      ),
+                      textScaler: _scaler(context),
+                      style: const TextStyle(fontSize: _size, height: _line),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              _Round.mute(talk, small: true),
+              _Round.end(talk, small: true),
+            ],
+          ),
+        );
+      },
     ),
-    icon: Icon(icon, size: 20),
   );
 }
 
 /// They say that it is on, not how loud it is.
 class _Bars extends StatefulWidget {
-  const _Bars({required this.moving});
+  const _Bars({required this.moving, this.count = 7, this.height = 18});
   final bool moving;
+  final int count;
+  final double height;
   @override
   State<_Bars> createState() => _BarsState();
 }
@@ -615,14 +805,14 @@ class _BarsState extends State<_Bars> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _time,
     builder: (context, _) => SizedBox(
-      height: 18,
+      height: widget.height,
       child: Row(
         spacing: 3,
         children: [
-          for (final beats in _beats)
+          for (final beats in _beats.take(widget.count))
             Container(
               width: 3,
-              height: 18 * _part(beats),
+              height: widget.height * _part(beats),
               decoration: BoxDecoration(
                 color: AppColors.deep,
                 borderRadius: BorderRadius.circular(2),

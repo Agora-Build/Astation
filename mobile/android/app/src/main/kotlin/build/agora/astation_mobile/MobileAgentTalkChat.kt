@@ -36,9 +36,12 @@ internal class MobileAgentTalkChat(private val target: MobileChatTarget, private
 
     override val hasNews get() = settled() != null && seen?.first != read
 
-    override fun send(text: String): String {
+    override fun send(text: String) = send(text, emptyList())
+
+    /** With the chat's canvas. */
+    fun send(text: String, files: List<MobileChatFile>): String {
         val host = connection()?.takeIf { it.canSend(target) } ?: throw AgentRequestRefused(REFUSED)
-        return sender.send(text, emptyList(), target, host, discussed = true).also(sent::add)
+        return sender.send(text, files, target, host, discussed = true).also(sent::add)
     }
 
     override fun delivery(message: String): MobileTalkDelivery {

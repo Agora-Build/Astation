@@ -11,10 +11,14 @@ import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** The real-time discussion of the open chat. Flutter hears of it on a channel of its own: words come often. The twin of
  * the iPhone's `PhoneTalk`. */
@@ -29,11 +33,12 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
     /** It is over, whatever ended it. */
     var ended: () -> Unit = {}
 
-    fun start(id: Int, target: Map<*, *>, chat: MobileTalkChat, voice: MobileTalkVoice, link: MobileTalkLink, language: String) {
+    fun start(id: Int, target: Map<*, *>, chat: MobileTalkChat, canvas: MobileTalkCanvas, voice: MobileTalkVoice, link: MobileTalkLink,
+        language: String) {
         end()
         this.id = id
         this.target = target
-        val talk = MobileTalk(chat, voice, link, scope, changed = ::show)
+        val talk = MobileTalk(chat, canvas, voice, link, scope, changed = ::show)
         this.talk = talk
         talk.start(language)
     }
@@ -51,6 +56,8 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
     fun edit(text: String?) { talk?.edit(text) }
     fun sendCard() { talk?.sendCard() }
     fun dropCard() { talk?.dropCard() }
+    fun usesCanvas() { talk?.usesCanvas() }
+    fun leaveOutCanvas() { talk?.leaveOutCanvas() }
 
     private fun show() {
         if (update?.isActive != true) update = scope.launch { delay(50); showNow() }
@@ -66,6 +73,30 @@ internal class MobileDiscussion(private val scope: CoroutineScope) : EventChanne
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { this.sink = sink; showNow() }
     override fun onCancel(arguments: Any?) { sink = null }
+}
+
+/** The canvas of the discussion's chat, on Flutter's side. [send] is the chat's, for the IDs of the canvas's files. */
+internal class MobileFlutterCanvas(private val flutter: MethodChannel, private val send: (String, List<String>) -> String) : MobileTalkCanvas {
+    override fun see(then: (String?) -> Unit) = ask("see") { then(it.getOrNull() as? String) }
+    override fun draw(changes: String) = ask("draw", changes)
+    override fun finish(then: (drawn: Int, leftOut: Int) -> Unit) = ask("finish") {
+        val counts = it.getOrNull() as? List<*>
+        then(counts?.getOrNull(0) as? Int ?: 0, counts?.getOrNull(1) as? Int ?: 0)
+    }
+
+    override suspend fun send(text: String): String {
+        val files = suspendCancellableCoroutine<Any?> { next ->
+            ask("files") { files -> files.fold(next::resume, next::resumeWithException) }
+        }
+        return send(text, (files as? List<*>)?.filterIsInstance<String>().orEmpty())
+    }
+
+    private fun ask(method: String, argument: String? = null, then: (Result<Any?>) -> Unit = {}) =
+        flutter.invokeMethod(method, argument, object : MethodChannel.Result {
+            override fun success(result: Any?) = then(Result.success(result))
+            override fun error(code: String, message: String?, details: Any?) = then(Result.failure(AgentRequestRefused(message ?: MobileAgentTalkChat.REFUSED)))
+            override fun notImplemented() = then(Result.failure(AgentRequestRefused(MobileAgentTalkChat.REFUSED)))
+        })
 }
 
 /** A discussion's voice on this phone: Agora's engine with the phone's own microphone. It is there only meanwhile, so

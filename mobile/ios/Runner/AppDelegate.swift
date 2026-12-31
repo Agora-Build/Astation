@@ -113,6 +113,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
   let discussion = PhoneTalk()
+  private var talkCanvas: FlutterMethodChannel?
   private lazy var commands = PhoneCommands { [weak self] request, asked, names in
     guard let self else { throw CancellationError() }
     return try await signCommand(request, asked, names)
@@ -163,6 +164,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     FlutterEventChannel(name: "build.agora.astation/workspace.v1", binaryMessenger: messenger).setStreamHandler(self)
     FlutterEventChannel(name: "build.agora.astation/files.v1", binaryMessenger: messenger).setStreamHandler(fileProgress)
     FlutterEventChannel(name: "build.agora.astation/talk.v1", binaryMessenger: messenger).setStreamHandler(discussion)
+    talkCanvas = FlutterMethodChannel(name: "build.agora.astation/talk-canvas.v1", binaryMessenger: messenger)
     FlutterEventChannel(name: "build.agora.astation/commands.v1", binaryMessenger: messenger).setStreamHandler(commands)
     Task.detached {
       PhoneChatFileCopies.removeLeftovers()
@@ -1891,13 +1893,19 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "startTalk":
       guard args["context"] as? String == contextID, let login = accountLogin, let id = args["id"] as? Int,
             let target = args["target"] as? [String: Any], let host = target["host"] as? String, let agents = connection(host),
-            let about = args["about"] as? [String: String] else { refuseTalk(AgentTalkChat.Refused(), reply: reply); return }
+            let about = args["about"] as? [String: String], let talkCanvas else { refuseTalk(AgentTalkChat.Refused(), reply: reply); return }
       guard !isAway else { reply(FlutterError(code: "talk_refused", message: RemoteTalk.problem(""), details: nil)); return }
       do {
         let context = RemoteTalkContext(agent: about["agent"] ?? "", chat: about["chat"] ?? "", group: nil, repo: about["repo"],
           host: about["host"] ?? "", status: "", messages: [])
         let chat = try agents.discussed(target, context) { [weak self] in self?.connection(host) }
-        discussion.start(id, about: target, chat: chat, voice: PhoneTalkVoice(), link: try login.talkLink(), language: args["language"] as? String ?? "en")
+        let canvas = RemoteTalkCanvas(in: talkCanvas) { [weak self] text, ids in
+          let message = try chat.send(text, files: ids.compactMap { self?.pickedFiles[$0] })
+          for id in ids { self?.pickedFiles[id] = nil }
+          return message
+        }
+        discussion.start(id, about: target, chat: chat, canvas: canvas, voice: PhoneTalkVoice(), link: try login.talkLink(),
+          language: args["language"] as? String ?? "en")
         reply(nil)
       } catch { refuseTalk(error, reply: reply) }
     case "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
@@ -1917,6 +1925,12 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(nil)
     case "dropTalkCard":
       discussion.dropCard()
+      reply(nil)
+    case "useTalkCanvas":
+      discussion.usesCanvas()
+      reply(nil)
+    case "leaveOutTalkCanvas":
+      discussion.leaveOutCanvas()
       reply(nil)
     case "pickFiles":
       let context = contextID

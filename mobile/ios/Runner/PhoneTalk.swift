@@ -18,9 +18,10 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
   /// It is over, whatever ended it.
   var ended: () -> Void = {}
 
-  func start(_ id: Int, about target: [String: Any], chat: RemoteTalkChat, voice: RemoteTalkVoice, link: RemoteTalkLink, language: String) {
+  func start(_ id: Int, about target: [String: Any], chat: RemoteTalkChat, canvas: RemoteTalkCanvas, voice: RemoteTalkVoice, link: RemoteTalkLink,
+    language: String) {
     end()
-    let talk = RemoteTalk(chat: chat, voice: voice, link: link)
+    let talk = RemoteTalk(chat: chat, canvas: canvas, voice: voice, link: link)
     (self.talk, self.id, self.target) = (talk, id, target)
     watch = talk.objectWillChange.sink { [weak self] in self?.show() }
     talk.start(language: language)
@@ -42,6 +43,8 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
   func edit(_ text: String?) { talk?.edit(text) }
   func sendCard() { talk?.sendCard() }
   func dropCard() { talk?.dropCard() }
+  func usesCanvas() { talk?.usesCanvas() }
+  func leaveOutCanvas() { talk?.leaveOutCanvas() }
 
   private func show() {
     guard update == nil else { return }
@@ -68,6 +71,33 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
     return nil
   }
   func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; return nil }
+}
+
+extension RemoteTalkCanvas {
+  /// The canvas of the discussion's chat, on Flutter's side. `send` is the chat's, for the IDs of the canvas's files.
+  init(in flutter: FlutterMethodChannel, send: @escaping (String, [String]) throws -> String) {
+    self.init(
+      // A discussion begins in the chat, where the canvas isn't open.
+      isOpen: { false },
+      see: { then in flutter.invokeMethod("see", arguments: nil) { then($0 as? String ?? "") } },
+      draw: { flutter.invokeMethod("draw", arguments: $0) },
+      finish: { then in
+        flutter.invokeMethod("finish", arguments: nil) {
+          let counts = $0 as? [Int] ?? [0, 0]
+          then(counts[0], counts[1])
+        }
+      },
+      send: { text in
+        let files: [String] = try await withCheckedThrowingContinuation { next in
+          flutter.invokeMethod("files", arguments: nil) {
+            if let files = $0 as? [String] { next.resume(returning: files) }
+            else if let why = ($0 as? FlutterError)?.message { next.resume(throwing: PhoneAgentRequestError.refused(why)) }
+            else { next.resume(throwing: AgentTalkChat.Refused()) }
+          }
+        }
+        return try send(text, files)
+      })
+  }
 }
 
 /// A discussion's voice on this phone: Agora's engine with the phone's own microphone. It is there only meanwhile, so

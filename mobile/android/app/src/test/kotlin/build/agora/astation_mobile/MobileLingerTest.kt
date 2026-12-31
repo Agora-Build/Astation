@@ -38,7 +38,7 @@ class MobileLingerTest {
         }
         fun talk() {
             val link = MadeUpLink()
-            discussion.start(1, emptyMap<String, Any>(), Chat(), voice, link, "en")
+            discussion.start(1, emptyMap<String, Any>(), Chat(), MadeUpCanvas(), voice, link, "en")
             link.heard(MadeUpLink.started)
         }
         fun leave() { front = false; linger.begin() }

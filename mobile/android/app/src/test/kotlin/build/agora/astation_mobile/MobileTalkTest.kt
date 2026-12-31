@@ -7,6 +7,7 @@ import build.agora.astation_mobile.MobileTalkRequest.Outcome
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -38,6 +39,28 @@ internal class MadeUpLink : MobileTalkLink {
     companion object { val started = MobileTalkReply.Started("talk-1", "app", "talk-1", 1, "007x") }
 }
 
+internal class MadeUpCanvas : MobileTalkCanvas {
+    val did = mutableListOf<String>()
+    var drawn = 0
+    var leftOut = 0
+    var refuses = false
+    /** Flutter answers a moment later. */
+    var waiting: MutableList<() -> Unit>? = null
+    private fun answer(then: () -> Unit) { waiting?.add(then) ?: then() }
+    override fun see(then: (String?) -> Unit) = answer { then(if (refuses) null else SEEN) }
+    override fun draw(changes: String) { did += changes }
+    override fun finish(then: (Int, Int) -> Unit) {
+        did += "finish"
+        answer { then(drawn, leftOut) }
+    }
+    override suspend fun send(text: String): String {
+        if (refuses) throw AgentRequestRefused("Genie is offline.")
+        did += "send $text"
+        return "message-9"
+    }
+    companion object { const val SEEN = """{"canvas":"It is 1000 wide.","things":[{"id":"1","x":100.5}]}""" }
+}
+
 /** A clock that doesn't run: the tests call `tick`. */
 internal val noClock = CoroutineScope(object : CoroutineDispatcher() {
     override fun dispatch(context: CoroutineContext, block: Runnable) {}
@@ -66,10 +89,12 @@ class MobileTalkTest {
     private val voice = MadeUpVoice()
     private val link = MadeUpLink()
     private val chat = MadeUpChat()
+    private var canvas = MadeUpCanvas()
     private var talk = talk()
     private var calls = 0
 
-    private fun talk(voice: MobileTalkVoice = this.voice, link: MobileTalkLink = this.link) = MobileTalk(chat, voice, link, noClock, { now })
+    private fun talk(voice: MobileTalkVoice = this.voice, link: MobileTalkLink = this.link, scope: CoroutineScope = noClock) =
+        MobileTalk(chat, canvas, voice, link, scope, { now })
 
     @Before fun start() {
         talk.start("en-US")
@@ -415,16 +440,175 @@ class MobileTalkTest {
         assertEquals(listOf(MobileTalkRequest.Context(chat.context.about())), link.sent)
     }
 
+    // The canvas
+
+    private val box = """[{"do":"add","x":100}]"""
+    private fun draw(call: String, changes: String = box) = link.heard(MobileTalkReply.Draw(call, changes))
+    private fun drawn(call: String) = link.heard(MobileTalkReply.Call(call, Tool.Draw))
+    private val drawings get() = items.filterIsInstance<MobileTalk.Drawing>()
+
+    @Test fun itSeesTheCanvasOnceTheOwnerOpensItOrItAsks() {
+        val known = MobileTalkRequest.Context(chat.context.about(), canvas = true)
+        assertEquals(Outcome.Canvas(MadeUpCanvas.SEEN), call(Tool.SeeCanvas))
+        assertEquals(known, link.sent.first())
+        talk.usesCanvas()
+        call(Tool.SeeCanvas)
+        assertEquals("said once", 1, link.sent.count { it == known })
+        chat.add(MobileTalkContext.Message(true, now, "New."))
+        talk.tick()
+        assertEquals(MobileTalkRequest.Context(chat.context.about(), canvas = true), link.sent.last())
+
+        val link = MadeUpLink()
+        val talk = talk(MadeUpVoice(), link)
+        talk.start("en-US")
+        talk.usesCanvas()
+        assertEquals(MobileTalkRequest.Context(chat.context.about(), canvas = true), link.sent.last())
+        talk.end()
+        talk.usesCanvas()
+        assertEquals(MobileTalkRequest.Stop, link.sent.last())
+        canvas.refuses = true
+        assertEquals(Outcome.Error("The canvas can’t be read."), call(Tool.SeeCanvas))
+    }
+
+    @Test fun drawingIsASignOfLife() {
+        now += 59_000
+        talk.tick()
+        talk.usesCanvas()
+        now += 59_000
+        talk.tick()
+        assertEquals(emptyList<String>(), told)
+    }
+
+    @Test fun aDrawingComesInPiecesAndHasAnEnd() {
+        ai(0, "Look.")
+        draw("draw-1")
+        assertEquals(listOf(MobileTalk.Voice("Look."), MobileTalk.Drawing()), items)
+        assertEquals(Activity.DRAWING, talk.activity)
+        user(1, "Good.")
+        draw("draw-1", "[null,[]]")
+        canvas.drawn = 6
+        canvas.leftOut = 1
+        drawn("draw-1")
+        assertEquals(listOf(Outcome.Drew(6, 1)), link.results)
+        assertEquals(listOf(MobileTalk.Voice("Look."), MobileTalk.Drawing(true, 6, 1), MobileTalk.User("Good.")), items)
+        assertEquals(Activity.LISTENING, talk.activity)
+        assertEquals(listOf(box, "[null,[]]", "finish"), canvas.did)
+        assertEquals("nothing was drawn for this one", Outcome.Drew(0, 0), call(Tool.Draw))
+
+        // The next one starts before the end of the last.
+        draw("draw-2")
+        draw("draw-3")
+        assertEquals(listOf(MobileTalk.Drawing(true, 6, 1), MobileTalk.Drawing(true, 6, 1), MobileTalk.Drawing()), drawings)
+    }
+
+    @Test fun anInterruptedDrawingEndsByItself() {
+        canvas.drawn = 2
+        draw("draw-1")
+        now += 4_000
+        talk.tick()
+        draw("draw-1")
+        now += 4_000
+        talk.tick()
+        assertEquals(listOf(MobileTalk.Drawing()), items)
+        now += 1_000
+        talk.tick()
+        talk.tick()
+        assertEquals(listOf(MobileTalk.Drawing(true, 2)), items)
+        assertEquals(1, canvas.did.count { it == "finish" })
+        assertEquals(emptyList<MobileTalkRequest>(), link.sent)
+        // It was only slow.
+        draw("draw-1")
+        assertEquals(listOf(MobileTalk.Drawing(false, 2)), items)
+        drawn("draw-1")
+        assertEquals(listOf(Outcome.Drew(4, 0)), link.results)
+
+        draw("draw-2")
+        talk.end()
+        assertEquals(MobileTalk.Drawing(true, 2), items.last())
+        val did = canvas.did.size
+        draw("draw-2")
+        drawn("draw-2")
+        call(Tool.SeeCanvas)
+        assertEquals("it is over", did, canvas.did.size)
+        assertEquals(MobileTalkRequest.Stop, link.sent.last())
+    }
+
+    @Test fun flutterAnswersAMomentLater() {
+        val waiting = mutableListOf<() -> Unit>()
+        canvas.waiting = waiting
+        canvas.drawn = 3
+        draw("draw-1")
+        now += 6_000
+        repeat(2) { talk.tick() }
+        assertEquals(1, canvas.did.count { it == "finish" })
+        draw("draw-2")
+        drawn("draw-2")
+        assertNull(call(Tool.SeeCanvas))
+        waiting.forEach { it() }
+        assertEquals(listOf(Outcome.Drew(3, 0), Outcome.Canvas(MadeUpCanvas.SEEN)), link.results)
+        assertEquals(listOf(MobileTalk.Drawing(true, 3), MobileTalk.Drawing(true, 3)), items)
+        // Or once it is over.
+        waiting.clear()
+        call(Tool.SeeCanvas)
+        talk.end()
+        waiting.forEach { it() }
+        assertEquals(2, link.results.size)
+    }
+
+    @Test fun theCardTakesTheCanvasAlong() {
+        talk = talk(scope = CoroutineScope(Dispatchers.Unconfined))
+        talk.start("en-US")
+        link.heard(MadeUpLink.started)
+        call(Tool.ShowMessage("Add this drawing.", canvas = true))
+        assertEquals(true, talk.openCard?.hasCanvas)
+        user(1, "Yes")
+        call(Tool.ShowMessage("Add this drawing.", canvas = true))
+        assertNull(call(Tool.SendMessage))
+        assertEquals(MobileTalk.Card("Add this drawing.", CardState.Sending, hasCanvas = true), items.first())
+        deliver(9, MobileTalkDelivery.Delivered)
+        assertEquals(Outcome.Sent, result(calls))
+        assertEquals(listOf("send Add this drawing."), canvas.did)
+        assertEquals(emptyList<String>(), chat.sent)
+
+        // Left out, it is an ordinary message that needs a new yes.
+        call(Tool.ShowMessage("Another.", canvas = true))
+        user(2, "Yes")
+        talk.leaveOutCanvas()
+        assertEquals(Outcome.Error("not confirmed"), call(Tool.SendMessage))
+        user(3, "Send it")
+        call(Tool.SendMessage)
+        assertEquals(listOf("Another."), chat.sent)
+
+        canvas.refuses = true
+        call(Tool.ShowMessage("A third.", canvas = true))
+        talk.edit("A third one.")
+        talk.sendCard()
+        assertEquals("it can be tried again", MobileTalk.Card("A third one.", CardState.Open, hasCanvas = true), talk.openCard)
+        assertEquals(MobileTalk.Trouble("Genie is offline."), items.last())
+        assertEquals("[The message couldn’t be sent to Claude.] Genie is offline.", told.last())
+    }
+
     // For the phones' panel
+
+    private fun plain(value: Any?): Any? = when (value) {
+        is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+        is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
+        is Number -> value.toLong()
+        else -> value
+    }
+
+    @Test fun whatThePanelIsGivenOfACanvas() {
+        canvas.drawn = 6
+        canvas.leftOut = 1
+        draw("draw-1")
+        drawn("draw-1")
+        call(Tool.ShowMessage("Add this drawing.", canvas = true))
+        draw("draw-2")
+        assertEquals(plain(JSONObject(javaClass.getResource("/talk-canvas.json")!!.readText())), plain(JSONObject(talk.presentation)))
+    }
 
     @Test fun whatThePanelIsGiven() {
         val states = JSONArray(javaClass.getResource("/talk-state.json")!!.readText())
-        fun plain(value: Any?): Any? = when (value) {
-            is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
-            is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
-            is Number -> value.toLong()
-            else -> value
-        }
         fun shows(state: Int, talk: MobileTalk) = assertEquals(plain(states.get(state)), plain(JSONObject(talk.presentation)))
         val starting = talk(MadeUpVoice(), MadeUpLink())
         starting.start("en-US")
@@ -460,7 +644,7 @@ class MobileTalkTest {
         var changes = 0
         val link = MadeUpLink()
         val voice = MadeUpVoice()
-        val talk = MobileTalk(chat, voice, link, noClock, { now }) { changes++ }
+        val talk = MobileTalk(chat, canvas, voice, link, noClock, { now }) { changes++ }
         talk.start("en-US")
         fun changed(what: () -> Unit) = changes.let { before -> what(); changes > before }
         assertTrue(changed { link.heard(MadeUpLink.started) })

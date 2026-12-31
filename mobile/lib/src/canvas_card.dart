@@ -59,29 +59,37 @@ class CanvasAnswer extends StatelessWidget {
   );
 }
 
+const voiceAI = 'The voice AI';
+
 /// "Claude drew 5 things. 1 change didn't fit."
 String drew(String who, DrawnBlock block) {
   final (:things, :out) = block;
-  final what = '$who drew ${things == 1 ? '1 thing' : '$things things'}';
+  final what = switch (things) {
+    // It only took things away, or nothing fitted.
+    0 => '$who drew on the canvas',
+    1 => '$who drew 1 thing',
+    _ => '$who drew $things things',
+  };
   return out == 0
       ? what
       : '$what. ${out == 1 ? '1 change' : '$out changes'} didn’t fit.';
 }
 
 /// The part of a canvas that has something on it, always of the same shape, and
-/// a line of words. All of it is one button.
+/// a line of words. All of it is one button, but for "Leave It Out".
 class CanvasCard extends StatefulWidget {
   const CanvasCard(
     this.canvas,
     this.words, {
     super.key,
     this.drawing = false,
-    this.action = 'Open',
+    this.onLeaveOut,
     required this.onPressed,
   });
   final ChatCanvas canvas;
-  final String words, action;
+  final String words;
   final bool drawing;
+  final VoidCallback? onLeaveOut;
   final VoidCallback onPressed;
 
   @override
@@ -108,7 +116,9 @@ class _CanvasCardState extends State<CanvasCard> {
   @override
   Widget build(BuildContext context) {
     final border = BorderRadius.circular(11);
-    return MergeSemantics(
+    final leaveOut = widget.onLeaveOut;
+    return Semantics(
+      container: true,
       child: Material(
         color: AppColors.surface,
         clipBehavior: Clip.antiAlias,
@@ -137,17 +147,40 @@ class _CanvasCardState extends State<CanvasCard> {
                 ),
               ),
               const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 7,
+              if (leaveOut == null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: _Words(
+                    widget.words,
+                    drawing: widget.drawing,
+                    color: AppColors.ink,
+                    action: const _Action('Open'),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(left: 11, right: 3),
+                  // Larger words stand under each other.
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    children: [
+                      _Words(widget.words),
+                      TextButton(
+                        onPressed: leaveOut,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const _Action('Leave It Out'),
+                      ),
+                    ],
+                  ),
                 ),
-                child: _Words(
-                  widget.words,
-                  drawing: widget.drawing,
-                  action: widget.action,
-                ),
-              ),
             ],
           ),
         ),
@@ -183,20 +216,30 @@ class CanvasLine extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
-        child: _Words(words, action: onPressed == null ? null : 'Open'),
+        child: _Words(
+          words,
+          action: onPressed == null ? null : const _Action('Open'),
+        ),
       ),
     ),
   );
 }
 
 class _Words extends StatelessWidget {
-  const _Words(this.words, {this.drawing = false, this.action});
+  const _Words(
+    this.words, {
+    this.drawing = false,
+    this.color = AppColors.muted,
+    this.action,
+  });
   final String words;
   final bool drawing;
-  final String? action;
+  final Color color;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
     children: [
       SizedBox.square(
         dimension: 16,
@@ -207,22 +250,28 @@ class _Words extends StatelessWidget {
               ),
       ),
       const SizedBox(width: 7),
-      Expanded(
-        child: Text(
-          words,
-          style: const TextStyle(fontSize: 13, color: AppColors.muted),
-        ),
+      Flexible(
+        fit: action == null ? FlexFit.loose : FlexFit.tight,
+        child: Text(words, style: TextStyle(fontSize: 13, color: color)),
       ),
-      if (action case final action?)
-        Text(
-          action,
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: AppColors.deep,
-          ),
-        ),
+      ?action,
     ],
+  );
+}
+
+class _Action extends StatelessWidget {
+  const _Action(this.words);
+  final String words;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    words,
+    style: const TextStyle(
+      fontFamily: 'PlexSans',
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: AppColors.deep,
+    ),
   );
 }
 

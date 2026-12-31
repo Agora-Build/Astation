@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -298,10 +299,13 @@ extension CanvasPainting on ChatCanvas {
     return lines.join('\n');
   }
 
-  /// A PNG of the white paper.
-  Future<Uint8List> picture() async {
+  /// The list of its things, for the agent.
+  Uint8List get file => utf8.encode(jsonEncode(list()));
+
+  /// A PNG of the white paper, [wide] pixels or less.
+  Future<Uint8List> picture([double wide = 1200]) async {
     final high = math.max(height, lowest) / 1000;
-    final width = math.min(1200.0, 4000 / high);
+    final width = math.min(wide, 4000 / high);
     final recorder = ui.PictureRecorder();
     final on = ui.Canvas(recorder)
       ..drawColor(const Color(0xFFFFFFFF), BlendMode.src);

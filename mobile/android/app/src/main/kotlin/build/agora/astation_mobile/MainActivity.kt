@@ -71,6 +71,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** The files in the message boxes, by their ID. */
     private val pickedFiles = mutableMapOf<String, MobileChatFile>()
     private var fileEvents: EventChannel.EventSink? = null
+    private var talkCanvas: MethodChannel? = null
     private val fileSender by lazy {
         MobileChatFileSender(filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime, filePicker.pictures::rename,
             changed = { publish() },
@@ -205,6 +206,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
+        talkCanvas = MethodChannel(messenger, "build.agora.astation/talk-canvas.v1")
         EventChannel(messenger, "build.agora.astation/commands.v1").setStreamHandler(commands)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
@@ -911,6 +913,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "sendTalkCard" -> { discussion.sendCard(); result.success(null) }
             "editTalkCard" -> { discussion.edit(call.argument<String>("text")); result.success(null) }
             "dropTalkCard" -> { discussion.dropCard(); result.success(null) }
+            "useTalkCanvas" -> { discussion.usesCanvas(); result.success(null) }
+            "leaveOutTalkCanvas" -> { discussion.leaveOutCanvas(); result.success(null) }
             "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
             "commandAppeared", "commandMessage", "commandText" -> commands(call, result)
             "folder" -> when (val name = call.argument<String>("name")) {
@@ -1144,8 +1148,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             require(workspace.canSend(agent))
             val names = MobileTalkContext(about["agent"].orEmpty(), about["chat"].orEmpty(), about["repo"], about["host"].orEmpty(),
                 status = "", messages = emptyList())
-            discussion.start(requireNotNull(call.argument<Int>("id")), target,
-                MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }, MobileAgoraVoice(this),
+            val chat = MobileAgentTalkChat(agent, names, fileSender) { agentWorkspaces[agent.host] }
+            val canvas = MobileFlutterCanvas(requireNotNull(talkCanvas)) { text, ids ->
+                chat.send(text, ids.mapNotNull(pickedFiles::get)).also { pickedFiles -= ids.toSet() }
+            }
+            discussion.start(requireNotNull(call.argument<Int>("id")), target, chat, canvas, MobileAgoraVoice(this),
                 MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
             if (discussion.isRunning) MobileTalkService.start(this, about["chat"].orEmpty(), discussion::end)
             result.success(null)
@@ -1199,7 +1206,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private suspend fun addFiles(call: MethodCall, result: MethodChannel.Result, pick: suspend () -> List<Result<MobileChatFile>>) {
         val context = call.argument<String>("context")
         try {
-            check(context == contextId && foreground)
+            check(context == contextId && inUse)
             val picked = pick()
             val files = picked.mapNotNull { it.getOrNull() }
             files.associateByTo(pickedFiles) { it.id }

@@ -545,6 +545,88 @@ void main() {
     });
   });
 
+  group('the voice AI', () {
+    ChatCanvas fresh([Object? saved]) => ChatCanvas()..load(saved);
+    Map<String, Object> box(String id, {double y = 100}) => {
+      'do': 'add',
+      'kind': 'box',
+      'id': id,
+      'x': 100,
+      'y': y,
+      'w': 100,
+      'h': 60,
+    };
+    const arrow = {
+      'do': 'add',
+      'kind': 'arrow',
+      'id': 'v9',
+      'from': 'v1',
+      'to': 'v2',
+    };
+    List<String> ids(ChatCanvas it) => [for (final one in it.things) one.id];
+
+    test('draws in pieces, an arrow before its box', () {
+      final it = fresh();
+      expect(it.isVoiceDrawing, isFalse);
+      it.drawForVoice([box('v1'), arrow]);
+      expect(ids(it), ['v1']);
+      expect(it.isVoiceDrawing, isTrue);
+      it.drawForVoice([box('v2'), null, box('v1')]);
+      expect(ids(it), ['v1', 'v2']);
+      expect(it.endForVoice(), (drawn: 3, out: 2));
+      expect(ids(it), ['v1', 'v2', 'v9']);
+      expect(it.isVoiceDrawing, isFalse);
+      // Only what is new since then.
+      expect(it.endForVoice(), (drawn: 0, out: 0));
+      it.drawForVoice([
+        {...arrow, 'id': 'v10', 'to': 'nobody'},
+      ]);
+      expect(it.endForVoice(), (drawn: 0, out: 1));
+    });
+
+    test('keeps its things when the owner steps back', () {
+      final it = fresh()
+        ..put(
+          const Thing('1', ThingKind.box, place: Rect.fromLTWH(9, 9, 90, 90)),
+        );
+      it
+        ..drawForVoice([box('v1')])
+        ..goBack();
+      expect(ids(it), ['v1']);
+      expect(it.canGoBack, isFalse);
+      it.goForward();
+      // Its things go together, and that is a step.
+      it
+        ..drawForVoice([box('v2')])
+        ..takeBack(Author.voice);
+      expect(ids(it), ['1']);
+      it.goBack();
+      expect(ids(it), containsAll(['1', 'v1', 'v2']));
+    });
+
+    test('and the agent: who drew last', () {
+      final it = fresh();
+      expect(it.artist, isNull);
+      it.drawForVoice([box('v1')]);
+      expect(it.artist, Author.voice);
+      it.take(jsonEncode(box('c1')));
+      final again = fresh(jsonDecode(jsonEncode(it.toSave())));
+      expect(again.artist, Author.voice);
+      it.takeBack(Author.voice);
+      expect(it.artist, Author.agent);
+    });
+
+    test('may draw as far down as the paper it saw', () {
+      final it = fresh()..height = 1800;
+      it.seenByVoice();
+      // The phone is on its side now.
+      it
+        ..height = 500
+        ..drawForVoice([box('v1', y: 1700), box('v2', y: 1900)]);
+      expect(ids(it), ['v1']);
+    });
+  });
+
   group('without its blocks', () {
     for (final (name, markdown, words) in const [
       ('an ordinary message', 'Look:\n```dart\nmain();\n```', null),

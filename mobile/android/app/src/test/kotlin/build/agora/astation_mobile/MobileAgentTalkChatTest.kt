@@ -2,6 +2,12 @@ package build.agora.astation_mobile
 
 import build.agora.astation_mobile.MobileTalkReply.Tool
 import build.agora.astation_mobile.MobileTalkRequest.Outcome
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
+import java.io.File
+import java.nio.ByteBuffer
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -74,7 +80,7 @@ class MobileAgentTalkChatTest {
     private val link = MadeUpLink()
     private val names = MobileTalkContext("Codex", "Website", "Agora-Build/Portal", "Genie", "", emptyList())
     private val chat = MobileAgentTalkChat(target, names, sender, { now }) { host.takeIf { connected } }
-    private val talk = MobileTalk(chat, MadeUpVoice(), link, noClock, { now })
+    private val talk = MobileTalk(chat, MadeUpCanvas(), MadeUpVoice(), link, noClock, { now })
 
     private fun start() {
         talk.start("en-US")
@@ -204,6 +210,49 @@ class MobileAgentTalkChatTest {
         assertEquals("a later prompt's answer isn't its own", MobileTalkDelivery.Delivered, chat.delivery(stopped))
         now += 9_000
         assertEquals(MobileTalkDelivery.Done(""), chat.delivery(stopped))
+    }
+
+    /** What Flutter answers on the canvas's channel, or null for an error. */
+    private class Flutter(var files: List<String>?) : BinaryMessenger {
+        val asked = mutableListOf<Pair<String, Any?>>()
+        override fun send(channel: String, message: ByteBuffer?) = send(channel, message, null)
+        override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) {
+            val codec = StandardMethodCodec.INSTANCE
+            val call = codec.decodeMethodCall(message!!.apply { flip() })
+            asked += call.method to call.arguments
+            val reply = when (call.method) {
+                "see" -> codec.encodeSuccessEnvelope("{}")
+                "finish" -> codec.encodeSuccessEnvelope(listOf(6, 1))
+                "files" -> files?.let(codec::encodeSuccessEnvelope) ?: codec.encodeErrorEnvelope("files", "Open Astation to send the canvas.", null)
+                else -> codec.encodeSuccessEnvelope(null)
+            }
+            callback?.reply(reply.apply { flip() })
+        }
+        override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) {}
+    }
+
+    @Test fun theCanvasGoesWithADiscussionsMessage() = runBlocking {
+        host.opens()
+        val files = listOf("Canvas.png", "Canvas.json").associateWith { MobileChatFile("id-$it", File(it), it, 3, "digest", "image/png") }
+        val flutter = Flutter(files.keys.toList())
+        val canvas = MobileFlutterCanvas(MethodChannel(flutter, "canvas")) { text, names -> chat.send(text, names.map(files::getValue)) }
+        val message = canvas.send("Add this drawing.")
+        assertEquals(message, sender.messages.single().id)
+        assertEquals(files.values.toList(), sender.messages.single().files)
+        assertTrue(sender.messages.single().discussed)
+
+        var seen: String? = null
+        var counts = 0 to 0
+        canvas.see { seen = it }
+        canvas.draw("[]")
+        canvas.finish { drawn, leftOut -> counts = drawn to leftOut }
+        assertEquals("{}" to (6 to 1), seen to counts)
+        assertEquals(listOf("files" to null, "see" to null, "draw" to "[]", "finish" to null), flutter.asked)
+
+        flutter.files = null
+        val refusal = try { canvas.send("Again"); null } catch (refused: AgentRequestRefused) { refused.message }
+        assertEquals("Open Astation to send the canvas.", refusal)
+        assertEquals(1, sender.messages.size)
     }
 
     @Test fun flutterMarksItsMessages() {

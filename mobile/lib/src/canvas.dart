@@ -249,7 +249,7 @@ class _Sheet {
   Set<String> sent = {};
   DateTime? seen;
 
-  /// The paper's height as the agent was told it.
+  /// The greatest height of the paper that an AI was told.
   double? told;
 
   /// The agent's blocks that are drawn, the newest one last.
@@ -257,6 +257,9 @@ class _Sheet {
 
   /// The owner has changed something since the agent got it.
   bool unseen = false;
+
+  /// The AI that drew last.
+  Author? last;
 }
 
 /// How many things a block of the agent's drew or changed, and how many changes
@@ -862,6 +865,13 @@ class ChatCanvas extends ChangeNotifier {
 
   int drawnBy(Author by) => things.where((thing) => thing.by == by).length;
 
+  /// The AI that drew last, of those that have something here.
+  Author? get artist => [
+    ?_sheet.last,
+    Author.agent,
+    Author.voice,
+  ].where((by) => drawnBy(by) > 0).firstOrNull;
+
   /// Null for a block that isn't drawn here.
   DrawnBlock? drawn(String message, int block) =>
       _sheet.taken['$message $block'];
@@ -873,10 +883,12 @@ class ChatCanvas extends ChangeNotifier {
 
   /// It goes to the agent as [files].
   void sentAs(List<ChatFile> files) {
-    _sheet.told = height;
+    _tell();
     if (_sheet.seen == null) _sheet.sent.addAll(_files(files));
     _changed?.call();
   }
+
+  void _tell() => _sheet.told = math.max(_sheet.told ?? 0, height);
 
   /// The agent gets it as it is now.
   void went() {
@@ -954,6 +966,7 @@ class ChatCanvas extends ChangeNotifier {
                       .length,
                   out: result.out,
                 );
+                sheet.last = Author.agent;
                 drew = true;
               }
             }
@@ -1009,6 +1022,55 @@ class ChatCanvas extends ChangeNotifier {
     _player?.cancel();
     super.dispose();
   }
+
+  // The voice AI of a discussion.
+
+  /// Its arrows whose things may still come.
+  final _waiting = <Object?>[];
+  var _voices = (drawn: 0, out: 0);
+
+  bool get isVoiceDrawing => _voiceDraws;
+  bool _voiceDraws = false;
+
+  /// What it sees of the canvas.
+  Map<String, Object> seenByVoice() {
+    _tell();
+    return list(Author.voice);
+  }
+
+  /// Draws its next changes, which come as soon as it has written them.
+  void drawForVoice(List<Object?> changes) {
+    showAll();
+    _voiceDraws = true;
+    _sheet.last = Author.voice;
+    for (final change in changes) {
+      switch (fromVoice(change)) {
+        case null:
+          _waiting.add(change);
+        case final done:
+          _count(done);
+      }
+    }
+    _change();
+  }
+
+  /// It has written all of them. How many were drawn since the last time, and
+  /// how many didn't fit.
+  ({int drawn, int out}) endForVoice() {
+    for (final change in _waiting) {
+      _count(fromVoice(change) == true);
+    }
+    final done = _voices;
+    _waiting.clear();
+    _voices = (drawn: 0, out: 0);
+    _voiceDraws = false;
+    _change();
+    return done;
+  }
+
+  void _count(bool drawn) => _voices = drawn
+      ? (drawn: _voices.drawn + 1, out: _voices.out)
+      : (drawn: _voices.drawn, out: _voices.out + 1);
 
   /// Draws one block of [by]'s answer. Null when it is broken and nothing is
   /// drawn, else how many changes were drawn and how many left out.
@@ -1283,6 +1345,7 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
         key: [things, out],
     },
     'unseen': _sheet.unseen,
+    'last': _sheet.last?.name,
     'height': height,
   };
 
@@ -1299,7 +1362,8 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
             _ => null,
           }
           ..told = (saved['told'] as num?)?.toDouble()
-          ..unseen = saved['unseen'] == true;
+          ..unseen = saved['unseen'] == true
+          ..last = Author.values.asNameMap()[saved['last']];
         for (final MapEntry(:key, :value) in (saved['taken'] as Map).entries) {
           final [things as int, out as int] = value as List;
           sheet.taken[key as String] = (things: things, out: out);

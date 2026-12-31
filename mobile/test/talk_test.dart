@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:astation_mobile/src/app.dart';
@@ -23,6 +24,24 @@ class _Phone extends PreviewGateway {
     required String language,
     required double speed,
   }) => Completer<bool>().future;
+}
+
+class _Paper implements TalkCanvas {
+  final drawn = <String>[];
+  bool refuses = false;
+  @override
+  Future<String> see() async => '{"things":[]}';
+  @override
+  void draw(String changes) => drawn.add(changes);
+  @override
+  ({int drawn, int out}) finish() => (drawn: 6, out: 1);
+  @override
+  Future<List<String>> files() async => refuses
+      ? throw const GatewayFailure(
+          'canvas',
+          'Open Astation to send the canvas.',
+        )
+      : ['picture', 'list'];
 }
 
 void main() {
@@ -791,6 +810,7 @@ void main() {
 
     test('carries a discussion as both phones read it', () async {
       const gateway = NativeGateway();
+      final canvas = _Paper();
       answer = (call) => switch (call.method) {
         'talkRepo' => 'Portal',
         'offersTalk' => true,
@@ -798,21 +818,26 @@ void main() {
       };
       expect(await gateway.talkRepo('genie', 'portal-2'), 'Portal');
       expect(await gateway.offersTalk('context'), isTrue);
-      await gateway.startTalk('context', 7, claude, (
-        agent: 'Claude',
-        chat: 'portal-2',
-        repo: 'Portal',
-        host: 'Genie',
-      ), language: 'zh-CN');
+      await gateway.startTalk(
+        'context',
+        7,
+        claude,
+        (agent: 'Claude', chat: 'portal-2', repo: 'Portal', host: 'Genie'),
+        canvas: canvas,
+        language: 'zh-CN',
+      );
       await gateway.muteTalk(true);
       await gateway.editTalkCard();
       await gateway.editTalkCard('Yes');
       await gateway.sendTalkCard();
       await gateway.dropTalkCard();
+      await gateway.useTalkCanvas();
+      await gateway.leaveOutTalkCanvas();
       await gateway.endTalk();
       expect(calls.map((call) => call.$1), [
         'talkRepo', 'offersTalk', 'startTalk', 'muteTalk', 'editTalkCard', //
-        'editTalkCard', 'sendTalkCard', 'dropTalkCard', 'endTalk',
+        'editTalkCard', 'sendTalkCard', 'dropTalkCard', 'useTalkCanvas', //
+        'leaveOutTalkCanvas', 'endTalk',
       ]);
       expect(calls.first.$2, {'host': 'genie', 'folder': 'portal-2'});
       expect(calls[2].$2, {
@@ -829,6 +854,35 @@ void main() {
       });
       expect(calls[4].$2, isEmpty);
       expect(calls[5].$2, {'text': 'Yes'});
+
+      // The other way: the native side asks for the canvas.
+      Future<Object?> ask(String method, [Object? arguments]) async {
+        const codec = StandardMethodCodec();
+        final answer = Completer<ByteData?>();
+        await messenger.handlePlatformMessage(
+          'build.agora.astation/talk-canvas.v1',
+          codec.encodeMethodCall(MethodCall(method, arguments)),
+          answer.complete,
+        );
+        return codec.decodeEnvelope((await answer.future)!);
+      }
+
+      expect(await ask('see'), '{"things":[]}');
+      expect(await ask('draw', '[null]'), isNull);
+      expect(await ask('finish'), [6, 1]);
+      expect(await ask('files'), ['picture', 'list']);
+      canvas.refuses = true;
+      await expectLater(
+        ask('files'),
+        throwsA(
+          isA<PlatformException>().having(
+            (failure) => failure.message,
+            'message',
+            'Open Astation to send the canvas.',
+          ),
+        ),
+      );
+      expect(canvas.drawn, ['[null]']);
 
       messenger.setMockStreamHandler(
         events,
@@ -847,6 +901,30 @@ void main() {
       );
       final state = await gateway.talk.first;
       expect((state.id, state.phase, state.why), (7, TalkPhase.over, 'Gone.'));
+    });
+
+    test('carries what the voice AI draws', () {
+      final json = jsonDecode(
+        File(
+          '../native-remote/Tests/AstationRemoteTests/Fixtures/'
+          'talk-canvas.json',
+        ).readAsStringSync(),
+      );
+      final state = TalkState.fromJson({
+        ...json as Map<String, Object?>,
+        'id': 1,
+      });
+      expect(state.activity, TalkActivity.drawing);
+      expect(state.entries.map((entry) => entry.drawing), [
+        (isDone: true, drawn: 6, leftOut: 1),
+        null,
+        (isDone: false, drawn: 0, leftOut: 0),
+      ]);
+      expect(state.entries.map((entry) => entry.hasCanvas), [
+        false,
+        true,
+        false,
+      ]);
     });
 
     test('one use doesn’t switch the screen off for another', () async {

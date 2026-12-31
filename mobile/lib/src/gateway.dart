@@ -125,6 +125,23 @@ enum FileSource { photos, camera, files, canvas, paste }
 /// A file for a message, or why it can't be sent.
 typedef PickedFile = ({ChatFile? file, String? refusal});
 
+/// The canvas of a discussion's chat, as the phone's native side asks for it.
+abstract interface class TalkCanvas {
+  /// What the voice AI sees of it, in JSON.
+  Future<String> see();
+
+  /// Draws the voice AI's changes, a JSON array.
+  void draw(String changes);
+
+  /// All of a drawing has come. How many changes were drawn since the last
+  /// time, and how many didn't fit.
+  ({int drawn, int out}) finish();
+
+  /// Makes the files it goes to the agent as, and gives their IDs. A failure
+  /// says why it can't go.
+  Future<List<String>> files();
+}
+
 /// How far the files of a message are.
 typedef FileProgress = ({String requestId, int sent, int total});
 
@@ -233,6 +250,7 @@ abstract class AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
+    required TalkCanvas canvas,
     required String language,
   });
 
@@ -246,6 +264,12 @@ abstract class AstationGateway {
   /// The owner changes the card. Without [text] they only began to.
   Future<void> editTalkCard([String? text]);
   Future<void> dropTalkCard();
+
+  /// The owner opened the canvas, or drew on it.
+  Future<void> useTalkCanvas();
+
+  /// The card's message goes without the canvas.
+  Future<void> leaveOutTalkCanvas();
 
   /// Keeps the screen on while [use] needs it. Each use has its own say.
   Future<void> keepAwake(Object use, bool on);
@@ -1274,6 +1298,9 @@ class NativeGateway implements AstationGateway {
   static const _events = EventChannel('build.agora.astation/workspace.v1');
   static const _progress = EventChannel('build.agora.astation/files.v1');
   static const _talk = EventChannel('build.agora.astation/talk.v1');
+  static const _talkCanvas = MethodChannel(
+    'build.agora.astation/talk-canvas.v1',
+  );
 
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? args]) async {
     try {
@@ -1391,19 +1418,43 @@ class NativeGateway implements AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
+    required TalkCanvas canvas,
     required String language,
-  }) => _invoke<void>('startTalk', {
-    'context': context,
-    'id': id,
-    'target': target.toJson(),
-    'about': {
-      'agent': about.agent,
-      'chat': about.chat,
-      'repo': about.repo,
-      'host': about.host,
-    },
-    'language': language,
-  });
+  }) {
+    _talkCanvas.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'see':
+          return canvas.see();
+        case 'draw':
+          canvas.draw(call.arguments as String);
+        case 'finish':
+          final (:drawn, :out) = canvas.finish();
+          return [drawn, out];
+        case 'files':
+          try {
+            return await canvas.files();
+          } on GatewayFailure catch (failure) {
+            throw PlatformException(
+              code: failure.code,
+              message: failure.message,
+            );
+          }
+      }
+    });
+    return _invoke<void>('startTalk', {
+      'context': context,
+      'id': id,
+      'target': target.toJson(),
+      'about': {
+        'agent': about.agent,
+        'chat': about.chat,
+        'repo': about.repo,
+        'host': about.host,
+      },
+      'language': language,
+    });
+  }
+
   @override
   Stream<TalkState> get talk => _talk.receiveBroadcastStream().map(
     (event) => TalkState.fromJson(_row(event)),
@@ -1420,6 +1471,10 @@ class NativeGateway implements AstationGateway {
       _invoke<void>('editTalkCard', {'text': ?text});
   @override
   Future<void> dropTalkCard() => _invoke<void>('dropTalkCard');
+  @override
+  Future<void> useTalkCanvas() => _invoke<void>('useTalkCanvas');
+  @override
+  Future<void> leaveOutTalkCanvas() => _invoke<void>('leaveOutTalkCanvas');
   static Map<String, Object?> _row(Object? row) =>
       Map<String, Object?>.from(row! as Map);
   @override

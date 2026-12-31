@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import 'agent_auth.dart';
+import 'canvas.dart';
+import 'canvas_blocks.dart';
+import 'canvas_painting.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
@@ -41,6 +45,8 @@ class Discussion extends ChangeNotifier {
   /// own because words come often.
   final running = ValueNotifier(false);
 
+  bool isAbout(AgentTarget target) => running.value && _target == target;
+
   /// The panel is on the screen. Swept down, the discussion goes on.
   bool shown = false;
 
@@ -53,6 +59,8 @@ class Discussion extends ChangeNotifier {
           _ => null,
         };
 
+  /// Whose chat it is about.
+  AgentTarget? get target => _target;
   AgentTarget? _target;
   String _chat = '';
   String? _repo;
@@ -109,6 +117,7 @@ class Discussion extends ChangeNotifier {
       return _refuse('The discussion couldn’t start. Try again.');
     }
     final run = _run, target = _target!;
+    final canvas = _Canvas(_controller, target);
     page = TalkPage.talk;
     running.value = true;
     _controller.readAloud.stop();
@@ -122,13 +131,23 @@ class Discussion extends ChangeNotifier {
         );
       }
       if (run != _run) return;
+      // What was kept is on the canvas before anything is drawn there.
+      await _controller.earlier.read(target);
+      if (run != _run) return;
       _changes ??= _gateway.talk.listen(_changed, onError: (_) {});
-      await _gateway.startTalk(_controller.snapshot!.context, run, target, (
-        agent: agent,
-        chat: _chat,
-        repo: _repo ?? _chat,
-        host: _controller.hostName(target.host),
-      ), language: WorkspaceController.language);
+      await _gateway.startTalk(
+        _controller.snapshot!.context,
+        run,
+        target,
+        (
+          agent: agent,
+          chat: _chat,
+          repo: _repo ?? _chat,
+          host: _controller.hostName(target.host),
+        ),
+        canvas: canvas,
+        language: WorkspaceController.language,
+      );
     } on GatewayFailure catch (failure) {
       if (run == _run) _refuse(failure.message);
     } catch (_) {
@@ -158,6 +177,12 @@ class Discussion extends ChangeNotifier {
   void sendCard() => _tell(_gateway.sendTalkCard());
   void editCard([String? text]) => _tell(_gateway.editTalkCard(text));
   void dropCard() => _tell(_gateway.dropTalkCard());
+  void leaveOutCanvas() => _tell(_gateway.leaveOutTalkCanvas());
+
+  /// The owner opened the canvas of [target]'s chat, or draws on it.
+  void usesCanvas(AgentTarget target) {
+    if (isAbout(target)) _tell(_gateway.useTalkCanvas());
+  }
 
   /// Ends it and closes its panel.
   void close() {
@@ -202,5 +227,66 @@ class Discussion extends ChangeNotifier {
     unawaited(_changes?.cancel());
     running.dispose();
     super.dispose();
+  }
+}
+
+class _Canvas implements TalkCanvas {
+  _Canvas(this._controller, this._target);
+  final WorkspaceController _controller;
+  final AgentTarget _target;
+  ChatCanvas get _canvas => _controller.earlier.canvas(_target);
+
+  @override
+  Future<String> see() async {
+    final canvas = _canvas, seen = canvas.seenByVoice();
+    return jsonEncode({...seen, 'picture': ?await _picture(canvas)});
+  }
+
+  /// Only of what the list doesn't say: the owner's pen. The voice AI waits, so
+  /// it goes without one that takes long.
+  static Future<String?> _picture(ChatCanvas canvas) async {
+    if (!canvas.things.any(
+      (thing) => thing.kind == ThingKind.line && thing.by == Author.owner,
+    )) {
+      return null;
+    }
+    try {
+      for (final wide in const [800.0, 400.0]) {
+        final picture = base64Encode(
+          await canvas.picture(wide).timeout(const Duration(milliseconds: 400)),
+        );
+        if (picture.length <= 160000) return picture;
+      }
+      // A phone that shows another app may not paint.
+      // ignore: avoid_catches_without_on_clauses
+    } catch (_) {}
+    return null;
+  }
+
+  @override
+  void draw(String changes) =>
+      _canvas.drawForVoice(jsonDecode(changes) as List<Object?>);
+
+  @override
+  ({int drawn, int out}) finish() => _canvas.endForVoice();
+
+  @override
+  Future<List<String>> files() async {
+    final canvas = _canvas;
+    final Uint8List picture;
+    try {
+      picture = await canvas.picture().timeout(const Duration(seconds: 5));
+      // ignore: avoid_catches_without_on_clauses
+    } catch (_) {
+      throw const GatewayFailure('canvas', 'Open Astation to send the canvas.');
+    }
+    final files = await _controller.makeFiles({
+      canvasPicture: picture,
+      canvasList: canvas.file,
+    });
+    canvas
+      ..sentAs(files)
+      ..went();
+    return [for (final file in files) file.id];
   }
 }

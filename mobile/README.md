@@ -502,6 +502,13 @@ once each, and `ChatMessage.words` is the answer without them
 What the owner sees come is shown thing by thing: `ChatCanvas.watchers` say
 whether that is so.
 
+In a real-time discussion the voice AI sees the canvas and draws on it too. The
+phone's native side holds the rules and asks Flutter over the channel
+`talk-canvas.v1` for four things: the list (`see`, with a picture only when the
+owner drew by hand), to `draw` changes, to `finish`, and the two `files` for the
+agent. `_Canvas` in `discussion.dart` answers, whether the canvas is on the
+screen or not. A press on the canvas counts as a sign that the owner is there.
+
 "Turn the canvas" asks the phone for the other orientation
 (`SystemChrome.setPreferredOrientations`), and gives it back when the page goes.
 

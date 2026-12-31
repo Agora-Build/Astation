@@ -90,7 +90,7 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
                 is MobileTalkReply.Ended -> finish(reply)
                 // It closes the socket after this one. A refused `resume` is tried again.
                 is MobileTalkReply.Error -> if (open) heard(reply) else if (talk == null) finish(reply)
-                is MobileTalkReply.Call -> heard(reply)
+                is MobileTalkReply.Call, is MobileTalkReply.Draw -> heard(reply)
             }
             currentCoroutineContext().ensureActive()
         }

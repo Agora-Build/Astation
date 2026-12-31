@@ -22,8 +22,17 @@ private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgen
 final class RunnerTests: XCTestCase {
   private final class Messenger: NSObject, FlutterBinaryMessenger {
     private var handlers: [String: FlutterBinaryMessageHandler] = [:]
-    func send(onChannel channel: String, message: Data?) {}
-    func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply?) {}
+    func send(onChannel channel: String, message: Data?) { send(onChannel: channel, message: message, binaryReply: nil) }
+    /// What Flutter is asked, and what it answers.
+    private(set) var asked: [String] = []
+    var answers: [String: Any] = [:]
+    func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply?) {
+      let codec = FlutterStandardMethodCodec.sharedInstance()
+      guard let message, let call = codec.decodeMethodCall(message) as FlutterMethodCall? else { return }
+      asked.append(([call.method] + [call.arguments as? String].compactMap(\.self)).joined(separator: " "))
+      let answer = answers[call.method]
+      callback?((answer as? FlutterError).map(codec.encodeErrorEnvelope) ?? codec.encodeSuccessEnvelope(answer))
+    }
     func setMessageHandlerOnChannel(_ channel: String,
       binaryMessageHandler handler: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection {
       handlers[channel] = handler
@@ -66,6 +75,30 @@ final class RunnerTests: XCTestCase {
     func delivery(of message: String) -> RemoteTalkDelivery { .sending }
   }
 
+  private func canvas(_ messenger: Messenger) -> RemoteTalkCanvas {
+    RemoteTalkCanvas(in: FlutterMethodChannel(name: "canvas", binaryMessenger: messenger)) { text, files in ([text] + files).joined(separator: ", ") }
+  }
+
+  func testFlutterHasTheCanvasOfADiscussion() async throws {
+    let messenger = Messenger()
+    messenger.answers = ["see": #"{"things":[]}"#, "finish": [6, 1], "files": ["picture", "list"]]
+    let canvas = canvas(messenger)
+    var seen = "", counts = (0, 0)
+    canvas.see { seen = $0 }
+    canvas.draw("[]")
+    canvas.finish { counts = ($0, $1) }
+    XCTAssertEqual(seen, #"{"things":[]}"#)
+    XCTAssertTrue(counts == (6, 1))
+    let sent = try await canvas.send("Add this drawing.")
+    XCTAssertEqual(sent, "Add this drawing., picture, list")
+    XCTAssertEqual(messenger.asked, ["see", "draw []", "finish", "files"])
+
+    messenger.answers["files"] = FlutterError(code: "files", message: "Open Astation to send the canvas.", details: nil)
+    do { _ = try await canvas.send("Again"); XCTFail("it went") } catch {
+      XCTAssertEqual(error.localizedDescription, "Open Astation to send the canvas.")
+    }
+  }
+
   /// Signed in, with a host and a discussion that began.
   private func talking(_ messenger: Messenger = Messenger()) throws -> (bridge: MobileWorkspaceBridge, line: Line, voice: Voice) {
     let bridge = MobileWorkspaceBridge(messenger: messenger)
@@ -74,7 +107,7 @@ final class RunnerTests: XCTestCase {
     bridge.accountLogin = login
     bridge.agents = [workspace()]
     let line = Line(), voice = Voice()
-    bridge.discussion.start(1, about: [:], chat: Chat(), voice: voice, link: line, language: "en")
+    bridge.discussion.start(1, about: [:], chat: Chat(), canvas: canvas(messenger), voice: voice, link: line, language: "en")
     line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
     return (bridge, line, voice)
   }
@@ -141,7 +174,7 @@ final class RunnerTests: XCTestCase {
     let (bridge, line, _) = try talking(messenger)
     bridge.discussion.end()
     // One that hasn't begun yet can't listen from behind another app.
-    bridge.discussion.start(2, about: [:], chat: Chat(), voice: Voice(), link: line, language: "en")
+    bridge.discussion.start(2, about: [:], chat: Chat(), canvas: canvas(messenger), voice: Voice(), link: line, language: "en")
     XCTAssertTrue(bridge.discussion.isRunning)
     post(UIApplication.didEnterBackgroundNotification)
     XCTAssertFalse(bridge.discussion.isRunning)

@@ -138,26 +138,42 @@ class MobileTalkSocketTest {
         station.send("""{"op":"call","call":"r1_b","tool":"send_message","arguments":{}}""")
         station.send("""{"op":"call","call":"r1_c","tool":"ask_agent","arguments":{"question":"Is it tested?"}}""")
         station.send("""{"op":"call","call":"r1_d","tool":"approve","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_e","tool":"see_canvas","arguments":{}}""")
+        station.send("""{"op":"draw","call":"r1_f","changes":[{"x":10.5},null]}""")
+        station.send("""{"op":"draw","call":"r1_f","changes":"none"}""")
+        station.send("""{"op":"call","call":"r1_f","tool":"draw","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_g","tool":"show_message","arguments":{"text":"Add this","canvas":true}}""")
         station.send("""{"op":"something new"}""")
         station.send("""{"op":"error","code":"ai_unavailable"}""")
         // An error after `started` isn't the end.
-        until("calls") { heard.size == 6 }
+        until("calls") { heard.size == 10 }
         assertEquals(listOf(MobileTalkReply.Call("r1_a", Tool.ShowMessage("Run the tests")), MobileTalkReply.Call("r1_b", Tool.SendMessage),
             MobileTalkReply.Call("r1_c", Tool.AskAgent("Is it tested?")), MobileTalkReply.Call("r1_d", Tool.Unknown),
+            MobileTalkReply.Call("r1_e", Tool.SeeCanvas), MobileTalkReply.Draw("r1_f", """[{"x":10.5},null]"""),
+            MobileTalkReply.Call("r1_f", Tool.Draw), MobileTalkReply.Call("r1_g", Tool.ShowMessage("Add this", canvas = true)),
             MobileTalkReply.Error("ai_unavailable")), heard.drop(1))
 
         socket.send(MobileTalkRequest.Result("r1_a", Outcome.Shown))
         socket.send(MobileTalkRequest.Result("r1_b", Outcome.Error("not confirmed")))
         socket.send(MobileTalkRequest.Tell("[Claude finished] Done."))
         socket.send(MobileTalkRequest.Context("Agent: Claude\nNew"))
-        until("said") { station.messages.size == 5 }
-        assertEquals(listOf("start", "result", "result", "tell", "context"), station.ops)
+        socket.send(MobileTalkRequest.Context("Agent: Claude\nNew", canvas = true))
+        socket.send(MobileTalkRequest.Result("r1_e", Outcome.Canvas("""{"canvas":"Wide","things":[{"x":10}],"picture":"iVBO/w=="}""")))
+        socket.send(MobileTalkRequest.Result("r1_f", Outcome.Drew(6, 1)))
+        socket.send(MobileTalkRequest.Result("r1_f", Outcome.Drew(6, 0)))
+        until("said") { station.messages.size == 9 }
+        assertEquals(listOf("start", "result", "result", "tell", "context", "context", "result", "result", "result"), station.ops)
+        assertEquals(listOf(false, true), station.messages.slice(4..5).map { it.optBoolean("canvas") })
+        val seen = station.messages[6].getJSONObject("result")
+        assertEquals("Wide" to "iVBO/w==", seen.getString("canvas") to seen.getString("picture"))
+        assertEquals(10, seen.getJSONArray("things").getJSONObject(0).getInt("x"))
+        assertEquals(listOf(6 to 1, 6 to null), station.messages.drop(7).map { it.getJSONObject("result") }.map { it.getInt("drawn") to it.opt("left_out") })
         assertTrue(station.messages[1].getJSONObject("result").getBoolean("shown"))
         assertEquals("not confirmed", station.messages[2].getJSONObject("result").getString("error"))
 
         socket.stop()
         until("stop") { station.ops.last() == "stop" }
-        assertEquals(6, heard.size)
+        assertEquals(10, heard.size)
     }
 
     @Test fun resumesAfterADropAndSaysThenWhatWaited() = test {

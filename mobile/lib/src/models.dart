@@ -786,16 +786,37 @@ typedef TalkAbout = ({String agent, String chat, String repo, String host});
 
 enum TalkPhase { starting, on, over }
 
-enum TalkActivity { starting, listening, speaking, asking, confirming, muted }
+enum TalkActivity {
+  starting,
+  listening,
+  speaking,
+  drawing,
+  asking,
+  confirming,
+  muted,
+}
 
-enum TalkEntryKind { user, voice, asked, news, trouble, card }
+enum TalkEntryKind { user, voice, asked, news, trouble, card, drawing }
 
 enum TalkCardState { open, sending, sent, failed }
 
-/// A line of a real-time discussion, or a message the voice AI wants to send.
+/// What the voice AI draws on the canvas: how many changes, and how many didn't
+/// fit.
+typedef TalkDrawing = ({bool isDone, int drawn, int leftOut});
+
+/// A line of a real-time discussion, a message the voice AI wants to send, or
+/// something it draws.
 @immutable
 class TalkEntry {
-  const TalkEntry(this.id, this.kind, this.text, {this.card, this.problem});
+  const TalkEntry(
+    this.id,
+    this.kind,
+    this.text, {
+    this.card,
+    this.problem,
+    this.hasCanvas = false,
+    this.drawing,
+  });
   final int id;
   final TalkEntryKind kind;
   final String text;
@@ -804,16 +825,30 @@ class TalkEntry {
   final TalkCardState? card;
   final String? problem;
 
+  /// The canvas goes along with the card's message.
+  final bool hasCanvas;
+  final TalkDrawing? drawing;
+
   factory TalkEntry.fromJson(Map<String, Object?> json) {
     final kind = _enum(json, 'kind', TalkEntryKind.values);
     return TalkEntry(
       _integer(json, 'id'),
       kind,
-      _string(json, 'text', empty: true, maximum: 1000000),
+      kind == TalkEntryKind.drawing
+          ? ''
+          : _string(json, 'text', empty: true, maximum: 1000000),
       card: kind == TalkEntryKind.card
           ? _enum(json, 'state', TalkCardState.values)
           : null,
       problem: json['problem'] as String?,
+      hasCanvas: json['canvas'] == true,
+      drawing: kind == TalkEntryKind.drawing
+          ? (
+              isDone: json['state'] == 'done',
+              drawn: _integer(json, 'drawn'),
+              leftOut: _integer(json, 'leftOut'),
+            )
+          : null,
     );
   }
 }

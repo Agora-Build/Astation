@@ -161,8 +161,15 @@ class PreviewGateway implements AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
+    required TalkCanvas canvas,
     required String language,
-  }) async => talks.add((id: id, target: target, about: about));
+  }) async {
+    talkCanvas = canvas;
+    talks.add((id: id, target: target, about: about));
+  }
+
+  /// The newest discussion's.
+  TalkCanvas? talkCanvas;
   @override
   Stream<TalkState> get talk => talkStates.stream;
   @override
@@ -176,6 +183,10 @@ class PreviewGateway implements AstationGateway {
       talkCalls.add(text == null ? 'edit' : 'edit $text');
   @override
   Future<void> dropTalkCard() async => talkCalls.add('drop');
+  @override
+  Future<void> useTalkCanvas() async => talkCalls.add('use canvas');
+  @override
+  Future<void> leaveOutTalkCanvas() async => talkCalls.add('leave out');
   @override
   Future<void> keepAwake(Object use, bool on) async =>
       on ? awakeFor.add(use) : awakeFor.remove(use);

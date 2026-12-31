@@ -431,11 +431,7 @@ class WorkspaceController extends ChangeNotifier {
     final canvas = earlier.canvas(target);
     final picture = await addMadeFile(target, canvasPicture, canvas.picture);
     if (picture == null) return false;
-    final list = await addMadeFile(
-      target,
-      canvasList,
-      () => utf8.encode(jsonEncode(canvas.list())),
-    );
+    final list = await addMadeFile(target, canvasList, () => canvas.file);
     if (list != null) {
       // Before the agent can answer. Files that don't go change nothing.
       canvas.sentAs([picture, list]);
@@ -453,6 +449,23 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
     }
     return false;
+  }
+
+  /// Files of a message that isn't written in the box. All of them, or a failure
+  /// that says why one can't go.
+  Future<List<ChatFile>> makeFiles(Map<String, Uint8List> files) async {
+    final context = snapshot!.context, made = <ChatFile>[];
+    try {
+      for (final MapEntry(key: name, value: bytes) in files.entries) {
+        final (:file, :refusal) = await gateway.addFile(context, name, bytes);
+        if (file == null) throw GatewayFailure('refused', refusal ?? '');
+        made.add(file);
+      }
+    } on GatewayFailure {
+      _dropFiles(made);
+      rethrow;
+    }
+    return made;
   }
 
   /// A canvas's picture goes with its list, which the owner doesn't see.
