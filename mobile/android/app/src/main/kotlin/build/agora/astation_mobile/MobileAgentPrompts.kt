@@ -7,9 +7,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
-import uniffi.atem_client_ffi.ApprovalChoice
+import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.WelcomeInfo
+
+/** Keeps and sends what is decided about an approval or a rule. */
+internal interface MobileDecisions {
+    fun lastDecision(session: String, process: String, kind: String, subject: String): MobilePromptJournal.Record?
+
+    /** [submit] makes the message for the client; [payload] is what it has to say. */
+    suspend fun decide(session: String, process: String, kind: String, subject: String, payload: JSONObject,
+        submit: ClientConnection.(request: String, at: ULong) -> Outgoing): Map<String, Any?>
+}
 
 /** Durable prompt identity and per-attachment request correlation. All operations run on the UI thread. */
 internal class MobileAgentPrompts(private val journal: MobilePromptJournal, private val host: WelcomeInfo,
@@ -17,7 +26,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     private val active: () -> Boolean, private val now: () -> Long,
     private val closeTransport: () -> Unit, private val changed: () -> Unit,
     /** The host knows nothing any more of what this session was sent. */
-    private val forgotten: (session: String, process: String) -> Unit = { _, _ -> }) {
+    private val forgotten: (session: String, process: String) -> Unit = { _, _ -> }) : MobileDecisions {
     companion object {
         /** The host keeps a message while the agent can't take it. A command goes at once or not at all. */
         fun delivery(features: List<String>, text: String) = "queue".takeIf { "chat.queue" in features && !text.startsWith("/") }
@@ -266,19 +275,16 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return requireNotNull(journal[id]).result()
     }
 
-    fun lastDecision(session: String, process: String, kind: String, subject: String) =
+    override fun lastDecision(session: String, process: String, kind: String, subject: String) =
         journal.forTarget(session, process).lastOrNull { it.kind == kind && it.subject == subject }
 
-    suspend fun decide(session: String, process: String, kind: String, subject: String, payload: JSONObject,
-        choice: ApprovalChoice?): Map<String, Any?> {
+    override suspend fun decide(session: String, process: String, kind: String, subject: String, payload: JSONObject,
+        submit: ClientConnection.(request: String, at: ULong) -> Outgoing): Map<String, Any?> {
         check(active() && !closed && "control" in host.permissions && calls.size < 64)
         val target = Target(session, process)
         binding(target) // Recheck the SDK's current process and attachment before journaling.
         val record = journal.newRecord(session, process, MobilePromptJournal.digest(payload)).copy(kind = kind, subject = subject)
-        val outgoing = if (choice != null) {
-            core.submitApproval(session, record.id, subject, choice, payload.opt("rule_id") as? String,
-                payload.opt("message") as? String, now().toULong())
-        } else core.submitRuleRevoke(session, record.id, subject, now().toULong())
+        val outgoing = core.submit(record.id, now().toULong())
         try {
             journal.save(record)
             calls[outgoing.id] = Call("submit", target, listOf(record.id), view, now(), null)
@@ -341,7 +347,9 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
 
     /** The host's words for why it doesn't take a prompt, else the code. Files that aren't there yet are sent again by the code. */
     private fun refusal(record: MobilePromptJournal.Record, code: String, data: JSONObject) =
-        (data.opt("detail") as? String)?.takeIf { record.kind == "prompt" && code != "files_not_ready" && it.toByteArray().size <= 512 } ?: code.take(128)
+        (data.opt("detail") as? String)?.takeIf {
+            it.toByteArray().size <= 512 && if (record.kind == "approval") code == "invalid_request" else record.kind == "prompt" && code != "files_not_ready"
+        } ?: code.take(128)
 
     fun receive(op: String, re: String?, json: String): Boolean {
         if (closed || op !in setOf("error", "receipt", "receipts", "lease", "lease_released", "lease_changed")) return false

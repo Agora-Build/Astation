@@ -331,12 +331,18 @@ internal class MobileAgentChat(val session: String, val process: String, private
         require(parts.length() <= 2048)
         val text = mutableListOf<String>()
         val tools = mutableListOf<Map<String, String>>()
+        val asks = mutableListOf<Map<String, Any?>>()
+        var textBytes = 0
         val used = mutableListOf<MobileTalkContext.Tool>()
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
-            when (val kind = part.getString("kind")) {
-                "text" -> text.add(part.getString("markdown"))
-                "tool", "approval" -> if (tools.size < 64) {
+            textBytes += MobileAsk.textBytes(part)
+            val kind = part.getString("kind")
+            val ask = if (kind == "approval") MobileAsk.record(part) else null
+            when {
+                ask != null -> if (asks.size < 64) asks.add(ask)
+                kind == "text" -> text.add(part.getString("markdown"))
+                kind == "tool" || kind == "approval" -> if (tools.size < 64) {
                     val title = ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096)
                     val detail = part.getString("summary").take(4096)
                     tools.add(mapOf("title" to title, "detail" to detail))
@@ -345,9 +351,9 @@ internal class MobileAgentChat(val session: String, val process: String, private
             }
         }
         val markdown = text.joinToString("\n\n")
-        require(markdown.toByteArray().size <= 262144)
+        require(textBytes <= 131_072)
         val files = presentFiles(data.optJSONArray("files"))
-        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "files" to files,
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "asks" to asks, "files" to files,
             "command" to (data.opt("command") == true)) to
             Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, markdown, used, files.map { it["name"] as String })
     }
