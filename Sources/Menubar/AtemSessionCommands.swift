@@ -451,6 +451,8 @@ final class AtemSessionCommands: ObservableObject {
     func askInChat(_ text: String, hasFiles: Bool = false, in chat: Chat, again: String? = nil, done: @escaping (ChatOutcome) -> Void = { _ in }) {
         guard question == nil else { return }
         let text = Self.chatCommand(text) ?? text, asked = AskedInChat(chat: chat, again: again, done: done)
+        // A discussion's message may have some.
+        let hasFiles = hasFiles || chat.sender.messages(for: chat.target).contains { $0.id == again && !$0.files.isEmpty }
         if let why = problem(text, hasFiles: hasFiles, in: chat) { asked.end(.refused(why)); return }
         if let client = chat.client, let holder = client.registry[chat.target.session_id]?.controller,
            holder.controller_session != client.welcome?.controller_session, chat.sender.hold(text, for: chat.target, by: holder, again: again) {

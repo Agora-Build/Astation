@@ -42,10 +42,11 @@ SendingMessage _sending(
   String text, {
   SendingState state = SendingState.failed,
   String? detail,
+  List<ChatFile> files = const [],
 }) => SendingMessage(
   requestId: 'request',
   text: text,
-  files: const [],
+  files: files,
   state: state,
   detail: detail,
   canCancel: true,
@@ -367,6 +368,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Not connected to Genie.'), findsNothing);
     expect(confirm, findsNothing);
+    gateway.commands.refused = 'A ! command can’t have files.';
+
+    // A discussion's message may have some.
+    const file = ChatFile(id: 'a', name: 'a', size: 1, mediaType: 'text/plain');
+    gateway
+      ..sending = [
+        _sending('!ls', files: const [file]),
+      ]
+      ..emit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Try Again'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.commands.calls.last,
+      'ask Codex on Genie: !ls with files again request',
+    );
     gateway.commands.refused = null;
 
     gateway

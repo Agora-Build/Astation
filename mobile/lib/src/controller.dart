@@ -1871,14 +1871,14 @@ class WorkspaceController extends ChangeNotifier {
     AgentTarget target,
     String text, {
     required Future<void> Function(CommandQuestion asked) confirm,
-    String? again,
+    SendingMessage? again,
   }) async {
     final (:sent, :why) = await commands.runInChat(
       target,
       text,
       confirm: confirm,
-      files: again == null && files(target).isNotEmpty,
-      again: again,
+      files: (again?.files ?? files(target)).isNotEmpty,
+      again: again?.requestId,
     );
     if (_disposed) return false;
     if (again == null) {

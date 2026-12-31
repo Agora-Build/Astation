@@ -2421,7 +2421,7 @@ class _SendingMessage extends StatelessWidget {
             ? controller.runCommand(
                 target,
                 message.text,
-                again: message.requestId,
+                again: message,
                 confirm: (asked) =>
                     _confirmInChat(context, controller, target, asked),
               )

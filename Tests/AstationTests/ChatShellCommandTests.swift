@@ -393,6 +393,19 @@ final class ChatShellCommandTests: XCTestCase {
         XCTAssertEqual(state, .sending)
     }
 
+    func testADiscussionsCommandDoesntLoseItsFiles() throws {
+        let commands = try commands(), file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("things".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let id = sender.send("!ls", files: [try ChatFileDraft(file)], to: f.target, through: f.client, discussed: true)
+        XCTAssertEqual(state, .failed("This needs your confirmation. Try again."))
+        sender.retry(id, through: f.client)
+        XCTAssertNil(commands.question)
+        XCTAssertEqual(state, .failed("A ! command can’t have files."))
+        XCTAssertEqual(sender.cancel(id, through: f.client)?.files.count, 1)
+        XCTAssertTrue(prompts.isEmpty)
+    }
+
     func testOneThatWasLostWithTheConnectionNeverGoesAgainByItself() async throws {
         let commands = try commands()
         try await run("!ls", commands)
