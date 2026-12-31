@@ -2203,6 +2203,9 @@ class MessageView extends StatelessWidget {
       framed?.text ?? message.markdown,
       message.files,
       host,
+      onCanvas: target == null
+          ? null
+          : () => _openSentCanvas(context, controller, target!, provider),
     );
     final place = message.discussed
         ? fromDiscussion
@@ -2299,8 +2302,9 @@ Widget _bubbleBody(
   WorkspaceController controller,
   String text,
   List<ChatFile> files,
-  String host,
-) {
+  String host, {
+  VoidCallback? onCanvas,
+}) {
   final words = _LongText(
     text,
     builder: (part) => chatMarkdown(context, controller, part, whole: text),
@@ -2311,9 +2315,30 @@ Widget _bubbleBody(
     mainAxisSize: MainAxisSize.min,
     children: [
       if (text.trim().isNotEmpty) ...[words, const SizedBox(height: 6)],
-      MessageFiles(files, host: host),
+      MessageFiles(files, host: host, onCanvas: onCanvas),
     ],
   );
+}
+
+/// The chat has one canvas, on the device it was sent from.
+Future<void> _openSentCanvas(
+  BuildContext context,
+  WorkspaceController controller,
+  AgentTarget target,
+  String provider,
+) async {
+  await controller.earlier.read(target);
+  if (!context.mounted) return;
+  if (controller.earlier.canvas(target).isEmpty) {
+    showNote(context, 'This canvas was cleared, or is on another device.');
+  } else {
+    await showCanvas(
+      context,
+      controller,
+      target,
+      agent: provider.isEmpty ? 'The agent' : providerName(provider),
+    );
+  }
 }
 
 class _OwnBubble extends StatelessWidget {
@@ -2405,7 +2430,15 @@ class _SendingMessage extends StatelessWidget {
       ),
       child: message.isCommand
           ? Text(message.text, style: MessageBox.command)
-          : _bubbleBody(context, controller, message.text, message.files, host),
+          : _bubbleBody(
+              context,
+              controller,
+              message.text,
+              message.files,
+              host,
+              onCanvas: () =>
+                  _openSentCanvas(context, controller, target, provider),
+            ),
     );
   }
 }

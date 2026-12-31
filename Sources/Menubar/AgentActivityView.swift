@@ -65,6 +65,7 @@ struct AgentChatTimeline: View {
             .overlay(ChatMenuArea(spots: spots, narrow: narrow, explained: help.explanation?.message.id))
             .coordinateSpace(.named(ChatMenuArea.space))
         }
+        .environment(\.chatCanvas, canvas)
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
         .modifier(NoScrollEdge())

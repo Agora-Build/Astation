@@ -58,6 +58,7 @@ private struct ChatFileCard: View {
     let file: ChatFileItem
     /// Set in a sent message.
     var host: String?
+    var help: String?
     var remove: (() -> Void)?
 
     var body: some View {
@@ -85,29 +86,60 @@ private struct ChatFileCard: View {
         .font(.system(size: 12)).foregroundStyle(Color.primary)
         .padding(.horizontal, 9).padding(.vertical, 5)
         .card()
-        .help(file.name)
+        .help(help ?? file.name)
     }
 }
 
-/// The files of a message. A picture sent from this Mac shows as one.
+/// The files of a message. A picture sent from this Mac shows as one, and a sent canvas opens the chat's.
 struct ChatFileRow: View {
     let files: [ChatFileItem]
     let host: String
+    @Environment(\.chatCanvas) private var canvas
 
     var body: some View {
         FlowLayout(spacing: 6, fromBottom: true) {
             ForEach(files) { file in
-                if let image = ChatPictures.image(file) {
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: 190, height: 118).clipShape(RoundedRectangle(cornerRadius: 9))
-                        .help(file.name).accessibilityLabel(file.name)
-                } else {
-                    ChatFileCard(file: file, host: host)
-                }
+                if let canvas, file.name == ChatCanvas.picture {
+                    SentCanvas(canvas: canvas) { shown(file, help: $0) }
+                } else { shown(file) }
             }
         }
         .textSelection(.disabled)
     }
+
+    @ViewBuilder
+    private func shown(_ file: ChatFileItem, help: String? = nil) -> some View {
+        if let image = ChatPictures.image(file) {
+            Image(nsImage: image).resizable().scaledToFill()
+                .frame(width: 190, height: 118).clipShape(RoundedRectangle(cornerRadius: 9))
+                .help(help ?? file.name).accessibilityLabel(file.name)
+        } else {
+            ChatFileCard(file: file, host: host, help: help)
+        }
+    }
+}
+
+/// The chat has one canvas, on the device it was sent from.
+private struct SentCanvas<Content: View>: View {
+    @ObservedObject var canvas: OpenCanvas
+    @ViewBuilder let content: (_ help: String) -> Content
+
+    var body: some View {
+        if canvas.canvas.things.isEmpty {
+            content("This canvas was cleared, or is on another device.")
+        } else {
+            Button(action: canvas.open) { content("Open the canvas").contentShape(Rectangle()) }.buttonStyle(.plain)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Of the chat around it.
+    var chatCanvas: OpenCanvas? {
+        get { self[ChatCanvasKey.self] }
+        set { self[ChatCanvasKey.self] = newValue }
+    }
+    private struct ChatCanvasKey: EnvironmentKey { static let defaultValue: OpenCanvas? = nil }
 }
 
 // MARK: - The message box

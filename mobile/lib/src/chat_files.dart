@@ -209,9 +209,17 @@ class FilesToSend extends StatelessWidget {
 
 /// The files of a message. A picture sent from this phone shows as one.
 class MessageFiles extends StatelessWidget {
-  const MessageFiles(this.files, {super.key, required this.host});
+  const MessageFiles(
+    this.files, {
+    super.key,
+    required this.host,
+    this.onCanvas,
+  });
   final List<ChatFile> files;
   final String host;
+
+  /// A tap on a sent canvas.
+  final VoidCallback? onCanvas;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -222,13 +230,22 @@ class MessageFiles extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.end,
       children: [
         for (final file in shownFiles(files))
-          if (file.picture case final path?)
-            _Picture(file, path, width: 190, height: 118, radius: 9)
+          if (onCanvas != null && file.name == canvasPicture)
+            Semantics(
+              button: true,
+              hint: 'Opens the canvas',
+              child: GestureDetector(onTap: onCanvas, child: _shown(file)),
+            )
           else
-            _FileCard(file, host: host),
+            _shown(file),
       ],
     ),
   );
+
+  Widget _shown(ChatFile file) => switch (file.picture) {
+    final path? => _Picture(file, path, width: 190, height: 118, radius: 9),
+    null => _FileCard(file, host: host),
+  };
 }
 
 /// Under a message the chat doesn't show yet: how far it is, or why

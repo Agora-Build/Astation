@@ -576,6 +576,22 @@ final class CanvasTests: XCTestCase {
         settle()
     }
 
+    func testASentCanvasOpensTheChats() throws {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(false, forAttribute: enhanced) }
+        let files = ["a.log", ChatCanvas.picture].map {
+            ChatFileItem(AgentChatFile(file_id: "file-" + $0, name: $0, size: 2_048, media_type: "image/png"))
+        }
+        show(ChatFileRow(files: files, host: "Genie").environment(\.chatCanvas, canvas).frame(width: 500, height: 120))
+        func buttons() throws -> [String] { try named().map(\.name).filter { !$0.isEmpty } }
+        XCTAssertEqual(try buttons(), [], "nothing is on it here")
+        canvas.add(box("", 200, 200)); settle()
+        XCTAssertEqual(try buttons().count, 1)
+        try click(XCTUnwrap(buttons().first { $0.hasPrefix(ChatCanvas.picture) }))
+        XCTAssertTrue(canvas.isOpen)
+    }
+
     func testTheRowTheBarAndThePanels() throws {
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
