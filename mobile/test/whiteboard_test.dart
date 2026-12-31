@@ -443,24 +443,22 @@ void main() {
       final gateway = await open(tester, _Phone(folder));
       await work(tester);
       final kept = controller(tester);
-      Future<void> written() async {
+      Future<void> files(int count) async {
         await tester.pump(const Duration(milliseconds: 500));
-        await work(tester);
+        await work(tester, () => drawings().length == count);
+        expect(drawings(), hasLength(count));
       }
 
       await board(tester);
       await draw(tester, across);
-      await written();
-      expect(drawings(), hasLength(1));
+      await files(1);
       await tap(tester, 'Clear');
-      await written();
-      expect(drawings(), isEmpty);
+      await files(0);
 
       await draw(tester, lower);
-      await written();
-      expect(drawings(), hasLength(1));
+      await files(1);
       unawaited(kept.signOut());
-      await work(tester);
+      await work(tester, () => folder.listSync().isEmpty);
       expect(folder.listSync(), isEmpty);
       expect(kept.earlier.drawing(_codex).isEmpty, isTrue);
       expect(find.byTooltip('Black pen'), findsNothing);
@@ -482,7 +480,7 @@ void main() {
       await draw(tester, lower);
       expect(pens(tester), hasLength(2));
       gateway.back();
-      await work(tester);
+      await work(tester, () => canSend(tester));
       expect(canSend(tester), isTrue);
 
       final kept = controller(tester);
