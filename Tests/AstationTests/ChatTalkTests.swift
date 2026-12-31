@@ -8,13 +8,14 @@ final class MadeUpTalk {
     final class Link: RemoteTalkLink {
         var heard: (RemoteTalkReply) -> Void = { _ in }
         var sent: [RemoteTalkRequest] = []
-        func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
-            sent.append(.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas))
+        func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
+            sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas))
         }
         func send(_ request: RemoteTalkRequest) { sent.append(request) }
         func stop() { sent.append(.stop) }
         var told: [String] { sent.compactMap { if case .tell(let text) = $0 { text } else { nil } } }
         var results: [RemoteTalkRequest.Result] { sent.compactMap { if case .result(_, let result) = $0 { result } else { nil } } }
+        var contexts: [String] { sent.compactMap { if case .context(let about, _) = $0 { about } else { nil } } }
     }
 
     final class Voice: RemoteTalkVoice {

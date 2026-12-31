@@ -1,10 +1,10 @@
 import AstationRemote
 import SwiftUI
 
-/// "Real-time discussion", beside the chat.
+/// "Real-time discussion", beside the page.
 struct TalkPanel: View {
     @ObservedObject var talk: ChatTalk
-    let canvas: OpenCanvas
+    /// Of the open page.
     let agent: String
 
     var body: some View {
@@ -12,7 +12,7 @@ struct TalkPanel: View {
             PanelHeader(title: "Real-time discussion", hint: "In any language. The agents don’t hear it.", close: talk.close)
             TalkLine()
             switch talk.page {
-            case .talk(let live): LiveTalk(talk: live, canvas: canvas, end: talk.close)
+            case .talk(let live): if let chats = talk.chats { LiveTalk(talk: live, chats: chats, end: talk.close) }
             case .ask: start
             case .refused(let why): Text(why).foregroundStyle(.secondary).modifier(TalkText()); Spacer(minLength: 0)
             case .checking, nil: Spacer(minLength: 0)
@@ -51,23 +51,33 @@ private struct TalkLine: View {
 
 private struct LiveTalk: View {
     @ObservedObject var talk: RemoteTalk
-    let canvas: OpenCanvas
+    @ObservedObject var chats: TalkChats
     let end: () -> Void
-    private let newest = "newest"
+    private let endOfTalk = "end"
+
+    private var canvas: OpenCanvas { chats.canvas(of: chats.about.chat) }
+    /// The newest entry of its kind.
+    private func newest(_ isIt: (RemoteTalk.Entry.Item) -> Bool) -> Int? { talk.entries.last { isIt($0.item) }?.id }
+    private var asks: Bool { newest { if case .allow = $0 { true } else { false } } != nil }
 
     var body: some View {
-        let drawing = talk.entries.last { if case .drawing = $0.item { true } else { false } }?.id
+        let drawing = newest { if case .drawing = $0 { true } else { false } }
+        let switched = newest { if case .switched = $0 { true } else { false } } ?? -1
+        TalkChatRow(talk: talk, chats: chats, hub: chats.hub)
+        TalkLine()
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     Text("Now").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                    line("checkmark", "Knows \(talk.agent)’s latest: this chat" + (talk.knownUpTo.map { " up to " + ActivityListView.when($0) } ?? ""))
-                    ForEach(talk.entries) { row($0.item, isNewest: $0.id == drawing).frame(maxWidth: .infinity, alignment: .leading) }
-                    Color.clear.frame(height: 0).id(newest)
+                    line("checkmark", "Knows \(talk.firstAgent)’s latest: this chat" + (talk.knownUpTo.map { " up to " + ActivityListView.when($0) } ?? ""))
+                    ForEach(talk.entries) { entry in
+                        row(entry.item, isNewest: entry.id == drawing, isEarlier: entry.id < switched).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Color.clear.frame(height: 0).id(endOfTalk)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 12)
             }
-            .onChange(of: talk.entries, initial: true) { scroll.scrollTo(newest, anchor: .bottom) }
+            .onChange(of: talk.entries, initial: true) { scroll.scrollTo(endOfTalk, anchor: .bottom) }
         }
         TalkLine()
         if case .over(let why) = talk.state {
@@ -78,7 +88,7 @@ private struct LiveTalk: View {
     }
 
     @ViewBuilder
-    private func row(_ item: RemoteTalk.Entry.Item, isNewest: Bool) -> some View {
+    private func row(_ item: RemoteTalk.Entry.Item, isNewest: Bool, isEarlier: Bool) -> some View {
         switch item {
         case .user(let words): OwnWords(words)
         case .voice(let words): Text(words).textSelection(.enabled)
@@ -86,6 +96,11 @@ private struct LiveTalk: View {
         case .news(let text): line("checkmark", text)
         case .trouble(let text): line("exclamationmark.circle", text)
         case .card(let card): TalkCard(talk: talk, canvas: canvas, card: card)
+        case .allow(let chat): AllowCard(talk: talk, chat: chat)
+        case .switched(let chat, let agent, let upTo):
+            line("checkmark", "Switched to \(chat)." + (upTo.map { " Knows \(agent)’s latest: its chat up to \(ActivityListView.when($0))" } ?? ""))
+        // The canvas of a chat it was about before.
+        case .drawing where isEarlier: line("scribble", CanvasBlocks.only)
         case .drawing(let drawing) where isNewest:
             let words = drawing.isDone ? OpenCanvas.drew("The voice AI", drawing.drawn, out: drawing.leftOut) : "The voice AI is drawing"
             CanvasCard(canvas: canvas, words: words, isDrawing: !drawing.isDone)
@@ -103,7 +118,7 @@ private struct LiveTalk: View {
 
     private var live: some View {
         HStack(spacing: 11) {
-            TalkBars(isStill: talk.isMuted || talk.state == .starting).accessibilityHidden(true)
+            TalkBars(isStill: talk.isMuted || talk.state == .starting || asks).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(doing).fontWeight(.semibold)
                 Group {
@@ -121,7 +136,8 @@ private struct LiveTalk: View {
     }
 
     private var doing: String {
-        switch talk.activity {
+        if asks, talk.activity != .ending { return "Waiting for you" }
+        return switch talk.activity {
         case .starting: "Starting…"
         case .listening: "Listening"
         case .speaking: "Speaking"
@@ -129,6 +145,7 @@ private struct LiveTalk: View {
         case .asking: "Asking \(talk.agent)"
         case .confirming: "Say “send it”"
         case .muted: "Muted"
+        case .ending: "Ending…"
         }
     }
 
@@ -138,6 +155,77 @@ private struct LiveTalk: View {
                 .frame(width: 31, height: 31).background(fill, in: Circle()).contentShape(Circle())
         }
         .buttonStyle(.plain).help(name).accessibilityLabel(name)
+    }
+}
+
+/// The chat it is about, and a menu with the user's others.
+private struct TalkChatRow: View {
+    @ObservedObject var talk: RemoteTalk
+    let chats: TalkChats
+    @ObservedObject var hub: AstationHubManager
+
+    var body: some View {
+        let others = talk.state == .on ? talk.others : []
+        Group {
+            if others.isEmpty { name(isMenu: false) } else {
+                Menu { TalkMenu(talk: talk, chats: chats, others: others) } label: { name(isMenu: true) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    .help("Talk about another agent")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.vertical, 11)
+    }
+
+    private func name(isMenu: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(talk.chatName).fontWeight(.semibold).truncationMode(.middle)
+            Text(chats.place(of: chats.about.agent)).font(.system(size: 12)).foregroundStyle(.secondary).layoutPriority(1)
+            if isMenu { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true) }
+        }
+        .lineLimit(1)
+        .contentShape(Rectangle())
+    }
+}
+
+struct TalkMenu: View {
+    let talk: RemoteTalk
+    let chats: TalkChats
+    let others: [RemoteTalkOther]
+
+    var body: some View {
+        ForEach(others) { other in
+            Button { talk.go(to: other) } label: {
+                Text(other.chat)
+                Text("\(chats.status(of: other)) · \(other.about)")
+            }
+        }
+    }
+}
+
+/// The voice AI knows nothing of this chat before the owner's yes.
+private struct AllowCard: View {
+    let talk: RemoteTalk
+    let chat: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Let the voice AI read \(chat)’s chat?").fontWeight(.semibold)
+            Text("You are asked once per repo. Credentials, vaults and memory are never shared.")
+            HStack(spacing: 7) {
+                Button("Allow") { talk.allowChat(true) }.buttonStyle(.borderedProminent)
+                Button("Not now") { talk.allowChat(false) }
+            }
+            .padding(.top, 2)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .talkCard()
+    }
+}
+
+private extension View {
+    func talkCard() -> some View {
+        padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).card(radius: 12)
     }
 }
 
@@ -181,9 +269,7 @@ private struct TalkCard: View {
             case .sending, .sent: EmptyView()
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 12)
+        .talkCard()
         .opacity(card.state == .sent ? 0.75 : 1)
     }
 
@@ -192,11 +278,12 @@ private struct TalkCard: View {
     }
 
     private var title: String {
-        switch card.state {
-        case .open: "Send this to \(talk.agent)?"
-        case .sending: "Sending to \(talk.agent)"
-        case .sent: "Sent to \(talk.agent)"
-        case .failed: "Not sent to \(talk.agent)"
+        let agent = card.agent ?? talk.agent
+        return switch card.state {
+        case .open: "Send this to \(agent)?"
+        case .sending: "Sending to \(agent)"
+        case .sent: "Sent to \(agent)"
+        case .failed: "Not sent to \(agent)"
         }
     }
 

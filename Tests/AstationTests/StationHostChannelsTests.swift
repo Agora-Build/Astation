@@ -7,7 +7,7 @@ import XCTest
 
 /// A signed list whose hosts this Mac reaches only through Station.
 @MainActor
-private final class ListedHostsFixture {
+final class ListedHostsFixture {
     let crypto: TestAtemCryptography
     let identity: AtemE2EIdentity
     let log: MembershipLog
@@ -300,17 +300,17 @@ final class StationHostChannelsTests: XCTestCase {
 }
 
 @MainActor
-private final class StationSockets {
+final class StationSockets {
     var made: [TerminalHubSocket] = []
     var connects = 0
     var closed: [(host: String, link: UUID, reason: String?)] = []
     var confirmations = 0
 
     func connector(failing: Error? = nil) -> StationHostChannels.Connector {
-        { [unowned self] _, _ in
+        { [self] _, _ in
             connects += 1
             if let failing { throw failing }
-            return { [unowned self] _ in
+            return { [self] _ in
                 let socket = TerminalHubSocket()
                 made.append(socket)
                 return socket
@@ -655,7 +655,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         return controller
     }
 
-    func testADiscussionStaysWithItsAgent() async throws {
+    func testADiscussionStandsBesideEveryPage() async throws {
         let (f, _, _) = try hub(), made = MadeUpTalk(), controller = try await discussing(f, made)
         defer { controller.close() }
         // One panel at a time stands beside the chat.
@@ -670,26 +670,23 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertNil(controller.recall.list)
         XCTAssertTrue(made.voice.isOn, "it went on all the time")
 
-        controller.tab = .terminal
-        controller.select(client: id)
-        XCTAssertTrue(controller.talk.isRunning)
-        controller.openTalk()
-        XCTAssertEqual(controller.tab, .chat)
-
         let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
-        controller.open(clientId: id, agent: agents[0], tab: .tasks)
-        XCTAssertTrue(controller.talk.isRunning, "the same agent")
-        let ends: [(String, () -> Void)] = [("another agent", { controller.open(clientId: self.id, agent: agents[1]) }), ("another host", { controller.select(client: "other") }),
-            ("a group", { controller.selectedGroup = "group" }), ("the window", { controller.close() })]
-        for (what, end) in ends {
+        let pages: [(String, () -> Void)] = [("a tab", { controller.tab = .terminal }), ("another agent", { controller.open(clientId: self.id, agent: agents[1]) }),
+            ("a host", { controller.close() }), ("another host", { controller.select(client: "other") }), ("a group", { controller.selectedGroup = "group" })]
+        for (what, open) in pages {
+            open()
+            XCTAssertTrue(controller.talk.isRunning && controller.talk.isShown && made.voice.isOn, what)
+        }
+        controller.closeTalk()
+        XCTAssertFalse(made.voice.isOn)
+        XCTAssertNil(controller.talk.page)
+
+        // The question before it starts belongs to its page.
+        for (what, open) in pages.dropFirst() {
             controller.open(clientId: id, agent: agents[0])
             controller.openTalk()
-            for _ in 0..<200 { if case .ask = controller.talk.page { controller.talk.allow() }; try await Task.sleep(for: .milliseconds(1)); if controller.talk.isRunning { break } }
-            made.start()
-            XCTAssertTrue(made.voice.isOn, what)
-            end()
-            XCTAssertFalse(made.voice.isOn, what)
-            XCTAssertFalse(controller.talk.isRunning, what)
+            for _ in 0..<200 { if case .ask = controller.talk.page { break }; try await Task.sleep(for: .milliseconds(1)) }
+            open()
             XCTAssertNil(controller.talk.page, what)
         }
     }
@@ -704,7 +701,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
             sendChat: { _, _ in true }, openChannel: { _ in })
         client.start()
         _ = try welcomed(f, client)
-        let chatted = AgentTalkChat(terminal: controller, hub: f.hub, opened: try XCTUnwrap(controller.opened), client: { _ in client })
+        let chatted = AgentTalkChat(of: try XCTUnwrap(controller.opened), hub: f.hub) { client }
         let talk = RemoteTalk(chat: chatted, voice: made.voice, link: made.link)
         talk.start(language: "en")
         defer { talk.end() }
@@ -820,7 +817,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let controller = try await discussing(f, made), canvas = controller.canvas, agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         defer { controller.close() }
         canvas.press(.box)
-        guard case .start(_, _, _, _, false)? = made.link.sent.first else { return XCTFail("it is closed") }
+        guard case .start(_, _, _, _, _, false)? = made.link.sent.first else { return XCTFail("it is closed") }
         func change(_ id: String, _ x: Int) -> RemoteTalkJSON {
             .fields(["do": .text("add"), "kind": .text("box"), "id": .text(id), "x": .number(Double(x)), "y": .number(100), "w": .number(100), "h": .number(80)])
         }
@@ -860,19 +857,21 @@ final class StationHostSessionRoutingTests: XCTestCase {
         talk.sendCard()
         XCTAssertEqual(f.hub.chatFiles.messages.map(\.files.count), [2, 0])
 
-        // The chat changes while the picture is made.
+        // Another page opens while the picture is made.
         made.link.heard(.call(id: "show", .showMessage("And this.", canvas: true)))
         made.link.heard(.draw(call: "draw-2", changes: [change("v3", 500)]))
         talk.sendCard()
         controller.open(clientId: id, agent: agents[1])
-        XCTAssertFalse(controller.talk.isRunning)
+        for _ in 0..<400 where f.hub.chatFiles.messages.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        let last = try XCTUnwrap(f.hub.chatFiles.messages.last)
+        XCTAssertEqual(last.target, message.target, "it goes to its own chat")
+        XCTAssertEqual(last.files.count, 2)
         made.link.heard(.draw(call: "draw-2", changes: [change("v4", 700)]))
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(f.hub.chatFiles.messages.count, 2, "it was for the other chat")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ChatFileSource.folder.path).count, 2, "only the sent ones")
         XCTAssertEqual(canvas.canvas.things, [])
+        controller.closeTalk()
         controller.open(clientId: id, agent: agents[0])
-        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2", "v3"], "it stays after the discussion")
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2", "v3", "v4"], "it stays after the discussion")
+        XCTAssertEqual(canvas.canvas.sent?.requests[last.id], last.requestID)
     }
 
     func testTypedTextStaysWithItsAgent() throws {

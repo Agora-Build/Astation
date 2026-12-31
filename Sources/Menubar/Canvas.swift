@@ -132,6 +132,13 @@ final class OpenCanvas: ObservableObject {
         (writing, coming, voice, told) = (nil, [], nil, 0)
     }
 
+    /// Goes on where another one was with the same chat.
+    func goOn(from other: OpenCanvas) {
+        show(other.chat)
+        (voice, told) = (other.voice, other.told)
+        if paperView == nil { room = other.room }
+    }
+
     func open() {
         guard chat != nil else { return }
         isOpen = true

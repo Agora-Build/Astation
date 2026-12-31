@@ -1,14 +1,14 @@
 import AstationRemote
 import Foundation
 
-/// The open agent's chat, as a discussion about it reads it and sends to it. The Mac's and the iPhone's.
+/// An agent's chat, as a discussion about it reads it and sends to it. The Mac's and the iPhone's.
 @MainActor
 final class AgentTalkChat: RemoteTalkChat {
     struct Refused: LocalizedError {
         var errorDescription: String? { "This chat can’t be sent to right now." }
     }
 
-    /// What the app says of the open chat.
+    /// What the app says of the chat.
     struct Source {
         var target: () -> AtemSessionTarget?
         /// The same, while it can be sent to.
@@ -40,6 +40,12 @@ final class AgentTalkChat: RemoteTalkChat {
         if !approvals.isEmpty { context.status = "Waiting for an approval" }
         context.messages = chat?.messages.compactMap(\.discussed) ?? []
         return context
+    }
+
+    /// Its messages, once the host has sent them, and whether the agent works.
+    var messages: (all: [AgentChatWire], isWorking: Bool)? {
+        guard let target = source.target(), let client = source.client(target), let chat = client.activitySnapshot(target), chat.loaded else { return nil }
+        return (chat.messages, client.registry[target.session_id]?.activity == "working")
     }
 
     var approvals: Set<String> { source.target().map(source.approvals) ?? [] }

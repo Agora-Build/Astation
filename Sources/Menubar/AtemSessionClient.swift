@@ -326,6 +326,9 @@ final class AtemSessionClient {
                                  host_trust_gen: trust, session_id: sessionId, process_gen: process)
     }
 
+    /// The agent with the process it has now.
+    func target(of agent: String) -> AtemSessionTarget? { registry[agent].flatMap { target(sessionId: agent, process: $0.process_gen) } }
+
     func binding(for target: AtemSessionTarget, mutation: Bool, owner: String = "native") -> AtemSessionBinding? {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen),
               let attachment = welcome?.attachment_gen else { return nil }
@@ -343,6 +346,12 @@ final class AtemSessionClient {
         return lease.owner
     }
     func controlDeadline(for target: AtemSessionTarget) -> TimeInterval? { leases[target.session_id]?.deadline }
+
+    /// A message can go to this agent now, without taking control of it first.
+    func takesMessages(_ target: AtemSessionTarget) -> Bool {
+        registry[target.session_id]?.capabilities.contains("chat-v1") == true && canReviewApprovals
+            && (controls(target) || features.contains("chat.send_acquire")) && controlOwner(for: target).map { $0 == "native" } != false
+    }
 
     func acquiring(_ target: AtemSessionTarget) -> Bool {
         pending.values.contains { $0.message.op == "acquire" && $0.message.binding?.target == target }

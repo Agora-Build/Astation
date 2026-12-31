@@ -27,9 +27,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
 
     /// The host list's selected row, by its client ID.
-    @Published var selectedClientId: String? { didSet { if selectedClientId != opened?.clientID { closeTalk() } } }
+    @Published var selectedClientId: String? { didSet { if selectedClientId != opened?.clientID { talkStays() } } }
     /// The group whose page shows in place of the host's, by its ID.
-    @Published var selectedGroup: String? { didSet { if selectedGroup != nil { closeTalk() } } }
+    @Published var selectedGroup: String? { didSet { if selectedGroup != nil { talkStays() } } }
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
     @Published var tab = AgentPageTab.chat {
@@ -58,6 +58,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
     private(set) lazy var canvas = OpenCanvas(store: hubManager.earlierMessages)
+    /// The canvas of the discussion's chat while another page is open.
+    private lazy var otherCanvas = OpenCanvas(store: hubManager.earlierMessages)
     /// Its microphone and the AI's voice, and its line to the Station.
     lazy var talkVoice: @MainActor () -> RemoteTalkVoice = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
     lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
@@ -68,7 +70,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
-            canvas.show(chat.map(EarlierMessages.ChatID.init))
+            showCanvas()
             if chat != oldValue { canvasRead = nil }
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
@@ -124,6 +126,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
         } else { close() }
     }
 
+    /// The discussion opens an agent's chat, as a click on it does.
+    @MainActor func show(_ agent: Opened) {
+        guard opened?.clientID != agent.clientID || opened?.agentID != agent.agentID else { return }
+        select(client: agent.clientID)
+        load(clientId: agent.clientID, agent: agent)
+    }
+
     private var promptTarget: AtemSessionTarget? {
         terminal.session.flatMap { sessions.target(sessionId: $0.terminalId, process: $0.generation) }
     }
@@ -162,6 +171,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.closeTalk()
             self?.canvas.show(nil)
+            self?.otherCanvas.show(nil)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
@@ -185,7 +195,12 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     /// Opens `agent`'s session on `clientId`, viewing only. With no agent, the host's first terminal.
     func open(clientId: String, agent: AtemAgentInfo?, tab: AgentPageTab = .chat) {
-        if opened?.clientID != clientId || opened?.agentID != agent?.id { closeTalk() }
+        load(clientId: clientId, agent: agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }, tab: tab)
+        if let opened { MainActor.assumeIsolated { talk.go(to: opened) } }
+    }
+
+    private func load(clientId: String, agent: Opened?, tab: AgentPageTab = .chat) {
+        if opened?.clientID != clientId || opened?.agentID != agent?.agentID { talkStays() }
         sessions.releaseAll()
         terminal.close()
         help.reset()
@@ -196,16 +211,16 @@ final class AgentTerminalController: NSObject, ObservableObject {
         (task, taskFailure) = ("", nil)
         targetClientId = clientId
         targetAtemId = hubManager.client(withId: clientId)?.atemId
-        agentID = agent?.id
+        agentID = agent?.agentID
         terminal.sessionClient = sessions
         hostName = hubManager.client(withId: clientId)?.label ?? "Atem"
         if terminalView == nil { createTerminalView() }
         recall.name = agent?.name ?? hostName
         isOpen = true
         self.tab = tab
-        opened = agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }
+        opened = agent
         sessions.start()
-        terminal.open(preferredTerminalId: nil, preferredAgentId: agent?.id)
+        terminal.open(preferredTerminalId: nil, preferredAgentId: agent?.agentID)
         refresh()
     }
 
@@ -275,7 +290,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
-        closeTalk()
+        talkStays()
         help.reset()
         files.reset()
         chat = nil
@@ -351,12 +366,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
         releaseButton.isEnabled = terminal.canRelease
         refreshModel(descriptor)
         pasteAndGoButton.isEnabled = terminal.canInput
-        let supportsPrompts = terminal.session.flatMap { sessions.registry[$0.terminalId] }?.capabilities.contains("chat-v1") == true
-        let holdsControl = promptTarget.map { sessions.controls($0) } ?? false
-        let canSend = supportsPrompts && sessions.canReviewApprovals && promptTarget != nil
-            && (holdsControl || sessions.features.contains("chat.send_acquire"))
-            && (promptTarget.flatMap { sessions.controlOwner(for: $0) }.map { $0 == "native" } != false)
-        var composer = Composer(canSend: canSend,
+        let supportsPrompts = descriptor?.capabilities.contains("chat-v1") == true
+        var composer = Composer(canSend: promptTarget.map(sessions.takesMessages) == true,
             placeholder: supportsPrompts || terminal.session == nil ? "Message " + (opened?.kind ?? "this agent")
                 : "This agent takes input in its terminal only",
             receipt: sessions.status == AtemSessionClient.viewing ? "" : sessions.status)
@@ -492,15 +503,40 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
 
     /// The sound wave beside Send, and the one in the page's header.
-    @MainActor func openTalk() {
-        tab = .chat
-        talk.open()
+    @MainActor func openTalk() { talk.open() }
+
+    func closeTalk() { MainActor.assumeIsolated { talk.close() } }
+    private func talkStays() { MainActor.assumeIsolated { talk.pageChanged() } }
+
+    /// A chat's canvas, also while another page is open.
+    func canvas(of chat: EarlierMessages.ChatID) -> OpenCanvas {
+        guard canvas.chat != chat else { return canvas }
+        otherCanvas.show(chat)
+        return otherCanvas
     }
 
-    private func closeTalk() { MainActor.assumeIsolated { talk.close() } }
+    /// The open page's canvas. The discussion goes on with its own.
+    private func showCanvas() {
+        let id = chat.map(EarlierMessages.ChatID.init), about = MainActor.assumeIsolated { talk.chats?.about.chat }
+        guard id != canvas.chat else { return }
+        canvas.close()
+        if about != nil, about == canvas.chat { otherCanvas.goOn(from: canvas) }
+        if id != nil, id == otherCanvas.chat {
+            canvas.goOn(from: otherCanvas)
+            otherCanvas.show(nil)
+        } else { canvas.show(id) }
+        MainActor.assumeIsolated { talk.chats?.objectWillChange.send() }
+    }
+
+    /// The canvas has its window with its chat's page.
+    @MainActor private func openTalkCanvas() {
+        guard let agent = talk.chats?.about.agent else { return }
+        show(agent)
+        canvas.open()
+    }
 
     @MainActor private func makeTalk() -> ChatTalk {
-        let repo = { [weak self] in self.flatMap { page in page.opened.map { page.hubManager.repo(of: $0, host: page.chat?.atem_device_id) ?? $0.agentID } } ?? "" }
+        let repo = { [weak self, hubManager] in self?.opened.map { hubManager.talkRepo(of: $0) } ?? "" }
         let talk = ChatTalk(.init(
             refusal: { [hubManager] in TalkVoice.refusal(hubManager.rtcManager) },
             isAllowed: { [hubManager] in hubManager.talkRepos?.contains(repo()) == true },
@@ -508,10 +544,20 @@ final class AgentTerminalController: NSObject, ObservableObject {
             isSetUp: { [weak self] in try await self?.offersTalk() == true },
             make: { [weak self] in
                 guard let self, let opened else { throw AgentTalkChat.Refused() }
-                let chat = AgentTalkChat(terminal: self, hub: hubManager, opened: opened)
-                return RemoteTalk(chat: chat, canvas: RemoteTalkCanvas(canvas, chat: chat, sender: hubManager.chatFiles), voice: talkVoice(), link: try talkLink())
+                let chats = TalkChats(opened, page: self, hub: hubManager)
+                let talk = RemoteTalk(chat: chats.chat(of: opened), canvas: chats.remoteCanvas, chats: chats, voice: talkVoice(), link: try talkLink())
+                chats.follow(talk)
+                self.talk.chats = chats
+                return talk
             }))
-        canvas.used = { [weak talk] in MainActor.assumeIsolated { talk?.usesCanvas() } }
+        canvas.used = { [weak self, weak talk] in
+            MainActor.assumeIsolated { if let chats = talk?.chats, self?.canvas.chat == chats.about.chat { talk?.usesCanvas() } }
+        }
+        otherCanvas.showWindow = { [weak self] isOpen in
+            guard isOpen, let self else { return }
+            otherCanvas.close()
+            MainActor.assumeIsolated { self.openTalkCanvas() }
+        }
         talk.willOpen = { [weak self] in
             self?.help.closeExplanation()
             self?.recall.close()
@@ -537,7 +583,6 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let index = sessionPicker.indexOfSelectedItem
         if displayedSessions.indices.contains(index) {
             sessions.releaseAll()
-            closeTalk()
             files.reset()
             chat = nil
             prompt = ""

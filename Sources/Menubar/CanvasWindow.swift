@@ -33,7 +33,7 @@ final class CanvasWindowController: NSWindowController, NSWindowDelegate {
         guard let window else { return }
         if !window.isVisible, !window.isMiniaturized, let agents {
             var frame = window.frame, room = agents.frame
-            let talks = terminal?.tab == .chat && terminal?.talk.isShown == true
+            let talks = terminal?.talk.isShown == true
             if talks { room.size.width -= ExplainPanel.width }
             if screen == nil || screen != agents.screen {
                 screen = agents.screen

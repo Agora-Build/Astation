@@ -29,7 +29,7 @@ class AgentsWindowController: NSWindowController {
         // A closed window holds no agent open, and one in the Dock holds no control.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
             [weak hubManager, weak terminal] _ in
-            MainActor.assumeIsolated { hubManager?.hostListVisible(false); terminal?.close() }
+            MainActor.assumeIsolated { hubManager?.hostListVisible(false); terminal?.closeTalk(); terminal?.close() }
         }
         NotificationCenter.default.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) {
             [weak terminal] _ in MainActor.assumeIsolated { terminal?.releaseForegroundControl() }

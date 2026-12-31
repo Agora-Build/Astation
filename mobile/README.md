@@ -442,6 +442,12 @@ phone is locked: the iPhone has the `audio` background mode for it, and Android
 asked, and else when the owner returns. A locked phone can't read its keys, so
 it opens no connection, and saves what it sent once it is unlocked.
 
+On the Mac the talk belongs to the Agents window and stays beside whatever page
+is open. It switches to another agent's chat by voice, from the menu under its
+title, or with a click on the agent. `TalkChats` opens the pages, and the voice AI
+hears of a chat only after the owner's yes for its repo. The voice AI can also
+hang up, after its goodbye.
+
 ## Messages that wait
 
 A message goes out also when the agent can't take it yet: the host keeps up to
