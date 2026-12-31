@@ -177,6 +177,19 @@ final class CommandsPageTests: XCTestCase {
         XCTAssertGreaterThan(long.height, base + 320 + 10, "the number of lines")
         XCTAssertLessThan(long.height, base + 320 + 30)
 
+        // A wrapped line has no number and stands under the command, not under the numbers.
+        let comment = "# " + String(repeating: "only a note ", count: 12)
+        let wrapped = try await sheet(comment + "\nrm x").text, manager = try XCTUnwrap(wrapped.layoutManager)
+        XCTAssertEqual(wrapped.string, "1\t\(comment)\n2\trm x")
+        XCTAssertFalse(wrapped.isSelectable, "nobody copies the numbers")
+        var starts: [CGFloat] = []
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: wrapped.textContainer!)) { _, used, _, _, _ in starts.append(used.minX) }
+        XCTAssertGreaterThan(starts.count, 2, "it wraps")
+        XCTAssertEqual([starts.first, starts.last], [0, 0])
+        XCTAssertTrue(starts.dropFirst().dropLast().allSatisfy { $0 > 15 })
+        let tabs = try await sheet("a\tb\n\tc")
+        XCTAssertEqual(tabs.text.frame.height, short.text.frame.height, accuracy: 1, "a tab breaks no line")
+
         // The first letter would turn the line around, and its end would come first.
         let turned = try await sheet("\u{5D0}\u{5D1} ; rm x").text, layout = try XCTUnwrap(turned.layoutManager)
         func x(_ index: Int) -> CGFloat { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: turned.textContainer!).minX }
@@ -344,6 +357,15 @@ final class CommandsPageTests: XCTestCase {
             XCTAssertEqual(text.textContainer?.size.width ?? 0, text.frame.width - CommandOutputText.inset.width * 2, accuracy: 1)
             XCTAssertEqual(text.frame.height, CGFloat(lines) * 18 + CommandOutputText.inset.height * 2, accuracy: 1)
         }
+    }
+
+    func testATabFarToTheRightBreaksNoLine() async throws {
+        var output = AtemCommandOutput()
+        let line = String(repeating: "x", count: 70) + "\tend\n"
+        output.add(line, from: 0, next: UInt64(line.utf8.count))
+        let view = try await show(CommandOutputText(output: output), width: 800, height: 200)
+        let text = try XCTUnwrap(descendants(view).compactMap { $0 as? NSTextView }.first), layout = try XCTUnwrap(text.layoutManager)
+        XCTAssertEqual(layout.usedRect(for: text.textContainer!).height - layout.extraLineFragmentRect.height, 18, accuracy: 1)
     }
 
     func testAsMuchOutputAsTheHostKeepsAddsOnlyWhatIsNew() async throws {

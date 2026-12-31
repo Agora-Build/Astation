@@ -507,9 +507,32 @@ class _CommandQuestionState extends State<_CommandQuestion> {
     return false;
   }
 
+  /// Several lines have a number each, so that a wrapped line can't pass for a
+  /// new one, nor a new one for the end of a comment.
+  Widget _line(List<String> lines, int index, bool long) {
+    final line = Text(
+      lines[index],
+      // As a shell reads it, whatever is written.
+      textDirection: TextDirection.ltr,
+      textAlign: long ? TextAlign.left : TextAlign.center,
+      style: _mono,
+    );
+    if (lines.length == 1) return line;
+    final number = '${index + 1}'.padLeft('${lines.length}'.length);
+    return Row(
+      textDirection: TextDirection.ltr,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('$number  ', style: _mono.copyWith(color: AppColors.muted)),
+        Expanded(child: line),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final asked = widget.asked, text = asked.text;
+    final lines = text?.split('\n') ?? const <String>[];
     final host = widget.controller.hostName(asked.host);
     final confirming = commands.question?.confirming == true;
     final long = text != null && (text.length > 60 || text.contains('\n'));
@@ -568,20 +591,17 @@ class _CommandQuestionState extends State<_CommandQuestion> {
                       child: Scrollbar(
                         controller: _scroll,
                         thumbVisibility: true,
-                        child: SingleChildScrollView(
+                        child: ListView.builder(
+                          key: const ValueKey('command-asked'),
                           controller: _scroll,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 9,
                             vertical: 7,
                           ),
-                          child: Text(
-                            text,
-                            key: const ValueKey('command-asked'),
-                            // As a shell reads it, whatever is written.
-                            textDirection: TextDirection.ltr,
-                            textAlign: long ? TextAlign.left : TextAlign.center,
-                            style: _mono,
-                          ),
+                          // More never fit, and measuring them all takes long.
+                          shrinkWrap: lines.length <= 40,
+                          itemCount: lines.length,
+                          itemBuilder: (_, index) => _line(lines, index, long),
                         ),
                       ),
                     ),

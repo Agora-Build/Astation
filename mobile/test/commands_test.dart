@@ -421,7 +421,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.commands.calls, ['ask ${_codex.session}']);
     expect(find.text('Run this on Genie?'), findsOneWidget);
-    expect(tester.widget<Text>(asked).data, 'ls\n-l');
+    expect(
+      tester
+          .widgetList<Text>(
+            find.descendant(of: asked, matching: find.byType(Text)),
+          )
+          .map((text) => text.data),
+      ['1  ', 'ls', '2  ', '-l'],
+    );
     expect(length, findsNothing);
 
     await tester.tap(cancel);
@@ -531,16 +538,13 @@ void main() {
     );
     expect(confirm.hitTestable(), findsOneWidget);
     expect(cancel.hitTestable(), findsOneWidget);
-    final scroll = find.ancestor(
-      of: asked,
-      matching: find.byType(SingleChildScrollView),
-    );
-    await tester.drag(scroll, const Offset(0, -3000));
+    await tester.drag(asked, const Offset(0, -3000));
     await tester.pumpAndSettle();
     expect(
-      tester.getRect(asked).bottom,
-      lessThanOrEqualTo(tester.getRect(scroll).bottom),
+      tester.getRect(find.text('echo 80')).bottom,
+      lessThanOrEqualTo(tester.getRect(asked).bottom),
     );
+    expect(find.text('80  '), findsOneWidget);
     await tester.tap(cancel);
     await tester.pumpAndSettle();
     await say(tester, gateway, page: page);
@@ -565,11 +569,36 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a wrapped line has no number, a new one has', (tester) async {
+    final page = _page(draft: 'x', canRun: true);
+    final gateway = await open(tester, page: page);
+    final comment = '# ${'only a note ' * 12}';
+    gateway.commands.asked = CommandsState(
+      hosts: const {_genie: _on},
+      question: _question('q', '$comment\nrm x\n'),
+      page: page,
+    );
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    final one = tester.getRect(find.text('1  ')),
+        two = tester.getRect(find.text('2  ')),
+        first = tester.getRect(find.text(comment)),
+        second = tester.getRect(find.text('rm x'));
+    expect(first.height, greaterThan(one.height * 2), reason: 'it wraps');
+    expect(one.top, first.top);
+    expect(two.top, second.top);
+    expect(second.top, greaterThanOrEqualTo(first.bottom));
+    expect(first.left, second.left);
+    expect(first.left, greaterThanOrEqualTo(one.right));
+    expect(find.text('3  '), findsOneWidget, reason: 'the last break');
+    await close(tester, gateway);
+  });
+
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets('a command that begins with a right-to-left letter is written '
         'left to right on ${platform.name}', (tester) async {
       debugDefaultTargetPlatformOverride = platform;
-      const text = 'שלום && rm x\nש ls';
+      final text = 'שלום && rm x; ש ls # ${'-' * 50}';
       final page = _page(draft: text, canRun: true);
       final gateway = await open(tester, page: page);
       gateway.commands.asked = CommandsState(

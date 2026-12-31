@@ -212,6 +212,15 @@ struct RunCommandsRow: View {
 
 // MARK: - Text
 
+private extension NSParagraphStyle {
+    /// Tabs as a terminal has them. Without it a tab far to the right breaks the line.
+    static func command(_ font: NSFont) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        (style.tabStops, style.defaultTabInterval) = ([], font.maximumAdvancement.width * 8)
+        return style
+    }
+}
+
 private extension NSTextView {
     /// Text to read and copy, as tall as it is.
     static func command(inset: NSSize, label: String) -> NSTextView {
@@ -238,16 +247,35 @@ private extension NSTextView {
 }
 
 /// The command as the owner confirms it, left to right in every language. SwiftUI's text goes by the first letter, and
-/// would show the end of such a line first.
+/// would show the end of such a line first. Several lines have a number each, so that a wrapped line can't pass for a new
+/// one, nor a new one for the end of a comment.
 struct CommandText: NSViewRepresentable {
     let text: String
     let isCentered: Bool
 
     func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView.command(inset: NSSize(width: 9, height: 7), label: "Command"), style = NSMutableParagraphStyle()
+        let view = NSTextView.command(inset: NSSize(width: 9, height: 7), label: "Command")
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), style = NSParagraphStyle.command(font)
         (style.baseWritingDirection, style.alignment) = (.leftToRight, isCentered ? .center : .left)
-        view.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]))
+        let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count > 1 else {
+            view.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: plain))
+            return view
+        }
+        let digits = String(lines.count).count
+        style.headIndent = ceil(CGFloat(digits + 2) * font.maximumAdvancement.width)
+        style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
+        let numbered = NSMutableAttributedString()
+        for (index, line) in lines.enumerated() {
+            let number = String(index + 1), space = String(repeating: " ", count: digits - number.count)
+            numbered.append(NSAttributedString(string: (index == 0 ? "" : "\n") + space + number + "\t",
+                attributes: plain.merging([.foregroundColor: NSColor.secondaryLabelColor]) { $1 }))
+            numbered.append(NSAttributedString(string: String(line), attributes: plain))
+        }
+        view.textStorage?.setAttributedString(numbered)
+        // The numbers aren't the command's: nothing to copy here.
+        view.isSelectable = false
         return view
     }
 
@@ -264,9 +292,9 @@ struct CommandText: NSViewRepresentable {
 struct CommandOutputText: NSViewRepresentable {
     static let inset = NSSize(width: 12, height: 9)
     private static let style: [NSAttributedString.Key: Any] = {
-        let lines = NSMutableParagraphStyle()
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), lines = NSParagraphStyle.command(font)
         (lines.minimumLineHeight, lines.maximumLineHeight, lines.lineBreakMode) = (18, 18, .byWordWrapping)
-        return [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: lines, .baselineOffset: 2]
+        return [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: lines, .baselineOffset: 2]
     }()
 
     let output: AtemCommandOutput
