@@ -1,3 +1,4 @@
+import AtemClient
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
@@ -11,7 +12,7 @@ private let genie = RemoteWorkHost(account: "account", device: "genie", trust: 3
 @MainActor
 private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgentWorkspace {
   PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), files: sender,
-    membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
+    commands: AtemSessionCommands { _, _ in throw CancellationError() }, membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
     openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
     current: { true }, changed: {})
 }
@@ -471,6 +472,136 @@ final class PhoneChatFilesTests: XCTestCase {
       XCTAssertNotEqual($0.localizedDescription, "This message is too long.")
     }
     XCTAssertTrue(sender.messages.isEmpty)
+  }
+}
+
+/// What Flutter hears of the CMD tabs. The same as Android's `MobileCommandsTest`.
+@MainActor
+final class PhoneCommandsTests: XCTestCase {
+  private final class Request: CommandRequestProtocol {
+    let run: CommandRunStatement?
+    init(_ run: CommandRunStatement?) { self.run = run }
+    func statement() -> CommandStatement {
+      CommandStatement(account: "account", signer: "phone", hostId: "genie", channelId: "channel", ageMs: 1, runId: "run-1", run: run)
+    }
+    func statementBytes() -> Data { Data((run?.text ?? "on").utf8) }
+    func signRequest() -> SignRequest {
+      SignRequest(keyId: "phone", purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
+    }
+    func finish(signature: Data) throws -> CredSigned { CredSigned(statement: statementBytes(), signature: signature) }
+  }
+
+  private final class Link: AtemSessionCommandLink {
+    private(set) var sent = 0
+    var last: String { "\(sent)" }
+    func commandsOnRequest() throws -> any CommandRequestProtocol { Request(nil) }
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+      Request(CommandRunStatement(sessionId: session, processGen: "process", text: text))
+    }
+    func perform(_ operation: RemoteAgentOperation) throws -> String { sent += 1; return last }
+  }
+
+  private var events: [[String: Any]] = []
+  private var asked: [(String?, PhoneCommands.Names)] = []
+  private let link = Link()
+  private let s = "ses-1"
+
+  private var page: [String: Any] { events.last?["page"] as? [String: Any] ?? [:] }
+  private var run: [String: Any] { (page["runs"] as? [[String: Any]])?.last ?? [:] }
+  private var question: [String: Any]? { events.last?["question"] as? [String: Any] }
+  private func host(_ id: String) -> [String: Any] { (events.last?["hosts"] as? [String: [String: Any]])?[id] ?? [:] }
+
+  private func commands(on: Bool) -> PhoneCommands {
+    let commands = PhoneCommands { [unowned self] _, question, names in
+      asked.append((question.run?.text, names))
+      return Data("signature".utf8)
+    }
+    _ = commands.onListen(withArguments: nil) { [unowned self] in
+      // As the channel takes it: a value it doesn't know would end the app there.
+      XCTAssertNotNil(FlutterStandardMessageCodec.sharedInstance().encode($0))
+      events.append($0 as? [String: Any] ?? [:])
+    }
+    commands.host("genie").connected(link, runtime: "runtime-1", offered: true, manages: true)
+    commands.host("genie").receive(.commands(re: nil, on: on))
+    return commands
+  }
+
+  private func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
+
+  func testTheSwitchAndItsQuestion() async throws {
+    let commands = commands(on: false)
+    XCTAssertEqual(events.count, 1, "changes come together, a moment later")
+    try await settle()
+    XCTAssertEqual(events.count, 2)
+    XCTAssertEqual(["on", "ready", "manages", "changing"].map { host("genie")[$0] as? Bool }, [false, true, true, false])
+    XCTAssertNil(host("genie")["note"])
+
+    commands.ask("genie", nil)
+    let question = try XCTUnwrap(question)
+    XCTAssertEqual(question["host"] as? String, "genie")
+    XCTAssertNil(question["text"])
+    await commands.confirm("genie", question: "another", names: .init(host: "Genie"))
+    XCTAssertTrue(asked.isEmpty)
+    await commands.confirm("genie", question: question["id"] as? String ?? "", names: .init(host: "Genie"))
+    try await settle()
+    XCTAssertEqual(asked.map(\.1), [.init(host: "Genie")])
+    XCTAssertNil(self.question)
+    XCTAssertEqual(host("genie")["changing"] as? Bool, true)
+  }
+
+  func testACommandFromTheBoxToItsOutput() async throws {
+    let commands = commands(on: true)
+    commands.show("genie", s, name: "Genie")
+    commands.host("genie").receive(.commandRuns(re: link.last, sessionId: s, runs: []))
+    commands.type("genie", s, "make", number: 3)
+    try await settle()
+    XCTAssertEqual(page["draft"] as? String, "make")
+    XCTAssertEqual(page["typed"] as? Int, 3)
+    XCTAssertEqual(page["canRun"] as? Bool, true)
+    XCTAssertNil(page["hint"])
+    commands.ask("genie", s)
+    XCTAssertEqual(question?["text"] as? String, "make")
+    XCTAssertEqual(question?["length"] as? String, "1 line. Scroll to read all of it.")
+    await commands.confirm("genie", question: question?["id"] as? String ?? "", names: .init(host: "Genie", session: "Portal"))
+    try await settle()
+    XCTAssertEqual(asked.map(\.0), ["make"])
+    XCTAssertEqual(asked.map(\.1), [.init(host: "Genie", session: "Portal")])
+    XCTAssertEqual(page["sending"] as? Bool, true)
+    XCTAssertEqual(page["draft"] as? String, "make")
+
+    let run = CommandRun(runId: "run-1", deviceId: "phone", text: "make", startedAt: 1, endedAt: nil, elapsedMs: 0, state: .running, exitCode: nil, size: 4)
+    commands.host("genie").receive(.command(re: link.last, sessionId: s, run: run))
+    try await settle()
+    XCTAssertEqual(page["sending"] as? Bool, false)
+    XCTAssertEqual(page["draft"] as? String, "")
+    XCTAssertEqual(page["hint"] as? String, "One command runs at a time.")
+    XCTAssertEqual(self.run["state"] as? String, "Running · 0:00")
+    XCTAssertNil(self.run["output"])
+    commands.host("genie").appeared("run-1", s)
+    commands.host("genie").receive(.commandText(re: link.last, runId: "run-1", from: 0, text: "all\n", next: 4))
+    try await settle()
+    XCTAssertEqual(self.run["output"] as? [String: String], ["head": "all\n", "tail": ""])
+    XCTAssertEqual(self.run["read"] as? Bool, true)
+    let count = events.count
+    try await Task.sleep(for: .milliseconds(1100))
+    XCTAssertGreaterThan(events.count, count, "its time counts on")
+    XCTAssertNil(self.run["output"], "the output only when there is more")
+    commands.show("genie", s, name: "Genie")
+    try await settle()
+    XCTAssertNotNil(self.run["output"], "and for a page that opens again")
+  }
+
+  func testAfterSigningOutNothingIsLeft() async throws {
+    let commands = commands(on: true)
+    commands.show("genie", s, name: "Genie")
+    commands.type("genie", s, "secret", number: 1)
+    let old = commands.host("genie")
+    commands.forget()
+    XCTAssertTrue(events.last?["page"] == nil && (events.last?["hosts"] as? [String: Any])?.isEmpty == true)
+    old.receive(.commands(re: nil, on: true))
+    try await settle()
+    XCTAssertEqual((events.last?["hosts"] as? [String: Any])?.isEmpty, true)
+    XCTAssertEqual(commands.host("genie").page(s).draft, "")
   }
 }
 #endif

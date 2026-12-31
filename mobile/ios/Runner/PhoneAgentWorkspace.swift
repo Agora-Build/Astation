@@ -9,7 +9,7 @@ enum PhoneAgentRequestError: LocalizedError {
 }
 
 @MainActor
-protocol PhoneAgentLink: AnyObject {
+protocol PhoneAgentLink: AtemSessionCommandLink {
   @discardableResult func perform(_ operation: RemoteAgentOperation) throws -> String
   func disconnect()
 }
@@ -124,6 +124,8 @@ final class PhoneAgentWorkspace {
   private let tasks: RemoteAgentTasks
   /// Outlives this channel too: files go on over the next one.
   private let files: ChatFileSender
+  /// And so do the host's shell commands.
+  private let commands: AtemSessionCommands
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
@@ -161,7 +163,7 @@ final class PhoneAgentWorkspace {
   }
 
   init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, files: ChatFileSender,
-       membership: @escaping () throws -> MembershipLog,
+       commands: AtemSessionCommands, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
@@ -171,6 +173,7 @@ final class PhoneAgentWorkspace {
     self.deviceID = deviceID
     self.tasks = tasks
     self.files = files
+    self.commands = commands
     self.membership = membership
     self.openLink = openLink
     self.owner = owner
@@ -224,6 +227,7 @@ final class PhoneAgentWorkspace {
     deadline = nil
     timer?.cancel()
     timer = nil
+    if let relay { commands.disconnected(relay) }
     relay?.disconnect()
     relay = nil
     welcome = nil
@@ -310,6 +314,8 @@ final class PhoneAgentWorkspace {
         activityChanges += 1
         changed()
       }
+    case .update(.family("session", let op, let json)) where commands.receive(op: op, json: json): break
+    case .update(.error(let code, let re?, let detail, _)) where commands.refused(re: re, code: code, detail: detail): break
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
       guard let sessionClient, let route else { return }
@@ -337,7 +343,7 @@ final class PhoneAgentWorkspace {
   }
 
   private func startSessionClientIfReady() throws {
-    guard isCurrent, let welcome, relay != nil, sessionClient == nil else { return }
+    guard isCurrent, let welcome, let relay, sessionClient == nil else { return }
     let log = try membership()
     guard matches(log) else { throw RemoteChannelError.staleLink }
     let journal = try openJournal(log, deviceID)
@@ -353,6 +359,9 @@ final class PhoneAgentWorkspace {
         self?.transmit(AgentChatPacket(data: message), from: source) == true
       }, openChannel: { _ in })
     sessionClient = client
+    commands.connected(relay, runtime: welcome.runtimeGen,
+      offered: welcome.features.contains("host.commands") && welcome.permissions.contains("control"),
+      manages: log.member(deviceId: deviceID)?.roles.contains("manage") == true)
     client.keepsControl = { [weak self] target in
       self?.selected == target && UIApplication.shared.applicationState == .active
     }

@@ -2351,6 +2351,11 @@ public final class RemotePhoneEnrollment {
 
     public var deviceID: String { identity.publicIdentity.deviceID }
 
+    /// A shell command for a host, or the switch that allows them, which the owner has just confirmed.
+    public func signCommand(_ request: SignRequest) throws -> Data {
+        try identity.signCommand(request, keyID: deviceID, confirmed: true)
+    }
+
     // MARK: Unlock custody
 
     /// Where this phone keeps custody: the committed list it reads requests at. A list that doesn't read for a
