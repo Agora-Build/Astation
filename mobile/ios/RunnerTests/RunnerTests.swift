@@ -193,6 +193,25 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertNotNil(ChatPictures.url(file.id))
   }
 
+  func testSomethingMadeInTheAppIsAFileToo() async throws {
+    let picker = PhoneChatFilePicker(), drawn = try Data(contentsOf: picture("drawn.png", .png))
+    let file = try await picker.add(drawn, name: "Whiteboard.png").get()
+    XCTAssertEqual([file.name, file.mediaType], ["Whiteboard.png", "image/png"])
+    XCTAssertTrue(file.isCopy)
+    XCTAssertEqual(try Data(contentsOf: file.url), drawn)
+    XCTAssertNotNil(ChatPictures.url(file.id), "the chat shows it")
+
+    let text = try await picker.add(Data("$ ls".utf8), name: "Output.txt").get()
+    XCTAssertEqual([text.name, text.mediaType], ["Output.txt", "text/plain"])
+    XCTAssertNil(ChatPictures.url(text.id))
+
+    let big = await picker.add(Data(count: 52_428_801), name: "big.txt")
+    XCTAssertThrowsError(try big.get()) {
+      XCTAssertEqual($0.localizedDescription, "big.txt is too big. A file can have up to 50 MB.")
+    }
+    XCTAssertEqual(copies, 2)
+  }
+
   func testFlutterGetsTheMessagesAndTheirFiles() throws {
     let shot = try Copies.draft(Copies.take(try picture("shot.png", .png), name: "shot.png", moving: true), name: "shot.png")
     ChatPictures.keep(shot)

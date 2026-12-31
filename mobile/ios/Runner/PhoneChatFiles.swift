@@ -56,6 +56,11 @@ final class PhoneChatFilePicker: NSObject {
     return await Self.read(found)
   }
 
+  /// Something this app made itself, such as a drawing.
+  func add(_ bytes: Data, name: String) async -> Result<ChatFileDraft, Error> {
+    await Self.read([{ (try Copies.write(bytes, name: name), name) }])[0]
+  }
+
   /// Looks only at the kinds of what was copied: iOS asks the owner before an app reads it.
   var canPaste: Bool {
     let types = UIPasteboard.general.types(forItemSet: nil) ?? []
@@ -140,11 +145,7 @@ extension PhoneChatFilePicker: UIImagePickerControllerDelegate, UINavigationCont
     picker.dismiss(animated: true)
     guard let photo = info[.originalImage] as? UIImage else { finish([]); return }
     let name = "Photo \(Copies.time()).jpg"
-    finish([{
-      guard let jpeg = photo.jpegData(compressionQuality: 0.9), let copy = try? Copies.newFile(),
-            (try? jpeg.write(to: copy)) != nil else { throw ChatFileDraft.Refusal.unreadable(name) }
-      return (copy, name)
-    }])
+    finish([{ (try Copies.write(photo.jpegData(compressionQuality: 0.9), name: name), name) }])
   }
 
   func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -171,6 +172,11 @@ enum PhoneChatFileCopies {
   static func newFile() throws -> URL {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return folder.appendingPathComponent(UUID().uuidString)
+  }
+
+  static func write(_ bytes: Data?, name: String) throws -> URL {
+    guard let bytes, let copy = try? newFile(), (try? bytes.write(to: copy)) != nil else { throw ChatFileDraft.Refusal.unreadable(name) }
+    return copy
   }
 
   /// `moving` a file that is this app's own already; one that can't be sent is then removed.

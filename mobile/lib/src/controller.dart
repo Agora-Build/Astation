@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter/widgets.dart' show Size, WidgetsBinding;
 
 import 'account_group.dart';
 import 'discussion.dart';
@@ -324,7 +324,7 @@ class WorkspaceController extends ChangeNotifier {
     pickingFiles = target;
     _fileNotes.remove(target);
     notifyListeners();
-    var picked = const <({ChatFile? file, String? refusal})>[];
+    var picked = const <PickedFile>[];
     try {
       picked = await gateway.pickFiles(state.context, source);
     } catch (failure) {
@@ -345,6 +345,63 @@ class WorkspaceController extends ChangeNotifier {
       );
     }
     notifyListeners();
+  }
+
+  /// Sends what is in the box with a picture of the drawing after its files,
+  /// and starts the drawing over. False when all of it stays, with [error] or
+  /// [fileNotes] saying why.
+  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+    final state = snapshot;
+    if (state == null || pickingFiles != null || !canOperate(target)) {
+      return false;
+    }
+    error = null;
+    _fileNotes.remove(target);
+    if (files(target).length == maximumFiles) {
+      _fileNotes[target] = const [_tooManyFiles];
+      notifyListeners();
+      return false;
+    }
+    final drawing = earlier.drawing(target);
+    pickingFiles = target;
+    notifyListeners();
+    PickedFile? made;
+    try {
+      made = await gateway.addFile(
+        state.context,
+        'Whiteboard.png',
+        await drawing.picture(paper),
+      );
+    } catch (failure) {
+      error = _message(failure);
+    }
+    pickingFiles = null;
+    if (_disposed) return false;
+    final file = made?.file;
+    if (snapshot?.context != state.context ||
+        snapshot?.account?.id != target.account) {
+      _dropFiles([?file]);
+      return false;
+    }
+    if (file == null) {
+      _fileNotes[target] = [?made?.refusal];
+      notifyListeners();
+      return false;
+    }
+    _putFiles(target, [...files(target), file]);
+    if (await send(target)) {
+      drawing.reset();
+      earlier.saveTyped();
+      return true;
+    }
+    // It is still on the paper, so not in the box too.
+    final why = fileNotes(target);
+    removeFile(target, file);
+    if (why.isNotEmpty) {
+      _fileNotes[target] = why;
+      notifyListeners();
+    }
+    return false;
   }
 
   void removeFile(AgentTarget target, ChatFile file) {
@@ -755,7 +812,7 @@ class WorkspaceController extends ChangeNotifier {
           !targets.any(
             (now) => now.host == old.host && now.session == old.session,
           )) {
-        earlier.type(old, '');
+        earlier.ended(old);
       }
     }
     _walks.removeWhere((target, _) => ended(target));

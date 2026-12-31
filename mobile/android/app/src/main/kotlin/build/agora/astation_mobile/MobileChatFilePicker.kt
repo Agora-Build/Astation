@@ -62,6 +62,11 @@ internal class MobileChatFilePicker(private val activity: Activity, private val 
         else -> throw IllegalArgumentException("Unknown source")
     }
 
+    /** Something this app made itself, such as a drawing. */
+    suspend fun add(name: String, bytes: ByteArray): Result<MobileChatFile> = withContext(Dispatchers.IO) {
+        runCatching { copies.copy(name, bytes.size.toLong(), null, bytes::inputStream).also(pictures::keep) }
+    }
+
     /** Looks only at the kinds of what was copied: reading it is for the owner's Paste, and Android tells of it. */
     fun canPaste(): Boolean {
         val copied = activity.getSystemService(ClipboardManager::class.java).primaryClipDescription ?: return false

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'drawing.dart';
 import 'gateway.dart';
 import 'models.dart';
 
@@ -91,8 +92,8 @@ class EarlierWalk {
   String get text => ChatCommand.asTyped(messages[at].text);
 }
 
-/// The owner's messages, the links and what is typed in the box of every chat,
-/// kept only on this phone.
+/// The owner's messages, the links, what is typed in the box and what is drawn
+/// for every chat, kept only on this phone.
 class Earlier extends ChangeNotifier {
   Earlier(this._folder);
 
@@ -146,7 +147,7 @@ class Earlier extends ChangeNotifier {
       _hash('${target.host}\n${target.session}');
 
   _Chat _chat(AgentTarget target) => _at(_key(target));
-  _Chat _at(String key) => _chats.putIfAbsent(key, () => _Chat(key));
+  _Chat _at(String key) => _chats.putIfAbsent(key, () => _Chat(key, _saveSoon));
 
   /// Another account's are deleted.
   void open(String owner) {
@@ -226,7 +227,7 @@ class Earlier extends ChangeNotifier {
   }
 
   static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
-  static const _shown = 'rewrites';
+  static const _shown = 'rewrites', _drawn = 'drawing';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -273,6 +274,19 @@ class Earlier extends ChangeNotifier {
     _saveSoon();
   }
 
+  /// What the owner drew for the chat and didn't send. It is written with what
+  /// is typed.
+  Drawing drawing(AgentTarget target) => _chat(target).drawing;
+
+  /// The host no longer has the chat.
+  void ended(AgentTarget target) {
+    final chat = _chat(target);
+    if (_typed[chat.key] == '' && chat.drawing.isEmpty) return;
+    type(target, '');
+    chat.drawing.reset();
+    _ready = _ready.then((_) => _delete(_file(chat, _drawn)));
+  }
+
   /// The messages no host has yet. After a crash they are in the box again,
   /// before what was typed since.
   set underway(Map<AgentTarget, String> texts) {
@@ -308,7 +322,30 @@ class Earlier extends ChangeNotifier {
             ].where((text) => text.isNotEmpty).join('\n'),
         });
       } on Exception catch (_) {}
+      for (final chat in _chats.values.toList()) {
+        await _saveDrawing(chat);
+      }
     });
+  }
+
+  Future<void> _saveDrawing(_Chat chat) async {
+    if (!chat.drew) return;
+    await _read(chat);
+    final file = _file(chat, _drawn);
+    if (file == null) return;
+    chat.drew = false;
+    if (chat.drawing.isEmpty) return _delete(file);
+    try {
+      await _write(file.path, chat.drawing.toSave());
+    } on Exception catch (_) {
+      chat.drew = true;
+    }
+  }
+
+  static Future<void> _delete(File? file) async {
+    try {
+      if (await file?.exists() ?? false) await file!.delete();
+    } on Exception catch (_) {}
   }
 
   static Future<void> _write(String path, Object? content) async {
@@ -382,23 +419,28 @@ class Earlier extends ChangeNotifier {
   }
 
   /// Null once the account is another one.
-  File? _file(_Chat chat) => switch (_account) {
+  File? _file(_Chat chat, [String kind = 'json']) => switch (_account) {
     final account? when _chats[chat.key] == chat => File(
-      '${account.path}/${chat.key}.json',
+      '${account.path}/${chat.key}.$kind',
     ),
     _ => null,
   };
 
   Future<void> _read(_Chat chat) async {
-    final file = _file(chat);
-    if (chat.read || file == null) return;
+    if (chat.read || _file(chat) == null) return;
     chat.read = true;
-    try {
-      if (await file.exists()) {
-        chat.addSaved(jsonDecode(await file.readAsString()));
-        notifyListeners();
-      }
-    } on Exception catch (_) {}
+    for (final (kind, add) in [
+      ('json', chat.addSaved),
+      (_drawn, chat.drawing.addSaved),
+    ]) {
+      final file = _file(chat, kind);
+      try {
+        if (file != null && await file.exists()) {
+          add(jsonDecode(await file.readAsString()));
+          notifyListeners();
+        }
+      } on Exception catch (_) {}
+    }
   }
 
   Future<void> _save(_Chat chat) async {
@@ -444,7 +486,8 @@ class Earlier extends ChangeNotifier {
 }
 
 class _Chat {
-  _Chat(this.key);
+  _Chat(this.key, this._saveSoon);
+  final VoidCallback _saveSoon;
 
   /// Its file's name.
   final String key;
@@ -455,6 +498,14 @@ class _Chat {
   /// agent writes.
   final seen = <(String, int)>{};
   bool read = false, changed = false;
+
+  late final drawing = Drawing(() {
+    drew = true;
+    _saveSoon();
+  });
+
+  /// [drawing] isn't as its file has it.
+  bool drew = false;
 
   /// Whether anything in it is new.
   bool add(String words, DateTime at, WrittenBy by, {bool written = true}) {

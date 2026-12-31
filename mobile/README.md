@@ -441,9 +441,21 @@ only on the phone and out of its backups; of more, the least recently used go.
 What is typed in each chat's box and not sent is in one more file, `drafts`,
 written half a second after the last change and when the app leaves the front, so
 it is back after the app was closed or crashed. Chosen files aren't kept there.
+What is drawn for a chat is kept the same way, in a file of its own.
 Signing out, or in with another account, deletes them all. `earlier_box.dart`
 shows the messages and links, and asks the agent's host for older messages as
 the list nears its end.
+
+## Whiteboard
+
+The last entry under the paperclip opens a white page to draw on with one
+finger. `drawing.dart` holds the lines, in parts of the paper's width so that
+they fit every size, and `whiteboard.dart` shows them. The finished lines are
+one picture (`toImageSync`), so with hundreds of them only the line under the
+finger is drawn anew. The line of words is the chat's message box itself. Send
+makes a PNG in Dart, 1200 px wide and as high as the lowest line needs, up to
+4000 px, and the native method `addFile` makes a file for a message of it, as of
+a pasted picture. It takes any bytes with a name.
 
 ## Toolchain and dependencies
 
