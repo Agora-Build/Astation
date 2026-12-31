@@ -1,5 +1,27 @@
 import Foundation
 
+/// What the user said in an earlier discussion, and what the voice AI said until they spoke again.
+public struct RemoteTalkRound: Codable, Equatable, Sendable {
+    public var user: String
+    public var voice: String
+
+    public init(user: String, voice: String) { (self.user, self.voice) = (user, voice) }
+
+    /// The newest of them that fit beside the chat.
+    static func fitting(_ rounds: [RemoteTalkRound]) -> [RemoteTalkRound] {
+        var room = RemoteTalkContext.limit / 4
+        return rounds.reversed().prefix { room -= $0.line.utf8.count; return room >= 0 }.reversed()
+    }
+
+    fileprivate var line: String {
+        let flat = { (text: String) in
+            let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return line.count > 600 ? line.prefix(600) + "…" : line
+        }
+        return "\n- The user: \(flat(user))\n  You: \(flat(voice))"
+    }
+}
+
 /// What the voice AI knows of an agent: the newest part of its chat. No terminal output, no approvals and nothing of
 /// the credentials, vaults and memory.
 public struct RemoteTalkContext: Equatable, Sendable {
@@ -37,6 +59,8 @@ public struct RemoteTalkContext: Equatable, Sendable {
     public var messages: [Message]
     /// The lines of the chats the user can switch to.
     public var others: [String] = []
+    /// Of earlier discussions, oldest first.
+    public var earlier: [RemoteTalkRound] = []
 
     public init(agent: String, chat: String, group: String?, repo: String?, host: String, status: String, messages: [Message]) {
         (self.agent, self.chat, self.group, self.repo) = (agent, chat, group, repo)
@@ -50,6 +74,7 @@ public struct RemoteTalkContext: Equatable, Sendable {
         var facts = [("Agent", agent), ("Chat", chat), ("Group", group), ("Repo", repo), ("Host", host), ("Status", status)]
             .compactMap { name, value in value.map { "\(name): \(Self.line($0, 200))" } }.joined(separator: "\n")
         if !others.isEmpty { facts += "\n\nOther chats the user can switch to:" + others.prefix(40).map { "\n- " + Self.line($0, 200) }.joined() }
+        if !earlier.isEmpty { facts += "\n\nWhat was said in earlier discussions, which the user loaded:" + earlier.map(\.line).joined() }
         let time = DateFormatter()
         (time.locale, time.timeZone, time.dateFormat) = (Locale(identifier: "en_US_POSIX"), timeZone, "yyyy-MM-dd HH:mm")
         let leftOut = "\n\n(Earlier messages are left out.)"

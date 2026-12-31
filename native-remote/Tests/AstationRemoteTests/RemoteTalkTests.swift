@@ -572,6 +572,28 @@ final class RemoteTalkTests: XCTestCase {
         talk.end()
     }
 
+    // MARK: Earlier discussions
+
+    func testTheUserLoadsEarlierRounds() {
+        let rounds = (1...20).map { RemoteTalkRound(user: "Question \($0)", voice: "Answer \($0)") }
+        link.sent = []
+        talk.remember(Array(rounds.suffix(10)))
+        XCTAssertEqual(talk.remembered.count, 10)
+        XCTAssertEqual(talk.presentation["remembers"] as? Int, 10)
+        talk.remember(rounds)
+        guard link.sent.count == 2, case .context(let about, false) = link.sent[1] else { return XCTFail() }
+        XCTAssertTrue(about.contains("- The user: Question 1\n  You: Answer 1\n") && about.contains("Question 20"))
+
+        // They stay known when the chat goes on.
+        chat.context.messages.append(.init(fromAgent: true, at: now, text: "New."))
+        talk.tick()
+        guard case .context(let later, false) = link.sent[2] else { return XCTFail() }
+        XCTAssertTrue(later.contains("Question 20") && later.hasSuffix("New."))
+        talk.end()
+        talk.remember([])
+        XCTAssertEqual(talk.remembered.count, 20)
+    }
+
     // MARK: Another chat
 
     private let chats = MadeUpChats()

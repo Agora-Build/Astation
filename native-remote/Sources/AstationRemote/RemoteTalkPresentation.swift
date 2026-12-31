@@ -8,6 +8,7 @@ extension RemoteTalk {
         if case .over(let why) = state { (row["state"], row["why"]) = ("over", why) }
         row["startedAt"] = startedAt.map(Self.milliseconds)
         row["knownUpTo"] = knownUpTo.map(Self.milliseconds)
+        if !remembered.isEmpty { row["remembers"] = remembered.count }
         return row
     }
 

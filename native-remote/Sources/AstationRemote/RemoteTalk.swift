@@ -117,6 +117,8 @@ public final class RemoteTalk: ObservableObject {
     /// The newest message the voice AI knows of.
     @Published public private(set) var knownUpTo: Date?
     @Published public private(set) var startedAt: Date?
+    /// What it knows of earlier discussions, oldest first.
+    @Published public private(set) var remembered: [RemoteTalkRound] = []
     @Published private var isSpeaking = false
     @Published private var sent: [Sent] = []
 
@@ -198,6 +200,15 @@ public final class RemoteTalk: ObservableObject {
         isMuted = muted
         voice.setMuted(muted)
         isHere()
+    }
+
+    /// The user loaded these rounds of earlier discussions, oldest first, with those loaded before. The newest that fit count.
+    public func remember(_ rounds: [RemoteTalkRound]) {
+        guard state == .on else { return }
+        isHere()
+        remembered = RemoteTalkRound.fitting(rounds)
+        known = context.about()
+        link.send(.context(about: known, canvas: sees))
     }
 
     private func heard(_ reply: RemoteTalkReply) {
@@ -637,6 +648,7 @@ public final class RemoteTalk: ObservableObject {
     private var context: RemoteTalkContext {
         var context = chat.context
         context.others = chats?.others.lines ?? []
+        context.earlier = remembered
         return context
     }
 
