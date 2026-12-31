@@ -277,7 +277,7 @@ struct EarlierPanel: View {
         let links = chat.links
         ForEach(links, id: \.url) { link in
             let from = switch link.from { case .you: "You"; case .agent: agent; case .other: "Another agent" }
-            row(link.title, lines: 2, from + " · " + ChatRecall.when(link.at), act: { recall.open(link) }) {
+            row(link.about ?? link.title, lines: 2, address: link.about == nil ? nil : link.title, from + " · " + ChatRecall.when(link.at), act: { recall.open(link) }) {
                 Button { recall.put(link) } label: {
                     Image(systemName: "arrow.turn.down.left").foregroundStyle(.secondary).frame(width: 31, height: 31).contentShape(Rectangle())
                 }
@@ -309,7 +309,7 @@ struct EarlierPanel: View {
         .accessibilityAddTraits(showsAll == all ? .isSelected : [])
     }
 
-    private func row(_ text: String, lines: Int, _ about: String, act: @escaping () -> Void,
+    private func row(_ text: String, lines: Int, address: String? = nil, _ about: String, act: @escaping () -> Void,
                      @ViewBuilder beside: () -> some View = { EmptyView() }) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -317,6 +317,7 @@ struct EarlierPanel: View {
                     VStack(alignment: .leading, spacing: 1) {
                         // Laying out all of a long one for a few lines takes time.
                         Text(text.prefix(600)).fontWeight(.medium).lineLimit(lines).multilineTextAlignment(.leading)
+                        if let address { Text(address).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                         Text(about).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .padding(.vertical, 9)

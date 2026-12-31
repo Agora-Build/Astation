@@ -16,6 +16,8 @@ final class EarlierMessages: ObservableObject {
         var at: Date
         var used: Date
         var from: From
+        /// What the message said it is.
+        var about: String?
         var key: String { url }
         /// The address as a list shows it.
         var title: String { url.range(of: "://").map { String(url[$0.upperBound...]) } ?? url }
@@ -308,8 +310,13 @@ private extension EarlierMessages.Chat {
         if from == .you, !text.isEmpty, text.utf16.count <= EarlierMessages.longest {
             Self.add(EarlierMessages.Message(text: text, at: at, used: at), to: &messages)
         }
-        for url in ChatLinks.find(in: words, unfinished: unfinished) {
-            Self.add(EarlierMessages.Link(url: url, at: at, used: at, from: from), to: &links)
+        for (url, about) in ChatLinks.described(in: words, unfinished: unfinished) {
+            var link = EarlierMessages.Link(url: url, at: at, used: at, from: from, about: about)
+            if let index = links.firstIndex(where: { $0.url == url }) {
+                link.about = about ?? links[index].about
+                links[index].about = links[index].about ?? about
+            }
+            Self.add(link, to: &links)
         }
     }
 
@@ -346,10 +353,13 @@ enum ChatLinks {
 
     /// The web addresses in a message, each once. The phones find the same.
     /// `unfinished`: somebody still writes the text, so an address at its end may be half of one.
-    static func find(in text: String, unfinished: Bool = false) -> [String] {
-        let whole = text as NSString
-        var found: [String] = []
-        for match in address.matches(in: text, range: NSRange(location: 0, length: whole.length)) {
+    static func find(in text: String, unfinished: Bool = false) -> [String] { described(in: text, unfinished: unfinished).map(\.url) }
+
+    /// The same, each with the words that say what it is.
+    static func described(in text: String, unfinished: Bool = false) -> [(url: String, about: String?)] {
+        let whole = text as NSString, matches = address.matches(in: text, range: NSRange(location: 0, length: whole.length))
+        var found: [(url: String, about: String?)] = []
+        for (index, match) in matches.enumerated() {
             let end = NSMaxRange(match.range), rest = NSRange(location: end, length: whole.length - end)
             if unfinished, rest.length == 0 { continue }
             if login.firstMatch(in: text, options: .anchored, range: rest) != nil { continue }
@@ -357,9 +367,59 @@ enum ChatLinks {
             while let last = url.last, ".,;:!?'*_~".contains(last) || last == ")" && url.count(where: { $0 == ")" }) > url.count(where: { $0 == "(" }) {
                 url.removeLast()
             }
-            if !found.contains(url) { found.append(url) }
+            let start = match.range.location
+            let said = about(whole, start, start + url.utf16.count,
+                last: index > 0 ? NSMaxRange(matches[index - 1].range) : 0,
+                next: index + 1 < matches.count ? matches[index + 1].range.location : whole.length)
+            if let had = found.firstIndex(where: { $0.url == url }) { found[had].about = found[had].about ?? said } else { found.append((url, said)) }
         }
         return found
+    }
+
+    /// The link's own text in Markdown, or else the words before it on its line, after it, or on the line above.
+    /// `last` is where the link before it ends, `next` where the one after it starts. The phones have the same rules.
+    private static func about(_ text: NSString, _ start: Int, _ end: Int, last: Int, next: Int) -> String? {
+        let line = text.lineRange(for: NSRange(location: start, length: 0))
+        let before = text.substring(with: NSRange(location: max(line.location, last), length: start - max(line.location, last)))
+        if let label = before.firstMatch(of: #/\[([^\[\]]+)\]\(<?$/#)?.1, !label.contains("://"), let words = checked(String(label).replacing(#/\*+|`+|__|~~/#, with: "")) {
+            return words
+        }
+        if let words = checked(clean(before, cell: { $0.last }, sentence: #/^.*(?:[.!?]\s+|[。！？]\s*)/#)) { return words }
+        if next >= NSMaxRange(line) {
+            let after = text.substring(with: NSRange(location: end, length: NSMaxRange(line) - end))
+            if let said = after.firstMatch(of: #/^[)>\]*_`]*\s*[-–—:(|（：]\s*(.+)/#)?.1,
+               let words = checked(clean(String(said), cell: { $0.first }, sentence: #/(?:[.!?](?:\s|$)|[。！？]).*$/#)) { return words }
+        }
+        let above = text.substring(to: line.location).trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        guard above.utf16.count <= 100, !above.contains("://"), !above.contains(#/[.!?。！？]$/#) else { return nil }
+        return checked(clean(above, cell: { $0.last }, sentence: #/^.*(?:[.!?]\s+|[。！？]\s*)/#))
+    }
+
+    /// Without Markdown's signs, of a table only the nearest cell, and of several sentences only the nearest.
+    private static func clean(_ text: String, cell: ([Substring]) -> Substring?, sentence: Regex<Substring>) -> String {
+        let cells = text.replacing(#/\*+|`+|__|~~/#, with: "").split(separator: "|").filter { $0.contains(#/\S/#) }
+        var words = String(cell(cells) ?? "")
+        words.replace(#/^\s*(?:(?:[-+•>]|#{1,6}|\d+[.)]|\[[ xX]\])\s+)*/#, with: "")
+        words = trim(words)
+        words.replace(sentence, with: "")
+        words = trim(words)
+        while let filler = words.firstMatch(of: #/(?i)(?:^|\s)(?:see|look|check|open|visit|here|this|is|are|at|via|on|and|or|link|url)$/#) {
+            words.removeSubrange(filler.range)
+            words = trim(words)
+        }
+        return words
+    }
+
+    private static func trim(_ text: String) -> String {
+        var words = text.replacing(#/^[\s)\]}>,.;:·、，：–—-]+/#, with: "")
+        words.replace(#/[\s(\[{<,.;:·、，：（–—-]+$/#, with: "")
+        while words.hasSuffix(")"), !words.contains("(") { words.removeLast() }
+        return words
+    }
+
+    private static func checked(_ words: String) -> String? {
+        guard words.contains(#/[\p{L}\p{N}]/#) else { return nil }
+        return String(words.replacing(#/\s+/#, with: " ").trimmingCharacters(in: .whitespaces).prefix(200))
     }
 }
 
