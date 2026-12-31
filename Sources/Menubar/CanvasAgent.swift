@@ -4,7 +4,8 @@ import Foundation
 /// What an AI changes on a canvas. The agent sends blocks with one JSON object per line, the voice AI single changes. Each
 /// may change only its own things.
 extension CanvasSheet {
-    typealias Outcome = (drawn: Int, out: Int)
+    /// How many changes were drawn and how many didn't fit, and how many things were drawn or changed.
+    typealias Outcome = (drawn: Int, out: Int, things: Int)
     enum Fit {
         case drawn, out
         /// An arrow to a thing that may still come.
@@ -20,19 +21,19 @@ extension CanvasSheet {
         return changes.isEmpty || changes.count < lines.count ? nil : changes
     }
 
-    /// Draws a block now, and says how many of its changes were drawn and how many didn't fit.
+    /// Draws a block now.
     mutating func take(_ block: String, at now: Int) -> Outcome? {
         guard let changes = Self.changes(in: block) else { return nil }
-        var drawn = 0, out = max(0, changes.count - Self.mostChanges), late: [[String: Any]] = []
+        var drawn: [String?] = [], late: [[String: Any]] = []
         for change in changes.prefix(Self.mostChanges) {
             switch take(change, by: .agent, at: now) {
-            case .drawn: drawn += 1
-            case .out: out += 1
+            case .drawn: drawn.append(Self.id(change["id"]))
+            case .out: break
             case .waits: late.append(change)
             }
         }
-        for change in late { if take(change, by: .agent, at: now) == .drawn { drawn += 1 } else { out += 1 } }
-        return (drawn, out)
+        for change in late where take(change, by: .agent, at: now) == .drawn { drawn.append(Self.id(change["id"])) }
+        return (drawn.count, changes.count - drawn.count, things.count { drawn.contains($0.id) })
     }
 
     mutating func take(_ change: Any, by maker: CanvasThing.Maker, at now: Int) -> Fit {

@@ -87,6 +87,14 @@ struct CanvasSheet {
         }
     }
 
+    /// The part of the paper with something on it, 5 wide and 3 high. Few things aren't shown bigger than they need to be.
+    var part: CGRect {
+        guard !things.isEmpty else { return CGRect(x: 0, y: 0, width: 1000, height: 600) }
+        let used = things.map(rect).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -30 * k, dy: -30 * k)
+        let width = max(555, used.width, used.height * 5 / 3)
+        return CGRect(x: used.midX - width / 2, y: used.midY - width * 0.3, width: width, height: width * 0.6)
+    }
+
     private static func bounds(_ points: [CGPoint]) -> CGRect {
         let x = points.map(\.x), y = points.map(\.y)
         guard let left = x.min(), let right = x.max(), let top = y.min(), let bottom = y.max() else { return .zero }

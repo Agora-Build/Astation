@@ -68,6 +68,15 @@ extension CanvasSheet {
         context.restoreGState()
     }
 
+    /// Paints a part of the paper `width` wide.
+    func paint(_ things: [CanvasThing], _ part: CGRect, in context: CGContext, width: CGFloat) {
+        let scale = width / part.width
+        context.saveGState()
+        context.translateBy(x: -part.minX * scale, y: -part.minY * scale)
+        paint(things, in: context, width: 1000 * scale)
+        context.restoreGState()
+    }
+
     /// Its picture on white paper so many pixels wide. A very high one gets narrower.
     func image(wide: CGFloat) -> CGImage? {
         let wide = min(wide, (4000 * 1000 / max(height, 1)).rounded(.down))

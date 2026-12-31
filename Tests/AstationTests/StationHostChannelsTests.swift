@@ -557,6 +557,11 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(window.title, "Canvas")
         XCTAssertFalse(controller.canSendCanvas, "the paper is empty")
         await controller.sendCanvas()
+        controller.prompt = " \n"
+        XCTAssertFalse(controller.canSendCanvas)
+        controller.prompt = "Draw our hosts"
+        XCTAssertTrue(controller.canSendCanvas, "the words ask for a drawing")
+        controller.prompt = ""
         XCTAssertEqual(f.hub.chatFiles.messages.count, 0)
 
         // Another chat closes it, and nothing is lost.
@@ -614,13 +619,23 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(canvas.canvas.sent, .init(requests: [message.id: message.requestID], height: 500))
         XCTAssertEqual(store.chat(.init(message.target)).messages.map(\.text), ["Move this up"])
 
+        canvas.clear()
+        controller.prompt = "Draw our hosts"
+        await controller.sendCanvas()
+        let empty = try XCTUnwrap(f.hub.chatFiles.messages.last), white = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: empty.files[0].url)))
+        XCTAssertEqual(empty.files.map(\.name), ["Canvas.png", "Canvas.json"])
+        XCTAssertEqual([white.pixelsWide, white.pixelsHigh], [1600, 800])
+        XCTAssertEqual(canvas.canvas.sent?.requests, [empty.id: empty.requestID])
+        canvas.stepBack()
+        XCTAssertEqual(canvas.canvas.things, box)
+
         // A host that is away takes no canvas, as it takes no message.
         XCTAssertTrue(controller.canSendCanvas)
         client.channelFailed("The connection ended.")
         XCTAssertFalse(controller.composer.canSend)
         XCTAssertFalse(controller.canSendCanvas)
         await controller.sendCanvas()
-        XCTAssertEqual(f.hub.chatFiles.messages.count, 1)
+        XCTAssertEqual(f.hub.chatFiles.messages.count, 2)
         XCTAssertEqual(canvas.canvas.things, box)
         controller.close()
         XCTAssertFalse(isShown)

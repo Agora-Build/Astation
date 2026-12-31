@@ -12,19 +12,28 @@ struct ChatCanvas: Codable, Equatable {
         var isSeen = false
         /// How high the agent was told it is.
         var height: CGFloat
+        /// The owner has changed something since the agent got it last.
+        var isChanged = false
     }
     /// One of the agent's blocks: the message and its number in it.
     struct Block: Codable, Hashable {
         let message: String
         let number: Int
     }
+    struct Drawing: Codable, Equatable {
+        let block: Block
+        /// How many things it drew or changed. Nil when it couldn't be read.
+        let things: Int?
+        /// How many of its changes didn't fit.
+        let out: Int
+    }
 
     var things: [CanvasThing] = []
     /// The next number for one of the owner's things.
     var next = 1
     var sent: Sent?
-    /// The agent's blocks it has, each with how many of its changes didn't fit.
-    var taken: [Block: Int] = [:]
+    /// The agent's blocks that were read, the newest last.
+    var drawings: [Drawing] = []
 }
 
 /// The canvas of the open chat, also while its window is closed.
@@ -58,8 +67,10 @@ final class OpenCanvas: ObservableObject {
     /// The height that its things need.
     private var lowest: CGFloat = 0
     @Published private(set) var isOpen = false
-    /// The agent writes a block right now.
-    @Published private(set) var isAgentDrawing = false
+    /// The message in which the agent writes a block right now.
+    @Published private var writing: String?
+    /// The agent's things that are on the canvas and come into sight only now, one after the other.
+    @Published private(set) var coming: [String] = []
     /// Its picture is being made.
     @Published var isSending = false
     @Published private(set) var tool = Tool.pen
@@ -77,14 +88,20 @@ final class OpenCanvas: ObservableObject {
     /// Opens the window, or closes it.
     var showWindow: (Bool) -> Void = { _ in }
 
+    /// Everything comes into sight at once.
+    var isStill = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     private let store: EarlierMessages
     private let clock: () -> Date
     @Published private var steps: [Step] = []
     @Published private var undone: [Step] = []
-    /// Every block that was drawn here, also before Clear.
-    private var drawn: Set<ChatCanvas.Block> = []
+    /// Every block that was read here, also before Clear.
+    private var taken: Set<ChatCanvas.Block> = []
     /// The newest state of each message that was looked at for blocks.
     private var looked: [String: String] = [:]
+    /// What the chat had when it was opened is known, so a block that is new now comes in front of the owner's eyes.
+    private var isLive = false
+    private var play: Timer?
 
     init(store: EarlierMessages, clock: @escaping () -> Date = Date.init) { (self.store, self.clock) = (store, clock) }
 
@@ -100,7 +117,8 @@ final class OpenCanvas: ObservableObject {
         self.chat = nil
         canvas = chat.map(store.canvas) ?? ChatCanvas()
         self.chat = chat
-        (steps, undone, drawn, looked, isAgentDrawing) = ([], [], Set(canvas.taken.keys), [:], false)
+        (steps, undone, taken, looked, isLive) = ([], [], Set(canvas.drawings.map(\.block)), [:], false)
+        (writing, coming) = (nil, [])
     }
 
     func open() {
@@ -156,6 +174,7 @@ final class OpenCanvas: ObservableObject {
         let after = Step.Side(now.filter { touched.contains($0.key) }, new.things.map(\.id))
         steps.append(Step(touched: touched, before: before, after: after))
         undone = []
+        new.sent?.isChanged = true
         canvas = new
         if let selected, now[selected] == nil { self.selected = nil }
     }
@@ -191,7 +210,7 @@ final class OpenCanvas: ObservableObject {
         guard !old.things.isEmpty else { return }
         step { $0 = ChatCanvas() }
         steps[steps.count - 1].other = old
-        isAgentDrawing = false
+        (writing, coming) = (nil, [])
     }
 
     func takeBack() {
@@ -215,10 +234,10 @@ final class OpenCanvas: ObservableObject {
     private func take(_ step: Step, from: Step.Side, to: Step.Side, isBack: Bool) -> Step {
         var step = step, new = canvas
         if let other = step.other {
-            (step.other, new.next, new.sent, new.taken) = (canvas, other.next, other.sent, other.taken)
+            (step.other, new.next, new.sent, new.drawings) = (canvas, other.next, other.sent, other.drawings)
             // What the agent drew since then stays.
-            if isBack { (new.sent, new.taken) = (other.sent ?? canvas.sent, other.taken.merging(canvas.taken) { old, _ in old }) }
-        }
+            if isBack { (new.sent, new.drawings) = (other.sent ?? canvas.sent, other.drawings + canvas.drawings) }
+        } else { new.sent?.isChanged = true }
         let now = Dictionary(canvas.things.map { ($0.id, $0) }) { first, _ in first }
         // A thing that the agent took away meanwhile, or made anew, is the agent's step.
         let touched = step.touched.filter { (now[$0] == nil) == (from.things[$0] == nil) }
@@ -345,9 +364,11 @@ final class OpenCanvas: ObservableObject {
 
     /// The canvas goes to the agent with this message.
     func sent(_ message: String, as request: String) {
-        guard canvas.sent?.isSeen != true else { canvas.sent?.height = sheet.height; return }
-        canvas.sent = .init(requests: canvas.sent?.requests ?? [:], height: sheet.height)
-        canvas.sent?.requests[message] = request
+        isLive = true
+        var sent = canvas.sent ?? .init(requests: [:], height: 0)
+        (sent.height, sent.isChanged) = (sheet.height, false)
+        if !sent.isSeen { sent.requests[message] = request }
+        canvas.sent = sent
     }
 
     /// Its message went out as another request.
@@ -355,15 +376,16 @@ final class OpenCanvas: ObservableObject {
         if let old = canvas.sent?.requests[message], old != request { canvas.sent?.requests[message] = request }
     }
 
-    /// Draws what is new of the agent's blocks after the message the canvas went with. `writing`: the newest message isn't done.
-    func read(_ messages: [AgentChatWire], writing: Bool) {
-        let isDrawing = draw(messages, writing)
-        if isAgentDrawing != isDrawing { isAgentDrawing = isDrawing }
+    /// Draws what is new of the agent's blocks after the message the canvas went with. `isWriting`: the newest message isn't done.
+    func read(_ messages: [AgentChatWire], writing isWriting: Bool) {
+        let message = draw(messages, isWriting)
+        if writing != message { writing = message }
+        isLive = true
     }
 
-    /// True while the newest message has a block without its end.
-    private func draw(_ messages: [AgentChatWire], _ writing: Bool) -> Bool {
-        guard let sent = canvas.sent else { return false }
+    /// The newest message, while it has a block without its end.
+    private func draw(_ messages: [AgentChatWire], _ isWriting: Bool) -> String? {
+        guard let sent = canvas.sent else { return nil }
         var new = canvas, first = 0
         if let index = messages.firstIndex(where: { $0.role == "user" && $0.requestId.map(sent.requests.values.contains) == true }) {
             first = index + 1
@@ -371,10 +393,10 @@ final class OpenCanvas: ObservableObject {
                 new.sent?.requests = sent.requests.filter { $0.value == messages[index].requestId }
                 new.sent?.isSeen = true
             }
-        } else if !sent.isSeen { return false }
+        } else if !sent.isSeen { return nil }
 
         // The agent was told how high it is. The window may have changed since.
-        var sheet = sheet, isDrawing = false
+        var sheet = sheet, writing: String?
         sheet.height = max(sheet.height, sent.height)
         for (index, message) in messages.enumerated().dropFirst(first) where message.role == "assistant" {
             guard let id = message.messageId else { continue }
@@ -383,16 +405,67 @@ final class OpenCanvas: ObservableObject {
             looked[id] = state
             for (number, block) in message.canvasBlocks.enumerated() {
                 let place = ChatCanvas.Block(message: id, number: number)
-                guard block.isWhole else { isDrawing = isLast && writing; continue }
-                guard !drawn.contains(place), let outcome = sheet.take(block.text, at: now) else { continue }
-                drawn.insert(place)
-                new.taken[place] = outcome.out
+                guard block.isWhole else { writing = isLast && isWriting ? id : nil; continue }
+                guard taken.insert(place).inserted else { continue }
+                let outcome = sheet.take(block.text, at: now)
+                new.drawings.append(.init(block: place, things: outcome?.things, out: outcome?.out ?? 0))
             }
         }
+        let old = Set(canvas.things.map(\.id))
+        if isLive, !isStill() { bring(sheet.things.map(\.id).filter { !old.contains($0) }) }
         new.things = sheet.things
         if new != canvas { canvas = new }
         if let selected, sheet[selected] == nil { self.selected = nil }
-        return isDrawing
+        return writing
+    }
+
+    private func bring(_ things: [String]) {
+        guard !things.isEmpty else { return }
+        coming += things
+        play?.invalidate()
+        let all = coming, start = Date(), each = min(0.15, 2 / Double(all.count))
+        let play = Timer(timeInterval: each, repeats: true) { [weak self] play in
+            // A busy Mac leaves some of these out.
+            if self?.coming.isEmpty == false { self?.coming = Array(all.dropFirst(Int(Date().timeIntervalSince(start) / each))) }
+            if self?.coming.isEmpty != false { play.invalidate() }
+        }
+        RunLoop.main.add(play, forMode: .common)
+        self.play = play
+    }
+
+    var isAgentDrawing: Bool { writing != nil || !coming.isEmpty }
+
+    /// What can be seen of it now.
+    var visible: [CanvasThing] { coming.isEmpty ? canvas.things : canvas.things.filter { !coming.contains($0.id) } }
+
+    /// What stands in the chat for the blocks of a message.
+    enum Mark: Equatable {
+        /// The canvas as it is now, under it these words.
+        case card(String)
+        /// Words that open it.
+        case line(String)
+        case note(String)
+    }
+
+    func marks(_ message: String, _ blocks: [CanvasBlocks.Block], agent: String) -> [Mark] {
+        let own = canvas.drawings.filter { $0.block.message == message }, drawn = own.filter { $0.things != nil }
+        var marks: [Mark] = []
+        if message == writing ?? canvas.drawings.last(where: { $0.things != nil })?.block.message {
+            marks.append(.card(isAgentDrawing ? "\(agent) is drawing" : canvas.sent?.isChanged == true ? "\(agent) hasn’t seen your changes"
+                : Self.drew(agent, drawn.reduce(0) { $0 + ($1.things ?? 0) }, out: drawn.reduce(0) { $0 + $1.out })))
+        } else if !drawn.isEmpty { marks.append(.line(CanvasBlocks.only)) }
+        else if own.isEmpty, blocks.contains(where: \.isWhole) { marks.append(.note("\(agent) drew on a canvas.")) }
+        if own.count > drawn.count || message != writing && blocks.contains(where: { !$0.isWhole }) {
+            marks.append(.note("\(agent)’s drawing couldn’t be read."))
+        }
+        return marks
+    }
+
+    static func drew(_ who: String, _ things: Int, out: Int = 0) -> String {
+        if things == 0, out == 0 { return "\(who) changed the canvas" }
+        let drew = things > 0 ? "\(who) drew \(things) \(things == 1 ? "thing" : "things")" : nil
+        let left = out > 0 ? "\(out) \(out == 1 ? "change" : "changes") didn’t fit." : nil
+        return [drew, left].compactMap { $0 }.joined(separator: ". ")
     }
 
     // MARK: - Files

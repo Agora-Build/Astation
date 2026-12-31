@@ -348,7 +348,8 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
         }
         WindowLook.line.setFill()
         bounds.fill()
-        if let still = finished(moves.isEmpty ? sheet.things : sheet.things.filter { !isMoving($0) }, of: sheet, on: paper) {
+        func isStill(_ thing: CanvasThing) -> Bool { !isMoving(thing) && !canvas.coming.contains(thing.id) }
+        if let still = finished(moves.isEmpty && canvas.coming.isEmpty ? sheet.things : sheet.things.filter(isStill), of: sheet, on: paper) {
             context.saveGState()
             context.translateBy(x: paper.minX, y: paper.maxY)
             context.scaleBy(x: 1, y: -1)

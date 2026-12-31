@@ -70,7 +70,7 @@ struct AgentPageView: View {
                             .id(opened.clientID + "/" + opened.agentID)
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
-                                files: terminal.files, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
+                                files: terminal.files, canvas: terminal.canvas, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
                                 .frame(minHeight: approvals.isEmpty ? nil : 110)
                         } else {
                             ScrollView {

@@ -462,7 +462,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     func openCanvas() { canvas.open() }
 
-    var canSendCanvas: Bool { composer.canSend && files.reading == 0 && !canvas.canvas.things.isEmpty && !canvas.isSending }
+    /// An empty paper goes with words that ask for a drawing.
+    var canSendCanvas: Bool {
+        let hasSomething = !canvas.canvas.things.isEmpty || prompt.contains { !$0.isWhitespace }
+        return hasSomething && composer.canSend && files.reading == 0 && !canvas.isSending
+    }
 
     /// Sends the message in the box with the canvas as its last files.
     @MainActor func sendCanvas() async {

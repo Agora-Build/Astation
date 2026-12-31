@@ -22,6 +22,7 @@ final class CanvasAnswerTests: XCTestCase {
         store = EarlierMessages(folder: folder)
         store.use(account: "owner")
         canvas = OpenCanvas(store: store)
+        canvas.isStill = { true }
         canvas.show(id)
     }
 
@@ -57,7 +58,7 @@ final class CanvasAnswerTests: XCTestCase {
         chat[3] = message("assistant", "m1", "Here:\n" + block(box("c1"), box("c2", x: 300)) + "\nAnd\n" + block(#"{"do":"remove","id":"c1"}"#, box("1")) + "\nDone."); read()
         XCTAssertEqual(drawn, ["c2"])
         XCTAssertFalse(canvas.isAgentDrawing)
-        XCTAssertEqual(canvas.canvas.taken, [.init(message: "m1", number: 0): 0, .init(message: "m1", number: 1): 1])
+        XCTAssertEqual(canvas.canvas.drawings, [.init(block: .init(message: "m1", number: 0), things: 2, out: 0), .init(block: .init(message: "m1", number: 1), things: 0, out: 1)])
 
         // The chat comes again, as after a lost connection, and so does the app.
         for index in chat.indices { chat[index].conversationId = "another" }
@@ -95,7 +96,8 @@ final class CanvasAnswerTests: XCTestCase {
         canvas.sent("message", as: "r1"); ask("r1")
         answer("m1", "```json\n" + box("c1") + "\n```\n" + block("{broken") + "\n~~~canvas\n" + box("c2") + "\n~~~\n```` canvas \n```\n````"); read()
         XCTAssertEqual(drawn, ["c2"])
-        XCTAssertEqual(canvas.canvas.taken, [.init(message: "m1", number: 1): 0])
+        XCTAssertEqual(canvas.canvas.drawings, [.init(block: .init(message: "m1", number: 0), things: nil, out: 0), .init(block: .init(message: "m1", number: 1), things: 1, out: 0),
+            .init(block: .init(message: "m1", number: 2), things: nil, out: 0)])
         chat.append(message("user", "u2", block(box("c3")))); read()
         XCTAssertEqual(drawn, ["c2"], "a person's is text")
     }
@@ -106,8 +108,118 @@ final class CanvasAnswerTests: XCTestCase {
         canvas.room = NSSize(width: 500, height: 200)
         answer("m1", block(#"{"do":"add","kind":"box","id":"c1","x":10,"y":900,"w":100,"h":80}"#, #"{"do":"add","kind":"box","id":"c2","x":10,"y":1200,"w":100,"h":80}"#)); read()
         XCTAssertEqual(drawn, ["c1"])
-        XCTAssertEqual(canvas.canvas.taken.values.map { $0 }, [1])
+        XCTAssertEqual(canvas.canvas.drawings.map(\.out), [1])
         XCTAssertEqual(canvas.sheet.height, 980 + 2.2 - 1, accuracy: 1, "the paper got narrower, so that one sees it")
+    }
+
+    // MARK: - The card
+
+    private func marks(_ id: String) -> [OpenCanvas.Mark] {
+        canvas.marks(id, chat.first { $0.messageId == id }?.canvasBlocks ?? [], agent: "Claude")
+    }
+
+    func testOnlyTheNewestDrawingIsACard() {
+        ask("r0"); answer("m0", block(box("c0")))
+        XCTAssertEqual(marks("m0"), [.note("Claude drew on a canvas.")], "another device has it")
+        canvas.sent("message", as: "r1"); ask("r1")
+        answer("m1", "Here:\n```canvas\n" + box("c1")); read(writing: true)
+        XCTAssertEqual(marks("m1"), [.card("Claude is drawing")])
+        read()
+        XCTAssertEqual(marks("m1"), [.note("Claude’s drawing couldn’t be read.")], "it was stopped")
+        chat[3] = message("assistant", "m1", block(box("c1"), box("c2", x: 300)) + "\nAnd\n" + block(box("c3", x: 500))); read()
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 3 things")], "one for the whole message")
+        read(); restart(); read()
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 3 things")])
+
+        ask("r2"); answer("m2", block(#"{"do":"change","id":"c1","words":"Mac"}"#, #"{"do":"remove","id":"c2"}"#, box("1"), box("c1"))); read()
+        XCTAssertEqual(marks("m1"), [.line("Drew on the canvas")])
+        XCTAssertEqual(marks("m2"), [.card("Claude drew 1 thing. 2 changes didn’t fit.")])
+        XCTAssertEqual(marks("m0"), [.note("Claude drew on a canvas.")])
+        answer("m3", block(#"{"do":"add"}"#)); read()
+        XCTAssertEqual(marks("m3"), [.card("1 change didn’t fit.")])
+        answer("m4", block(#"{"do":"remove","id":"c1"}"#)); read()
+        XCTAssertEqual(marks("m4"), [.card("Claude changed the canvas")])
+
+        answer("m5", block("{broken")); read()
+        XCTAssertEqual(marks("m5"), [.note("Claude’s drawing couldn’t be read.")])
+        XCTAssertEqual(marks("m4"), [.card("Claude changed the canvas")], "that one drew nothing")
+        restart(); read()
+        XCTAssertEqual(marks("m5"), [.note("Claude’s drawing couldn’t be read.")])
+        answer("m6", block("{broken") + "\n" + block(box("c6"))); read()
+        XCTAssertEqual(marks("m6"), [.card("Claude drew 1 thing"), .note("Claude’s drawing couldn’t be read.")])
+        XCTAssertEqual(marks("ask-r1"), [])
+
+        canvas.clear()
+        XCTAssertEqual(marks("m1") + marks("m6"), [.note("Claude drew on a canvas."), .note("Claude drew on a canvas.")])
+        canvas.stepBack()
+        XCTAssertEqual(marks("m1") + marks("m6").prefix(1), [.line("Drew on the canvas"), .card("Claude drew 1 thing")])
+    }
+
+    func testTheCardKnowsWhatTheAgentHasNotSeen() {
+        canvas.sent("message", as: "r1"); ask("r1"); answer("m1", block(box("c1"))); read()
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 1 thing")])
+        canvas.press(.box)
+        XCTAssertEqual(marks("m1"), [.card("Claude hasn’t seen your changes")])
+        restart(); read()
+        XCTAssertEqual(marks("m1"), [.card("Claude hasn’t seen your changes")])
+        canvas.sent("next", as: "r2")
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 1 thing")])
+        canvas.takeBack()
+        XCTAssertEqual(marks("m1"), [.card("Claude hasn’t seen your changes")])
+        canvas.sent("next", as: "r3"); canvas.stepBack()
+        XCTAssertEqual(marks("m1"), [.card("Claude hasn’t seen your changes")])
+    }
+
+    func testANewDrawingAppearsOneAfterTheOther() {
+        canvas.isStill = { false }
+        canvas.sent("message", as: "r1"); ask("r1")
+        answer("m1", block(box("c1", x: 100), box("c2", x: 300), box("c3", x: 500), #"{"do":"add","kind":"words","id":"c4","x":10,"y":10,"words":"All"}"#)); read()
+        XCTAssertEqual(drawn, ["c1", "c2", "c3", "c4"], "the canvas has them at once")
+        XCTAssertEqual(canvas.visible.map(\.id), ["1"])
+        XCTAssertEqual(marks("m1"), [.card("Claude is drawing")])
+        var seen: [String] = []
+        let start = Date()
+        while canvas.isAgentDrawing, Date() < start + 5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if let last = canvas.visible.last?.id, last != seen.last { seen.append(last) }
+        }
+        XCTAssertEqual(seen, ["1", "c1", "c2", "c3", "c4"])
+        XCTAssertEqual(Date().timeIntervalSince(start), 0.6, accuracy: 0.25)
+        XCTAssertEqual(marks("m1"), [.card("Claude drew 4 things")])
+
+        // Many of them take two seconds, and Clear ends it.
+        ask("r2"); answer("m2", block((10...59).map { box("c\($0)") }.joined(separator: "\n"))); read()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(canvas.visible.count, 17, accuracy: 3)
+        canvas.clear()
+        XCTAssertFalse(canvas.isAgentDrawing)
+        XCTAssertEqual(canvas.visible, [])
+
+        // An answer from before the chat was opened is just there.
+        canvas.sent("next", as: "r3"); ask("r3"); read()
+        restart(); canvas.isStill = { false }
+        answer("m3", block(box("c3"))); read()
+        XCTAssertFalse(canvas.isAgentDrawing)
+        XCTAssertEqual(marks("m3"), [.card("Claude drew 1 thing")])
+        answer("m4", block(box("c4"))); read()
+        XCTAssertTrue(canvas.isAgentDrawing)
+        canvas.isStill = { true }
+        canvas.show(nil); canvas.show(id); read()
+        answer("m5", block(box("c5"))); read()
+        XCTAssertFalse(canvas.isAgentDrawing, "with less motion they come together")
+    }
+
+    func testTheCardShowsWhatIsOnThePaper() {
+        func part(_ things: CanvasThing...) -> CGRect { CanvasSheet(things: things, height: 650).part }
+        func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CanvasThing {
+            var thing = CanvasThing(.box, id: "1")
+            (thing.x, thing.y, thing.w, thing.h) = (x, y, w, h)
+            return thing
+        }
+        XCTAssertEqual(part(), CGRect(x: 0, y: 0, width: 1000, height: 600))
+        XCTAssertEqual(part(box(100, 100, 100, 80)), CGRect(x: 150 - 277.5, y: 140 - 166.5, width: 555, height: 333), "not too near")
+        XCTAssertEqual(part(box(10, 100, 100, 80), box(890, 100, 100, 80)), CGRect(x: -20, y: 140 - 312, width: 1040, height: 624))
+        XCTAssertEqual(part(box(100, 0, 100, 540)), CGRect(x: 150 - 500, y: -30, width: 1000, height: 600), "a high one fits too")
     }
 
     // MARK: - In the chat's text

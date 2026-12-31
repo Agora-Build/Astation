@@ -38,7 +38,9 @@ final class CanvasTests: XCTestCase {
     }
 
     private func made(_ store: EarlierMessages) -> OpenCanvas {
-        OpenCanvas(store: store) { [unowned self] in Date(timeIntervalSince1970: Double(time) / 1000) }
+        let canvas = OpenCanvas(store: store) { [unowned self] in Date(timeIntervalSince1970: Double(time) / 1000) }
+        canvas.isStill = { true }
+        return canvas
     }
 
     private var things: [CanvasThing] { canvas.canvas.things }
