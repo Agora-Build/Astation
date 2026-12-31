@@ -286,9 +286,13 @@ class PreviewGateway implements AstationGateway {
   String? openedPicture;
   String? openRefusal;
 
+  /// The phone answers once it completes.
+  Completer<void>? openAnswer;
+
   @override
   Future<String?> openFile(String id) async {
     openedFiles.add(id);
+    await openAnswer?.future;
     if (openRefusal case final why?) {
       throw GatewayFailure('file_unavailable', why);
     }

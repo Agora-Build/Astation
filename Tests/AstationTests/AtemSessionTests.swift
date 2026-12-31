@@ -3553,7 +3553,7 @@ final class ChatFileSenderTests: XCTestCase {
 
     func testAFileThatIsNotSentLeavesNothing() throws {
         keepsPicturesHere()
-        let copy = try file("a.txt", 10, isCopy: true), own = try file("b.txt", 10)
+        let copy = try file("a.txt", 10, isCopy: true), own = try file("b.txt", 11)
         for file in [copy, own] { ChatPictures.keep(file) }
         copy.discard()
         XCTAssertNil(ChatPictures.original(copy.id))
@@ -3567,15 +3567,63 @@ final class ChatFileSenderTests: XCTestCase {
     func testANameIsNeverAPath() throws {
         keepsPicturesHere()
         let url = try file("a.txt", 10).url
-        for name in ["../../up.txt", "/etc/hosts", "..", ".", "/", "", "a b.txt", ".env", String(repeating: "é", count: 200)] {
+        for name in ["../../up.txt", "/etc/hosts", "..", ".", "/", "", "a b.txt", ".env", ".DS_Store", String(repeating: "é", count: 200)] {
             let file = try ChatFileDraft(url, name: name)
             ChatPictures.keep(file)
             let kept = try XCTUnwrap(ChatPictures.original(file.id), name)
-            XCTAssertEqual(kept.deletingLastPathComponent().lastPathComponent, file.id, name)
+            XCTAssertEqual(kept.deletingLastPathComponent().lastPathComponent, file.digest, name)
             XCTAssertEqual(try Data(contentsOf: kept).count, 10, name)
-            if name == "a b.txt" || name == ".env" { XCTAssertEqual(kept.lastPathComponent, name) }
+            if ["a b.txt", ".env", ".DS_Store"].contains(name) { XCTAssertEqual(kept.lastPathComponent, name) }
         }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["a.txt", "chat-originals"], "nothing beside it")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["a.txt", "chat-originals", "chat-records"],
+            "nothing beside it")
+    }
+
+    private var contents: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("chat-originals").path)) ?? []
+    }
+
+    func testTheSameFileIsHereOnce() throws {
+        keepsPicturesHere()
+        let notes = try file("notes.txt", 10), again = try ChatFileDraft(notes.url), other = try file("copy.log", 10)
+        for file in [notes, again, other] { ChatPictures.keep(file) }
+        XCTAssertEqual(contents, [notes.digest])
+        let kept = try [notes, again, other].map { try XCTUnwrap(ChatPictures.original($0.id)) }
+        XCTAssertEqual(kept.map(\.lastPathComponent), ["notes.txt", "notes.txt", "copy.log"])
+        let onDisk = try kept.map { try $0.resourceValues(forKeys: [.fileContentIdentifierKey]).fileContentIdentifier }
+        XCTAssertNotNil(onDisk[0])
+        XCTAssertEqual(Set(onDisk).count, 1, "its two names share their room")
+        XCTAssertNotNil(ChatPictures.content(notes.digest))
+        XCTAssertNil(ChatPictures.content(try file("else.txt", 11).digest))
+
+        notes.discard()
+        ChatPictures.rename(other.id, to: "new")
+        for id in [notes.id, other.id] { XCTAssertNil(ChatPictures.original(id)) }
+        XCTAssertEqual(ChatPictures.original(again.id), kept[1])
+        again.discard()
+        XCTAssertEqual(try ChatPictures.original("new").map { try Data(contentsOf: $0) }, try Data(contentsOf: other.url))
+        XCTAssertEqual(ChatPictures.content(notes.digest)?.lastPathComponent, "copy.log")
+        ChatPictures.remove("new")
+        XCTAssertEqual(contents, [], "with its last message")
+        XCTAssertNil(ChatPictures.content(notes.digest))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: notes.url.path), "the owner's file stays")
+    }
+
+    func testAFileGoes7DaysAfterItsNewestMessage() throws {
+        keepsPicturesHere()
+        let old = try file("notes.txt", 10), new = try ChatFileDraft(old.url), day: TimeInterval = 86_400
+        ChatPictures.keep(old)
+        for kept in ["chat-originals/" + old.digest, "chat-records/" + old.id] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-5 * day)],
+                ofItemAtPath: folder.appendingPathComponent(kept).path)
+        }
+        ChatPictures.keep(new)
+        ChatPictures.removeOld(now: Date().addingTimeInterval(3 * day))
+        XCTAssertNil(ChatPictures.original(old.id))
+        XCTAssertNotNil(ChatPictures.original(new.id))
+        ChatPictures.removeOld(now: Date().addingTimeInterval(8 * day))
+        XCTAssertNil(ChatPictures.original(new.id))
+        XCTAssertEqual(contents, [])
     }
 
     func testTheMessageGoesOnceTheHostHasEveryFile() throws {

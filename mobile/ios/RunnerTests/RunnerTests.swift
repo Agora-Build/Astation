@@ -607,11 +607,19 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: files[2]), sent, "the whole one")
 
     XCTAssertTrue(PhoneFilePreview.open(shot.id, from: shown[0]), "tapped twice, it opens once")
+    // Another message has the same picture.
+    let again = try await picker.add(sent, name: "again.png").get()
+    let kept = try [shot, again].map { try XCTUnwrap(ChatPictures.original($0.id)) }
+    XCTAssertEqual(kept.map(\.lastPathComponent), ["shot.png", "again.png"])
+    XCTAssertEqual(Set(kept.map { $0.deletingLastPathComponent().lastPathComponent }), [shot.digest], "it is here once")
+    again.discard()
+    XCTAssertTrue(PhoneFilePreview.open(shot.id, from: presenter))
+
     notes.discard()
     for id in [notes.id, UUID().uuidString.lowercased()] { XCTAssertFalse(PhoneFilePreview.open(id, from: presenter)) }
     ChatPictures.removeOld(now: Date().addingTimeInterval(8 * 86_400))
     XCTAssertFalse(PhoneFilePreview.open(shot.id, from: presenter))
-    XCTAssertEqual(shown.count, 3)
+    XCTAssertEqual(shown.count, 4)
   }
 
   func testFlutterGetsTheMessagesAndTheirFiles() throws {

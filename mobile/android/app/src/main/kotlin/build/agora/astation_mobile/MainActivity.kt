@@ -1250,10 +1250,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun dropFiles(ids: List<String>) = ids.mapNotNull(pickedFiles::remove).forEach {
-        it.file.delete()
-        filePicker.pictures.remove(it.id)
-    }
+    private fun dropFiles(ids: List<String>) = ids.mapNotNull(pickedFiles::remove).forEach { filePicker.pictures.remove(it.id) }
 
     /** The connection to the host of a message with files. */
     private fun fileHost(id: String) = fileSender.messages.find { it.id == id }?.let { agentWorkspaces[it.target.host] }

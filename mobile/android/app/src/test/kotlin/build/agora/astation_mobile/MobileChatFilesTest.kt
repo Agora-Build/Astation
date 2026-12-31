@@ -33,9 +33,9 @@ class MobileChatFilesTest {
         var changes = 0
         /** What it keeps of the files. */
         var pictures: MobileChatPictures? = null
-        val sender = MobileChatFileSender(PIECE, { time }, { file, id ->
-            renamed += file.id to id
-            pictures?.rename(file, id) ?: file.copy(id = id)
+        val sender = MobileChatFileSender(PIECE, { time }, { old, new ->
+            renamed += old to new
+            pictures?.rename(old, new)
         }, { changes++ }, { progress += it.percent })
         val message get() = sender.messages.first()
 
@@ -246,7 +246,7 @@ class MobileChatFilesTest {
         val text = pictures.keep(file("notes.txt", 10))
         assertEquals("small", File(requireNotNull(pictures.path(picture.id))).readText())
         assertNull(pictures.path(text.id))
-        pictures.rename(picture, "new")
+        pictures.rename(picture.id, "new")
         assertNull(pictures.path(picture.id))
         val now = System.currentTimeMillis()
         pictures.removeOld(now + 6 * 86_400_000L)
@@ -261,14 +261,17 @@ class MobileChatFilesTest {
     }
 
     private fun kept(small: (File) -> ByteArray? = { "small".toByteArray() }) =
-        MobileChatPictures(File(folder.root, "pictures"), File(folder.root, "originals"), small)
+        MobileChatPictures(folder.root, small)
+
+    private val originals by lazy { File(folder.root, "chat-originals") }
 
     /** What another app is given, or the picture that Astation shows itself. */
-    private fun MobileChatPictures.opened(id: String): Pair<File?, String?> {
-        var given: File? = null
-        val picture = open(id) { given = it }
+    private fun MobileChatPictures.opened(id: String): Pair<Given?, String?> {
+        var given: Given? = null
+        val picture = open(id) { file, name, type -> given = Given(file, name, type) }
         return given to picture
     }
+    private data class Given(val file: File, val name: String, val type: String)
 
     private val gone = "This file isn’t on this phone."
 
@@ -277,8 +280,8 @@ class MobileChatFilesTest {
         val host = Host().also { it.pictures = pictures }
         val text = pictures.keep(file("notes.txt", 300_000))
         val shot = pictures.keep(file("shot.png", 10))
-        assertEquals("moved, not copied", listOf("originals", "pictures"), folder.root.list()?.sorted())
-        assertEquals("before it is sent", text.file to null, pictures.opened(text.id))
+        assertEquals("moved, not copied", listOf("chat-originals", "chat-pictures", "chat-records"), folder.root.list()?.sorted())
+        assertEquals("before it is sent", Given(text.file, "notes.txt", "text/plain") to null, pictures.opened(text.id))
         assertEquals(null to shot.file.path, pictures.opened(shot.id))
 
         host.sender.send("Look at these", listOf(text, shot), target, host)
@@ -292,45 +295,100 @@ class MobileChatFilesTest {
         assertEquals(gone, refusal { pictures.opened(text.id) })
         val (given, _) = pictures.opened(sent.first().id)
         assertEquals("notes.txt", given?.name)
-        assertArrayEquals("as it was sent", bytes(300_000), given?.readBytes())
+        assertArrayEquals("as it was sent", bytes(300_000), given?.file?.readBytes())
 
         val now = System.currentTimeMillis()
         pictures.removeOld(now + 6 * 86_400_000L)
         assertEquals(given, pictures.opened(sent.first().id).first)
         pictures.removeOld(now + 8 * 86_400_000L)
         for (file in sent) assertEquals(gone, refusal { pictures.opened(file.id) })
-        assertEquals("nothing stays", 0, File(folder.root, "originals").list()?.size)
+        for (kept in folder.root.listFiles().orEmpty()) assertEquals("nothing stays", 0, kept.list()?.size)
         for (other in listOf(UUID.randomUUID().toString(), "")) assertEquals("from another phone", gone, refusal { pictures.opened(other) })
     }
 
     @Test fun aFileThatIsNotSentLeavesNothing() {
         val pictures = kept()
         val shot = pictures.keep(file("shot.png", 10))
-        val text = pictures.keep(file("notes.txt", 10))
+        val text = pictures.keep(file("notes.txt", 11))
         pictures.remove(shot.id)
         assertNull(pictures.path(shot.id))
         assertEquals(gone, refusal { pictures.opened(shot.id) })
-        assertEquals(text.file, pictures.opened(text.id).first)
+        assertEquals(text.file, pictures.opened(text.id).first?.file)
         pictures.removeOriginals()
         assertEquals("signed out", gone, refusal { pictures.opened(text.id) })
-        assertEquals(listOf("pictures"), folder.root.list()?.toList())
+        assertEquals(listOf("chat-pictures"), folder.root.list()?.toList())
+    }
+
+    @Test fun theSameFileIsHereOnce() {
+        val pictures = kept()
+        val notes = pictures.keep(file("notes.txt", 10))
+        val again = pictures.keep(file("notes.txt", 10))
+        val other = pictures.keep(file("copy.log", 10))
+        assertEquals(listOf(notes.digest), originals.list()?.toList())
+        assertEquals("sent from there too", setOf(File(File(originals, notes.digest), "notes.txt")), setOf(notes.file, again.file, other.file))
+        assertEquals(listOf("chat-originals", "chat-records"), folder.root.list()?.sorted())
+        assertEquals(notes.file, pictures.content(notes.digest))
+        assertNull(pictures.content(file("else.txt", 11).digest))
+
+        pictures.remove(notes.id)
+        pictures.rename(other.id, "new")
+        for (id in listOf(notes.id, other.id)) assertEquals(gone, refusal { pictures.opened(id) })
+        assertEquals("notes.txt", pictures.opened(again.id).first?.name)
+        pictures.remove(again.id)
+        val left = pictures.opened("new").first
+        assertEquals("its own name", "copy.log", left?.name)
+        assertArrayEquals(bytes(10), left?.file?.readBytes())
+        pictures.remove("new")
+        assertEquals("with its last message", 0, originals.list()?.size)
+        assertNull(pictures.content(notes.digest))
+    }
+
+    @Test fun aFileGoes7DaysAfterItsNewestMessage() {
+        val pictures = kept()
+        val old = pictures.keep(file("notes.txt", 10))
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+        for (kept in listOf(File(originals, old.digest), File(folder.root, "chat-records/${old.id}"))) assertTrue(kept.setLastModified(now - 5 * day))
+        val new = pictures.keep(file("notes.txt", 10))
+        pictures.removeOld(now + 3 * day)
+        assertEquals(gone, refusal { pictures.opened(old.id) })
+        assertEquals(new.file, pictures.opened(new.id).first?.file)
+        pictures.removeOld(now + 8 * day)
+        assertEquals(gone, refusal { pictures.opened(new.id) })
+        assertEquals(0, originals.list()?.size)
+    }
+
+    @Test fun aMessageThatIsGivenUpTakesNoFileFromAnother() {
+        val pictures = kept()
+        val host = Host()
+        val sent = pictures.keep(file("notes.txt", 10))
+        host.sender.send("text", listOf(pictures.keep(file("notes.txt", 10))), target, host)
+        host.sender.clear()
+        assertArrayEquals(bytes(10), pictures.opened(sent.id).first?.file?.readBytes())
+    }
+
+    @Test fun aFileOpensAsWhatItWasPickedAsWhenItsEndingSaysNothing() {
+        val pictures = kept()
+        for ((name, type) in listOf("report" to "application/pdf", "report.v2" to "application/pdf", "a.txt" to "text/plain")) {
+            val file = pictures.keep(copies.copy(name, null, "application/pdf") { ByteArrayInputStream(bytes(3)) })
+            assertEquals(name to type, pictures.opened(file.id).first?.let { it.name to it.type })
+        }
     }
 
     @Test fun aNameIsNeverAPath() {
         val pictures = kept()
-        val place = File(folder.root, "originals")
         for ((name, shown) in listOf("../../up.txt" to "up.txt", "/etc/hosts" to "hosts", ".." to "File", "." to "File", "" to "File", "a b.txt" to "a b.txt")) {
-            val picked = copies.copy(name, null, null) { ByteArrayInputStream(bytes(3)) }
-            val file = pictures.keep(picked)
-            assertEquals(File(File(place, file.id), shown), file.file)
-            assertEquals(file.file, pictures.opened(file.id).first)
+            val file = pictures.keep(copies.copy(name, null, null) { ByteArrayInputStream(bytes(3)) })
+            assertEquals(File(File(originals, file.digest), shown), file.file)
+            assertEquals(shown, pictures.opened(file.id).first?.name)
+            pictures.remove(file.id)
         }
-        assertEquals("nothing beside it", listOf("originals"), folder.root.list()?.toList())
+        assertEquals("nothing beside it", listOf("chat-originals", "chat-records"), folder.root.list()?.sorted())
     }
 
     @Test fun otherAppsReachOnlyTheseFolders() {
         val shared = Regex("path=\"([^\"]*)\"").findAll(File("src/main/res/xml/chat_file_paths.xml").readText()).map { it.groupValues[1] }
-        assertEquals(listOf(MobileChatFilePicker.FOLDER + "/", MobileChatFilePicker.ORIGINALS + "/"), shared.toList())
+        assertEquals(listOf(MobileChatFilePicker.FOLDER + "/", MobileChatPictures.ORIGINALS + "/"), shared.toList())
     }
 
     @Test fun onlyFilesArePastedAsFiles() {
@@ -1051,7 +1109,6 @@ class MobileChatFilesTest {
         host.sender.clear()
         host.answer()
         assertTrue(host.sender.messages.isEmpty())
-        assertFalse(file.file.exists())
         assertEquals("nothing goes on", 1, host.asked.size)
     }
 

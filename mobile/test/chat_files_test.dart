@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/chat_files.dart';
@@ -532,11 +534,14 @@ void main() {
       _picked(_file('a', name: 'sign-in.png', type: 'image/png')),
     ]);
     gateway.openedPicture = '/no/such/sign-in.png';
-    final card = find.bySemanticsLabel('Open sign-in.png');
-    final tap = tester.widget<Semantics>(card).properties.onTap!;
-    // The second comes before the phone has answered the first.
-    tap();
-    tap();
+    // Two taps, and both answers come before the first page opens.
+    final answer = gateway.openAnswer = Completer();
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.bySemanticsLabel('Open sign-in.png'));
+      await tester.pump();
+    }
+    expect(gateway.openedFiles, ['a', 'a']);
+    answer.complete();
     await tester.pumpAndSettle();
     expect(find.byType(PicturePage), findsOneWidget);
     expect(

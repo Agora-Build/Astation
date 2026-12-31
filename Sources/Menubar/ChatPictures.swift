@@ -2,13 +2,19 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Copies of the files sent from this device, by their ID: a small one of a picture, which the chat shows, and the whole
-/// file, to open it. The host doesn't give a file back, so another device shows its name only.
+/// The files sent from this device, by their ID: a small copy of a picture, which the chat shows, and the whole file, to
+/// open it. The same file is here once, however many messages have it. The host doesn't give a file back, so another device
+/// shows its name only.
 enum ChatPictures {
     /// Of the small copies.
     static var folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("chat-pictures")
-    /// Each whole file has a folder of its ID, and there its own name.
+    /// Each whole file has a folder of its digest, and there every name it was sent with.
     private static var originals: URL { folder.deletingLastPathComponent().appendingPathComponent("chat-originals") }
+    /// Which of them an ID is.
+    private static var records: URL { folder.deletingLastPathComponent().appendingPathComponent("chat-records") }
+    private struct Record: Codable { let digest, name: String }
+    /// One file may come in the background while another goes.
+    private static let lock = NSLock()
 
     /// Makes them; not for the main thread. A file that isn't a picture this device can read makes no small one.
     static func keep(_ file: ChatFileDraft) {
@@ -25,17 +31,46 @@ enum ChatPictures {
     }
 
     private static func keepOriginal(_ file: ChatFileDraft) {
-        let place = originals.appendingPathComponent(file.id)
         // A name is never a path.
         let name = (file.name as NSString).lastPathComponent
-        let copy = place.appendingPathComponent(["", "/", ".", ".."].contains(name) ? "File" : name)
-        do {
-            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-            // APFS clones it, so it takes no more room.
-            try FileManager.default.copyItem(at: file.url, to: copy)
-            // It stays as it was sent, whatever app opens it. A file locked in the Finder couldn't be removed.
-            try FileManager.default.setAttributes([.immutable: false, .posixPermissions: 0o444], ofItemAtPath: copy.path)
-        } catch { try? FileManager.default.removeItem(at: place) }
+        let record = Record(digest: file.digest, name: ["", "/", ".", ".."].contains(name) ? "File" : name)
+        let copy = path(record), place = copy.deletingLastPathComponent(), manager = FileManager.default
+        lock.withLock {
+            do {
+                let known = content(file.digest)
+                if known == nil {
+                    try? manager.removeItem(at: place)
+                    try manager.createDirectory(at: place, withIntermediateDirectories: true)
+                }
+                if !manager.fileExists(atPath: copy.path) {
+                    // APFS clones it, so neither it nor another name for it takes more room.
+                    try manager.copyItem(at: known ?? file.url, to: copy)
+                    // It stays as it was sent, whatever app opens it. A file locked in the Finder couldn't be removed.
+                    try manager.setAttributes([.immutable: false, .posixPermissions: 0o444], ofItemAtPath: copy.path)
+                }
+                // Its 7 days start again.
+                try manager.setAttributes([.modificationDate: Date()], ofItemAtPath: place.path)
+                try manager.createDirectory(at: records, withIntermediateDirectories: true)
+                try JSONEncoder().encode(record).write(to: records.appendingPathComponent(file.id))
+            } catch { if content(file.digest) == nil { try? manager.removeItem(at: place) } }
+        }
+    }
+
+    private static func path(_ record: Record) -> URL {
+        originals.appendingPathComponent(record.digest).appendingPathComponent(record.name)
+    }
+
+    private static func record(_ fileID: String) -> Record? {
+        (try? Data(contentsOf: records.appendingPathComponent(fileID))).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
+    }
+
+    private static func named(_ digest: String) -> [Record] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: records.path)) ?? []).compactMap(record).filter { $0.digest == digest }
+    }
+
+    /// The file with this digest, whatever its name, if this device has it.
+    static func content(_ digest: String) -> URL? {
+        named(digest).map(path).first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// The small copy.
@@ -44,34 +79,43 @@ enum ChatPictures {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// The whole file.
+    /// The whole file, under its own name.
     static func original(_ fileID: String) -> URL? {
-        let place = originals.appendingPathComponent(fileID)
-        // The Finder may leave its own file there.
-        return (try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil))?
-            .first { $0.lastPathComponent != ".DS_Store" }
+        record(fileID).map(path).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
     static func rename(_ old: String, to new: String) {
-        for folder in [folder, originals] {
-            try? FileManager.default.moveItem(at: folder.appendingPathComponent(old), to: folder.appendingPathComponent(new))
+        lock.withLock {
+            for folder in [folder, records] {
+                try? FileManager.default.moveItem(at: folder.appendingPathComponent(old), to: folder.appendingPathComponent(new))
+            }
         }
     }
 
+    /// The whole file stays as long as another ID has it.
     static func remove(_ fileID: String) {
-        for folder in [folder, originals] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(fileID)) }
+        try? FileManager.default.removeItem(at: path(fileID))
+        lock.withLock {
+            guard let digest = record(fileID)?.digest else { return }
+            try? FileManager.default.removeItem(at: records.appendingPathComponent(fileID))
+            if named(digest).isEmpty { try? FileManager.default.removeItem(at: originals.appendingPathComponent(digest)) }
+        }
     }
 
     /// Another account is on this device, or none.
-    static func removeOriginals() { try? FileManager.default.removeItem(at: originals) }
+    static func removeOriginals() {
+        lock.withLock { for folder in [records, originals] { try? FileManager.default.removeItem(at: folder) } }
+    }
 
     /// Hosts let the files go after 7 days, and so does this device.
     static func removeOld(now: Date = Date()) {
-        for folder in [folder, originals] {
-            for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-                guard let made = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                      now.timeIntervalSince(made) > 7 * 86_400 else { continue }
-                try? FileManager.default.removeItem(at: url)
+        lock.withLock {
+            for folder in [folder, records, originals] {
+                for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                    guard let made = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                          now.timeIntervalSince(made) > 7 * 86_400 else { continue }
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
     }
