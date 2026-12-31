@@ -262,19 +262,20 @@ struct ApprovalRequestCard: View {
     }
 
     var body: some View {
+        let words = ToolWords(entry.request.tool, entry.request.summary)
         VStack(alignment: .leading, spacing: inChat ? 8 : 10) {
             HStack {
-                Text(inChat ? entry.request.tool == "Bash" ? "Approve this command?" : "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
+                Text(inChat ? entry.request.tool == "Bash" ? "Approve this command?" : "\(entry.provider.capitalized) asks to use \(words.name)"
                     : "\(entry.provider.capitalized) on \(entry.host)").font(.headline)
                 Spacer()
-                if !inChat { Text(entry.request.tool).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                if !inChat { Text(words.name).font(.caption.monospaced()).foregroundStyle(.secondary) }
             }
             if inChat {
-                if !entry.request.summary.isEmpty {
-                    Text(entry.request.summary).font(.callout.monospaced()).textSelection(.enabled)
+                if !words.detail.isEmpty {
+                    Text(words.detail).font(.callout.monospaced()).textSelection(.enabled)
                 }
             } else {
-                Text(entry.request.summary.isEmpty ? "Permission requested" : entry.request.summary).textSelection(.enabled)
+                Text(words.detail.isEmpty ? "Permission requested" : words.detail).textSelection(.enabled)
             }
             if !inChat || !entry.canAnswer { Text(entry.status).font(.caption).foregroundStyle(.secondary) }
             if entry.canAnswer {

@@ -441,6 +441,7 @@ struct ApprovalBannerView: View {
     let dismiss: () -> Void
     var body: some View {
         let isAsk = entry.request.isAsk
+        let words = ToolWords(entry.request.tool, entry.request.summary)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: isAsk ? AskText.symbol(isPlan: entry.request.plan != nil) : "bell.badge.fill").foregroundStyle(.tint)
@@ -449,7 +450,8 @@ struct ApprovalBannerView: View {
                 Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss alert")
             }
             Text("\(entry.provider.capitalized) on \(entry.host)").font(.subheadline)
-            Text(isAsk ? entry.title : entry.request.summary.isEmpty ? entry.request.tool : entry.request.summary).lineLimit(2)
+            Text(isAsk ? entry.title : words.detail.isEmpty ? words.name
+                : words.name == entry.request.tool ? words.detail : words.name + "\n" + words.detail).lineLimit(2)
             HStack { Spacer(); Button(isAsk ? "Open Chat" : "Review request", action: review).buttonStyle(.borderedProminent) }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))

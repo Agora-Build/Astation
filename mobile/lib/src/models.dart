@@ -630,23 +630,55 @@ class ApprovalRequest {
       state == ApprovalState.pending &&
       (expiresAt == null || now.isBefore(expiresAt!));
   String get key => '${target.key}:$id';
-  factory ApprovalRequest.fromJson(Map<String, Object?> json) =>
-      ApprovalRequest(
-        id: _string(json, 'id'),
-        target: AgentTarget.fromJson(_object(json['target'])),
-        summary: _string(json, 'summary'),
-        command: _string(json, 'command', empty: true),
-        expiresAt: _optionalDate(json['expiresAt']),
-        reviewId: _string(json, 'reviewId'),
-        canAnswer: _bool(json, 'canAnswer'),
-        receipt: json['receipt'] == null
-            ? null
-            : ChatRequestStatus.fromJson(_object(json['receipt'])),
-        state: _enum(json, 'state', ApprovalState.values),
-        rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
-        closeReason: json['closeReason'] as String?,
-        ask: Ask.fromJson(json),
+  factory ApprovalRequest.fromJson(Map<String, Object?> json) {
+    final words = toolWords(
+      _string(json, 'summary'),
+      _string(json, 'command', empty: true),
+    );
+    return ApprovalRequest(
+      id: _string(json, 'id'),
+      target: AgentTarget.fromJson(_object(json['target'])),
+      summary: words.name,
+      command: words.detail,
+      expiresAt: _optionalDate(json['expiresAt']),
+      reviewId: _string(json, 'reviewId'),
+      canAnswer: _bool(json, 'canAnswer'),
+      receipt: json['receipt'] == null
+          ? null
+          : ChatRequestStatus.fromJson(_object(json['receipt'])),
+      state: _enum(json, 'state', ApprovalState.values),
+      rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
+      closeReason: json['closeReason'] as String?,
+      ask: Ask.fromJson(json),
+    );
+  }
+}
+
+/// An MCP server's tool in words: `mcp__atem_agora_docs_mcp__search_docs` is
+/// "Agora Docs MCP", and "Search docs" below what it was asked. Any other tool
+/// stays as it is. The twin of the Mac's `ToolWords`.
+({String name, String detail}) toolWords(String tool, String summary) {
+  List<String> split(String text) =>
+      text.split(RegExp('[_-]')).where((word) => word.isNotEmpty).toList();
+  String capital(String text) => text[0].toUpperCase() + text.substring(1);
+  final parts = tool.split('__');
+  if (parts.length > 2 && parts.first == 'mcp') {
+    // Atem's own mark on the servers it gives an agent.
+    final server = split(parts[1].replaceFirst(RegExp('^atem[_-]'), ''));
+    final use = split(parts.skip(2).join('_'));
+    if (server.isNotEmpty && use.isNotEmpty) {
+      return (
+        name: server
+            .map((word) => word.toLowerCase() == 'mcp' ? 'MCP' : capital(word))
+            .join(' '),
+        detail: [
+          if (summary.isNotEmpty && summary != tool) summary,
+          capital(use.join(' ')),
+        ].join('\n'),
       );
+    }
+  }
+  return (name: tool, detail: summary);
 }
 
 @immutable
@@ -654,10 +686,13 @@ class ToolActivity {
   const ToolActivity({required this.title, required this.detail});
   final String title;
   final String detail;
-  factory ToolActivity.fromJson(Map<String, Object?> json) => ToolActivity(
-    title: _string(json, 'title'),
-    detail: _string(json, 'detail', empty: true),
-  );
+  factory ToolActivity.fromJson(Map<String, Object?> json) {
+    final words = toolWords(
+      _string(json, 'title'),
+      _string(json, 'detail', empty: true),
+    );
+    return ToolActivity(title: words.name, detail: words.detail);
+  }
 }
 
 /// A file of a message, or one picked for the next.

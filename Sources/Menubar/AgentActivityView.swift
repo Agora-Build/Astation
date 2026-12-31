@@ -344,7 +344,7 @@ extension AgentChatWire {
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
         if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.withoutCanvasList(\.name).map(\.name).joined(separator: "\n"), fromAgent: false) }
         let tools = shown.parts.map {
-            AskOutcome($0, agent: "")?.text ?? [$0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n")
+            AskOutcome($0, agent: "")?.text ?? [$0.toolWords.name, $0.toolWords.detail].filter { !$0.isEmpty }.joined(separator: "\n")
         }
         return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
     }
@@ -532,10 +532,11 @@ private struct AgentActivityMessageView: View, Equatable {
     }
 
     private func tool(_ part: AgentChatPart) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(part.name ?? part.tool ?? "Approval", systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
+        let words = part.toolWords
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(words.name, systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
                 .font(.callout.weight(.medium))
-            if let summary = part.summary { Text(summary).font(.callout.monospaced()) }
+            if !words.detail.isEmpty { Text(words.detail).font(.callout.monospaced()) }
             if let state = part.state {
                 Text(state.replacingOccurrences(of: "_", with: " ").capitalized)
                     .font(.caption).foregroundStyle(.secondary)

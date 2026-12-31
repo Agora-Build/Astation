@@ -331,7 +331,31 @@ extension AgentChatWire {
     }
 }
 
+/// An MCP server's tool in words: `mcp__atem_agora_docs_mcp__search_docs` is “Agora Docs MCP”, and “Search docs” below
+/// what it was asked. Any other tool stays as it is.
+struct ToolWords: Equatable {
+    private(set) var name: String
+    private(set) var detail: String
+
+    init(_ tool: String, _ summary: String) {
+        (name, detail) = (tool, summary)
+        let parts = tool.components(separatedBy: "__")
+        guard parts.count > 2, parts[0] == "mcp" else { return }
+        // Atem's own mark on the servers it gives an agent.
+        let server = Self.split(parts[1].hasPrefix("atem_") || parts[1].hasPrefix("atem-") ? String(parts[1].dropFirst(5)) : parts[1])
+        let use = Self.split(parts.dropFirst(2).joined(separator: "_"))
+        guard !server.isEmpty, !use.isEmpty else { return }
+        name = server.map { $0.lowercased() == "mcp" ? "MCP" : Self.capital($0) }.joined(separator: " ")
+        detail = (summary.isEmpty || summary == tool ? "" : summary + "\n") + Self.capital(use.joined(separator: " "))
+    }
+
+    private static func split(_ text: String) -> [String] { text.split { $0 == "_" || $0 == "-" }.map(String.init) }
+    private static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+}
+
 extension AgentChatPart {
+    var toolWords: ToolWords { ToolWords(name ?? tool ?? "Approval", summary ?? "") }
+
     /// An agent's text, and between it what the agent draws.
     var canvasPieces: [CanvasBlocks.Piece] { kind == "text" ? CanvasBlocks.split(markdown ?? "") : [] }
 }

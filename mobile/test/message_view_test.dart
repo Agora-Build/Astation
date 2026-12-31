@@ -131,6 +131,49 @@ void main() {
     await close();
   });
 
+  test('an MCP server\'s tool reads in words', () {
+    const raw = 'mcp__atem_agora_docs_mcp__algolia_search_index_docs_portal_en';
+    const use = 'Algolia search index docs portal en';
+    for (final (tool, summary, name, detail) in [
+      (raw, raw, 'Agora Docs MCP', use),
+      (raw, '', 'Agora Docs MCP', use),
+      (raw, 'token server', 'Agora Docs MCP', 'token server\n$use'),
+      ('mcp__github__create__issue', '', 'Github', 'Create issue'),
+      ('mcp__atem-portal__list-projects', '', 'Portal', 'List projects'),
+      ('mcp__atem__status', '', 'Atem', 'Status'),
+      ('Bash', 'npm test', 'Bash', 'npm test'),
+      ('mcp__github', '', 'mcp__github', ''),
+      ('mcp____x', 'a', 'mcp____x', 'a'),
+      ('my__mcp__tool', '', 'my__mcp__tool', ''),
+    ]) {
+      final shown = ToolActivity.fromJson({'title': tool, 'detail': summary});
+      expect([shown.title, shown.detail], [name, detail], reason: tool);
+    }
+  });
+
+  testWidgets('what an MCP server was asked stands beside its name', (
+    tester,
+  ) async {
+    final close = await _show(tester, [
+      _message('u', MessageRole.user, 'Search the docs'),
+      _message('a', MessageRole.assistant, 'I will search.', [
+        ToolActivity.fromJson(const {
+          'title': 'mcp__atem_agora_docs_mcp__search_docs',
+          'detail': 'token server',
+        }),
+      ]),
+    ]);
+    final name = find.text('Agora Docs MCP');
+    expect(name, findsOneWidget);
+    expect(tester.getSize(name).height, lessThan(24));
+    final asked = find.textContaining('token server');
+    expect(tester.widget<Text>(asked).maxLines, 1);
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    expect(find.text('token server\nSearch docs'), findsOneWidget);
+    await close();
+  });
+
   testWidgets('a note from Claude Code is a line, not the owner\'s message', (
     tester,
   ) async {
