@@ -8,7 +8,9 @@ final class MadeUpTalk {
     final class Link: RemoteTalkLink {
         var heard: (RemoteTalkReply) -> Void = { _ in }
         var sent: [RemoteTalkRequest] = []
-        func start(about: String, agent: String, chat: String, language: String) { sent.append(.start(about: about, agent: agent, chat: chat, language: language)) }
+        func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
+            sent.append(.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas))
+        }
         func send(_ request: RemoteTalkRequest) { sent.append(request) }
         func stop() { sent.append(.stop) }
         var told: [String] { sent.compactMap { if case .tell(let text) = $0 { text } else { nil } } }

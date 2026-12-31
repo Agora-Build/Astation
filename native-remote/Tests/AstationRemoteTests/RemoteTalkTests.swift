@@ -16,8 +16,8 @@ private final class MadeUpVoice: RemoteTalkVoice {
 private final class MadeUpLink: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     var sent: [RemoteTalkRequest] = []
-    func start(about: String, agent: String, chat: String, language: String) {
-        sent.append(.start(about: about, agent: agent, chat: chat, language: language))
+    func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
+        sent.append(.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas))
     }
     func send(_ request: RemoteTalkRequest) { sent.append(request) }
     func stop() { sent.append(.stop) }
@@ -42,15 +42,38 @@ private final class MadeUpChat: RemoteTalkChat {
 }
 
 @MainActor
+private final class MadeUpCanvas {
+    var isOpen = false
+    var did: [String] = []
+    var result = (drawn: 0, leftOut: 0)
+    var refuses = false
+    /// Flutter answers a moment later.
+    var isSlow = false
+    var waiting: [() -> Void] = []
+    var all: RemoteTalkCanvas {
+        .init(isOpen: { self.isOpen }, see: { then in self.answer { then(#"{"canvas":"It is 1000 wide.","things":[{"id":"1","x":100.5}]}"#) } },
+            draw: { self.did.append($0) }, finish: { then in
+                self.did.append("finish")
+                self.answer { then(self.result.drawn, self.result.leftOut) }
+            }, send: { text in
+                if self.refuses { throw MadeUpChat.Refused() }
+                self.did.append("send \(text)")
+                return "message-9"
+            })
+    }
+    func answer(_ then: @escaping () -> Void) { if isSlow { waiting.append(then) } else { then() } }
+}
+
+@MainActor
 final class RemoteTalkTests: XCTestCase {
-    private var voice = MadeUpVoice(), link = MadeUpLink(), chat = MadeUpChat()
+    private var voice = MadeUpVoice(), link = MadeUpLink(), chat = MadeUpChat(), canvas = MadeUpCanvas()
     private var talk: RemoteTalk!
     private var now = Date(timeIntervalSince1970: 1_000_000)
     private var calls = 0
 
     override func setUp() async throws {
-        (voice, link, chat, calls) = (MadeUpVoice(), MadeUpLink(), MadeUpChat(), 0)
-        talk = RemoteTalk(chat: chat, voice: voice, link: link, now: { [unowned self] in now })
+        (voice, link, chat, canvas, calls) = (MadeUpVoice(), MadeUpLink(), MadeUpChat(), MadeUpCanvas(), 0)
+        talk = RemoteTalk(chat: chat, canvas: canvas.all, voice: voice, link: link, now: { [unowned self] in now })
         talk.start(language: "en-US")
         link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x")))
         link.sent = []
@@ -398,7 +421,150 @@ final class RemoteTalkTests: XCTestCase {
         XCTAssertEqual(link.sent, [.context(about: chat.context.about())])
     }
 
+    // MARK: The canvas
+
+    private func draw(_ call: String, _ changes: RemoteTalkJSON...) { link.heard(.draw(call: call, changes: changes)) }
+    private let box = RemoteTalkJSON.fields(["do": .text("add"), "x": .number(100), "bold": .flag(true)])
+
+    func testItSeesTheCanvasOnceTheOwnerOpensItOrItAsks() {
+        XCTAssertEqual(call(.seeCanvas), .canvas(["canvas": .text("It is 1000 wide."), "things": .list([.fields(["id": .text("1"), "x": .number(100.5)])])]))
+        let known = RemoteTalkRequest.context(about: chat.context.about(), canvas: true)
+        XCTAssertEqual(link.sent.first, known)
+        talk.usesCanvas(); call(.seeCanvas)
+        XCTAssertEqual(link.sent.filter { $0 == known }.count, 1, "said once")
+        chat.context.messages.append(.init(fromAgent: true, at: nil, text: "New."))
+        talk.tick()
+        XCTAssertEqual(link.sent.last, .context(about: chat.context.about(), canvas: true))
+
+        for isOpen in [false, true] {
+            let link = MadeUpLink(), canvas = MadeUpCanvas()
+            canvas.isOpen = isOpen
+            let talk = RemoteTalk(chat: chat, canvas: canvas.all, voice: MadeUpVoice(), link: link)
+            talk.start(language: "en-US")
+            talk.usesCanvas()
+            let start = RemoteTalkRequest.start(about: chat.context.about(), agent: "Claude", chat: "Portal", language: "en-US", canvas: isOpen)
+            XCTAssertEqual(link.sent, [start] + (isOpen ? [] : [.context(about: chat.context.about(), canvas: true)]))
+            talk.end(); talk.usesCanvas()
+            XCTAssertEqual(link.sent.last, .stop)
+        }
+    }
+
+    func testADrawingComesInPiecesAndHasAnEnd() {
+        ai(0, "Look.")
+        draw("draw-1", box)
+        XCTAssertEqual(items, [.voice("Look."), .drawing(.init())])
+        XCTAssertEqual(talk.activity, .drawing)
+        let changes = try? JSONSerialization.jsonObject(with: Data(canvas.did[0].utf8)) as? NSArray
+        XCTAssertEqual(changes, [["do": "add", "x": 100, "bold": true]])
+        user(1, "Good.")
+        draw("draw-1", .nothing, .list([]))
+        canvas.result = (6, 1)
+        link.heard(.call(id: "draw-1", .draw))
+        XCTAssertEqual(link.sent, [.result(call: "draw-1", .drew(drawn: 6, leftOut: 1))])
+        XCTAssertEqual(items, [.voice("Look."), .drawing(.init(isDone: true, drawn: 6, leftOut: 1)), .user("Good.")])
+        XCTAssertEqual(talk.activity, .listening)
+        XCTAssertEqual(canvas.did.count, 3)
+        XCTAssertEqual(call(.draw), .drew(drawn: 0, leftOut: 0), "nothing was drawn for this one")
+
+        // The next one starts before the end of the last.
+        draw("draw-2", box); draw("draw-3", box)
+        XCTAssertEqual(Array(items.suffix(2)), [.drawing(.init(isDone: true, drawn: 6, leftOut: 1)), .drawing(.init())])
+    }
+
+    func testAnInterruptedDrawingEndsByItself() {
+        canvas.result = (2, 0)
+        draw("draw-1", box)
+        now += 4; talk.tick(); draw("draw-1", box)
+        now += 4; talk.tick()
+        XCTAssertEqual(items, [.drawing(.init())])
+        now += 1; talk.tick(); talk.tick()
+        XCTAssertEqual(items, [.drawing(.init(isDone: true, drawn: 2))])
+        XCTAssertEqual(canvas.did.filter { $0 == "finish" }.count, 1)
+        XCTAssertEqual(link.sent, [])
+        // It was only slow.
+        draw("draw-1", box)
+        XCTAssertEqual(items, [.drawing(.init(drawn: 2))])
+        link.heard(.call(id: "draw-1", .draw))
+        XCTAssertEqual(link.sent, [.result(call: "draw-1", .drew(drawn: 4, leftOut: 0))])
+
+        draw("draw-2", box)
+        talk.end()
+        XCTAssertEqual(items.last, .drawing(.init(isDone: true, drawn: 2)))
+        let did = canvas.did.count
+        draw("draw-2", box); link.heard(.call(id: "draw-2", .draw)); call(.seeCanvas)
+        XCTAssertEqual(canvas.did.count, did, "it is over")
+        XCTAssertEqual(link.sent.last, .stop)
+    }
+
+    func testAPhonesCanvasAnswersAMomentLater() {
+        canvas.isSlow = true
+        canvas.result = (3, 0)
+        draw("draw-1", box)
+        now += 6; talk.tick(); talk.tick()
+        XCTAssertEqual(canvas.did.filter { $0 == "finish" }.count, 1)
+        draw("draw-2", box)
+        link.heard(.call(id: "draw-2", .draw))
+        XCTAssertNil(call(.seeCanvas))
+        canvas.waiting.forEach { $0() }
+        XCTAssertEqual(link.sent.dropFirst(), [.result(call: "draw-2", .drew(drawn: 3, leftOut: 0)),
+            .result(call: "call-1", .canvas(["canvas": .text("It is 1000 wide."), "things": .list([.fields(["id": .text("1"), "x": .number(100.5)])])]))])
+        XCTAssertEqual(items, [.drawing(.init(isDone: true, drawn: 3)), .drawing(.init(isDone: true, drawn: 3))])
+    }
+
+    func testTheCardTakesTheCanvasAlong() async throws {
+        call(.showMessage("Add this drawing.", canvas: true))
+        XCTAssertEqual(talk.openCard?.hasCanvas, true)
+        user(1, "Yes")
+        call(.showMessage("Add this drawing.", canvas: true))
+        XCTAssertNil(call(.sendMessage))
+        XCTAssertEqual(items.first, .card(.init(text: "Add this drawing.", state: .sending, hasCanvas: true)))
+        chat.deliveries["message-9"] = .delivered
+        for _ in 0..<100 where result(of: 3) == nil { await Task.yield() }
+        XCTAssertEqual(result(of: 3), .sent)
+        XCTAssertEqual(canvas.did, ["send Add this drawing."])
+        XCTAssertEqual(chat.sent, [])
+
+        // Left out, it is an ordinary message that needs a new yes.
+        call(.showMessage("Another.", canvas: true))
+        user(2, "Yes")
+        talk.leaveOutCanvas()
+        XCTAssertEqual(call(.sendMessage), .error("not confirmed"))
+        user(3, "Send it")
+        call(.sendMessage)
+        XCTAssertEqual(chat.sent, ["Another."])
+
+        canvas.refuses = true
+        call(.showMessage("A third.", canvas: true))
+        talk.sendCard()
+        XCTAssertNil(talk.openCard)
+        for _ in 0..<100 where talk.openCard == nil { await Task.yield() }
+        XCTAssertEqual(talk.openCard, .init(text: "A third.", state: .open, hasCanvas: true), "it can be tried again")
+        XCTAssertEqual(items.last, .trouble("Genie is offline."))
+        XCTAssertEqual(told.last, "[The message couldn’t be sent to Claude.] Genie is offline.")
+    }
+
+    func testAChatWithoutACanvas() {
+        let link = MadeUpLink(), talk = RemoteTalk(chat: chat, voice: MadeUpVoice(), link: link)
+        talk.start(language: "en-US")
+        link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x")))
+        link.heard(.call(id: "a", .seeCanvas)); link.heard(.draw(call: "b", changes: [box])); link.heard(.call(id: "b", .draw)); link.heard(.call(id: "c", .showMessage("Test it", canvas: true)))
+        XCTAssertEqual(link.sent.dropFirst(), [.result(call: "a", .error("no canvas")), .result(call: "b", .drew(drawn: 0, leftOut: 0)), .result(call: "c", .shown)])
+        XCTAssertEqual(talk.entries.map(\.item), [.card(.init(text: "Test it", state: .open))])
+        talk.end()
+    }
+
     // MARK: For the phones' panel
+
+    func testWhatThePanelIsGivenOfACanvas() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "talk-canvas", withExtension: "json", subdirectory: "Fixtures"))
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? NSDictionary)
+        canvas.result = (6, 1)
+        draw("draw-1", box)
+        link.heard(.call(id: "draw-1", .draw))
+        call(.showMessage("Add this drawing.", canvas: true))
+        draw("draw-2", box)
+        XCTAssertEqual(talk.presentation as NSDictionary, state)
+    }
 
     func testWhatThePanelIsGiven() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "talk-state", withExtension: "json", subdirectory: "Fixtures"))

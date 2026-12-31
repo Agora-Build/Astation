@@ -1,0 +1,31 @@
+{
+  "agent": "Claude",
+  "state": "on",
+  "activity": "drawing",
+  "muted": false,
+  "startedAt": 1000000000,
+  "knownUpTo": 60000,
+  "entries": [
+    {
+      "id": 0,
+      "kind": "drawing",
+      "state": "done",
+      "drawn": 6,
+      "leftOut": 1
+    },
+    {
+      "id": 1,
+      "kind": "card",
+      "text": "Add this drawing.",
+      "state": "open",
+      "canvas": true
+    },
+    {
+      "id": 2,
+      "kind": "drawing",
+      "state": "drawing",
+      "drawn": 0,
+      "leftOut": 0
+    }
+  ]
+}

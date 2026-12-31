@@ -83,6 +83,7 @@ private struct LiveTalk: View {
         case .news(let text): line("checkmark", text)
         case .trouble(let text): line("exclamationmark.circle", text)
         case .card(let card): TalkCard(talk: talk, card: card)
+        case .drawing(let drawing): line("scribble", drawing.isDone ? "The voice AI drew \(drawing.drawn) things" : "The voice AI is drawing")
         }
     }
 
@@ -117,6 +118,7 @@ private struct LiveTalk: View {
         case .starting: "Starting…"
         case .listening: "Listening"
         case .speaking: "Speaking"
+        case .drawing: "Drawing"
         case .asking: "Asking \(talk.agent)"
         case .confirming: "Say “send it”"
         case .muted: "Muted"

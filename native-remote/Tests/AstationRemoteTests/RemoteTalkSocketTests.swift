@@ -111,7 +111,7 @@ final class RemoteTalkSocketTests: XCTestCase {
         socket.heard = { [weak self] in self?.heard.append($0) }
     }
 
-    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN") }
+    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN", canvas: true) }
 
     private func until(_ what: String, _ met: () -> Bool) async throws {
         for _ in 0..<400 where !met() { try await Task.sleep(for: .milliseconds(10)) }
@@ -157,30 +157,43 @@ final class RemoteTalkSocketTests: XCTestCase {
         XCTAssertEqual(first["about"] as? String, "Agent: Claude")
         XCTAssertEqual(first["agent"] as? String, "Claude" + String(repeating: "x", count: 94), "the Station takes 100 plain characters")
         XCTAssertEqual(first["language"] as? String, "zh-Hans-CN")
+        XCTAssertEqual(first["canvas"] as? Bool, true)
 
         station.send(#"{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"}}"#)
         station.send(#"{"op":"call","call":"r1_b","tool":"send_message","arguments":{}}"#)
         station.send(#"{"op":"call","call":"r1_c","tool":"ask_agent","arguments":{"question":"Is it tested?"}}"#)
         station.send(#"{"op":"call","call":"r1_d","tool":"approve","arguments":{}}"#)
+        station.send(#"{"op":"call","call":"r1_e","tool":"see_canvas","arguments":{}}"#)
+        station.send(#"{"op":"draw","call":"r1_f","changes":[{"do":"add","id":"v1","x":10.5},null]}"#)
+        station.send(#"{"op":"call","call":"r1_f","tool":"draw","arguments":{}}"#)
+        station.send(#"{"op":"call","call":"r1_g","tool":"show_message","arguments":{"text":"Add this","canvas":true}}"#)
         station.send(#"{"op":"something new"}"#)
         station.send(#"{"op":"error","code":"ai_unavailable"}"#)
         // An error after `started` isn't the end.
-        try await until("calls") { heard.count == 6 }
+        try await until("calls") { heard.count == 10 }
         XCTAssertEqual(Array(heard.dropFirst()), [.call(id: "r1_a", .showMessage("Run the tests")), .call(id: "r1_b", .sendMessage),
-            .call(id: "r1_c", .askAgent("Is it tested?")), .call(id: "r1_d", .unknown), .error("ai_unavailable")])
+            .call(id: "r1_c", .askAgent("Is it tested?")), .call(id: "r1_d", .unknown), .call(id: "r1_e", .seeCanvas),
+            .draw(call: "r1_f", changes: [.fields(["do": .text("add"), "id": .text("v1"), "x": .number(10.5)]), .nothing]), .call(id: "r1_f", .draw),
+            .call(id: "r1_g", .showMessage("Add this", canvas: true)), .error("ai_unavailable")])
 
         socket.send(.result(call: "r1_a", .shown))
         socket.send(.result(call: "r1_b", .error("not confirmed")))
         socket.send(.tell("[Claude finished] Done."))
         socket.send(.context(about: "Agent: Claude\nNew"))
-        try await until("said") { station.messages.count == 5 }
-        XCTAssertEqual(station.ops, ["start", "result", "result", "tell", "context"])
+        socket.send(.context(about: "Agent: Claude\nNew", canvas: true))
+        socket.send(.result(call: "r1_e", .canvas(["canvas": .text("Wide"), "things": .list([.fields(["x": .number(10)])])])))
+        socket.send(.result(call: "r1_f", .drew(drawn: 6, leftOut: 1)))
+        socket.send(.result(call: "r1_f", .drew(drawn: 6, leftOut: 0)))
+        try await until("said") { station.messages.count == 9 }
+        XCTAssertEqual(station.ops, ["start", "result", "result", "tell", "context", "context", "result", "result", "result"])
+        XCTAssertEqual(station.messages[4...5].map { $0["canvas"] as? Bool }, [nil, true])
+        XCTAssertEqual(station.messages[6...8].map { $0["result"] as? NSDictionary }, [["canvas": "Wide", "things": [["x": 10]]], ["drawn": 6, "left_out": 1], ["drawn": 6]])
         XCTAssertEqual(station.messages[1]["result"] as? [String: Bool], ["shown": true])
         XCTAssertEqual(station.messages[2]["result"] as? [String: String], ["error": "not confirmed"])
 
         socket.stop()
         try await until("stop") { station.ops.last == "stop" }
-        XCTAssertEqual(heard.count, 6)
+        XCTAssertEqual(heard.count, 10)
     }
 
     func testResumesAfterADropAndSaysThenWhatWaited() async throws {

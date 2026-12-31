@@ -2,9 +2,10 @@ import Foundation
 
 /// What an app says on a real-time discussion's socket, `GET /api/remote/v1/talk` in relay-server/README.md.
 public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
-    case start(about: String, agent: String, chat: String, language: String)
+    /// `canvas`: the voice AI may see the chat's canvas.
+    case start(about: String, agent: String, chat: String, language: String, canvas: Bool = false)
     case resume(talk: String)
-    case context(about: String)
+    case context(about: String, canvas: Bool = false)
     /// News for the voice AI. Words in square brackets come first.
     case tell(String)
     case result(call: String, Result)
@@ -13,6 +14,9 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
     /// What became of a tool call.
     public enum Result: Encodable, Equatable, Sendable {
         case shown, sent, asked
+        /// What the voice AI sees of the canvas.
+        case canvas([String: RemoteTalkJSON])
+        case drew(drawn: Int, leftOut: Int)
         case error(String)
 
         public func encode(to encoder: Encoder) throws {
@@ -21,6 +25,10 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
             case .shown: try values.encode(true, forKey: "shown")
             case .sent: try values.encode(true, forKey: "sent")
             case .asked: try values.encode(true, forKey: "asked")
+            case .canvas(let fields): for (name, value) in fields { try values.encode(value, forKey: Key(stringLiteral: name)) }
+            case .drew(let drawn, let leftOut):
+                try values.encode(drawn, forKey: "drawn")
+                if leftOut > 0 { try values.encode(leftOut, forKey: "left_out") }
             case .error(let reason): try values.encode(reason, forKey: "error")
             }
         }
@@ -37,18 +45,20 @@ public enum RemoteTalkRequest: Encodable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: Key.self)
         switch self {
-        case .start(let about, let agent, let chat, let language):
+        case .start(let about, let agent, let chat, let language, let canvas):
             try values.encode("start", forKey: "op")
             try values.encode(about, forKey: "about")
             try values.encode(Self.name(agent), forKey: "agent")
             try values.encode(Self.name(chat), forKey: "chat")
             try values.encode(language, forKey: "language")
+            if canvas { try values.encode(true, forKey: "canvas") }
         case .resume(let talk):
             try values.encode("resume", forKey: "op")
             try values.encode(talk, forKey: "talk")
-        case .context(let about):
+        case .context(let about, let canvas):
             try values.encode("context", forKey: "op")
             try values.encode(about, forKey: "about")
+            if canvas { try values.encode(true, forKey: "canvas") }
         case .tell(let text):
             try values.encode("tell", forKey: "op")
             try values.encode(text, forKey: "text")
@@ -71,6 +81,8 @@ public enum RemoteTalkReply: Decodable, Equatable, Sendable {
     case started(Started)
     case resumed
     case call(id: String, Tool)
+    /// Changes on the canvas, as soon as the voice AI has written them. A call for `draw` with the same ID ends them.
+    case draw(call: String, changes: [RemoteTalkJSON])
     case ended(String)
     /// Before `started` nothing comes after it. Later the discussion goes on.
     case error(String)
@@ -91,13 +103,13 @@ public enum RemoteTalkReply: Decodable, Equatable, Sendable {
     }
 
     public enum Tool: Equatable, Sendable {
-        case showMessage(String), sendMessage, askAgent(String)
+        case showMessage(String, canvas: Bool = false), sendMessage, askAgent(String), seeCanvas, draw
         /// Without the words it needs, or one this app doesn't have.
         case unknown
     }
 
-    private enum CodingKeys: String, CodingKey { case op, call, tool, arguments, reason, code }
-    private struct Arguments: Decodable { let text: String?, question: String? }
+    private enum CodingKeys: String, CodingKey { case op, call, tool, arguments, changes, reason, code }
+    private struct Arguments: Decodable { let text: String?, question: String?, canvas: Bool? }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -107,12 +119,15 @@ public enum RemoteTalkReply: Decodable, Equatable, Sendable {
         case "call":
             let arguments = try? values.decode(Arguments.self, forKey: .arguments)
             let tool: Tool = switch try values.decode(String.self, forKey: .tool) {
-            case "show_message": arguments?.text.map(Tool.showMessage) ?? .unknown
+            case "show_message": arguments?.text.map { .showMessage($0, canvas: arguments?.canvas == true) } ?? .unknown
             case "send_message": .sendMessage
             case "ask_agent": arguments?.question.map(Tool.askAgent) ?? .unknown
+            case "see_canvas": .seeCanvas
+            case "draw": .draw
             default: .unknown
             }
             self = .call(id: try values.decode(String.self, forKey: .call), tool)
+        case "draw": self = .draw(call: try values.decode(String.self, forKey: .call), changes: try values.decode([RemoteTalkJSON].self, forKey: .changes))
         case "ended": self = .ended(try values.decode(String.self, forKey: .reason))
         case "error": self = .error(try values.decode(String.self, forKey: .code))
         default: throw DecodingError.dataCorruptedError(forKey: .op, in: values, debugDescription: "Unknown")

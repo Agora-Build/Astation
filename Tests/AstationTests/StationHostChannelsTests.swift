@@ -728,7 +728,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         try event("history_end", ["page": ["selector": "newest", "count": 1, "content_bytes": 100, "wire_bytes": 1000, "end": true,
             "coverage": "complete", "truncated": false, "holes": [], "oldest_retained": NSNull()]])
         // The chat came after the discussion's start.
-        try await until("the chat is known") { made.link.sent.contains { if case .context(let about) = $0 { about.contains("The checks passed.") } else { false } } }
+        try await until("the chat is known") { made.link.sent.contains { if case .context(let about, _) = $0 { about.contains("The checks passed.") } else { false } } }
 
         made.link.heard(.call(id: "a", .askAgent("Is a restore tested?")))
         let waiting = try XCTUnwrap(sender.messages.first)
@@ -757,7 +757,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         try message("m6", "assistant", "Up to date.", turn: "turn-2")
         try await until("the answer") { !made.link.told.isEmpty }
         XCTAssertEqual(made.link.told, ["[Codex answered] Not yet."])
-        guard case .context(let about)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
+        guard case .context(let about, _)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
         XCTAssertTrue(about.contains("Not yet."))
 
         // Stopped before it said anything, and then another prompt was answered.

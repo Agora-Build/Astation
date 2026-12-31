@@ -22,8 +22,11 @@ private extension RemoteTalk.Entry {
         case .asked(let text): return ["id": id, "kind": "asked", "text": text]
         case .news(let text): return ["id": id, "kind": "news", "text": text]
         case .trouble(let text): return ["id": id, "kind": "trouble", "text": text]
+        case .drawing(let drawing):
+            return ["id": id, "kind": "drawing", "state": drawing.isDone ? "done" : "drawing", "drawn": drawing.drawn, "leftOut": drawing.leftOut]
         case .card(let card):
             var row: [String: Any] = ["id": id, "kind": "card", "text": card.text, "state": "\(card.state)"]
+            if card.hasCanvas { row["canvas"] = true }
             if case .failed(let problem) = card.state { (row["state"], row["problem"]) = ("failed", problem) }
             if card.state == .open { row["problem"] = RemoteTalk.problem(with: card.text) }
             return row

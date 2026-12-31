@@ -49,10 +49,10 @@ public final class RemoteTalkSocket {
         (self.connect, self.timing) = (connect, timing)
     }
 
-    public func start(about: String, agent: String, chat: String, language: String) {
+    public func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {
         waitForStation()
         run = Task { [weak self] in
-            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language)
+            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language, canvas: canvas)
             while !Task.isCancelled {
                 guard let self else { return }
                 do { try await listen(first) } catch {
@@ -106,7 +106,7 @@ public final class RemoteTalkSocket {
             case .ended: return finish(reply)
             // It closes the socket after this one. A refused `resume` is tried again.
             case .error where !open: if talk == nil { return finish(reply) }
-            case .error, .call: heard(reply)
+            case .error, .call, .draw: heard(reply)
             }
         }
     }

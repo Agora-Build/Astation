@@ -49,9 +49,12 @@ final class AgentTalkChat: RemoteTalkChat {
         return seen?.look != read
     }
 
-    func send(_ text: String) throws -> String {
+    func send(_ text: String) throws -> String { try send(text, files: []) }
+
+    /// With the chat's canvas.
+    func send(_ text: String, files: [ChatFileDraft]) throws -> String {
         guard let target = source.open() else { throw Refused() }
-        let message = sender.send(text, files: [], to: target, through: source.client(target), discussed: true)
+        let message = sender.send(text, files: files, to: target, through: source.client(target), discussed: true)
         targets[message] = target
         return message
     }

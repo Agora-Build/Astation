@@ -53,7 +53,7 @@ final class RunnerTests: XCTestCase {
   private final class Line: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     private(set) var stopped = false
-    func start(about: String, agent: String, chat: String, language: String) {}
+    func start(about: String, agent: String, chat: String, language: String, canvas: Bool) {}
     func send(_ request: RemoteTalkRequest) {}
     func stop() { stopped = true }
   }
