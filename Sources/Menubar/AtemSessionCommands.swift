@@ -109,7 +109,10 @@ final class AtemSessionCommands: ObservableObject {
     /// The switch's change is on its way.
     @Published private(set) var isChanging = false
     /// Why the switch didn't change.
-    @Published private(set) var switchNote: String?
+    @Published private(set) var switchNote: String? {
+        // It has no agent that could have been started again.
+        didSet { if switchNote == Self.startedAgain { switchNote = Self.lostNow } }
+    }
     @Published private(set) var question: Question?
     /// The system's window is open.
     @Published private(set) var isConfirming = false
