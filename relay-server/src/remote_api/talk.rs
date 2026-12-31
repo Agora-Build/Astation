@@ -50,7 +50,7 @@ pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Per account and UTC day.
+/// Per account and UTC day, unless `TALKS_PER_DAY` says otherwise.
 const DAILY_TALKS: i64 = 10;
 /// Of a context, news or a tool's result, in bytes.
 const LONGEST: usize = 48 * 1024;
@@ -194,7 +194,13 @@ pub struct Talks {
     /// Where Agora asks for answers.
     address: String,
     key: hmac::Key,
+    daily: i64,
     waits: Waits,
+}
+
+fn daily(setting: Option<String>) -> Result<i64, &'static str> {
+    let Some(setting) = setting else { return Ok(DAILY_TALKS) };
+    setting.parse().ok().filter(|talks| *talks > 0).ok_or("TALKS_PER_DAY must be a number above 0")
 }
 
 impl Talks {
@@ -210,9 +216,9 @@ impl Talks {
             (Some(_), Some(_), _, None) => Err("PUBLIC_BASE_URL must start with https://"),
             _ => Err("AGORA_APP_ID and AGORA_APP_CERTIFICATE go together"),
         };
-        match talks {
+        match talks.and_then(|talks| Ok(Self { daily: daily(setting("TALKS_PER_DAY"))?, ..talks })) {
             Ok(talks) => {
-                tracing::info!("Real-time discussion is on");
+                tracing::info!("Real-time discussion is on, {} talks a day for an account", talks.daily);
                 Some(Arc::new(talks))
             }
             Err(reason) => {
@@ -231,6 +237,7 @@ impl Talks {
             store,
             address: format!("{public}/api/talk/v1/chat/completions"),
             key: hmac::Key::new(hmac::HMAC_SHA256, secret.as_ref()),
+            daily: DAILY_TALKS,
             waits: Waits { call: Duration::from_secs(15), look: Duration::from_secs(2), gone: Duration::from_secs(30), quiet: Duration::from_secs(300), talk: Duration::from_secs(1800) },
         })
     }
@@ -259,7 +266,7 @@ impl Talks {
             return Err(error("bad_request"));
         }
         let (who, day) = (self.who(account), now() / 86_400);
-        if self.store.count(&who, day, 1).await.map_err(|_| error("ai_unavailable"))? > DAILY_TALKS {
+        if self.store.count(&who, day, 1).await.map_err(|_| error("ai_unavailable"))? > self.daily {
             return Err(error("talk_daily_limit"));
         }
         let id = format!("talk-{}", Uuid::new_v4().simple());

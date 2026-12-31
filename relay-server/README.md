@@ -453,7 +453,7 @@ talks to a host: what the voice wants shown, sent or asked goes to the app as a
 | `{"op":"call","call","tool","arguments"}` | `show_message {"text","canvas"}`, `send_message {}`, `ask_agent {"question"}`, `see_canvas {}`, `switch_chat {"chat"}`, `hang_up {}`, or `draw {}` once a drawing is finished. With `canvas` the canvas goes with the message. After `hang_up` the app lets the voice finish and sends `stop` |
 | `{"op":"draw","call","changes":[{…}]}` | The next changes to the canvas, while the AI writes them: at most 50 for a `call`, 4 KiB each. Nothing answers it. Its `call` follows, unless the user interrupts |
 | `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word; the apps ask "Are you still there?" after one minute and stop 20 seconds later), `time_limit` (30 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
-| `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (10 talks a day for an account; one that didn't start doesn't count), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
+| `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (10 talks a day for an account, or `TALKS_PER_DAY`; one that didn't start doesn't count), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
 
 Agora asks `POST /api/talk/v1/chat/completions` for each answer, in the OpenAI
 format, with a token that is good for that one talk. The Station neither stores
@@ -561,6 +561,7 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `STATION_AI_BASE_URL`, `STATION_AI_KEY`, `STATION_AI_MODEL` | _(unset)_ | The Station's own AI, which Reply with AI, Explain with AI and Polish in the apps use. Set the three together; unset, the apps say AI isn't set up. The Station posts to `<address>/chat/completions` in the OpenAI format and reads a streamed answer. HTTPS, or HTTP on the same machine. |
 | `STATION_AI_MODEL_REASONING_EFFORT` | _(unset)_ | Sent as `reasoning_effort` when set. The apps wait 30 seconds. |
 | `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE` | _(unset)_ | The Agora project for real-time discussions, with Conversational AI on. Set both together with `STATION_AI_*` and an `https://` `PUBLIC_BASE_URL` that Agora can reach; unset, the apps say it isn't set up. Every replica needs the same values. |
+| `TALKS_PER_DAY` | `10` | How many real-time discussions an account can start on one UTC day. Every replica needs the same number. |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | _(unset)_ | Configure together for APNs; the key is a read-only mounted PKCS#8 `.p8` file. Topic must match the app's signed bundle id. |
 | `FCM_SERVICE_ACCOUNT_FILE` | _(unset)_ | Read-only mounted Firebase service-account JSON for FCM HTTP v1. |
 
