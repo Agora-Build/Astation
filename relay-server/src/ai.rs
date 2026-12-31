@@ -10,7 +10,7 @@ use std::{
 use reqwest::Url;
 use serde_json::{json, Value};
 
-/// The apps wait 30 seconds.
+/// Of a whole answer to a message. The apps wait 30 seconds.
 const TIMEOUT: Duration = Duration::from_secs(25);
 /// Per account and UTC day on each replica: any signed-in account can ask, and
 /// the Station's operator pays.
@@ -125,21 +125,20 @@ impl StationAi {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(TIMEOUT)
             .build()
             .map_err(|_| "its HTTP client can't start")?;
         Ok(Self { http, completions, key, model, effort, used: Daily::default() })
     }
 
-    /// `messages` and whatever else the request says are never logged or kept.
-    pub async fn stream(&self, mut body: Value) -> Result<Answering, AiError> {
+    /// `messages` and whatever else the request says are never logged or kept. `limit` is for the whole answer.
+    pub async fn stream(&self, mut body: Value, limit: Duration) -> Result<Answering, AiError> {
         body["model"] = json!(self.model);
         // Some addresses answer only this way.
         body["stream"] = json!(true);
         if let Some(effort) = &self.effort {
             body["reasoning_effort"] = json!(effort);
         }
-        let response = self.http.post(self.completions.clone()).bearer_auth(&self.key).json(&body).send().await.map_err(failed)?;
+        let response = self.http.post(self.completions.clone()).bearer_auth(&self.key).timeout(limit).json(&body).send().await.map_err(failed)?;
         if !response.status().is_success() {
             tracing::warn!("Station AI answered {}", response.status());
             return Err(AiError::Unavailable);
@@ -153,7 +152,7 @@ impl StationAi {
             return Err(AiError::Limited);
         }
         let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": text}]);
-        let mut answering = self.stream(json!({"messages": messages})).await?;
+        let mut answering = self.stream(json!({"messages": messages}), TIMEOUT).await?;
         let (mut answer, mut end) = (String::new(), None);
         while let Some(choice) = answering.next().await? {
             answer += choice["delta"]["content"].as_str().unwrap_or_default();

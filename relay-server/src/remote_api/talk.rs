@@ -61,6 +61,8 @@ const NAMES: usize = 100;
 /// How often the AI may call tools before it has to answer.
 const ROUNDS: usize = 4;
 const PING: Duration = Duration::from_secs(10);
+/// Of one answer by the AI. A large drawing takes half a minute.
+const ANSWER: Duration = Duration::from_secs(60);
 
 fn prompt(language: &str) -> String {
     format!("\
@@ -589,7 +591,7 @@ impl Answer {
         if !may_call {
             body["tool_choice"] = json!("none");
         }
-        self.talks.ai.stream(body).await
+        self.talks.ai.stream(body, ANSWER).await
     }
 
     async fn tell_app(&self) {
