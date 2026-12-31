@@ -112,7 +112,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             updatePresencePolling()
         }
     }
-    private val commands = MobileCommands(accountScope, android.os.SystemClock::elapsedRealtime, ::signCommand)
+    private val commands = MobileCommands(accountScope, android.os.SystemClock::elapsedRealtime, sign = ::signCommand)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false

@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.atem_client_ffi.CommandMessage
 
 /** What Flutter hears of the CMD tabs. */
 class MobileCommandsTest {
@@ -21,7 +22,7 @@ class MobileCommandsTest {
     private fun host(id: String) = (last["hosts"] as Map<*, *>)[id] as Map<*, *>
 
     private fun test(body: suspend CoroutineScope.(MobileCommands) -> Unit) = runBlocking {
-        val commands = MobileCommands(this, { 1_000_000L }) { _, question, names ->
+        val commands = MobileCommands(this, { 1_000_000L }, { null }) { _, question, names ->
             asked += question.run?.text to names
             "signature".toByteArray()
         }

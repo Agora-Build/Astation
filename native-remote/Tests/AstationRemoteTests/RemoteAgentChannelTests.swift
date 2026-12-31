@@ -167,25 +167,6 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertThrowsError(try h.channel.commandsOnRequest())
     }
 
-    func testTheTextOfACommandIsCheckedAsTheClientDoes() {
-        XCTAssertNil(commandTextProblem(text: "cargo test \\\n\t--quiet # é 漢字 🦀"))
-        XCTAssertEqual(commandTextProblem(text: ""), .empty)
-        XCTAssertNil(commandTextProblem(text: String(repeating: "é", count: 8192)))
-        XCTAssertEqual(commandTextProblem(text: String(repeating: "é", count: 8192) + "\u{0}"), .tooLong, "the first that applies")
-        for text in ["ls\r", "ls\r\n", "a\u{1B}[2J", "a\u{0}", "a\u{7F}", "a\u{85}"] {
-            XCTAssertEqual(commandTextProblem(text: text), .controlCharacter, text.debugDescription)
-        }
-        for value in [0xAD, 0x200B, 0x200C, 0x200D, 0x200E, 0x2028, 0x2029, 0x202A, 0x202E, 0x2060, 0x2066, 0x2069, 0xFEFF, 0xE0020] {
-            let character = String(UnicodeScalar(value)!)
-            for text in ["ls " + character, "echo done #\(character); rm x", character] { XCTAssertEqual(commandTextProblem(text: text), .hiddenCharacter, String(value, radix: 16)) }
-        }
-        for text in ["echo 👩‍💻 ❤️‍🔥 👩🏽‍🚀", "echo نامه‌ای", "echo क्‍ष"] { XCTAssertNil(commandTextProblem(text: text), "a joiner inside: \(text)") }
-        for value in [0xA0, 0x1680, 0x2003, 0x202F, 0x205F, 0x3000] {
-            XCTAssertEqual(commandTextProblem(text: "ls" + String(UnicodeScalar(value)!) + "-l"), .otherSpace, String(value, radix: 16))
-        }
-        XCTAssertEqual(commandTextProblem(text: "ls\u{A0}-l \u{200B}"), .hiddenCharacter, "the first that applies")
-    }
-
     /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
     @MainActor
     func testAChannelForAnUnlockCarriesOnlyTheUnlock() async throws {

@@ -1,8 +1,17 @@
 package build.agora.astation_mobile
 
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CommandMessage
+import uniffi.atem_client_ffi.CommandRequestInterface
+import uniffi.atem_client_ffi.CommandRun
+import uniffi.atem_client_ffi.CommandRunState
+import uniffi.atem_client_ffi.CommandRunStatement
+import uniffi.atem_client_ffi.CommandStatement
+import uniffi.atem_client_ffi.CommandTextProblem
 import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.commandMessageRead
+import uniffi.atem_client_ffi.commandTextProblem
 import java.util.Locale
 import java.util.UUID
 
@@ -37,7 +46,9 @@ internal class MobileSessionCommands(
     private val now: () -> Long,
     /** Asks the owner afresh each time. null: the answer is no. */
     private val sign: suspend (SignRequest, Question) -> ByteArray?,
-    private val changed: () -> Unit = {}) {
+    private val changed: () -> Unit = {},
+    /** The client's own check. */
+    private val problem: (String) -> CommandTextProblem? = ::commandTextProblem) {
 
     /** What the owner reads before the fingerprint. It has the text that is signed, not the one in the box. Without [run]
      * it turns commands on. */
@@ -312,7 +323,7 @@ internal class MobileSessionCommands(
     fun canRun(session: String): Boolean {
         val page = page(session)
         return isReady && on == true && page.isListed && page.sent == null && !page.isRunning && question == null &&
-            page.draft.isNotBlank() && commandTextProblem(page.draft).let { it == null || it == CommandTextProblem.OTHER_SPACE }
+            page.draft.isNotBlank() && problem(page.draft).let { it == null || it == CommandTextProblem.OTHER_SPACE }
     }
 
     /** The line under the box: why Run is off, or why the last command didn't run. */
@@ -321,7 +332,7 @@ internal class MobileSessionCommands(
         if (!isReady) return "Not connected to $host."
         (page.refusal ?: page.note)?.let { return it }
         if (page.isRunning) return "One command runs at a time."
-        return commandTextProblem(page.draft)?.let(::reason)
+        return problem(page.draft)?.let(::reason)
     }
 
     /** Asks the owner to confirm what is in the box. */
@@ -330,7 +341,7 @@ internal class MobileSessionCommands(
         val page = pages[session]
         if (!canRun(session) || link == null || page == null) return
         // Other spaces, as a paste may bring them. In the box too, so what is read is what stands there.
-        if (commandTextProblem(page.draft) == CommandTextProblem.OTHER_SPACE) {
+        if (problem(page.draft) == CommandTextProblem.OTHER_SPACE) {
             page.draft = page.draft.replace(OTHER_SPACES, " ")
             if (!canRun(session)) return changed()
         }

@@ -492,9 +492,6 @@ request is built again right before the question, since a host refuses one that
 is older than five minutes. Output is fetched for the cards that were on the
 screen. Send to Agent makes a file of an output that is too long for a message.
 
-`RemoteCommandClient.swift` and `MobileCommandClient.kt` stand in for the calls
-that the pinned Atem client doesn't have yet.
-
 ## Toolchain and dependencies
 
 - Flutter **3.47.9**, framework revision
@@ -502,7 +499,7 @@ that the pinned Atem client doesn't have yet.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`931f3cc431ebae196dcead90c1f58249e591c083`** on both platforms.
+- Atem SDK **`4965311c13c47b4b67d9a84f7da88f8803f5a044`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

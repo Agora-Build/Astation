@@ -4,6 +4,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CommandMessage
+import uniffi.atem_client_ffi.CommandRequestInterface
+import uniffi.atem_client_ffi.CommandRun
+import uniffi.atem_client_ffi.CommandRunState
+import uniffi.atem_client_ffi.CommandRunStatement
+import uniffi.atem_client_ffi.CommandStatement
+import uniffi.atem_client_ffi.CommandTextProblem
 import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.SigningPurpose
@@ -70,12 +77,23 @@ class MobileSessionCommandsTest {
     private val s = "ses-1"
     private val exited = CommandRunState.EXITED
 
+    /** The client's check is native, so not here. */
+    private fun problem(text: String) = when {
+        text.isEmpty() -> CommandTextProblem.EMPTY
+        text.length > 16_384 -> CommandTextProblem.TOO_LONG
+        '\u001B' in text -> CommandTextProblem.CONTROL_CHARACTER
+        text.any { it in "\u200D\u2028\u202E" } -> CommandTextProblem.HIDDEN_CHARACTER
+        text.any { it in "\u00A0\u3000\u2003" } -> CommandTextProblem.OTHER_SPACE
+        "\\ \n" in text -> CommandTextProblem.BLANK_AFTER_BACKSLASH
+        else -> null
+    }
+
     private fun commands(on: Boolean? = true, manages: Boolean = true, listed: List<CommandRun>? = emptyList()): MobileSessionCommands {
         val commands = MobileSessionCommands({ time }, { request, question ->
             asked += request to question.run?.text
             beforeAnswer()
             answer()
-        })
+        }, problem = ::problem)
         commands.connected(link, "runtime-1", offered = true, manages = manages)
         if (on != null) commands.receive(CommandMessage.Commands(null, on))
         commands.show(s)
@@ -465,18 +483,6 @@ class MobileSessionCommandsTest {
         assertEquals("in the box too", "git status -s", commands.page(s).draft)
         commands.confirmAsked()
         assertEquals(listOf("statement:git status -s"), link.signed)
-    }
-
-    @Test fun hiddenCharactersAndOtherSpaces() {
-        for (text in listOf("echo 👩‍💻 ❤️‍🔥 👩🏽‍🚀", "echo نامه‌ای", "echo क्‍ष", "echo é 日本")) assertNull(text, commandTextProblem(text))
-        for (value in listOf(0xAD, 0x200B, 0x200C, 0x200D, 0x200E, 0x2028, 0x2029, 0x202A, 0x202E, 0x2060, 0x2066, 0x2069, 0xFEFF, 0xE0020)) {
-            val character = String(Character.toChars(value))
-            for (text in listOf("ls $character", "echo done #$character; rm x", character))
-                assertEquals(value.toString(16), CommandTextProblem.HIDDEN_CHARACTER, commandTextProblem(text))
-        }
-        for (value in listOf(0xA0, 0x1680, 0x2003, 0x202F, 0x205F, 0x3000))
-            assertEquals(value.toString(16), CommandTextProblem.OTHER_SPACE, commandTextProblem("ls${value.toChar()}-l"))
-        assertEquals("the first that applies", CommandTextProblem.HIDDEN_CHARACTER, commandTextProblem("ls\u00A0-l \u200B"))
     }
 
     @Test fun theLengthCountsTheCommandsOwnLines() {

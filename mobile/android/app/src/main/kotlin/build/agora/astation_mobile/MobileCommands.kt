@@ -5,11 +5,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.atem_client_ffi.CommandTextProblem
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.commandTextProblem
 
 /** Every host's switch and the CMD tab on the screen. Flutter hears of them on a channel of its own: output comes often.
  * The twin of the iPhone's `PhoneCommands`. */
 internal class MobileCommands(private val scope: CoroutineScope, private val now: () -> Long,
+    private val problem: (String) -> CommandTextProblem? = ::commandTextProblem,
     /** Asks the owner afresh each time, and signs. null: the answer is no. */
     private val sign: suspend (SignRequest, MobileSessionCommands.Question, Names) -> ByteArray?) : EventChannel.StreamHandler {
     /** As the pages call them. */
@@ -31,7 +34,7 @@ internal class MobileCommands(private val scope: CoroutineScope, private val now
     private var sink: EventChannel.EventSink? = null
 
     /** A host's commands, kept over its connections. */
-    fun host(id: String) = hosts.getOrPut(id) { MobileSessionCommands(now, { request, asked -> sign(request, asked, names) }, ::show) }
+    fun host(id: String) = hosts.getOrPut(id) { MobileSessionCommands(now, { request, asked -> sign(request, asked, names) }, ::show, problem) }
 
     /** The tab is on the screen, until it is hidden. */
     fun show(host: String, session: String, name: String) {
