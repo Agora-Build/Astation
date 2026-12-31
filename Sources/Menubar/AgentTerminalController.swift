@@ -158,11 +158,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
         // One panel at a time stands beside the chat.
         help.willExplain = { [weak self] in
             self?.recall.close()
-            MainActor.assumeIsolated { self?.talk.hide() }
+            MainActor.assumeIsolated { self?.talk.giveWay() }
         }
         recall.willOpen = { [weak self] in
             self?.help.closeExplanation()
-            MainActor.assumeIsolated { self?.talk.hide() }
+            MainActor.assumeIsolated { self?.talk.giveWay() }
         }
         messagesBack = hubManager.chatFiles.$messages.receive(on: DispatchQueue.main).sink { [weak self] _ in
             guard let self, let chat else { return }

@@ -454,11 +454,13 @@ side keeps following the chats a talk has left (`MobileFollowedChats` on Android
 connection, so that the answer to a question from before the switch still comes.
 Saying goodbye in any language ends the talk.
 
-"Make it small", or a swipe down, leaves `TalkPill` on every page of the app, and
-the talk goes on while other chats are open. Large again, it is over its own
-chat. Only one chat is open at a time, so each native side follows the talk's as
-it does those it has left. The canvas of the talk's own chat has `TalkBar`
-instead, with what the voice AI says.
+"Make it small" leaves `TalkPill` on every page of the app, and the talk goes on
+while other chats are open. Its dash, or pulling the panel down, hides the talk:
+then only the sound wave in the message box shows it. The bar comes back when a
+card needs the owner and when the talk ends by itself. Large again, it is over
+its own chat. Only one chat is open at a time, so each native side follows the
+talk's as it does those it has left. The canvas of the talk's own chat has
+`TalkBar` instead, with what the voice AI says.
 
 Holding the sound wave shows the chat's earlier talks and starts nothing. In a
 talk, "Load earlier discussion" puts their latest 10 rounds above "Now" and tells

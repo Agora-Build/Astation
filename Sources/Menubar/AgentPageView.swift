@@ -236,7 +236,7 @@ private struct ChatComposer: View {
                 }, press: recall.press, focus: recall.focus, isFixedWidth: isShell)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                TalkButton(talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend && !talk.isRunning)
+                TalkButton(isRunning: talk.isRunning, talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend && !talk.isRunning)
                 Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)

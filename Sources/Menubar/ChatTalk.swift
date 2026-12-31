@@ -46,6 +46,8 @@ final class ChatTalk: ObservableObject {
     @Published private(set) var isRunning = false
     /// The small bar stands for it. One that ended by itself waits there with its reason.
     @Published private(set) var isSmall = false
+    /// Nothing shows of it but the sound wave, which brings it back.
+    private var isHidden = false { didSet { shrinkOrGrow() } }
     /// Another panel took its place, only until another page opens.
     private var comesBack = false
     /// Something else may stand where it opens.
@@ -56,6 +58,7 @@ final class ChatTalk: ObservableObject {
     private let environment: Environment
     private var check: Task<Void, Never>?
     private var watch: AnyCancellable?
+    private var cards: AnyCancellable?
 
     init(_ environment: Environment) { self.environment = environment }
 
@@ -63,6 +66,7 @@ final class ChatTalk: ObservableObject {
     func show() {
         willOpen()
         isShown = page != nil
+        isHidden = false
     }
 
     /// The sound wave was clicked.
@@ -108,7 +112,14 @@ final class ChatTalk: ObservableObject {
                 self?.chats?.keep()
                 self?.isRunning = false
                 // The owner ended it. Any other end stays, with its reason.
-                if why.isEmpty { self?.leave() }
+                if why.isEmpty { self?.leave() } else { self?.isHidden = false }
+            }
+            var waiting: Set<Int> = []
+            cards = talk.$entries.sink { [weak self] entries in
+                let now = Set(entries.filter(\.waits).map(\.id))
+                // One that needs the owner isn't hidden.
+                if !now.isSubset(of: waiting) { self?.isHidden = false }
+                waiting = now
             }
             talk.start(language: Locale.preferredLanguages.first ?? "en")
         } catch { page = .refused(RemoteTalk.problem(RemoteTalkSocket.code(error))) }
@@ -127,8 +138,14 @@ final class ChatTalk: ObservableObject {
         if isRunning { isShown = false } else { leave() }
     }
 
-    /// Another panel opens in its place.
+    /// The small bar's dash.
     func hide() {
+        guard isRunning else { return }
+        (comesBack, isHidden, isShown) = (false, true, false)
+    }
+
+    /// Another panel opens in its place.
+    func giveWay() {
         guard isShown else { return }
         shrink()
         comesBack = isRunning
@@ -156,14 +173,26 @@ final class ChatTalk: ObservableObject {
     }
 
     private func shrinkOrGrow() {
-        let small = if case .talk = page { !isShown } else { false }
+        let small = if case .talk = page { !isShown && !isHidden } else { false }
         if small != isSmall { isSmall = small }
     }
 
     private func leave() {
         check?.cancel()
-        (watch, chats, comesBack) = (nil, nil, false)
+        (watch, cards, chats, comesBack) = (nil, nil, nil, false)
         (page, isShown, isRunning) = (nil, false, false)
+        isHidden = false
+    }
+}
+
+extension RemoteTalk.Entry {
+    /// It needs the owner: a message to send, or a chat to allow.
+    var waits: Bool {
+        switch item {
+        case .allow: true
+        case .card(let card): card.state == .open
+        default: false
+        }
     }
 }
 

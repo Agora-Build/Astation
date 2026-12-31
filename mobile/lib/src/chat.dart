@@ -1076,6 +1076,13 @@ class _HostAwayState extends State<_HostAway> with WidgetsBindingObserver {
                     : null,
                 child: const Text('Reconnect to chat'),
               ),
+            if (controller.talk.running.value) ...[
+              const SizedBox(width: 8),
+              TalkButton(
+                running: true,
+                onPressed: () => showTalk(context, controller, widget.target),
+              ),
+            ],
           ],
         ),
       ),

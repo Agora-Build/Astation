@@ -75,6 +75,10 @@ class LineIcon extends CustomPainter {
     ..moveTo(15, 20)
     ..relativeLineTo(-1.5, -3.5);
 
+  static Path hide() => Path()
+    ..moveTo(5.5, 12)
+    ..lineTo(18.5, 12);
+
   static Path small() => _corners(const [
     Offset(4.5, 10),
     Offset(10, 10),

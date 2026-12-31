@@ -465,6 +465,7 @@ struct TalkBars: NSViewRepresentable {
 
 /// Starts a discussion, or comes back to the one that runs. Held, it shows the earlier ones.
 struct TalkButton: View {
+    let isRunning: Bool
     let talk: () -> Void
     let earlier: () -> Void
     @State private var hold: Task<Void, Never>?
@@ -472,8 +473,8 @@ struct TalkButton: View {
 
     var body: some View {
         Button { if !wasHeld { talk() } } label: {
-            Image(systemName: "waveform").font(.system(size: 13, weight: .medium))
-                .frame(width: 26, height: 26).background(Color(WindowLook.chip), in: Circle()).contentShape(Circle())
+            Image(systemName: "waveform").font(.system(size: 13, weight: .medium)).foregroundStyle(isRunning ? Color.white : .primary)
+                .frame(width: 26, height: 26).background(Color(isRunning ? WindowLook.chosenItem : WindowLook.chip), in: Circle()).contentShape(Circle())
         }
         .buttonStyle(Press { isPressed in
             hold?.cancel()

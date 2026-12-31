@@ -673,7 +673,9 @@ class _CanvasPageState extends State<_CanvasPage> {
               ]),
               builder: (context, _) {
                 if (_finger == null) {
-                  _talkLine = _controller.talk.isAbout(widget.target);
+                  _talkLine =
+                      _controller.talk.isAbout(widget.target) &&
+                      !_controller.talk.hidden;
                   _talkPill = !_talkLine && _controller.talk.small.value;
                   _artistLine =
                       _canvas.isAgentDrawing ||

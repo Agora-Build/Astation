@@ -13,6 +13,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/talk.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -124,6 +125,12 @@ void main() {
     await pump(tester);
     gateway.tell();
     await pump(tester);
+  }
+
+  Future<void> makeSmall(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Make it small'));
+    await pump(tester);
+    expect(title, findsNothing);
   }
 
   Future<void> sweepDown(WidgetTester tester) async {
@@ -325,44 +332,212 @@ void main() {
     await close(tester, gateway);
   });
 
-  testWidgets(
-    'swept down it goes on small, and the sound wave brings it back',
-    (tester) async {
-      final gateway = await open(tester);
-      expect(colour(tester, wave), AppColors.sage);
-      await start(tester, gateway);
-      expect(
-        find.textContaining('Knows Claude’s latest: this chat up to'),
-        findsOneWidget,
-      );
-      expect(
-        find.text('Not yet. The backup works, but a restore was never tried.'),
-        findsOneWidget,
-      );
-      await sweepDown(tester);
-      expect(gateway.talkCalls, isEmpty);
-      expect(bar, findsOneWidget);
-      expect(colour(tester, wave), AppColors.deep);
-      expect(find.byTooltip('Voice input'), findsNothing);
-      expect(find.byTooltip('Listen'), findsNothing);
+  testWidgets('pulled down only the sound wave shows it and brings it back', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    expect(colour(tester, wave), AppColors.sage);
+    await start(tester, gateway);
+    expect(
+      find.textContaining('Knows Claude’s latest: this chat up to'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Not yet. The backup works, but a restore was never tried.'),
+      findsOneWidget,
+    );
+    await sweepDown(tester);
+    expect(gateway.talkCalls, isEmpty);
+    expect(bar, findsNothing);
+    expect(colour(tester, wave), AppColors.deep);
+    expect(find.byTooltip('Voice input'), findsNothing);
+    expect(find.byTooltip('Listen'), findsNothing);
 
-      // The way back stays when something is in the box.
-      await tester.enterText(composer, 'Meanwhile');
-      await tester.pump();
-      expect(send, findsOneWidget);
-      gateway.tell(activity: TalkActivity.asking);
+    // The way back stays when something is in the box.
+    await tester.enterText(composer, 'Meanwhile');
+    await tester.pump();
+    expect(send, findsOneWidget);
+    gateway.tell(activity: TalkActivity.asking);
+    // Beside it and Android's Back are ways down too.
+    for (final close in [
+      () => tester.tapAt(const Offset(195, 20)),
+      tester.binding.handlePopRoute,
+    ]) {
       await tester.tap(wave);
       await pump(tester);
       expect(find.text('Asking Claude'), findsOneWidget);
-      expect(gateway.talks, hasLength(1));
-      // The part of the screen above it is a way down too.
-      await tester.tapAt(const Offset(195, 20));
+      await close();
       await pump(tester);
       expect(title, findsNothing);
-      expect(gateway.talkCalls, isEmpty);
+      expect(bar, findsNothing);
+      expect(composer, findsOneWidget);
+    }
+    expect(gateway.talks, hasLength(1));
+    expect(gateway.talkCalls, isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the bar’s dash hides it everywhere', (tester) async {
+    final gateway = await open(tester);
+    final dash = find.byTooltip('Hide');
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    expect(dash, findsNothing);
+    await tester.tap(allow);
+    await pump(tester);
+    gateway.tell();
+    await pump(tester);
+    expect(dash, findsNothing);
+    await makeSmall(tester);
+    final buttons = [
+      for (final name in ['Mute', 'Hide', 'Make it large', 'End'])
+        tester.getCenter(find.byTooltip(name)).dx,
+    ];
+    expect(buttons, [...buttons]..sort());
+    await tester.tap(dash);
+    await pump(tester);
+    expect(bar, findsNothing);
+    expect(colour(tester, wave), AppColors.deep);
+
+    Future<void> canvas() async {
+      await tester.tap(find.byTooltip('Add photos or files'));
+      await pump(tester);
+      await tester.tap(find.text('Canvas'));
+      await pump(tester);
+      await pump(tester);
+      expect(paper, findsOneWidget);
+      expect(find.byType(TalkBar), findsNothing);
+      expect(bar, findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await pump(tester);
+    }
+
+    await canvas();
+    await tester.tap(find.byTooltip('Back to chats'));
+    await tester.pump(const Duration(seconds: 1));
+    for (final tab in ['Agents', 'Account', 'Chats']) {
+      await tester.tap(find.text(tab).last);
+      await pump(tester);
+      expect(bar, findsNothing, reason: tab);
+    }
+    await tester.tap(find.text('Astation mobile').last);
+    await pump(tester);
+    expect(bar, findsNothing);
+    await canvas();
+    expect(gateway.talkCalls, isNot(contains('end')));
+
+    // Large again, over its own chat.
+    await tester.tap(wave);
+    await pump(tester);
+    expect(title, findsOneWidget);
+    expect(gateway.watched.last, claude);
+    expect(gateway.talks, hasLength(1));
+    await makeSmall(tester);
+    expect(bar, findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('hidden, it comes back small when it needs the owner', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    await sweepDown(tester);
+    final waits = find.descendant(
+      of: bar,
+      matching: find.text('Waiting for you'),
+    );
+    Future<void> tell(TalkEntry entry) async {
+      gateway.tell(entries: [...talked, entry]);
+      await pump(tester);
+    }
+
+    await tell(const TalkEntry(8, TalkEntryKind.voice, 'And now?'));
+    expect(bar, findsNothing);
+    await tell(card(TalkCardState.open));
+    expect(title, findsNothing);
+    expect(waits, findsOneWidget);
+    // Hidden again, it stays so while the same one waits.
+    await tester.tap(find.byTooltip('Hide'));
+    await tell(card(TalkCardState.open, text: 'Test a restore.'));
+    expect(bar, findsNothing);
+    await tell(const TalkEntry(9, TalkEntryKind.allow, '', chat: 'Atem'));
+    expect(waits, findsOneWidget);
+    // After that it is the bar as before.
+    await tell(card(TalkCardState.sent));
+    expect(waits, findsNothing);
+    expect(
+      find.descendant(of: bar, matching: find.text('Discussion')),
+      findsOneWidget,
+    );
+    await close(tester, gateway);
+  });
+
+  testWidgets('hidden, it comes back when it ended by itself', (tester) async {
+    const quiet = 'The discussion ended because it was quiet.';
+    for (final why in [quiet, '']) {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      await sweepDown(tester);
+      gateway.tell(phase: TalkPhase.over, why: why);
+      await tester.pumpAndSettle();
+      // The owner said goodbye.
+      expect(bar, why.isEmpty ? findsNothing : findsOneWidget);
+      expect(find.byTooltip('Hide'), findsNothing);
+      expect(colour(tester, wave), AppColors.sage);
+      if (why.isNotEmpty) {
+        await tester.tap(find.text('The discussion ended'));
+        await pump(tester);
+        expect(find.text(why), findsOneWidget);
+        // Then there is nothing to hide.
+        await sweepDown(tester);
+        expect(bar, findsNothing);
+        expect(talkOf(tester).page, isNull);
+      }
       await close(tester, gateway);
-    },
-  );
+    }
+  });
+
+  for (final (size, text, hasLarge) in const [
+    (Size(320, 568), 1.0, false),
+    (Size(320, 568), 2.0, false),
+    (Size(360, 780), 1.0, true),
+    (Size(390, 844), 1.0, true),
+    (Size(390, 844), 2.0, true),
+  ]) {
+    testWidgets('the bar’s words fit ${size.width.round()} px, text ×$text', (
+      tester,
+    ) async {
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      await makeSmall(tester);
+      tester.view.physicalSize = size;
+      tester.platformDispatcher.textScaleFactorTestValue = text;
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      gateway.tell(entries: [...talked, card(TalkCardState.open)]);
+      await pump(tester);
+      expect(tester.takeException(), isNull);
+      final words = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.text('Waiting for you'),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(words.didExceedMaxLines, isFalse);
+      expect(
+        words.size.width,
+        greaterThanOrEqualTo(words.getMaxIntrinsicWidth(double.infinity)),
+      );
+      for (final name in ['Mute', 'Hide', 'End']) {
+        expect(find.byTooltip(name).hitTestable(), findsOneWidget);
+      }
+      expect(find.byTooltip('Make it large'), findsNWidgets(hasLarge ? 1 : 0));
+      await tester.tap(find.text('Waiting for you'));
+      await pump(tester);
+      expect(title, findsOneWidget);
+      await close(tester, gateway);
+    });
+  }
 
   testWidgets('it ends the reading aloud', (tester) async {
     final gateway = await open(tester);
@@ -384,7 +559,7 @@ void main() {
   testWidgets('it can be reached while its host is away', (tester) async {
     final gateway = await open(tester);
     await start(tester, gateway);
-    await sweepDown(tester);
+    await makeSmall(tester);
     gateway.drop();
     await pump(tester);
     expect(find.byKey(const ValueKey('chat-host-away')), findsOneWidget);
@@ -556,7 +731,7 @@ void main() {
   ) async {
     final gateway = await open(tester);
     await start(tester, gateway);
-    await sweepDown(tester);
+    await makeSmall(tester);
     await tester.tap(find.byTooltip('Back to chats'));
     await tester.pump(const Duration(seconds: 1));
     for (final tab in ['Agents', 'Account', 'Chats']) {
@@ -587,7 +762,7 @@ void main() {
     );
     expect(gateway.talks, hasLength(1));
     expect(gateway.talkCalls, isEmpty);
-    await sweepDown(tester);
+    await makeSmall(tester);
     expect(find.text('Relay reliability'), findsOneWidget);
     expect(find.text('Astation mobile'), findsNothing);
     await close(tester, gateway);
@@ -611,7 +786,7 @@ void main() {
       ),
     );
     await start(tester, gateway);
-    await sweepDown(tester);
+    await makeSmall(tester);
     double above() =>
         tester.widget<ChatTimeline>(find.byType(ChatTimeline)).above;
     final page = find.byKey(const ValueKey('conversation-swipe'));
@@ -643,7 +818,7 @@ void main() {
     (tester) async {
       final gateway = await open(tester);
       await start(tester, gateway);
-      await sweepDown(tester);
+      await makeSmall(tester);
       Future<void> openCanvas() async {
         await tester.tap(find.byTooltip('Add photos or files'));
         await pump(tester);
@@ -693,7 +868,7 @@ void main() {
     ]) {
       final gateway = await open(tester);
       await start(tester, gateway);
-      if (small) await sweepDown(tester);
+      if (small) await makeSmall(tester);
       gateway
         ..signedIn = signedIn
         ..access = DeviceAccess.revoked
@@ -806,7 +981,7 @@ void main() {
     for (final way in ['Make it large', 'Close', 'Real-time discussion']) {
       final gateway = await open(tester);
       await start(tester, gateway);
-      await sweepDown(tester);
+      await makeSmall(tester);
       leave(tester);
       gateway.tell(phase: TalkPhase.over, why: why);
       await tester.idle();
@@ -838,7 +1013,7 @@ void main() {
     const why = 'The discussion ended because it was quiet.';
     final gateway = await open(tester);
     await start(tester, gateway);
-    await sweepDown(tester);
+    await makeSmall(tester);
     final workspace = tester
         .widget<ConversationPane>(find.byType(ConversationPane))
         .controller;
@@ -938,7 +1113,7 @@ void main() {
           gateway.tell(activity: TalkActivity.asking);
           await pump(tester);
           expect(tester.takeException(), isNull);
-          talkOf(tester).hide();
+          talkOf(tester).shrink();
           tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
           await pump(tester);
           expect(tester.takeException(), isNull);
@@ -948,7 +1123,9 @@ void main() {
           expect(title, findsNothing);
           tester.view.viewInsets = FakeViewPadding.zero;
           await pump(tester);
-          await tester.tap(find.byTooltip('Make it large'));
+          await tester.tap(
+            find.descendant(of: bar, matching: find.text('Discussion')),
+          );
           gateway.tell(
             activity: TalkActivity.confirming,
             entries: [...talked, card(TalkCardState.open)],

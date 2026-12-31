@@ -98,7 +98,7 @@ class WorkspaceController extends ChangeNotifier {
     if (target != _selected) {
       readAloud.stop();
       voice.done();
-      talk.hide();
+      talk.shrink();
     }
     _selected = target;
   }

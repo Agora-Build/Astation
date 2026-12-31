@@ -36,7 +36,8 @@ Future<void> showTalk(
   if (talk.page == null || talk.shown) return;
   talk.show();
   await _showSheet(navigator.context, _TalkPanel(controller));
-  talk.hide();
+  // The owner closed it: pulled down, or tapped beside it.
+  if (talk.shown) talk.hide();
 }
 
 /// The earlier discussions about [target]'s chat. Nothing starts.
@@ -190,7 +191,7 @@ class _TalkPanelState extends State<_TalkPanel> {
     title: 'Real-time discussion',
     hint: 'In any language. The agents don’t hear it.',
     shrinks: _talk.running.value,
-    onClose: _talk.running.value ? _talk.hide : _talk.close,
+    onClose: _talk.running.value ? _talk.shrink : _talk.close,
     row: _page is _Live ? _ChatRow(_talk) : null,
     child: _page,
   );
@@ -1149,6 +1150,12 @@ class _Round extends StatelessWidget {
       line = LineIcon.canvas,
       isRed = false,
       small = false;
+  const _Round.hide(this.onPressed)
+    : label = 'Hide',
+      icon = null,
+      line = LineIcon.hide,
+      isRed = false,
+      small = true;
   const _Round.large(this.onPressed)
     : label = 'Make it large',
       icon = null,
@@ -1299,12 +1306,13 @@ class TalkBar extends StatelessWidget {
 }
 
 /// The small bar of the discussion whose panel is away: a tap makes it large
-/// again. It takes no room while there is none.
+/// again, and its dash hides it. It takes no room while there is none.
 class TalkPill extends StatelessWidget {
   const TalkPill(this.controller, {super.key});
   final WorkspaceController controller;
 
   static const _gap = 12.0;
+  static final _name = TalkBar._style.copyWith(fontWeight: FontWeight.w600);
 
   /// With the room around it.
   static double height(BuildContext context) =>
@@ -1336,49 +1344,72 @@ class TalkPill extends StatelessWidget {
       child: MediaQuery.withClampedTextScaling(
         // As in the bar over the canvas.
         maxScaleFactor: 1.5,
-        child: Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: large,
-                child: Container(
-                  constraints: BoxConstraints(
-                    minHeight: TalkBar.height(context),
-                  ),
-                  padding: const EdgeInsets.only(left: 15),
-                  child: Row(
-                    children: [
-                      ExcludeSemantics(
-                        child: _Bars(moving: talk.isLive, count: 5, height: 14),
-                      ),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              over ? 'The discussion ended' : 'Discussion',
-                              maxLines: over ? 2 : 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TalkBar._style.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (!over) _Time(talk.state),
-                          ],
+        child: LayoutBuilder(
+          builder: (context, space) => Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: large,
+                  child: Container(
+                    constraints: BoxConstraints(
+                      minHeight: TalkBar.height(context),
+                    ),
+                    padding: const EdgeInsets.only(left: 15),
+                    child: Row(
+                      children: [
+                        ExcludeSemantics(
+                          child: _Bars(
+                            moving: talk.isLive,
+                            count: 5,
+                            height: 14,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (over)
+                                Text(
+                                  'The discussion ended',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: _name,
+                                )
+                              else
+                                // At 320 px large words are a little smaller.
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    talk.state?.waiting.isNotEmpty == true
+                                        ? 'Waiting for you'
+                                        : 'Discussion',
+                                    style: _name,
+                                  ),
+                                ),
+                              if (!over) _Time(talk.state),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (!over) _Round.mute(talk, small: true),
-            _Round.large(large),
-            _Round.end(talk, small: true),
-            const SizedBox(width: 3),
-          ],
+              if (!over) ...[
+                _Round.mute(talk, small: true),
+                _Round.hide(talk.hide),
+              ],
+              // A tap on the bar does that too.
+              if (over ||
+                  space.maxWidth >=
+                      214 + MediaQuery.textScalerOf(context).scale(96))
+                _Round.large(large),
+              _Round.end(talk, small: true),
+              const SizedBox(width: 3),
+            ],
+          ),
         ),
       ),
     );

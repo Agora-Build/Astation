@@ -56,6 +56,10 @@ class Discussion extends ChangeNotifier {
   bool get shown => _shown;
   bool _shown = false;
 
+  /// Nothing shows of it but the sound wave, which brings it back.
+  bool get hidden => _hidden;
+  bool _hidden = false;
+
   /// The small bar stands for it. One that ended by itself waits there with
   /// its reason.
   final small = ValueNotifier(false);
@@ -207,6 +211,10 @@ class Discussion extends ChangeNotifier {
 
   void _changed(TalkState next) {
     if (next.id != _run || page != TalkPage.talk) return;
+    // One that needs the owner isn't hidden.
+    if (next.waiting.difference(state?.waiting ?? const {}).isNotEmpty) {
+      _hidden = false;
+    }
     state = next;
     if (next.phase == TalkPhase.over) {
       _stopped();
@@ -416,14 +424,22 @@ class Discussion extends ChangeNotifier {
   /// Its panel opens, over the chat it is about.
   void show() {
     _shown = true;
+    _hidden = false;
     _back();
     notifyListeners();
   }
 
   /// "Make it small", or another chat opens. There is nothing to keep before
   /// it runs.
-  void hide() {
+  void shrink() {
     if (!_shown) return;
+    _shown = false;
+    running.value ? notifyListeners() : _leave();
+  }
+
+  /// The small bar's dash, or the panel was pulled down.
+  void hide() {
+    _hidden = running.value;
     _shown = false;
     running.value ? notifyListeners() : _leave();
   }
@@ -443,6 +459,7 @@ class Discussion extends ChangeNotifier {
   void _stopped() {
     if (!running.value) return;
     running.value = false;
+    _hidden = false;
     _keep(isOver: true);
     _chats.clear();
     _kept = '';
@@ -459,7 +476,9 @@ class Discussion extends ChangeNotifier {
   void notifyListeners() {
     if (_disposed) return;
     small.value =
-        !_shown && (page == TalkPage.talk || page == TalkPage.refused);
+        !_shown &&
+        !_hidden &&
+        (page == TalkPage.talk || page == TalkPage.refused);
     super.notifyListeners();
   }
 

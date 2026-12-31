@@ -74,7 +74,7 @@ struct TalkBar: View {
 
     var body: some View {
         Group {
-            if case .talk(let live) = talk.page { LiveBar(talk: live, large: large, moved: moved, end: talk.close) }
+            if case .talk(let live) = talk.page { LiveBar(talk: live, large: large, moved: moved, hide: talk.hide, end: talk.close) }
         }
         .fixedSize()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { sized($0) }
@@ -85,6 +85,7 @@ private struct LiveBar: View {
     @ObservedObject var talk: RemoteTalk
     let large: () -> Void
     let moved: () -> Void
+    let hide: () -> Void
     let end: () -> Void
 
     var body: some View {
@@ -92,19 +93,26 @@ private struct LiveBar: View {
             HStack(spacing: 9) {
                 TalkBars(isStill: talk.isMuted || talk.state != .on, count: 5, height: 14).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(talk.isOver ? "The discussion ended" : "Discussion").fontWeight(.semibold)
+                    Text(title).fontWeight(.semibold)
                     if !talk.isOver { TalkTime(talk: talk) }
                 }
             }
             .overlay { BarGrip(tapped: large, moved: moved) }
             .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction(.default, large)
-            if !talk.isOver { MuteButton(talk: talk) }
+            if !talk.isOver {
+                MuteButton(talk: talk)
+                RoundButton(symbol: "minus", name: "Hide", action: hide)
+            }
             RoundButton(symbol: "arrow.up.left.and.arrow.down.right", name: "Make it large", action: large)
             RoundButton(symbol: "xmark", name: talk.isOver ? "Close" : "End", isRed: !talk.isOver, action: end)
         }
         .font(.system(size: 12.5))
         .padding(EdgeInsets(top: 6, leading: 15, bottom: 6, trailing: 7))
         .background { Capsule().fill(Color(WindowLook.line)); Capsule().fill(Color(WindowLook.page)).padding(1) }
+    }
+
+    private var title: String {
+        talk.isOver ? "The discussion ended" : talk.entries.contains(where: \.waits) ? "Waiting for you" : "Discussion"
     }
 }
 

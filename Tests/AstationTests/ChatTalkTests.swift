@@ -130,7 +130,7 @@ final class ChatTalkTests: XCTestCase {
 
         // While one runs it is a click.
         talk.allow()
-        talk.hide()
+        talk.giveWay()
         talk.openEarlier()
         XCTAssertEqual(page(talk), "starting")
         XCTAssertTrue(talk.isShown)
@@ -191,7 +191,7 @@ final class ChatTalkTests: XCTestCase {
         XCTAssertTrue(talk.isShown)
         XCTAssertFalse(talk.isSmall)
         XCTAssertEqual(page(talk), "over(\"A discussion ends after 30 minutes. Start another one to go on.\")")
-        talk.hide()
+        talk.giveWay()
         XCTAssertEqual(page(talk), "none")
 
         // The small bar waits with it, whatever the owner opens.
@@ -199,7 +199,7 @@ final class ChatTalkTests: XCTestCase {
         made.start()
         talk.shrink()
         made.link.heard(.ended("time_limit"))
-        talk.hide()
+        talk.giveWay()
         talk.pageChanged()
         XCTAssertTrue(talk.isSmall)
         talk.show()
@@ -258,6 +258,90 @@ final class ChatTalkTests: XCTestCase {
         talk.shrink()
         XCTAssertEqual(page(talk), "none")
         XCTAssertFalse(talk.isSmall)
+    }
+
+    func testTheDashHidesTheBarUntilItNeedsTheOwner() throws {
+        allowed = true
+        let talk = talk()
+        talk.open()
+        talk.hide()
+        XCTAssertFalse(talk.isSmall)
+        XCTAssertTrue(talk.isRunning, "also while it starts")
+        made.start()
+        guard case .talk(let live) = talk.page else { return XCTFail("a discussion") }
+        func away() -> Bool { talk.isRunning && made.voice.isOn && !talk.isShown && !talk.isSmall }
+        // Another panel, another page, and its window goes.
+        for step in [talk.giveWay, talk.pageChanged, talk.shrink] {
+            step()
+            XCTAssertTrue(away())
+        }
+        talk.open()
+        XCTAssertTrue(talk.isShown)
+        talk.shrink()
+        XCTAssertTrue(talk.isSmall)
+
+        // Covered by another panel it is a bar too.
+        talk.show()
+        talk.giveWay()
+        talk.hide()
+        talk.pageChanged()
+        XCTAssertTrue(away())
+
+        made.say("user", 1, "Test the backup.")
+        XCTAssertTrue(away())
+        made.link.heard(.call(id: "a", .showMessage("Test the backup.")))
+        XCTAssertTrue(talk.isSmall && !talk.isShown)
+        XCTAssertTrue(live.entries.contains(where: \.waits))
+        talk.hide()
+        live.edit("Test the backup tonight.")
+        XCTAssertTrue(away(), "the same card")
+        live.dropCard()
+        made.link.heard(.call(id: "b", .showMessage("Test it now.")))
+        XCTAssertTrue(talk.isSmall)
+        live.dropCard()
+        XCTAssertFalse(live.entries.contains(where: \.waits))
+        XCTAssertTrue(talk.isSmall, "until the owner hides it again")
+
+        talk.hide()
+        made.link.heard(.ended("time_limit"))
+        XCTAssertTrue(talk.isSmall, "its reason waits")
+        talk.hide()
+        XCTAssertTrue(talk.isSmall, "there is only Close")
+        talk.close()
+
+        // The owner's own end.
+        talk.open()
+        made.start()
+        talk.hide()
+        guard case .talk(let last) = talk.page else { return XCTFail("a discussion") }
+        last.end()
+        XCTAssertEqual(page(talk), "none")
+        XCTAssertFalse(talk.isSmall)
+        XCTAssertFalse(made.voice.isOn)
+    }
+
+    func testTheBarsWindowGoesAndComesBack() {
+        allowed = true
+        // Off every screen, and the bar with it.
+        let talk = talk(), window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let before = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        let controller = TalkBarController(talk: talk, over: window, large: {})
+        defer { talk.close(); withExtendedLifetime(controller) {} }
+        func isThere() -> Bool {
+            let bars = NSApp.windows.filter { $0 is NSPanel && $0.isVisible && !before.contains(ObjectIdentifier($0)) }
+            XCTAssertTrue(bars.allSatisfy { $0.screen == nil })
+            return !bars.isEmpty
+        }
+        talk.open()
+        made.start()
+        XCTAssertFalse(isThere())
+        talk.shrink()
+        XCTAssertTrue(isThere())
+        talk.hide()
+        XCTAssertFalse(isThere())
+        made.link.heard(.call(id: "a", .showMessage("Test the backup.")))
+        XCTAssertTrue(isThere())
     }
 
     func testTheSmallBarStandsTopRightInTheAgentsWindow() {

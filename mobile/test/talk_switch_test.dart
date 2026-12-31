@@ -126,6 +126,12 @@ void main() {
             onError: (Object failure) => (failure as GatewayFailure).message,
           );
 
+  Future<void> makeSmall(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Make it small'));
+    await pump(tester);
+    expect(title, findsNothing);
+  }
+
   Future<void> sweepDown(WidgetTester tester) async {
     await tester.fling(title, const Offset(0, 500), 2000);
     await pump(tester);
@@ -269,7 +275,7 @@ void main() {
     expect(gateway.talkCalls, isEmpty);
 
     // Back goes to the Chats list, where it goes on small.
-    await sweepDown(tester);
+    await makeSmall(tester);
     final workspace = controller(tester);
     await tester.tap(find.byTooltip('Back to chats'));
     await pump(tester);
@@ -313,7 +319,7 @@ void main() {
 
   testWidgets('small, it leaves the owner where they are', (tester) async {
     final gateway = await open(tester);
-    await sweepDown(tester);
+    await makeSmall(tester);
     final workspace = controller(tester);
     await tester.tap(find.byTooltip('Back to chats'));
     await pump(tester);
@@ -352,7 +358,7 @@ void main() {
     await pump(tester);
     gateway.tell(target: atem, entries: switched);
     await pump(tester);
-    await sweepDown(tester);
+    await makeSmall(tester);
     final workspace = controller(tester);
     gateway
       ..moreAgents = const []
@@ -632,7 +638,7 @@ void main() {
     await tester.tap(wave);
     await pump(tester);
     gateway.tell(target: claude);
-    await sweepDown(tester);
+    await makeSmall(tester);
     gateway.tell(target: claude, phase: TalkPhase.over);
     await tester.pumpAndSettle();
     expect(pill, findsNothing);
