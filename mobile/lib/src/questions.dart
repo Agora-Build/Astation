@@ -102,7 +102,9 @@ String askRefusal(String? detail, String? provider) => switch (detail) {
     'This device can’t send your own words. Choose one of the answers.',
   'stale_target' => '${_named(provider)} no longer waits for this answer.',
   'one answer for each question' ||
-  'a question has no answer' => 'Answer every question first.',
+  'a question has no answer' ||
+  'the text is empty' => 'Answer every question first.',
+  'an answer is stuck in the terminal; finish it there' => 'An answer is stuck in the terminal. Finish it there, or choose Don’t Answer.',
   'the text is over 2048 bytes' => _tooLong,
   'the text has a control character' =>
     'This text has hidden control characters, so it can’t be sent.',
@@ -691,7 +693,7 @@ class AskView extends StatelessWidget {
         (
           question.text,
           switch (record.state) {
-            AskState.answered => _said(
+            AskState.answered || AskState.terminal => _said(
               question,
               record.answers.elementAtOrNull(index),
             ),
@@ -711,6 +713,7 @@ class AskView extends StatelessWidget {
       for (final option in answer.options) ?_label(question, option),
       if (answer.words.isNotEmpty) answer.words,
     ];
+    if (said.isEmpty) return 'No answer';
     // Apart, so one written from right to left leaves the order as it is.
     return said.length == 1
         ? said.single
@@ -729,7 +732,9 @@ class AskView extends StatelessWidget {
       AskState.allowed => (Icons.check_rounded, 'You answered'),
       AskState.denied => (
         Icons.check_rounded,
-        asked ? 'You didn’t answer' : 'You answered',
+        asked && (record.note ?? '').isEmpty
+            ? 'You didn’t answer'
+            : 'You answered',
       ),
       AskState.terminal => (Icons.check_rounded, 'Answered in the terminal'),
       AskState.expired => (Icons.schedule_rounded, 'Expired'),

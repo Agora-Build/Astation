@@ -160,7 +160,9 @@ final class ChatShellCommandTests: XCTestCase {
         let approval = try f.approval()
         XCTAssertEqual(why(), .refused(busy))
         try f.closeApproval(approval.approval_id)
-        XCTAssertNil(why())
+        let option = AtemQuestion.Option(label: "A", description: "")
+        _ = try f.approval(questions: [AtemQuestion(header: "", question: "Q", multi_select: false, options: [option])])
+        XCTAssertNil(why(), "Codex goes on without the answer")
 
         try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
         for status in [["menu": true], ["waiting": ["n": 1, "reason": "typing"]]] as [[String: Any]] {

@@ -48,7 +48,7 @@ struct AgentChatPart: Codable, Equatable {
     var reason: String?
     var questions: [AtemQuestion]?
     var plan: String?
-    /// Once the state is `answered`, one for each question.
+    /// Once the state is `answered`, one for each question. Also beside `answered_terminal`.
     var answers: [AtemAnswer]?
     /// What a `!` command printed.
     var text: String?
@@ -81,7 +81,8 @@ struct AgentChatPart: Codable, Equatable {
                     && Set($0.map(\.rule_id)).count == $0.count } == true
                 && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed", "answered"].contains(state ?? "")
                 && AtemApprovalRequest.validAsk(questions, plan, rules: always_rules)
-                && (state == "answered" ? questions.map { AtemAnswer.fit(answers ?? [], $0) } == true : answers == nil)
+                && (answers == nil ? state != "answered"
+                    : ["answered", "answered_terminal"].contains(state) && AtemAnswer.tell(answers ?? [], questions ?? []) && questions != nil)
                 && rule_id.map(AtemSessionWire.opaque) != false
                 && (state != "auto_allowed" || (rule_id != nil && always_rules?.isEmpty == true))
                 && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true, tabs: true) } != false

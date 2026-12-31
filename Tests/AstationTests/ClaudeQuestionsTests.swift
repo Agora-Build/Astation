@@ -131,7 +131,8 @@ final class ClaudeQuestionWireTests: XCTestCase {
         XCTAssertEqual(words(nil, "stale_target", from: "Codex"), "Codex no longer waits for this answer.")
         XCTAssertEqual(words("own words need the prompt permission"), "This device can’t send your own words. Choose one of the answers.")
         XCTAssertEqual(words("the approval is gone", "stale_target"), "Claude no longer waits for this answer.")
-        for detail in ["one answer for each question", "a question has no answer"] { XCTAssertEqual(words(detail), "Answer every question first.") }
+        XCTAssertEqual(words("an answer is stuck in the terminal; finish it there", "busy"), "An answer is stuck in the terminal. Finish it there, or choose Don’t Answer.")
+        for detail in ["one answer for each question", "a question has no answer", "the text is empty"] { XCTAssertEqual(words(detail), "Answer every question first.") }
         XCTAssertEqual(words("the text is over 2048 bytes"), "This text is too long. It can have up to 2 KB.")
         XCTAssertEqual(words("the text has a control character"), "This text has hidden control characters, so it can’t be sent.")
         for detail in [nil, "no such option", "/etc/host"] { XCTAssertEqual(words(detail), "Claude couldn’t take this answer. Try again.") }
@@ -151,7 +152,16 @@ final class ClaudeQuestionWireTests: XCTestCase {
         var wish = part("denied", questions: nil, plan: plan); wish.note = "Leave this:\n\tsrc/legacy"
         XCTAssertTrue(wish.isValid)
         XCTAssertFalse(part("answered").isValid)
-        XCTAssertFalse(part("answered", answers: answers.reversed()).isValid)
+        for state in ["answered", "answered_terminal"] {
+            for given in [answers, [AtemAnswer(options: [0], text: "and the Mac"), AtemAnswer()]] {
+                XCTAssertTrue(part(state, answers: given).isValid, "the terminal also takes both, and nothing")
+            }
+            for given in [[answers[0]], [AtemAnswer(options: [2]), answers[1]], [answers[0], AtemAnswer(options: [1, 0])], [answers[0], AtemAnswer(text: "a\rb")]] {
+                XCTAssertFalse(part(state, answers: given).isValid, "\(given)")
+            }
+            XCTAssertFalse(part(state, questions: nil, answers: []).isValid)
+            XCTAssertFalse(part(state, questions: nil, plan: plan, answers: []).isValid)
+        }
         XCTAssertFalse(part("pending", answers: answers).isValid)
         XCTAssertFalse(part("answered", questions: nil, plan: plan, answers: answers).isValid)
         XCTAssertFalse(part("answered", questions: nil).isValid, "an ordinary approval is allowed or denied")
@@ -392,6 +402,7 @@ final class ClaudeQuestionCardTests: XCTestCase {
         for (code, detail, words) in [
             ("invalid_request", "own words need the prompt permission", "This device can’t send your own words. Choose one of the answers."),
             ("busy", nil, "Claude couldn’t take this answer. Try again."),
+            ("busy", "an answer is stuck in the terminal; finish it there", "An answer is stuck in the terminal. Finish it there, or choose Don’t Answer."),
         ] as [(String, String?, String)] {
             _ = try answer(entry, inbox)
             XCTAssertFalse(entry.canAnswer)
@@ -401,13 +412,15 @@ final class ClaudeQuestionCardTests: XCTestCase {
             XCTAssertEqual(entry.refusal, words)
             XCTAssertEqual(inbox.drafts[entry], draft)
         }
-        try f.answerReceipt(try answer(entry, inbox), state: .rejected, detail: "gone")
-        XCTAssertTrue(entry.canAnswer)
-        XCTAssertEqual(entry.refusal, "Claude couldn’t take this answer. Try again.")
-        try f.answerReceipt(try answer(entry, inbox), state: .accepted)
+        for (detail, words) in [("gone", "Claude couldn’t take this answer. Try again."), ("an answer is stuck in the terminal; finish it there", "An answer is stuck in the terminal. Finish it there, or choose Don’t Answer.")] {
+            try f.answerReceipt(try answer(entry, inbox), state: .rejected, detail: detail)
+            XCTAssertTrue(entry.canAnswer)
+            XCTAssertEqual(entry.refusal, words)
+        }
+        try f.answerReceipt(try XCTUnwrap(inbox.answer(entry, decision: .deny)), state: .accepted)
         XCTAssertNil(entry.refusal)
         XCTAssertEqual(entry.status, "Accepted by Atem; waiting for the agent.")
-        XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 4)
+        XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 6)
     }
 
     func testAnAnswerWhoseReceiptIsLostIsNotOfferedAgain() throws {
@@ -463,7 +476,10 @@ final class ClaudeQuestionCardTests: XCTestCase {
         XCTAssertEqual(try shown(part("answered", questions: [merge, tests], answers: [AtemAnswer(options: [1]), AtemAnswer(options: [0, 2], text: "and the Mac")])),
             ["You answered", merge.question, merge.options[1].label, tests.question, [tests.options[0].label, tests.options[2].label, "and the Mac"].joined(separator: ", ")])
         XCTAssertEqual(try shown(part("denied", questions: [merge, tests])), ["You didn’t answer", merge.question, "No answer"])
+        XCTAssertEqual(try shown(part("denied", questions: [merge, tests], note: "Later")), ["You answered", merge.question, "Later", tests.question, "Later"])
         XCTAssertEqual(try shown(part("answered_terminal", questions: [merge])), ["Answered in the terminal", merge.question, nil])
+        XCTAssertEqual(try shown(part("answered_terminal", questions: [merge, tests], answers: [AtemAnswer(options: [1], text: "tomorrow"), AtemAnswer()])),
+            ["Answered in the terminal", merge.question, "Not yet, tomorrow", tests.question, "No answer"])
         XCTAssertEqual(try shown(part("allowed", plan: plan)), ["You answered", "Move the sign-in code", "Go ahead"])
         XCTAssertEqual(try shown(part("denied", plan: plan)), ["You answered", "Move the sign-in code", "Change it"])
         XCTAssertEqual(try shown(part("denied", plan: plan, note: "Leave it.")), ["You answered", "Move the sign-in code", "Change it: Leave it."])

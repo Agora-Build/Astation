@@ -78,7 +78,9 @@ enum AskText {
 
     /// Why the host has no answer, though one was sent.
     static func refusal(_ record: AtemSessionRequestRecord, from agent: String) -> String? {
-        if let receipt = record.receipt { return receipt.state == .rejected ? AtemApprovalAnswer.words(for: nil, from: agent) : nil }
+        if let receipt = record.receipt {
+            return receipt.state == .rejected ? AtemApprovalAnswer.words(for: .init(code: "rejected", detail: receipt.detail), from: agent) : nil
+        }
         return record.refusal.map { AtemApprovalAnswer.words(for: $0, from: agent) }
     }
 }
@@ -318,17 +320,21 @@ struct AskOutcome: Equatable {
         guard part.kind == "approval", part.questions != nil || part.plan != nil else { return nil }
         let questions = (part.questions ?? []).map(\.question), title = AskText.title(part.questions, plan: part.plan)
         func all(_ answer: String? = nil) -> [Row] { (part.plan == nil ? questions : [title]).map { Row(question: $0, answer: answer) } }
-        switch part.state {
-        case "answered":
-            (symbol, heading) = ("checkmark", "You answered")
-            rows = zip(part.questions ?? [], part.answers ?? []).map { question, answer in
-                Row(question: question.question, answer: (answer.options.map { question.options[$0].label } + [answer.text].compactMap { $0 }).joined(separator: ", "))
+        func given() -> [Row] {
+            guard let answers = part.answers else { return all() }
+            return zip(part.questions ?? [], answers).map { question, answer in
+                let said = answer.options.map { question.options[$0].label } + [answer.text].compactMap { $0 }
+                return Row(question: question.question, answer: said.isEmpty ? "No answer" : said.joined(separator: ", "))
             }
+        }
+        switch part.state {
+        case "answered": (symbol, heading, rows) = ("checkmark", "You answered", given())
         case "allowed": (symbol, heading, rows) = ("checkmark", "You answered", all("Go ahead"))
         case "denied" where part.plan != nil:
             (symbol, heading, rows) = ("checkmark", "You answered", all("Change it" + (part.note.map { ": " + $0 } ?? "")))
+        case "denied" where part.note?.isEmpty == false: (symbol, heading, rows) = ("checkmark", "You answered", all(part.note))
         case "denied": (symbol, heading, rows) = ("checkmark", "You didn’t answer", [Row(question: title, answer: "No answer")])
-        case "answered_terminal": (symbol, heading, rows) = ("checkmark", "Answered in the terminal", all())
+        case "answered_terminal": (symbol, heading, rows) = ("checkmark", "Answered in the terminal", given())
         case "expired": (symbol, heading, rows) = ("clock", "This request expired", all())
         case "pending":
             (symbol, heading) = (AskText.symbol(isPlan: part.plan != nil), AskText.heading(agent, questions: part.questions?.count))

@@ -573,7 +573,8 @@ class AskRecord {
   final Ask ask;
   final AskState state;
 
-  /// One for each question once it is [AskState.answered].
+  /// One for each question once it is [AskState.answered], also of the
+  /// terminal where the host tells them.
   final List<AskAnswer> answers;
 
   /// The words a denial had.

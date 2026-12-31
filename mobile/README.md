@@ -324,14 +324,14 @@ agent. Open the agent's details to revoke a session rule. Decisions require
 control permission and leave the current chat controller in place. If the
 connection drops after a decision, the phone checks its saved receipt on reconnect.
 
-When Claude asks you something or shows a plan, the list has its first line and
-**Open Chat**, and the card is at the end of the chat. Tap a choice, or
-**Something else…** for your own words, then **Send** once every question has an
-answer, or **Don’t Answer**. For a plan, choose **Go Ahead**, or **Change It…** and
-write what should be different. What you chose and typed stays in the phone's
-memory while the card is open. Afterwards the chat shows the answer on every
-device. Android needs an Atem client with the decision `answer` to send answers;
-until then `MobileQuestionClient.kt` refuses them on the phone.
+When Claude or Codex asks you something, or Claude shows a plan, the list has
+its first line and **Open Chat**, and the card is at the end of the chat. Tap a
+choice, or **Something else…** for your own words, then **Send** once every
+question has an answer, or **Don’t Answer**. For a plan, choose **Go Ahead**, or
+**Change It…** and write what should be different. What you chose and typed
+stays in the phone's memory while the card is open. Afterwards the chat shows
+the answer on every device, also one given in the terminal where the host tells
+it.
 
 Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. On a host and

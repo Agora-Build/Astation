@@ -489,7 +489,8 @@ final class AtemSessionCommands: ObservableObject {
         let target = chat.target, open = client.chatSnapshot(target)
         return client.registry[target.session_id]?.activity == "ready" && !chat.hasTask && open?.status?.menu != true
             && open?.status?.waiting == nil && open?.waiting.isEmpty != false
-            && !client.approvals.values.contains { $0.session_id == target.session_id && $0.process_gen == target.process_gen }
+            // Codex asks some things without waiting for the answer.
+            && !client.approvals.values.contains { $0.session_id == target.session_id && $0.process_gen == target.process_gen && !$0.isAsk }
             && !chat.sender.messages(for: target).contains { [.sending, .sent, .queued].contains($0.state) }
     }
 
