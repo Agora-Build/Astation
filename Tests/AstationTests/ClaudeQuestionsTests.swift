@@ -163,8 +163,9 @@ final class ClaudeQuestionWireTests: XCTestCase {
 
     func testEveryTextCountsTowardTheMessage() {
         let plain = part("pending", questions: nil)
-        let texts = [merge.header, merge.question, tests.question].map(\.utf8.count).reduce(0, +)
-            + (merge.options + tests.options).reduce(0) { $0 + $1.label.utf8.count + $1.description.utf8.count }
+        var words = [merge.header, merge.question, tests.question]
+        for option in merge.options + tests.options { words += [option.label, option.description] }
+        let texts = words.reduce(0) { $0 + $1.utf8.count }
         XCTAssertEqual(part("pending").contentBytes - plain.contentBytes, texts)
         XCTAssertEqual(part("pending").historyBytes - plain.historyBytes, texts)
         let answered = part("answered", answers: [AtemAnswer(options: [0]), AtemAnswer(options: [1], text: "né")])
