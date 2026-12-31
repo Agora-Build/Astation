@@ -551,7 +551,6 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertFalse(isShown, "no chat is open")
         controller.open(clientId: id, agent: agents[0])
         defer { controller.close() }
-        controller.prompt = "Move this"
         controller.openCanvas()
         XCTAssertTrue(isShown)
         XCTAssertEqual(window.title, "Canvas")
