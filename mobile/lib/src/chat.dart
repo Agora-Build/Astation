@@ -26,6 +26,7 @@ import 'talk.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
+import 'whiteboard.dart';
 import 'workspace.dart';
 
 class ConversationPane extends StatefulWidget {
@@ -730,9 +731,15 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   Future<void> _addFiles(AgentTarget target) async {
     final source = await showFileMenu(context, _composer);
-    if (source != null && mounted) {
-      await widget.controller.addFiles(target, source);
-    }
+    if (source == null || !mounted) return;
+    source == FileSource.whiteboard
+        ? await showWhiteboard(
+            context,
+            widget.controller,
+            target,
+            agent: providerName(_agent?.provider ?? ''),
+          )
+        : await widget.controller.addFiles(target, source);
   }
 
   void _walk(AgentTarget target, bool older) {

@@ -23,8 +23,7 @@ ChatFile _file(
   removed: removed,
 );
 
-({ChatFile? file, String? refusal}) _picked(ChatFile file) =>
-    (file: file, refusal: null);
+PickedFile _picked(ChatFile file) => (file: file, refusal: null);
 
 SendingMessage _message(
   SendingState state, {
@@ -81,7 +80,7 @@ void main() {
   Future<void> add(
     WidgetTester tester,
     PreviewGateway gateway,
-    List<({ChatFile? file, String? refusal})> picks, {
+    List<PickedFile> picks, {
     String from = 'Files',
   }) async {
     gateway.picks = picks;
@@ -547,6 +546,27 @@ void main() {
     final picked = await gateway.pickFiles('c', FileSource.camera);
     expect(picked.first.file!.name, 'a.log');
     expect(picked.last, (file: null, refusal: 'b.mov is too big.'));
+
+    answer = [row];
+    final bytes = Uint8List.fromList([1, 2]);
+    final made = await gateway.addFile('c', 'a.log', bytes);
+    expect(made.file!.id, 'a');
+    expect(calls.removeLast(), [
+      'addFile',
+      {'context': 'c', 'name': 'a.log', 'bytes': bytes},
+    ]);
+    answer = [
+      {'name': '', 'refusal': 'a.log can’t be read.'},
+    ];
+    final refused = await gateway.addFile('c', 'a.log', bytes);
+    expect(refused, (file: null, refusal: 'a.log can’t be read.'));
+    // The account changed meanwhile.
+    answer = const <Object?>[];
+    await expectLater(
+      gateway.addFile('c', 'a.log', bytes),
+      throwsA(isA<GatewayFailure>()),
+    );
+    calls.removeRange(1, 3);
 
     answer = null;
     await gateway.sendPrompt('c', codex, '', files: ['a']);

@@ -76,6 +76,52 @@ void main() {
     }
   });
 
+  test('a link is described by the words around it, as on the Mac', () {
+    const table = {
+      'The run: https://a.com/1': 'The run',
+      '[Whiteboard design](https://a.com/1)': 'Whiteboard design',
+      'See [PR 457](https://a.com/1), [PR 458](https://a.com/2).':
+          'PR 457 | PR 458',
+      '[`#457`](https://a.com/1)': '#457',
+      '- **Whiteboard design** – https://a.com/1': 'Whiteboard design',
+      '1. Restore test: <https://a.com/1>': 'Restore test',
+      'Everything passed. The design page is at https://a.com/1.':
+          'The design page',
+      'The page is ready. https://a.com/1': 'The page is ready',
+      'https://a.com/1 – the design page. It is new.': 'the design page',
+      'https://a.com/1 (the design page)': 'the design page',
+      'https://a.com/1 please': '-',
+      '| Whiteboard | https://a.com/1 |': 'Whiteboard',
+      '| https://a.com/1 | Whiteboard | new |': 'Whiteboard',
+      'Design page:\n\nhttps://a.com/1': 'Design page',
+      '## Design page\nhttps://a.com/1': 'Design page',
+      'All tests pass.\nhttps://a.com/1': '-',
+      'VPN: https://a.com/1, LAN: https://b.com/2': 'VPN | LAN',
+      'https://a.com/1 https://b.com/2': '- | -',
+      'Pages:\n- https://a.com/1\n- https://b.com/2': 'Pages | -',
+      'see https://a.com/1': '-',
+      'Look at this: https://a.com/1': '-',
+      'https://a.com/1': '-',
+      '```\nhttps://a.com/1\n```': '-',
+      '設計頁面在這裡。白板設計：https://a.com/1': '白板設計',
+      '[https://a.com/1](https://a.com/1)': '-',
+      'https://a.com/1\nThe new page: https://a.com/1': 'The new page',
+      'The page (new): https://a.com/1': 'The page (new)',
+      'v0.20.0 notes: https://a.com/1': 'v0.20.0 notes',
+    };
+    for (final MapEntry(key: text, value: about) in table.entries) {
+      expect(
+        describedLinksIn(text).values.map((about) => about ?? '-').join(' | '),
+        about,
+        reason: text,
+      );
+    }
+    expect(
+      describedLinksIn('${'long ' * 100}https://a.com/1').values.single,
+      hasLength(200),
+    );
+  });
+
   test('only a whole /history or /links is Astation’s own', () {
     expect(ChatCommand.of('/links '), ChatCommand.links);
     for (final text in ['//links', '/link', '/links x', 'my.cc/history/wii']) {
@@ -176,6 +222,30 @@ void main() {
       see(earlier, [...before, answer('See https://a.com/ab')]);
       expect(earlier.links(_chat).first.text, 'https://a.com/ab');
       expect(earlier.links(_chat).first.by, WrittenBy.agent);
+    });
+
+    test('a link keeps its description', () async {
+      final earlier = store();
+      String? about(Earlier earlier) => earlier.links(_chat).first.about;
+      void send(int at, String text) =>
+          earlier.sent(_chat, 'Portal', text, _at(at));
+      send(2, 'https://a.com/1');
+      expect(about(earlier), isNull);
+      // An earlier message can say it too.
+      send(1, 'The design page: https://a.com/1');
+      expect(about(earlier), 'The design page');
+      send(3, 'see https://a.com/1');
+      expect(about(earlier), 'The design page');
+      send(4, 'New design: https://a.com/1');
+      expect(about(earlier), 'New design');
+      send(5, 'https://a.com/2');
+      await earlier.read();
+      final again = store();
+      await again.read(_chat);
+      expect(again.links(_chat).map((link) => link.about), [
+        null,
+        'New design',
+      ]);
     });
 
     test('is still there after a restart, up to 500 a chat', () async {
@@ -816,8 +886,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(written(tester), open ? '' : 'https://a.com/x');
       }
-      expect(gateway.opened, [Uri.parse('https://a.com/x')]);
-      expect(gateway.prompts, hasLength(1));
+      await sendText(tester, 'The design page: https://a.com/y');
+      await tester.enterText(composer, '/links');
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text('a.com/y'), findsOneWidget);
+      await tester.tap(find.text('The design page'));
+      await tester.pumpAndSettle();
+      expect(gateway.opened, [
+        for (final page in ['x', 'y']) Uri.parse('https://a.com/$page'),
+      ]);
+      expect(gateway.prompts, hasLength(2));
       await close(tester, gateway);
     });
 

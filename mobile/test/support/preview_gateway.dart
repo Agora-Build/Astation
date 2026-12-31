@@ -114,7 +114,7 @@ class PreviewGateway implements AstationGateway {
       on ? awakeFor.add(use) : awakeFor.remove(use);
 
   /// What the phone's windows and the clipboard give next.
-  List<({ChatFile? file, String? refusal})> picks = [];
+  List<PickedFile> picks = [];
   final pickedFrom = <FileSource>[];
   bool filesCopied = false;
   final droppedFiles = <String>[];
@@ -126,12 +126,30 @@ class PreviewGateway implements AstationGateway {
   final retried = <(String, bool)>[];
 
   @override
-  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
-    String context,
-    FileSource source,
-  ) async {
+  Future<List<PickedFile>> pickFiles(String context, FileSource source) async {
     pickedFrom.add(source);
     return picks;
+  }
+
+  /// What the app made files of, and why it can't make another one.
+  final made = <ChatFile, Uint8List>{};
+  String? addRefusal;
+
+  @override
+  Future<PickedFile> addFile(
+    String context,
+    String name,
+    Uint8List bytes,
+  ) async {
+    if (addRefusal case final refusal?) return (file: null, refusal: refusal);
+    final file = ChatFile(
+      id: 'made-${made.length + 1}',
+      name: name,
+      size: bytes.length,
+      mediaType: name.endsWith('.png') ? 'image/png' : 'text/plain',
+    );
+    made[file] = bytes;
+    return (file: file, refusal: null);
   }
 
   @override
@@ -1683,7 +1701,10 @@ class PreviewGateway implements AstationGateway {
     commandCount++;
     if (sendBarrier != null) return sendBarrier!.future;
     if (files.isNotEmpty || holds != null) {
-      final known = {for (final (:file, refusal: _) in picks) ?file?.id: ?file};
+      final known = {
+        for (final (:file, refusal: _) in picks) ?file?.id: ?file,
+        for (final file in made.keys) file.id: file,
+      };
       sending = [
         ...sending,
         SendingMessage(

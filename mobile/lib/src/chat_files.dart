@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'theme.dart';
+import 'whiteboard.dart' show LineIcon;
 
 /// Under a message that a real-time discussion sent.
 const fromDiscussion = 'From your discussion';
@@ -391,7 +392,18 @@ class _Choice extends StatelessWidget {
   );
 }
 
-/// Photos, Camera and Files, above what [link] follows.
+const _sources = [
+  (FileSource.photos, 'Photos', Icon(Icons.image_outlined)),
+  (FileSource.camera, 'Camera', Icon(Icons.photo_camera_outlined)),
+  (FileSource.files, 'Files', Icon(Icons.description_outlined)),
+  (
+    FileSource.whiteboard,
+    'Whiteboard',
+    CustomPaint(size: Size.square(18), painter: LineIcon(LineIcon.whiteboard)),
+  ),
+];
+
+/// Photos, Camera, Files and Whiteboard, above what [link] follows.
 Future<FileSource?> showFileMenu(BuildContext context, LayerLink link) =>
     showGeneralDialog<FileSource>(
       context: context,
@@ -422,15 +434,7 @@ Future<FileSource?> showFileMenu(BuildContext context, LayerLink link) =>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final (source, label, icon) in const [
-                      (FileSource.photos, 'Photos', Icons.image_outlined),
-                      (
-                        FileSource.camera,
-                        'Camera',
-                        Icons.photo_camera_outlined,
-                      ),
-                      (FileSource.files, 'Files', Icons.description_outlined),
-                    ])
+                    for (final (source, label, icon) in _sources)
                       InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: () => Navigator.pop(context, source),
@@ -440,7 +444,13 @@ Future<FileSource?> showFileMenu(BuildContext context, LayerLink link) =>
                           padding: const EdgeInsets.symmetric(horizontal: 9),
                           child: Row(
                             children: [
-                              Icon(icon, size: 18, color: AppColors.ink),
+                              IconTheme(
+                                data: const IconThemeData(
+                                  size: 18,
+                                  color: AppColors.ink,
+                                ),
+                                child: icon,
+                              ),
                               const SizedBox(width: 9),
                               Text(label, style: const TextStyle(fontSize: 15)),
                             ],

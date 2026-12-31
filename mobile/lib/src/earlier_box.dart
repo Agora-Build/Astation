@@ -303,41 +303,46 @@ class _EarlierSheetState extends State<_EarlierSheet> {
     onTap: () => _pick(message, ChatCommand.asTyped(message.text)),
   );
 
-  Widget _link(BuildContext context, Kept link) => Row(
-    children: [
-      Expanded(
-        child: _row(
-          context,
-          link.text.replaceFirst(RegExp('^https://'), ''),
-          lines: 2,
-          below:
-              '${switch (link.by) {
-                WrittenBy.you => 'You',
-                WrittenBy.agent => widget.controller.agent(widget.target)?.name ?? 'The agent',
-                WrittenBy.other => 'Another agent',
-              }} · ${_time(context, link.at)}',
-          onTap: () {
-            _pick(link);
-            widget.controller.openExternal(Uri.parse(link.text));
-          },
+  Widget _link(BuildContext context, Kept link) {
+    final address = link.text.replaceFirst(RegExp('^https://'), '');
+    return Row(
+      children: [
+        Expanded(
+          child: _row(
+            context,
+            link.about ?? address,
+            lines: 2,
+            address: link.about == null ? null : address,
+            below:
+                '${switch (link.by) {
+                  WrittenBy.you => 'You',
+                  WrittenBy.agent => widget.controller.agent(widget.target)?.name ?? 'The agent',
+                  WrittenBy.other => 'Another agent',
+                }} · ${_time(context, link.at)}',
+            onTap: () {
+              _pick(link);
+              widget.controller.openExternal(Uri.parse(link.text));
+            },
+          ),
         ),
-      ),
-      IconButton(
-        tooltip: 'Put in Message',
-        onPressed: () => _pick(link, link.text),
-        icon: const Icon(
-          Icons.keyboard_return_rounded,
-          size: 20,
-          color: AppColors.muted,
+        IconButton(
+          tooltip: 'Put in Message',
+          onPressed: () => _pick(link, link.text),
+          icon: const Icon(
+            Icons.keyboard_return_rounded,
+            size: 20,
+            color: AppColors.muted,
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Widget _row(
     BuildContext context,
     String text, {
     required int lines,
+    String? address,
     required String below,
     required VoidCallback onTap,
   }) => InkWell(
@@ -358,12 +363,13 @@ class _EarlierSheetState extends State<_EarlierSheet> {
             ),
           ),
           const SizedBox(height: 3),
-          Text(
-            below,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
-          ),
+          for (final line in [?address, below])
+            Text(
+              line,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+            ),
         ],
       ),
     ),

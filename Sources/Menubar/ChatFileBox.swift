@@ -59,13 +59,14 @@ final class ChatFileBox: NSObject, ObservableObject {
         (drafts, notes, reading, last, chat) = ([], [], 0, nil, UUID())
     }
 
-    /// The text it sent, nil when it sent nothing.
+    /// The text it sent, nil when it sent nothing. A drawing goes after the files.
     @discardableResult
-    func send(to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
-        let text = ChatCommand.sent(prompt.wrappedValue)
-        guard !drafts.isEmpty || text.contains(where: { !$0.isWhitespace }) else { return nil }
+    func send(_ drawing: ChatFileDraft? = nil, to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
+        let text = ChatCommand.sent(prompt.wrappedValue), files = drafts + [drawing].compactMap { $0 }
+        guard !files.isEmpty || text.contains(where: { !$0.isWhitespace }) else { return nil }
+        guard files.count <= ChatFileDraft.maximumFiles else { notes = [Self.tooMany]; return nil }
         guard text.utf8.count <= 32_768 else { notes = ["This message is too long."]; return nil }
-        sender.send(text, files: drafts, to: target, through: client)
+        sender.send(text, files: files, to: target, through: client)
         (drafts, notes, prompt.wrappedValue) = ([], [], "")
         return text
     }
@@ -80,7 +81,7 @@ final class ChatFileBox: NSObject, ObservableObject {
         prompt.wrappedValue = [ChatCommand.typed(message.text), prompt.wrappedValue].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    private func say(_ note: String) { if !notes.contains(note) { notes.append(note) } }
+    func say(_ note: String) { if !notes.contains(note) { notes.append(note) } }
 }
 
 extension ChatFileBox: PHPickerViewControllerDelegate {

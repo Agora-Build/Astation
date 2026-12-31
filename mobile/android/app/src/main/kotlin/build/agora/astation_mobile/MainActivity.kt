@@ -858,7 +858,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 try { startActivity(Intent.createChooser(send, null)); result.success(null) }
                 catch (_: RuntimeException) { result.error("share_unavailable", null, null) }
             }
-            "pickFiles" -> accountScope.launch { pickFiles(call, result) }
+            "pickFiles" -> accountScope.launch {
+                addFiles(call, result) {
+                    check(!filePickerActivity.waiting)
+                    filePicker.pick(call.argument<String>("source").orEmpty())
+                }
+            }
+            "addFile" -> accountScope.launch {
+                addFiles(call, result) {
+                    listOf(filePicker.add(call.argument<String>("name").orEmpty(), requireNotNull(call.argument<ByteArray>("bytes"))))
+                }
+            }
             "canPasteFiles" -> result.success(filePicker.canPaste())
             "dropFiles" -> { dropFiles(call.argument<List<String>>("ids").orEmpty()); result.success(null) }
             "cancelFiles" -> {
@@ -1120,11 +1130,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
     }
 
-    private suspend fun pickFiles(call: MethodCall, result: MethodChannel.Result) {
+    /** Files for the message being written, and why others can't be sent. */
+    private suspend fun addFiles(call: MethodCall, result: MethodChannel.Result, pick: suspend () -> List<Result<MobileChatFile>>) {
         val context = call.argument<String>("context")
         try {
-            check(context == contextId && foreground && !filePickerActivity.waiting)
-            val picked = filePicker.pick(call.argument<String>("source").orEmpty())
+            check(context == contextId && foreground)
+            val picked = pick()
             val files = picked.mapNotNull { it.getOrNull() }
             files.associateByTo(pickedFiles) { it.id }
             // Another account's message has no use for them.

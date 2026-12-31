@@ -129,12 +129,14 @@ struct ChatFileTray: View {
 
 struct ChatFileMenu: View {
     let box: ChatFileBox
+    let openWhiteboard: () -> Void
     let window: () -> NSWindow?
 
     var body: some View {
         Menu {
             Button("Photos…", systemImage: "photo") { box.choosePhotos(in: window()) }
             Button("Files…", systemImage: "doc.text") { box.chooseFiles(in: window()) }
+            Button("Whiteboard…", systemImage: "scribble", action: openWhiteboard)
         } label: {
             Image(systemName: "paperclip").font(.system(size: 15)).foregroundStyle(.secondary)
         }

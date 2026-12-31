@@ -117,9 +117,12 @@ class AiAsk {
   };
 }
 
-/// Where the files for a message come from: one of the phone's own windows, or
-/// what was copied.
-enum FileSource { photos, camera, files, paste }
+/// Where the files for a message come from: one of the phone's own windows, the
+/// app's whiteboard, or what was copied.
+enum FileSource { photos, camera, files, whiteboard, paste }
+
+/// A file for a message, or why it can't be sent.
+typedef PickedFile = ({ChatFile? file, String? refusal});
 
 /// How far the files of a message are.
 typedef FileProgress = ({String requestId, int sent, int total});
@@ -190,12 +193,11 @@ abstract class AstationGateway {
   /// backups.
   Future<String?> earlierFolder();
 
-  /// Lets the owner pick files for a message. Each is a file, or why it can't
-  /// be sent.
-  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
-    String context,
-    FileSource source,
-  );
+  /// Lets the owner pick files for a message.
+  Future<List<PickedFile>> pickFiles(String context, FileSource source);
+
+  /// Makes a file for a message of [bytes] the app made itself.
+  Future<PickedFile> addFile(String context, String name, Uint8List bytes);
 
   /// Whether what was copied is a picture or a file rather than text.
   Future<bool> canPasteFiles();
@@ -1410,14 +1412,27 @@ class NativeGateway implements AstationGateway {
   static Map<String, Object?> _row(Object? row) =>
       Map<String, Object?>.from(row! as Map);
   @override
-  Future<List<({ChatFile? file, String? refusal})>> pickFiles(
+  Future<List<PickedFile>> pickFiles(String context, FileSource source) =>
+      _files('pickFiles', {'context': context, 'source': source.name});
+
+  @override
+  Future<PickedFile> addFile(
     String context,
-    FileSource source,
+    String name,
+    Uint8List bytes,
+  ) async =>
+      (await _files('addFile', {
+        'context': context,
+        'name': name,
+        'bytes': bytes,
+      })).firstOrNull ??
+      (throw const GatewayFailure('context_changed', 'Open the chat again.'));
+
+  Future<List<PickedFile>> _files(
+    String method,
+    Map<String, Object?> arguments,
   ) async => [
-    for (final row in (await _invoke<List>('pickFiles', {
-      'context': context,
-      'source': source.name,
-    }))!.map(_row))
+    for (final row in (await _invoke<List>(method, arguments))!.map(_row))
       if (row['refusal'] case final String refusal)
         (file: null, refusal: refusal)
       else

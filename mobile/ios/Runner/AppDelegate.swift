@@ -1858,19 +1858,15 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       Task {
         do {
-          let picked = try await filePicker.pick(source, from: presenter)
-          let files = picked.compactMap { try? $0.get() }
-          for file in files { pickedFiles[file.id] = file }
-          // Another account's message has no use for them.
-          guard context == contextID else { dropFiles(files.map(\.id)); reply([[String: Any]]()); return }
-          reply(picked.map { one -> [String: Any] in
-            switch one {
-            case .success(let file): return file.presentation
-            case .failure(let error): return ["name": "", "refusal": error.localizedDescription]
-            }
-          })
+          reply(keepFiles(try await filePicker.pick(source, from: presenter), context))
         } catch { reply(FlutterError(code: "files_unavailable", message: error.localizedDescription, details: nil)) }
       }
+    case "addFile":
+      let context = contextID
+      guard args["context"] as? String == context, let name = args["name"] as? String, let bytes = args["bytes"] as? FlutterStandardTypedData else {
+        reply(FlutterError(code: "context_changed", message: "Open the chat again.", details: nil)); return
+      }
+      Task { reply(keepFiles([await filePicker.add(bytes.data, name: name)], context)) }
     case "canPasteFiles": reply(filePicker.canPaste)
     case "dropFiles":
       dropFiles(args["ids"] as? [String] ?? [])
@@ -2223,6 +2219,20 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     discussion.refresh()
     revision += 1
     sink?(snapshot())
+  }
+
+  /// Keeps the files for the message being written, and tells Flutter of them and of why others can't be sent.
+  private func keepFiles(_ picked: [Result<ChatFileDraft, Error>], _ context: String) -> [[String: Any]] {
+    let files = picked.compactMap { try? $0.get() }
+    for file in files { pickedFiles[file.id] = file }
+    // Another account's message has no use for them.
+    guard context == contextID else { dropFiles(files.map(\.id)); return [] }
+    return picked.map { one in
+      switch one {
+      case .success(let file): return file.presentation
+      case .failure(let error): return ["name": "", "refusal": error.localizedDescription]
+      }
+    }
   }
 
   private func dropFiles(_ ids: [String]) {

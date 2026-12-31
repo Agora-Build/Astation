@@ -54,6 +54,55 @@ final class EarlierMessagesTests: XCTestCase {
         XCTAssertEqual(ChatLinks.find(in: "https://a.com/1 ", unfinished: true), ["https://a.com/1"])
     }
 
+    func testALinkIsDescribedByTheWordsAroundItAsOnThePhones() {
+        for (text, about) in [
+            ("The run: https://a.com/1", "The run"),
+            ("[Whiteboard design](https://a.com/1)", "Whiteboard design"),
+            ("See [PR 457](https://a.com/1), [PR 458](https://a.com/2).", "PR 457 | PR 458"),
+            ("[`#457`](https://a.com/1)", "#457"),
+            ("- **Whiteboard design** – https://a.com/1", "Whiteboard design"),
+            ("1. Restore test: <https://a.com/1>", "Restore test"),
+            ("Everything passed. The design page is at https://a.com/1.", "The design page"),
+            ("The page is ready. https://a.com/1", "The page is ready"),
+            ("https://a.com/1 – the design page. It is new.", "the design page"),
+            ("https://a.com/1 (the design page)", "the design page"),
+            ("https://a.com/1 please", "-"),
+            ("| Whiteboard | https://a.com/1 |", "Whiteboard"),
+            ("| https://a.com/1 | Whiteboard | new |", "Whiteboard"),
+            ("Design page:\n\nhttps://a.com/1", "Design page"),
+            ("## Design page\nhttps://a.com/1", "Design page"),
+            ("All tests pass.\nhttps://a.com/1", "-"),
+            ("VPN: https://a.com/1, LAN: https://b.com/2", "VPN | LAN"),
+            ("https://a.com/1 https://b.com/2", "- | -"),
+            ("Pages:\n- https://a.com/1\n- https://b.com/2", "Pages | -"),
+            ("see https://a.com/1", "-"),
+            ("Look at this: https://a.com/1", "-"),
+            ("https://a.com/1", "-"),
+            ("```\nhttps://a.com/1\n```", "-"),
+            ("設計頁面在這裡。白板設計：https://a.com/1", "白板設計"),
+            ("[https://a.com/1](https://a.com/1)", "-"),
+            ("https://a.com/1\nThe new page: https://a.com/1", "The new page"),
+            ("The page (new): https://a.com/1", "The page (new)"),
+            ("v0.20.0 notes: https://a.com/1", "v0.20.0 notes"),
+        ] { XCTAssertEqual(ChatLinks.described(in: text).map { $0.about ?? "-" }.joined(separator: " | "), about, text) }
+        XCTAssertEqual(ChatLinks.described(in: String(repeating: "long ", count: 100) + "https://a.com/1").first?.about?.count, 200)
+    }
+
+    func testALinkKeepsItsDescription() throws {
+        let store = self.store(), id = EarlierMessages.ChatID(host: "h", session: "s")
+        func about(_ store: EarlierMessages) -> String? { store.chat(id).links.first?.about }
+        store.send("https://a.com/1", to: id, name: "Portal", at: time(2))
+        XCTAssertNil(about(store))
+        store.send("The design page: https://a.com/1", to: id, name: "Portal", at: time(1))
+        XCTAssertEqual(about(store), "The design page", "an earlier message can say it too")
+        store.send("see https://a.com/1", to: id, name: "Portal", at: time(3))
+        XCTAssertEqual(about(store), "The design page")
+        store.send("New design: https://a.com/1", to: id, name: "Portal", at: time(4))
+        XCTAssertEqual(about(store), "New design")
+        store.finishWriting()
+        XCTAssertEqual(about(self.store()), "New design")
+    }
+
     func testCommandsAndTwoSlashes() {
         XCTAssertEqual(ChatCommand.offered(for: "/"), [.history, .links])
         XCTAssertEqual(ChatCommand.offered(for: "/li"), [.links])
