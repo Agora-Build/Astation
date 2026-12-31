@@ -2628,8 +2628,10 @@ final class AtemR9PresentationTests: XCTestCase {
         }
         _ = NSApplication.shared
         let lengths = [0, 7, 10, 6, 2, 300, 900, 5, 1, 8, 400]
-        // Four messages fit the window until a question's card takes most of it.
-        for count in [4, 12, 50] {
+        // Four messages fit the window until a question's card takes most of it. Before macOS 26 they then stand at the top.
+        var counts = [12, 50]
+        if #available(macOS 26, *) { counts.insert(4, at: 0) }
+        for count in counts {
             let f = SessionFixture(); try f.ready()
             let hub = Hub()
             f.client.onChange = { hub.objectWillChange.send() }

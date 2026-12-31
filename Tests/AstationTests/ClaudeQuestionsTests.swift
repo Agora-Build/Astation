@@ -582,6 +582,7 @@ final class ClaudeQuestionViewTests: XCTestCase {
 
     /// With this Mac's keyboard navigation off, Tab stops only at text boxes and at what asks for the keyboard.
     func testTabAndSpaceReachEveryChoice() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("selectNextKeyView stays on the first choice before macOS 26") }
         _ = try f.approval(questions: [tests]); settle()
         var chosen: [Set<Int>] = []
         for _ in 0..<12 where chosen.last != [0, 1, 2] {
