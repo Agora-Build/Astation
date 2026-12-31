@@ -10,7 +10,7 @@ Usage: ./scripts/run-dev.sh [--force-build] [--build-only]
   -h, --help     Show this help.
 
 Without options, incrementally build Swift, then launch a signed development app.
-Build C++ if missing. Quit Astation from its menu to stop it.
+Build C++ if missing or older than its source. Quit Astation from its menu to stop it.
 Downloaded dependencies and SDKs are retained during a forced rebuild.
 For provisioned Keychain verification: bash scripts/verify-local-signing.sh PERSONAL_TEAM_ID.
 
@@ -44,7 +44,8 @@ if ! command -v swift >/dev/null 2>&1; then
     exit 1
 fi
 
-if [[ "$force_build" == true || "$build_only" == true || ! -f "$repo_dir/build/libastation_core.a" ]]; then
+core="$repo_dir/build/libastation_core.a"
+if [[ "$force_build" == true || "$build_only" == true || ! -f "$core" || -n "$(find core/src core/include -type f -newer "$core")" ]]; then
     cmake_bin="${CMAKE:-cmake}"
     if ! command -v "$cmake_bin" >/dev/null 2>&1; then
         printf 'CMake not found. Install it with: brew install cmake\n' >&2
@@ -72,7 +73,6 @@ if [[ "$force_build" == true || "$build_only" == true || ! -f "$repo_dir/build/l
     fi
     printf 'Building C++ core...\n'
     "$cmake_bin" "${build_args[@]}"
-
 fi
 
 printf 'Preparing verified Atem client package...\n'

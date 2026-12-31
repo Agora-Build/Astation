@@ -11,7 +11,7 @@ Astation is a macOS menubar app that manages Atem hosts for an Agora.Build accou
 The local development runner resolves paths relative to the repository:
 
 ```bash
-./scripts/run-dev.sh                           # Incremental Swift build, then launch; build C++ if missing
+./scripts/run-dev.sh                           # Incremental Swift build, then launch; build C++ if missing or older than its source
 ./scripts/run-dev.sh --force-build             # Clean/rebuild both C++ and Swift, then launch
 ./scripts/run-dev.sh --build-only              # Incremental C++ and Swift builds without launching
 ./scripts/run-dev.sh --force-build --build-only # Clean/rebuild both without launching
