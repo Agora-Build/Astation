@@ -451,7 +451,7 @@ final class AtemSessionCommands: ObservableObject {
         case ("unknown_session", _), ("session_closed", _), (_, "unknown session"?): return "This session is closed."
         case ("busy", _): return "One command runs already."
         case (_, "confirmed too long ago"?): return "That took too long. Run it again."
-        case ("stale_target", _): return restartedSession
+        case ("stale_target", _) where detail != "its time doesn't fit": return restartedSession
         default: return "This didn’t work. Try again."
         }
     }

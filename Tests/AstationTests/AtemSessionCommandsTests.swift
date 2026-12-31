@@ -359,6 +359,7 @@ final class AtemSessionCommandsTests: XCTestCase {
                                     ("forbidden", "needs control", "This device can’t control this host."),
                                     ("busy", "a command runs already", "One command runs already."),
                                     ("stale_target", nil, "The session was restarted. Try again."),
+                                    ("stale_target", "its time doesn't fit", "This didn’t work. Try again."),
                                     ("session_closed", nil, "This session is closed."),
                                     ("invalid_request", "text", "This didn’t work. Try again.")] {
             commands.type("ls", s)
