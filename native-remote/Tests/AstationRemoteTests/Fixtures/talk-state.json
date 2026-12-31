@@ -1,6 +1,6 @@
 [
   {
-    "agent": "Claude",
+    "agent": "Claude", "firstAgent": "Claude",
     "state": "starting",
     "activity": "starting",
     "muted": false,
@@ -8,7 +8,7 @@
     "knownUpTo": 60000
   },
   {
-    "agent": "Claude",
+    "agent": "Claude", "firstAgent": "Claude",
     "state": "on",
     "activity": "confirming",
     "muted": false,
@@ -55,7 +55,7 @@
     ]
   },
   {
-    "agent": "Claude",
+    "agent": "Claude", "firstAgent": "Claude",
     "state": "on",
     "activity": "muted",
     "muted": true,
@@ -103,7 +103,7 @@
     ]
   },
   {
-    "agent": "Claude",
+    "agent": "Claude", "firstAgent": "Claude",
     "state": "over",
     "why": "The discussion ended because it was quiet.",
     "activity": "listening",

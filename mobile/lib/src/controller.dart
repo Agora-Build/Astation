@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show Size, WidgetsBinding;
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'account_group.dart';
+import 'canvas_blocks.dart';
+import 'canvas_painting.dart';
 import 'commands.dart';
 import 'discussion.dart';
 import 'earlier.dart';
@@ -106,7 +108,7 @@ class WorkspaceController extends ChangeNotifier {
   late final rewriter = Rewriter(this);
   late final talk = Discussion(this);
   late final commands = Commands(this);
-  late final earlier = Earlier(gateway.earlierFolder);
+  late final earlier = Earlier(gateway.earlierFolder, now: now);
 
   String? selectedHost;
 
@@ -421,26 +423,27 @@ class WorkspaceController extends ChangeNotifier {
     return file;
   }
 
-  /// Sends what is in the box with a picture of the drawing after its files,
-  /// and starts the drawing over. False when all of it stays, with [error] or
+  /// Sends what is in the box with the canvas after its files, as a picture and
+  /// as a list for the agent. False when the words stay, with [error] or
   /// [fileNotes] saying why.
-  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+  Future<bool> sendCanvas(AgentTarget target) async {
     if (!canOperate(target)) return false;
-    final drawing = earlier.drawing(target);
-    final file = await addMadeFile(
-      target,
-      'Whiteboard.png',
-      () => drawing.picture(paper),
-    );
-    if (file == null) return false;
-    if (await send(target)) {
-      drawing.reset();
-      earlier.saveTyped();
-      return true;
+    final canvas = earlier.canvas(target);
+    final picture = await addMadeFile(target, canvasPicture, canvas.picture);
+    if (picture == null) return false;
+    final list = await addMadeFile(target, canvasList, () => canvas.file);
+    if (list != null) {
+      // Before the agent can answer. Files that don't go change nothing.
+      canvas.sentAs([picture, list]);
+      if (await send(target)) {
+        canvas.went();
+        earlier.saveTyped();
+        return true;
+      }
     }
     // It is still on the paper, so not in the box too.
     final why = fileNotes(target);
-    removeFile(target, file);
+    removeFile(target, picture);
     if (why.isNotEmpty) {
       _fileNotes[target] = why;
       notifyListeners();
@@ -448,12 +451,33 @@ class WorkspaceController extends ChangeNotifier {
     return false;
   }
 
+  /// Files of a message that isn't written in the box. All of them, or a failure
+  /// that says why one can't go.
+  Future<List<ChatFile>> makeFiles(Map<String, Uint8List> files) async {
+    final context = snapshot!.context, made = <ChatFile>[];
+    try {
+      for (final MapEntry(key: name, value: bytes) in files.entries) {
+        final (:file, :refusal) = await gateway.addFile(context, name, bytes);
+        if (file == null) throw GatewayFailure('refused', refusal ?? '');
+        made.add(file);
+      }
+    } on GatewayFailure {
+      _dropFiles(made);
+      rethrow;
+    }
+    return made;
+  }
+
+  /// A canvas's picture goes with its list, which the owner doesn't see.
   void removeFile(AgentTarget target, ChatFile file) {
-    _putFiles(target, [
-      for (final other in files(target))
-        if (other.id != file.id) other,
-    ]);
-    _dropFiles([file]);
+    final files = [...this.files(target)];
+    final at = files.indexWhere((other) => other.id == file.id);
+    if (at < 0) return;
+    final list = files.elementAtOrNull(at + 1);
+    final both = file.name == canvasPicture && list?.name == canvasList;
+    final gone = files.sublist(at, at + (both ? 2 : 1));
+    _putFiles(target, files..removeRange(at, at + gone.length));
+    _dropFiles(gone);
     notifyListeners();
   }
 
@@ -670,7 +694,7 @@ class WorkspaceController extends ChangeNotifier {
   }) => _askStation(
     AiAsk(
       action,
-      message.markdown,
+      message.words,
       language: language,
       before: _saidBefore(target, message, [
         question ?? '',
@@ -710,9 +734,7 @@ class WorkspaceController extends ChangeNotifier {
   ) {
     int size(String text) => utf8.encode(text).length;
     var room =
-        90000 -
-        size(message.markdown) -
-        others.map(size).fold(0, (a, b) => a + b);
+        90000 - size(message.words) - others.map(size).fold(0, (a, b) => a + b);
     final messages = conversation(target)?.messages ?? const <ChatMessage>[];
     final before = <({bool agent, String text})>[];
     for (final earlier
@@ -721,8 +743,7 @@ class WorkspaceController extends ChangeNotifier {
             .skip(1)) {
       final agent = earlier.role == MessageRole.assistant;
       if (!agent && earlier.role != MessageRole.user) continue;
-      final text =
-          FramedPrompt.parse(earlier.markdown)?.text ?? earlier.markdown;
+      final text = FramedPrompt.parse(earlier.markdown)?.text ?? earlier.words;
       if (text.trim().isEmpty) continue;
       room -= size(text);
       if (before.length == 5 || room < 0) break;
@@ -864,7 +885,8 @@ class WorkspaceController extends ChangeNotifier {
         offlineHosts.contains((target.host, target.trustGeneration));
 
     final target = selected;
-    if (target != null) {
+    // Without the chat it opens, the discussion goes back to its own.
+    if (target != null && !(next.enrolled && talk.isOpening(target))) {
       final machine = host(target.host);
       final row = agent(target);
       if (awaitingRegistry(target)) {
@@ -1699,6 +1721,21 @@ class WorkspaceController extends ChangeNotifier {
     error = null;
     notifyListeners();
     await _watchSelected(target);
+  }
+
+  /// Shows the chat that the discussion goes to, or went back to. It runs on,
+  /// also behind another app.
+  Future<void> showTalked(AgentTarget target) async {
+    readAloud.stop();
+    voice.done();
+    _selected = target;
+    error = null;
+    // Else it opens with its host.
+    _reopenChat = agent(target)?.canOpenChat != true;
+    _watchGeneration++;
+    notifyListeners();
+    if (_reopenChat) return;
+    await gateway.watchConversation(snapshot!.context, target);
   }
 
   Future<void> _watchSelected(AgentTarget target) async {
@@ -2814,7 +2851,7 @@ String latestLine(List<ChatMessage> messages) {
   for (final message in messages.reversed) {
     final user = message.role == MessageRole.user;
     final framed = user ? FramedPrompt.parse(message.markdown) : null;
-    var text = plainLine(framed?.text ?? message.markdown);
+    var text = plainLine(framed?.text ?? message.words);
     final written = text.isNotEmpty;
     if (!written && message.tools.isNotEmpty) {
       final tool = message.tools.last;

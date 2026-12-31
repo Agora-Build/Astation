@@ -2664,6 +2664,95 @@ final class AtemR9PresentationTests: XCTestCase {
         }
     }
 
+    /// The card has its size from the start, so nothing moves while the agent's things appear on it.
+    @MainActor
+    func testTheCanvasStandsInTheChatWhichKeepsItsPlace() throws {
+        final class Hub: ObservableObject {}
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            let client: AtemSessionClient, target: AtemSessionTarget, canvas: OpenCanvas, help = noHelp
+            var body: some View { AgentChatTimeline(client: client, target: target, help: help, canvas: canvas) }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let hub = Hub(), store = EarlierMessages(), canvas = OpenCanvas(store: store)
+        store.use(account: "account-a"); canvas.show(.init(f.target)); canvas.isStill = { false }
+        canvas.press(.box)
+        canvas.sent("message", as: "r1")
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, canvas: canvas))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ done: () -> Bool = { false }) {
+            for _ in 0..<15 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func scroll() throws -> NSScrollView { try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first) }
+        func height() throws -> CGFloat { try XCTUnwrap(scroll().documentView).frame.height }
+        func below() throws -> CGFloat { try height() - scroll().contentView.bounds.maxY }
+        var sequence: UInt64 = 1
+        func add(_ id: String, _ text: String, history: Bool = false, asked: String? = nil) throws {
+            var fields = message(id, text: text, history: history)
+            if let asked { (fields["role"], fields["requestId"], fields["origin"]) = ("user", asked, "astation") }
+            try event(f, "message", sequence, fields: fields); sequence += 1
+            if let messages = f.client.activitySnapshot(f.target)?.messages { canvas.read(messages, writing: false) }
+        }
+        func box(_ id: String, _ x: Int) -> String { #"{"do":"add","kind":"box","id":"\#(id)","x":\#(x),"y":100,"w":100,"h":80}"# }
+
+        settle { !f.chats.isEmpty }
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        try event(f, "history_end", sequence, fields: ["page": page(0)]); sequence += 1
+        settle()
+        for index in 1...40 { try add("m\(index)", "Message \(index) " + String(repeating: "with more to read ", count: index * 7 % 11)) }
+        try add("ask", "Draw it", asked: "r1"); settle()
+        let before = try height()
+        try add("a1", "Here it is.\n```canvas\n" + (1...6).map { box("c\($0)", $0 * 120) }.joined(separator: "\n") + "\n```")
+        XCTAssertTrue(canvas.isAgentDrawing)
+        settle()
+        let with = try height()
+        XCTAssertGreaterThan(with - before, 280)
+        while canvas.isAgentDrawing {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertEqual(try height(), with)
+            XCTAssertEqual(try below(), 0, accuracy: 2)
+        }
+
+        func press(_ up: CGFloat) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 200, y: up), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                // The menu over the chat asks the app for its current event.
+                NSApp.postEvent(event, atStart: true)
+                _ = NSApp.nextEvent(matching: .init(type: type), until: .distantPast, inMode: .default, dequeue: true)
+                window.sendEvent(event)
+            }
+            settle()
+        }
+        XCTAssertFalse(canvas.isOpen)
+        try press(180)
+        XCTAssertTrue(canvas.isOpen, "the whole card is a button")
+        canvas.close()
+
+        // Read further up, below the card.
+        for index in 41...70 { try add("m\(index)", "Message \(index) " + String(repeating: "with more to read ", count: 30)) }
+        settle()
+        func y(_ start: String) throws -> CGFloat {
+            let words = try XCTUnwrap(views(hosting).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix(start) })
+            return words.convert(NSPoint.zero, to: nil).y
+        }
+        try scroll().contentView.scroll(to: NSPoint(x: 0, y: height() - 560 - 900)); settle()
+        let place = try y("Message 60"), old = try height()
+        try add("a2", "Again.\n```canvas\n" + box("c9", 300) + "\n```"); settle()
+        XCTAssertLessThan(try height() - old, 200, "the first card is a line now")
+        XCTAssertEqual(try y("Message 60"), place, accuracy: 1, "and what one reads below it stays")
+        try scroll().contentView.scroll(to: NSPoint(x: 0, y: height() - 560)); settle()
+        for index in 71...80 { try add("m\(index)", "Message \(index) " + String(repeating: "with more to read ", count: 30)) }
+        try add("a3", "Again.\n```canvas\n" + box("c10", 300) + "\n```"); settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2)
+    }
+
     /// Astation's menu opens in place of the system's, and every other click still reaches the messages.
     @MainActor
     func testARightClickOpensAstationsMenuForWhatIsUnderIt() throws {

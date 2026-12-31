@@ -54,6 +54,43 @@ class MobileTalkContextTest {
         assertTrue("whole characters", context(message(true, "👍".repeat(40_000))).about().endsWith("👍…"))
     }
 
+    @Test fun earlierDiscussionsStandBeforeTheChat() {
+        val context = context(message(true, "Done.")).copy(
+            earlier = listOf(MobileTalkRound("Is it\ntested?", "Not yet."), MobileTalkRound("Then test it.", "")))
+        assertEquals("""
+            Agent: Claude
+            Chat: Portal
+            Repo: Agora-Build/Portal
+            Host: Genie
+            Status: Ready
+
+            What was said in earlier discussions, which the user loaded:
+            - The user: Is it tested?
+              You: Not yet.
+            - The user: Then test it.
+              You:${" "}
+
+            [Claude]
+            Done.
+        """.trimIndent(), context.about())
+    }
+
+    @Test fun theNewestRoundsThatFitAreKept() {
+        val rounds = (0 until 60).map { MobileTalkRound("Round $it", "检".repeat(700)) }
+        val kept = MobileTalkRound.fitting(rounds)
+        assertEquals(rounds.takeLast(kept.size), kept)
+        assertTrue("${kept.size}", kept.size in 5 until 8)
+        val about = context(message(true, "x".repeat(60_000))).copy(earlier = kept).about()
+        assertTrue(size(about) <= MobileTalkContext.LIMIT)
+        assertTrue("Round 59" in about)
+    }
+
+    @Test fun aRoundsLineIsCutBetweenCharactersAsPeopleSeeThem() {
+        val family = "👨‍👩‍👧"
+        assertEquals("\n- The user: ${family.repeat(600)}\n  You: ", MobileTalkRound(family.repeat(600), "").line)
+        assertEquals("\n- The user: ${family.repeat(600)}…\n  You: a b", MobileTalkRound(family.repeat(601), "a\r\n\u2028b\n").line)
+    }
+
     @Test fun anEmptyChatAndNames() {
         val empty = context().copy(repo = null, host = "Genie\nStatus: Ready")
         assertEquals("Agent: Claude\nChat: Portal\nHost: Genie\nStatus: Ready", empty.about())

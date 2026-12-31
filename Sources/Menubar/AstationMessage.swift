@@ -232,7 +232,8 @@ struct AtemAgentInfo: Identifiable {
         groupID = session.group_id
         lastMessage = session.last_message.flatMap { message in
             let (ran, rest) = TerminalText.split(message.preview)
-            return rest.isEmpty ? ran.last.map { "\($0.kind.rawValue): \($0.text)" } : rest
+            if rest.isEmpty { return ran.last.map { "\($0.kind.rawValue): \($0.text)" } }
+            return message.role == "user" ? rest : CanvasBlocks.preview(rest)
         }
     }
 

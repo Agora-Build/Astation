@@ -24,9 +24,8 @@ struct AgentPageView: View {
     private var tab: AgentPageTab { terminal.tab }
     private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
     private var list: ChatCommand? { tab == .chat ? recall.list : nil }
-    private var showsTalk: Bool { tab == .chat && talk.isShown }
     /// Taken from the header and the chat, not from the terminal behind them, which keeps its size.
-    private var beside: CGFloat { (explanation != nil || list != nil || showsTalk) && isWide ? ExplainPanel.width : 0 }
+    private var beside: CGFloat { (explanation != nil || list != nil || talk.isShown) && isWide ? ExplainPanel.width : 0 }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -50,6 +49,7 @@ struct AgentPageView: View {
             ZStack {
                 // The terminal stays in the window while another tab shows, so it keeps its size and its screen.
                 AgentTerminalHost(view: terminal.terminalView)
+                    .padding(.trailing, tab == .terminal ? beside : 0)
                     .opacity(tab == .terminal ? 1 : 0)
                     .allowsHitTesting(tab == .terminal)
                     .accessibilityHidden(tab != .terminal)
@@ -70,7 +70,7 @@ struct AgentPageView: View {
                             .id(opened.clientID + "/" + opened.agentID)
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
-                                files: terminal.files, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
+                                files: terminal.files, canvas: terminal.canvas, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
                                 .frame(minHeight: approvals.isEmpty ? nil : 110)
                         } else {
                             ScrollView {
@@ -103,7 +103,6 @@ struct AgentPageView: View {
                 EarlierPanel(recall, list: list, agent: opened.kind,
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
             }
-            if showsTalk { TalkPanel(talk: talk, agent: AgentAuthText.provider(opened.kind)) }
         }
         .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
@@ -131,7 +130,7 @@ struct AgentPageView: View {
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
                         if let load = hub.hostLoad(clientID: opened.clientID) { HostLoadView(parts: load.parts(session: opened.agentID)) }
                         if let group = groups.name(agent?.groupID) { GroupPill(group) }
-                        if talk.isRunning, !showsTalk {
+                        if talk.isRunning, !talk.isShown {
                             Button(action: terminal.openTalk) { Image(systemName: "waveform").foregroundStyle(Color(WindowLook.chosenItem)) }
                                 .buttonStyle(.plain).help("Real-time discussion").accessibilityLabel("Real-time discussion")
                         }
@@ -223,7 +222,7 @@ private struct ChatComposer: View {
             ChatFileTray(box: files)
             if let walk = recall.walk { WalkLine(walk: walk, stop: recall.stopWalking) }
             HStack(alignment: .bottom, spacing: 8) {
-                ChatFileMenu(box: files, openWhiteboard: terminal.openWhiteboard) { [weak terminal] in terminal?.terminalView?.window }
+                ChatFileMenu(box: files, openCanvas: terminal.openCanvas) { [weak terminal] in terminal?.terminalView?.window }
                     .disabled(!terminal.composer.canSend)
                 MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send, pasteFiles: { board in
                     let pasted = ChatFileSource.read(board)
@@ -232,7 +231,7 @@ private struct ChatComposer: View {
                 }, press: recall.press, focus: recall.focus)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
-                TalkButton(action: terminal.openTalk).disabled(!terminal.composer.canSend)
+                TalkButton(talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend)
                 Button("Send", action: terminal.send)
                     .buttonStyle(.borderedProminent)
                     .disabled(!terminal.composer.canSend || files.reading > 0)

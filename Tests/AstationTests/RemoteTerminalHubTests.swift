@@ -92,7 +92,7 @@ final class TerminalHubFixture {
         let key = RelayIdentityKey(softwareKey: P256.Signing.PrivateKey())
         let manager = RelayIdentityKeyManager(loadKey: { _ in key }, perform: { $0() }, deliver: { $0() }, schedule: { _, _ in })
         let sockets = self.sockets
-        identity = AtemE2EIdentity(storage: identityStorage, crypto: TestAtemCryptography())
+        identity = AtemE2EIdentity(storage: identityStorage, crypto: TestAtemCryptography(), remembers: 0)
         if verified { try Self.verify(deviceId, identity, signing: deviceSigning, unlock: unlockSigning) }
         let journal = AtemSessionJournal()
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,

@@ -48,8 +48,11 @@ final class ChatFileBox: NSObject, ObservableObject {
     }
 
     func remove(_ id: String) {
-        drafts.filter { $0.id == id }.forEach { $0.removeCopy() }
-        drafts.removeAll { $0.id == id }
+        // The list of a canvas goes with its picture.
+        let isCanvas = drafts.contains { $0.id == id && $0.name == ChatCanvas.picture }
+        let gone = drafts.filter { $0.id == id || isCanvas && $0.name == ChatCanvas.list }
+        gone.forEach { $0.removeCopy() }
+        drafts.removeAll { gone.contains($0) }
         notes = []
     }
 
@@ -59,10 +62,10 @@ final class ChatFileBox: NSObject, ObservableObject {
         (drafts, notes, reading, last, chat) = ([], [], 0, nil, UUID())
     }
 
-    /// The text it sent, nil when it sent nothing. A drawing goes after the files.
+    /// The text it sent, nil when it sent nothing. The canvas goes after the files.
     @discardableResult
-    func send(_ drawing: ChatFileDraft? = nil, to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
-        let text = ChatCommand.sent(prompt.wrappedValue), files = drafts + [drawing].compactMap { $0 }
+    func send(_ canvas: [ChatFileDraft] = [], to target: AtemSessionTarget, through client: AtemSessionClient) -> String? {
+        let text = ChatCommand.sent(prompt.wrappedValue), files = drafts + canvas
         guard !files.isEmpty || text.contains(where: { !$0.isWhitespace }) else { return nil }
         guard files.count <= ChatFileDraft.maximumFiles else { notes = [Self.tooMany]; return nil }
         guard text.utf8.count <= 32_768 else { notes = ["This message is too long."]; return nil }

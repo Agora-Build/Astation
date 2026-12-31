@@ -1151,7 +1151,9 @@ async fn redis_a_talk_works_across_replicas() {
     let (one, two) = (start_replica(&shared).await, start_replica(&shared).await);
     one.cluster.health.refresh().await.unwrap();
     let mut script = talk::one_call();
+    script.extend(talk::drawing::fifty_boxes());
     script.extend(talk::one_call());
+    script.extend(talk::drawing::fifty_boxes());
     let cloud = talk::Cloud::new(script).await;
     for replica in [&one, &two] {
         replica.cluster.relay.configure_talks(Arc::new(cloud.talks(replica.cluster.talks.clone())));
@@ -1159,12 +1161,14 @@ async fn redis_a_talk_works_across_replicas() {
 
     let (mut app, started) = talk::start(&one.ws, "owner").await;
     talk::calls_reach_the_app(&cloud, &mut app, &two.ws).await;
+    talk::drawing::canvas_goes_both_ways(&cloud, &mut app, &two.ws).await;
 
     let mut back = talk::open(&two.ws, "owner").await;
     send_json(&mut back, serde_json::json!({"op": "resume", "talk": started["talk"]})).await;
     assert_eq!(next_frame(&mut back).await["op"], "resumed");
     wait_closed(&mut app).await;
     talk::calls_reach_the_app(&cloud, &mut back, &one.ws).await;
+    talk::drawing::canvas_goes_both_ways(&cloud, &mut back, &one.ws).await;
 
     let old = cloud.token();
     let (mut new, _) = talk::start(&one.ws, "owner").await;

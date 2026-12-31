@@ -10,13 +10,14 @@ struct AgentChatView: View {
     /// The explanation stands beside it.
     let narrow: Bool
     let files: ChatFileBox
+    let canvas: OpenCanvas
     let host: String
     let recall: ChatRecall
     let openTerminal: () -> Void
 
     var body: some View {
-        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, host: host,
-            recall: recall, openTerminal: openTerminal)
+        AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, canvas: canvas,
+            host: host, recall: recall, openTerminal: openTerminal)
     }
 }
 
@@ -28,6 +29,7 @@ struct AgentChatTimeline: View {
     private let narrow: Bool
     /// What waits here for the host, and the host's name.
     private let files: ChatFileBox?
+    private let canvas: OpenCanvas?
     private let host: String
     private let recall: ChatRecall?
     private let openTerminal: () -> Void
@@ -37,8 +39,9 @@ struct AgentChatTimeline: View {
     private static let spacing: CGFloat = 9
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
-         host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
+         canvas: OpenCanvas? = nil, host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
         (self.client, self.target, changes, self.narrow, self.files, self.host) = (client, target, client?.changes ?? 0, narrow, files, host)
+        self.canvas = canvas
         (self.recall, self.openTerminal) = (recall, openTerminal)
         (self.help, reader) = (help, help.reader)
     }
@@ -153,7 +156,7 @@ struct AgentChatTimeline: View {
             ForEach(Array(zip(zip(messages, feet(messages)), joins)), id: \.0.0.rowID) { row, join in
                 AgentActivityMessageView(message: row.0, foot: row.1, join: join, narrow: narrow, host: host,
                     agent: client.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "the agent",
-                    discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, spots: spots).equatable()
+                    discussed: files?.sender.isDiscussed(request: row.0.requestId) == true, canvas: canvas, spots: spots).equatable()
                     .padding(.top, join.above ? -Self.spacing : 0)
             }
             // The first page shows as a whole, and may have one of these.
@@ -257,8 +260,8 @@ struct NoScrollEdge: ViewModifier {
 
 /// Keeps what one reads in place when older messages load above it, and the newest message in sight when the message
 /// box grows. SwiftUI's own scroll position does so only while nobody scrolls, and can pull the reader back later.
-private struct PlaceKeeper: NSViewRepresentable {
-    /// The oldest message shown.
+struct PlaceKeeper: NSViewRepresentable {
+    /// The oldest message shown, or round of a discussion.
     let first: String?
 
     func makeNSView(context: Context) -> Keeper { Keeper() }
@@ -338,7 +341,7 @@ extension AgentChatWire {
         }
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
-        if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.map(\.name).joined(separator: "\n"), fromAgent: false) }
+        if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.withoutCanvasList(\.name).map(\.name).joined(separator: "\n"), fromAgent: false) }
         let tools = shown.parts.map {
             AskOutcome($0, agent: "")?.text ?? [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n")
         }
@@ -444,6 +447,7 @@ private struct AgentActivityMessageView: View, Equatable {
     let host: String
     let agent: String
     let discussed: Bool
+    let canvas: OpenCanvas?
     let spots: ChatSpots
 
     static func == (a: Self, b: Self) -> Bool {
@@ -469,7 +473,7 @@ private struct AgentActivityMessageView: View, Equatable {
     @ViewBuilder
     private var content: some View {
         let framed = message.framed, own = message.role == "user"
-        let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).map { ChatFileItem($0) }
+        let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).withoutCanvasList(\.name).map { ChatFileItem($0) }
         VStack(spacing: 9) {
             ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
                 note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
@@ -495,8 +499,11 @@ private struct AgentActivityMessageView: View, Equatable {
                     Label("Task", systemImage: "checklist").font(.caption.weight(.semibold)).help("Task " + framed.taskID)
                     Text(ChatText.styled(framed.prompt))
                 }
+                let drawing = own ? nil : parts.first { $0.canvasPieces.contains { if case .block = $0 { true } else { false } } }?.id
                 ForEach(parts, id: \.id) { part in
-                    if part.kind == "text", let markdown = part.markdown { Text(ChatText.styled(markdown)) } else { tool(part) }
+                    if part.kind == "text", let markdown = part.markdown {
+                        if own { Text(ChatText.styled(markdown)) } else { agentText(part, draws: part.id == drawing) }
+                    } else { tool(part) }
                 }
                 if !files.isEmpty { ChatFileRow(files: files, host: host) }
             }
@@ -514,6 +521,16 @@ private struct AgentActivityMessageView: View, Equatable {
         .spot(ChatSpot(message: message.rowID), in: spots)
         .padding(own ? .leading : .trailing, narrow ? 40 : 90)
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
+    }
+
+    /// The canvas stands where the message begins to draw on it.
+    @ViewBuilder
+    private func agentText(_ part: AgentChatPart, draws: Bool) -> some View {
+        let pieces = part.canvasPieces, first = draws ? pieces.firstIndex { if case .block = $0 { true } else { false } } : nil
+        ForEach(Array(pieces.enumerated()), id: \.offset) { index, piece in
+            if case .words(let words) = piece { Text(ChatText.styled(words)) }
+            else if index == first, let canvas { CanvasMarks(canvas: canvas, message: message.rowID, blocks: message.canvasBlocks, agent: agent) }
+        }
     }
 
     private func note(_ note: PromptNote) -> some View {

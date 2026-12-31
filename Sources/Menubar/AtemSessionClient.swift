@@ -133,6 +133,8 @@ final class AtemSessionClient {
     private var resyncing = true
     private let observeAllChats: Bool
     private var selectedChat: AtemSessionTarget?
+    /// Those a discussion on the iPhone has left, whose answers it still waits for.
+    private var discussedChats: Set<AtemSessionTarget> = []
     private var tombstones: [String: Set<String>] = [:]
     private var started = false
     private var lastReceiptQuery: TimeInterval = 0
@@ -273,7 +275,7 @@ final class AtemSessionClient {
     }
 
     private func clearAttachment() {
-        selectedChat = nil
+        (selectedChat, discussedChats) = (nil, [])
         awaitingChannelAuthorization = false
         retriedAfterVerification = false
         chat.reset(sendClose: false)
@@ -326,6 +328,9 @@ final class AtemSessionClient {
                                  host_trust_gen: trust, session_id: sessionId, process_gen: process)
     }
 
+    /// The agent with the process it has now.
+    func target(of agent: String) -> AtemSessionTarget? { registry[agent].flatMap { target(sessionId: agent, process: $0.process_gen) } }
+
     func binding(for target: AtemSessionTarget, mutation: Bool, owner: String = "native") -> AtemSessionBinding? {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen),
               let attachment = welcome?.attachment_gen else { return nil }
@@ -343,6 +348,12 @@ final class AtemSessionClient {
         return lease.owner
     }
     func controlDeadline(for target: AtemSessionTarget) -> TimeInterval? { leases[target.session_id]?.deadline }
+
+    /// A message can go to this agent now, without taking control of it first.
+    func takesMessages(_ target: AtemSessionTarget) -> Bool {
+        registry[target.session_id]?.capabilities.contains("chat-v1") == true && canReviewApprovals
+            && (controls(target) || features.contains("chat.send_acquire")) && controlOwner(for: target).map { $0 == "native" } != false
+    }
 
     func acquiring(_ target: AtemSessionTarget) -> Bool {
         pending.values.contains { $0.message.op == "acquire" && $0.message.binding?.target == target }
@@ -658,8 +669,9 @@ final class AtemSessionClient {
     func readChat(_ target: AtemSessionTarget, retryFailed: Bool = false) -> AtemSessionChat.Snapshot? {
         guard hasChat(target), let binding = binding(for: target, mutation: false) else { return nil }
         if !observeAllChats && selectedChat != target {
-            chat.reset()
             selectedChat = target
+            discussedChats.remove(target)
+            closeOtherChats()
         }
         let isNew = chat.snapshot(target) == nil
         chat.requestView(binding, retryFailed: retryFailed)
@@ -673,11 +685,30 @@ final class AtemSessionClient {
         return chat.history(target, before: before, next: next, turn: turn, request: request, replacing: replacing, features: features)
     }
 
-    func leaveChat(_ target: AtemSessionTarget) {
+    func leaveChat(_ target: AtemSessionTarget, isDiscussed: Bool = false) {
         guard !observeAllChats, selectedChat == target else { return }
         selectedChat = nil
-        chat.reset()
+        if isDiscussed { discussedChats.insert(target) }
+        closeOtherChats()
         release(target)
+    }
+
+    func leaveDiscussedChats() {
+        guard !discussedChats.isEmpty else { return }
+        discussedChats = []
+        syncChats()
+    }
+
+    private func closeOtherChats() { if discussedChats.isEmpty { chat.reset() } else { syncChats() } }
+
+    /// Only these are followed.
+    private func syncChats() {
+        chat.sync(features.contains("chat.history_end") ? registry.values.compactMap { descriptor in
+            guard descriptor.state == "running", descriptor.capabilities.contains("chat-v1"),
+                  let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen),
+                  observeAllChats || selectedChat == target || discussedChats.contains(target) else { return nil }
+            return binding(for: target, mutation: false)
+        } : [])
     }
 
     func chatPage(_ target: AtemSessionTarget, pageID: String) -> AtemSessionChat.HistoryReply? {
@@ -1026,12 +1057,7 @@ final class AtemSessionClient {
         approvalRules = approvalRules.filter { id, _ in
             registry[id]?.state == "running" && previousRegistry[id]?.process_gen == registry[id]?.process_gen
         }
-        chat.sync(features.contains("chat.history_end") ? registry.values.compactMap { descriptor in
-            guard descriptor.state == "running", descriptor.capabilities.contains("chat-v1"),
-                  let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen),
-                  observeAllChats || selectedChat == target else { return nil }
-            return binding(for: target, mutation: false)
-        } : [])
+        syncChats()
         try AtemSessionWire.check(tombstones.values.reduce(0) { $0 + $1.count } <= 4096)
     }
 

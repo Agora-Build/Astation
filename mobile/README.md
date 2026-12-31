@@ -424,8 +424,8 @@ sent or the box emptied.
 The sound wave in a chat's empty message box starts a talk with the voice AI
 about that chat. `native-remote`'s `RemoteTalk` holds its rules for the Mac and
 the iPhone, and `MobileTalk*.kt` is its Kotlin twin: both show the same states
-to Flutter, checked against one fixture, `talk-state.json`. They arrive on an
-event channel of their own because words come often. `discussion.dart` holds the
+to Flutter, checked against the fixtures `talk-*.json`. They arrive on an event
+channel of their own because words come often. `discussion.dart` holds the
 panel's state and `talk.dart` shows it.
 
 The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
@@ -441,6 +441,35 @@ phone is locked: the iPhone has the `audio` background mode for it, and Android
 30 seconds after it ends. One that breaks comes back while nobody has to be
 asked, and else when the owner returns. A locked phone can't read its keys, so
 it opens no connection, and saves what it sent once it is unlocked.
+
+A talk can go to another chat, by voice or by hand from the row under the
+panel's title. Flutter tells the native side which agents there are, with a chat
+that can be opened (`tellTalkAgents`), and the native side asks for one on the
+channel `talk-asks.v1` (`open`). `Discussion` checks the owner's yes to its repo,
+shows the chat under the panel and answers once it has been read, or after 20
+seconds that it couldn't be opened. Without a yes nothing opens: the talk asks,
+and until then the voice AI hears nothing of that chat but its name. The native
+side keeps following the chats a talk has left (`MobileFollowedChats` on Android,
+`discussedChats` on the iPhone), so that the answer to a question from before the
+switch still comes. Leaving the chat by hand ends the talk, as does saying
+goodbye in any language.
+
+Holding the sound wave shows the chat's earlier talks and starts nothing. In a
+talk, "Load earlier discussion" puts their latest 10 rounds above "Now" and tells
+them to the voice AI (`rememberTalk`), and scrolling to the top brings 10 more. A
+round is what the user said and all that the voice AI answered. The native side
+keeps the newest that fit in 12 KiB and says how many it knows (`remembers`).
+
+On the Mac the talk belongs to the Agents window and stays beside whatever page
+is open. It switches to another agent's chat by voice, from the menu under its
+title, or with a click on the agent. `TalkChats` opens the pages, and the voice AI
+hears of a chat only after the owner's yes for its repo. The voice AI can also
+hang up, after its goodbye.
+
+The words of a discussion stay on the Mac it was held on, with the chat's earlier
+messages: the latest 50 discussions of each chat (`EarlierTalk`). Holding the sound
+wave shows them. "Load earlier discussion" gives the running one the latest 10
+rounds, and scrolling up 10 more.
 
 ## Messages that wait
 
@@ -469,21 +498,45 @@ only on the phone and out of its backups; of more, the least recently used go.
 What is typed in each chat's box and not sent is in one more file, `drafts`,
 written half a second after the last change and when the app leaves the front, so
 it is back after the app was closed or crashed. Chosen files aren't kept there.
-What is drawn for a chat is kept the same way, in a file of its own.
+The canvas of a chat is kept the same way, in a file of its own, and so are the
+chat's latest 50 talks (`earlier_talks.dart`): their lines, no sound and no
+pictures. A talk is written while it runs, at most every 10 seconds, and at its
+end, under every chat it was about.
 Signing out, or in with another account, deletes them all. `earlier_box.dart`
 shows the messages and links, and asks the agent's host for older messages as
 the list nears its end.
 
-## Whiteboard
+## Canvas
 
-The last entry under the paperclip opens a white page to draw on with one
-finger. `drawing.dart` holds the lines, in parts of the paper's width so that
-they fit every size, and `whiteboard.dart` shows them. The finished lines are
-one picture (`toImageSync`), so with hundreds of them only the line under the
-finger is drawn anew. The line of words is the chat's message box itself. Send
-makes a PNG in Dart, 1200 px wide and as high as the lowest line needs, up to
-4000 px, and the native method `addFile` makes a file for a message of it, as of
-a pasted picture. It takes any bytes with a name.
+The last entry under the paperclip opens the chat's canvas. It is a list of
+things (pen lines, boxes, circles, arrows, words) on a paper that is 1000 wide
+on every device. `canvas.dart` holds them, with the steps back and forward,
+`canvas_painting.dart` paints them at any size, and `canvas_page.dart` is the
+page with its tools. The Mac has the same rules: `test/canvas_cases.json` tests
+both. The finished things are one picture (`toImageSync`), so with hundreds of
+them only the one under the finger is drawn anew. On its side the phone has the
+tools beside the paper. The line of words is the chat's message box itself.
+
+Send makes two files and gives them to the native method `addFile`:
+`Canvas.png`, the white paper, 1200 px wide and at most 4000 px high, and
+`Canvas.json`, the list with how to draw on it. The owner sees only the picture.
+The agent answers with code blocks of the language `canvas`, a change in JSON on
+each line. The canvas draws those that came after the message with its files,
+once each, and `ChatMessage.words` is the answer without them
+(`MobileChatText` on Android). In the chat the newest block is a card
+(`canvas_card.dart`) with the canvas as it is now; an older one is a line.
+What the owner sees come is shown thing by thing: `ChatCanvas.watchers` say
+whether that is so.
+
+In a real-time discussion the voice AI sees the canvas and draws on it too. The
+phone's native side holds the rules and asks Flutter over the channel
+`talk-asks.v1` for four things: the list (`see`, with a picture only when the
+owner drew by hand), to `draw` changes, to `finish`, and the two `files` for the
+agent. `_Canvas` in `discussion.dart` answers, whether the canvas is on the
+screen or not. A press on the canvas counts as a sign that the owner is there.
+
+"Turn the canvas" asks the phone for the other orientation
+(`SystemChrome.setPreferredOrientations`), and gives it back when the page goes.
 
 ## Shell commands (CMD)
 

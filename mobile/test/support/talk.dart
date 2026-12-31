@@ -42,7 +42,15 @@ TalkEntry card(
   int id = 8,
   String text = work,
   String? problem,
-}) => TalkEntry(id, TalkEntryKind.card, text, card: state, problem: problem);
+  String? agent,
+}) => TalkEntry(
+  id,
+  TalkEntryKind.card,
+  text,
+  card: state,
+  problem: problem,
+  agent: agent,
+);
 
 extension NativeTalk on PreviewGateway {
   /// What the phone's native side says of the newest discussion.
@@ -52,6 +60,9 @@ extension NativeTalk on PreviewGateway {
     String why = '',
     List<TalkEntry> entries = talked,
     DateTime? startedAt,
+    AgentTarget? target,
+    String? firstAgent,
+    int remembers = 0,
   }) => talkStates.add(
     TalkState(
       id: talks.last.id,
@@ -64,6 +75,9 @@ extension NativeTalk on PreviewGateway {
           : startedAt ?? DateTime.now(),
       knownUpTo: knownUpTo,
       entries: entries,
+      target: target,
+      firstAgent: firstAgent,
+      remembers: remembers,
     ),
   );
 }

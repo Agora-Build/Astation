@@ -7,7 +7,7 @@ import XCTest
 
 /// A signed list whose hosts this Mac reaches only through Station.
 @MainActor
-private final class ListedHostsFixture {
+final class ListedHostsFixture {
     let crypto: TestAtemCryptography
     let identity: AtemE2EIdentity
     let log: MembershipLog
@@ -300,17 +300,17 @@ final class StationHostChannelsTests: XCTestCase {
 }
 
 @MainActor
-private final class StationSockets {
+final class StationSockets {
     var made: [TerminalHubSocket] = []
     var connects = 0
     var closed: [(host: String, link: UUID, reason: String?)] = []
     var confirmations = 0
 
     func connector(failing: Error? = nil) -> StationHostChannels.Connector {
-        { [unowned self] _, _ in
+        { [self] _, _ in
             connects += 1
             if let failing { throw failing }
-            return { [unowned self] _ in
+            return { [self] _ in
                 let socket = TerminalHubSocket()
                 made.append(socket)
                 return socket
@@ -535,8 +535,8 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(store.chat(chat).messages.count, 1)
     }
 
-    func testTheWhiteboardGoesWithTheMessageInTheBox() async throws {
-        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), whiteboard = controller.whiteboard, store = f.hub.earlierMessages
+    func testTheCanvasGoesWithTheMessageInTheBox() async throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), canvas = controller.canvas, store = f.hub.earlierMessages
         let copies = ChatFileSource.folder, pictures = ChatPictures.folder
         (ChatFileSource.folder, ChatPictures.folder) = (f.directory.appendingPathComponent("copies"), f.directory.appendingPathComponent("pictures"))
         defer { (ChatFileSource.folder, ChatPictures.folder) = (copies, pictures) }
@@ -544,41 +544,44 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         let agentsWindow = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
         agentsWindow.isReleasedWhenClosed = false
-        let board = WhiteboardWindowController(terminal: controller, over: agentsWindow), window = try XCTUnwrap(board.window)
+        let controls = CanvasWindowController(terminal: controller, over: agentsWindow), window = try XCTUnwrap(controls.window)
         window.alphaValue = 0
         var isShown: Bool { window.isVisible }
-        controller.openWhiteboard()
+        controller.openCanvas()
         XCTAssertFalse(isShown, "no chat is open")
         controller.open(clientId: id, agent: agents[0])
         defer { controller.close() }
-        let line = Drawing.Line(ink: .red, at: [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.4, y: 0.2)])
-        controller.prompt = "Move this"
-        controller.openWhiteboard()
+        controller.openCanvas()
         XCTAssertTrue(isShown)
-        XCTAssertEqual(window.title, "Whiteboard")
-        XCTAssertFalse(controller.canSendDrawing, "the paper is empty")
-        await controller.sendDrawing()
+        XCTAssertEqual(window.title, "Canvas")
+        XCTAssertFalse(controller.canSendCanvas, "the paper is empty")
+        await controller.sendCanvas()
+        controller.prompt = " \n"
+        XCTAssertFalse(controller.canSendCanvas)
+        controller.prompt = "Draw our hosts"
+        XCTAssertTrue(controller.canSendCanvas, "the words ask for a drawing")
+        controller.prompt = ""
         XCTAssertEqual(f.hub.chatFiles.messages.count, 0)
 
         // Another chat closes it, and nothing is lost.
-        whiteboard.add(line)
-        XCTAssertTrue(controller.canSendDrawing)
+        canvas.press(.box)
+        let box = canvas.canvas.things
+        XCTAssertTrue(controller.canSendCanvas)
         controller.prompt = "Move this up"
         window.performClose(nil)
         XCTAssertFalse(isShown)
-        XCTAssertNil(whiteboard.chat)
         XCTAssertEqual(controller.prompt, "Move this up")
-        controller.openWhiteboard()
-        XCTAssertEqual(whiteboard.drawing.lines, [line])
+        controller.openCanvas()
+        XCTAssertEqual(canvas.canvas.things, box)
         controller.open(clientId: id, agent: agents[1])
         XCTAssertFalse(isShown)
         XCTAssertEqual(controller.prompt, "")
-        controller.openWhiteboard()
-        XCTAssertTrue(whiteboard.drawing.isEmpty)
+        controller.openCanvas()
+        XCTAssertEqual(canvas.canvas.things, [])
         controller.open(clientId: id, agent: agents[0])
         XCTAssertFalse(isShown)
-        controller.openWhiteboard()
-        XCTAssertEqual(whiteboard.drawing.lines, [line])
+        controller.openCanvas()
+        XCTAssertEqual(canvas.canvas.things, box)
         XCTAssertEqual(controller.prompt, "Move this up")
 
         let texts = try (1...10).map { index in
@@ -587,42 +590,52 @@ final class StationHostSessionRoutingTests: XCTestCase {
             return ChatFileSource(url)
         }
         controller.files.add(texts)
-        XCTAssertFalse(controller.canSendDrawing, "the files aren't read yet")
+        XCTAssertFalse(controller.canSendCanvas, "the files aren't read yet")
         for _ in 0..<400 where controller.files.reading > 0 { try await Task.sleep(for: .milliseconds(5)) }
-        await controller.sendDrawing()
+        await controller.sendCanvas()
         XCTAssertEqual(controller.files.notes, [ChatFileBox.tooMany])
-        XCTAssertEqual(whiteboard.drawing.lines, [line])
+        XCTAssertEqual(canvas.canvas.things, box)
         XCTAssertTrue(isShown)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ChatFileSource.folder.path), [])
         controller.files.drafts.dropFirst(2).forEach { controller.files.remove($0.id) }
 
-        whiteboard.room = NSSize(width: 800, height: 400)
-        async let first: Void = controller.sendDrawing(), second: Void = controller.sendDrawing()
+        canvas.room = NSSize(width: 800, height: 400)
+        async let first: Void = controller.sendCanvas(), second: Void = controller.sendCanvas()
         _ = await (first, second)
-        let message = try XCTUnwrap(f.hub.chatFiles.messages.first), drawn = try XCTUnwrap(message.files.last)
+        let message = try XCTUnwrap(f.hub.chatFiles.messages.first), drawn = try XCTUnwrap(message.files.dropLast().last)
         XCTAssertEqual(f.hub.chatFiles.messages.count, 1, "once")
         XCTAssertEqual(message.text, "Move this up")
-        XCTAssertEqual(message.files.map(\.name), ["1.txt", "2.txt", "Whiteboard.png"])
+        XCTAssertEqual(message.files.map(\.name), ["1.txt", "2.txt", "Canvas.png", "Canvas.json"])
         let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: drawn.url)))
         XCTAssertEqual([picture.pixelsWide, picture.pixelsHigh], [1600, 800])
         XCTAssertNotNil(ChatPictures.url(drawn.id), "the chat shows it")
-        XCTAssertFalse(isShown)
+        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: XCTUnwrap(message.files.last).url)) as? [String: Any]
+        XCTAssertEqual((list?["things"] as? [[String: Any]])?.map { $0["kind"] as? String }, ["box"])
         XCTAssertEqual(controller.prompt, "")
         XCTAssertEqual(controller.files.drafts, [])
-        XCTAssertTrue(store.drawing(in: .init(message.target)).isEmpty)
+        XCTAssertTrue(isShown, "Claude draws on it next")
+        XCTAssertEqual(store.canvas(in: .init(message.target)).things, box)
+        XCTAssertEqual(canvas.canvas.sent, .init(requests: [message.id: message.requestID], height: 500))
         XCTAssertEqual(store.chat(.init(message.target)).messages.map(\.text), ["Move this up"])
-        XCTAssertFalse(controller.canSendDrawing)
 
-        // A host that is away takes no drawing, as it takes no message.
-        controller.openWhiteboard()
-        whiteboard.add(line)
-        XCTAssertTrue(controller.canSendDrawing)
+        canvas.clear()
+        controller.prompt = "Draw our hosts"
+        await controller.sendCanvas()
+        let empty = try XCTUnwrap(f.hub.chatFiles.messages.last), white = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: empty.files[0].url)))
+        XCTAssertEqual(empty.files.map(\.name), ["Canvas.png", "Canvas.json"])
+        XCTAssertEqual([white.pixelsWide, white.pixelsHigh], [1600, 800])
+        XCTAssertEqual(canvas.canvas.sent?.requests, [empty.id: empty.requestID])
+        canvas.stepBack()
+        XCTAssertEqual(canvas.canvas.things, box)
+
+        // A host that is away takes no canvas, as it takes no message.
+        XCTAssertTrue(controller.canSendCanvas)
         client.channelFailed("The connection ended.")
         XCTAssertFalse(controller.composer.canSend)
-        XCTAssertFalse(controller.canSendDrawing)
-        await controller.sendDrawing()
-        XCTAssertEqual(f.hub.chatFiles.messages.count, 1)
-        XCTAssertEqual(whiteboard.drawing.lines, [line])
+        XCTAssertFalse(controller.canSendCanvas)
+        await controller.sendCanvas()
+        XCTAssertEqual(f.hub.chatFiles.messages.count, 2)
+        XCTAssertEqual(canvas.canvas.things, box)
         controller.close()
         XCTAssertFalse(isShown)
     }
@@ -641,7 +654,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         return controller
     }
 
-    func testADiscussionStaysWithItsAgent() async throws {
+    func testADiscussionStandsBesideEveryPage() async throws {
         let (f, _, _) = try hub(), made = MadeUpTalk(), controller = try await discussing(f, made)
         defer { controller.close() }
         // One panel at a time stands beside the chat.
@@ -656,26 +669,23 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertNil(controller.recall.list)
         XCTAssertTrue(made.voice.isOn, "it went on all the time")
 
-        controller.tab = .terminal
-        controller.select(client: id)
-        XCTAssertTrue(controller.talk.isRunning)
-        controller.openTalk()
-        XCTAssertEqual(controller.tab, .chat)
-
         let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
-        controller.open(clientId: id, agent: agents[0], tab: .tasks)
-        XCTAssertTrue(controller.talk.isRunning, "the same agent")
-        let ends: [(String, () -> Void)] = [("another agent", { controller.open(clientId: self.id, agent: agents[1]) }), ("another host", { controller.select(client: "other") }),
-            ("a group", { controller.selectedGroup = "group" }), ("the window", { controller.close() })]
-        for (what, end) in ends {
+        let pages: [(String, () -> Void)] = [("a tab", { controller.tab = .terminal }), ("another agent", { controller.open(clientId: self.id, agent: agents[1]) }),
+            ("a host", { controller.close() }), ("another host", { controller.select(client: "other") }), ("a group", { controller.selectedGroup = "group" })]
+        for (what, open) in pages {
+            open()
+            XCTAssertTrue(controller.talk.isRunning && controller.talk.isShown && made.voice.isOn, what)
+        }
+        controller.closeTalk()
+        XCTAssertFalse(made.voice.isOn)
+        XCTAssertNil(controller.talk.page)
+
+        // The question before it starts belongs to its page.
+        for (what, open) in pages.dropFirst() {
             controller.open(clientId: id, agent: agents[0])
             controller.openTalk()
-            for _ in 0..<200 { if case .ask = controller.talk.page { controller.talk.allow() }; try await Task.sleep(for: .milliseconds(1)); if controller.talk.isRunning { break } }
-            made.start()
-            XCTAssertTrue(made.voice.isOn, what)
-            end()
-            XCTAssertFalse(made.voice.isOn, what)
-            XCTAssertFalse(controller.talk.isRunning, what)
+            for _ in 0..<200 { if case .ask = controller.talk.page { break }; try await Task.sleep(for: .milliseconds(1)) }
+            open()
             XCTAssertNil(controller.talk.page, what)
         }
     }
@@ -690,7 +700,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
             sendChat: { _, _ in true }, openChannel: { _ in })
         client.start()
         _ = try welcomed(f, client)
-        let chatted = AgentTalkChat(terminal: controller, hub: f.hub, opened: try XCTUnwrap(controller.opened), client: { _ in client })
+        let chatted = AgentTalkChat(of: try XCTUnwrap(controller.opened), hub: f.hub) { client }
         let talk = RemoteTalk(chat: chatted, voice: made.voice, link: made.link)
         talk.start(language: "en")
         defer { talk.end() }
@@ -729,7 +739,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         try event("history_end", ["page": ["selector": "newest", "count": 1, "content_bytes": 100, "wire_bytes": 1000, "end": true,
             "coverage": "complete", "truncated": false, "holes": [], "oldest_retained": NSNull()]])
         // The chat came after the discussion's start.
-        try await until("the chat is known") { made.link.sent.contains { if case .context(let about) = $0 { about.contains("The checks passed.") } else { false } } }
+        try await until("the chat is known") { made.link.sent.contains { if case .context(let about, _) = $0 { about.contains("The checks passed.") } else { false } } }
 
         made.link.heard(.call(id: "a", .askAgent("Is a restore tested?")))
         let waiting = try XCTUnwrap(sender.messages.first)
@@ -758,7 +768,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         try message("m6", "assistant", "Up to date.", turn: "turn-2")
         try await until("the answer") { !made.link.told.isEmpty }
         XCTAssertEqual(made.link.told, ["[Codex answered] Not yet."])
-        guard case .context(let about)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
+        guard case .context(let about, _)? = made.link.sent.dropLast().last else { return XCTFail("the chat comes before the news") }
         XCTAssertTrue(about.contains("Not yet."))
 
         // Stopped before it said anything, and then another prompt was answered.
@@ -796,6 +806,71 @@ final class StationHostSessionRoutingTests: XCTestCase {
         talk.refresh()
         XCTAssertEqual(made.link.told.last, "[The user cancelled the message to Codex.]")
         XCTAssertEqual(controller.prompt, "And the phones?")
+    }
+
+    func testTheVoiceAIDrawsOnItsChatsCanvasAndSendsIt() async throws {
+        let (f, _, _) = try hub(), made = MadeUpTalk(), copies = ChatFileSource.folder, pictures = ChatPictures.folder
+        (ChatFileSource.folder, ChatPictures.folder) = (f.directory.appendingPathComponent("copies"), f.directory.appendingPathComponent("pictures"))
+        defer { (ChatFileSource.folder, ChatPictures.folder) = (copies, pictures) }
+        f.hub.earlierMessages.use(account: "owner")
+        let controller = try await discussing(f, made), canvas = controller.canvas, agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        defer { controller.close() }
+        canvas.press(.box)
+        guard case .start(_, _, _, _, _, false)? = made.link.sent.first else { return XCTFail("it is closed") }
+        func change(_ id: String, _ x: Int) -> RemoteTalkJSON {
+            .fields(["do": .text("add"), "kind": .text("box"), "id": .text(id), "x": .number(Double(x)), "y": .number(100), "w": .number(100), "h": .number(80)])
+        }
+        made.link.heard(.call(id: "see", .seeCanvas))
+        guard case .canvas(let seen)? = made.link.results.last, case .list(let things)? = seen["things"] else { return XCTFail("\(made.link.sent)") }
+        XCTAssertEqual(things.count, 1)
+        XCTAssertTrue(made.link.sent.contains { if case .context(_, true) = $0 { true } else { false } })
+
+        // Closed, then opened in between. The window leaves the discussion in sight.
+        made.link.heard(.draw(call: "draw-1", changes: [change("v1", 100), change("1", 100)]))
+        let agentsWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1200, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        agentsWindow.isReleasedWhenClosed = false
+        let controls = CanvasWindowController(terminal: controller, over: agentsWindow), window = try XCTUnwrap(controls.window)
+        window.alphaValue = 0
+        XCTAssertEqual(canvas.room.width, 760, "known before it is shown")
+        controller.openCanvas()
+        XCTAssertLessThanOrEqual(window.frame.maxX, agentsWindow.frame.maxX - ExplainPanel.width)
+        XCTAssertTrue(window.firstResponder === canvas.paperView)
+        made.link.heard(.draw(call: "draw-1", changes: [change("v2", 300)]))
+        made.link.heard(.call(id: "draw-1", .draw))
+        XCTAssertEqual(made.link.results.last, .drew(drawn: 2, leftOut: 1))
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2"])
+
+        // Sent as from the canvas, once the owner says so.
+        made.link.heard(.call(id: "show", .showMessage("Add this drawing to the docs.", canvas: true)))
+        guard case .talk(let talk)? = controller.talk.page else { return XCTFail("it runs") }
+        talk.sendCard()
+        for _ in 0..<400 where f.hub.chatFiles.messages.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let message = try XCTUnwrap(f.hub.chatFiles.messages.first)
+        XCTAssertEqual(message.text, "Add this drawing to the docs.")
+        XCTAssertEqual(message.files.map(\.name), ["Canvas.png", "Canvas.json"])
+        XCTAssertEqual(canvas.canvas.sent?.requests, [message.id: message.requestID])
+
+        // Without it.
+        made.link.heard(.call(id: "show", .showMessage("Go on.", canvas: true)))
+        talk.leaveOutCanvas()
+        talk.sendCard()
+        XCTAssertEqual(f.hub.chatFiles.messages.map(\.files.count), [2, 0])
+
+        // Another page opens while the picture is made.
+        made.link.heard(.call(id: "show", .showMessage("And this.", canvas: true)))
+        made.link.heard(.draw(call: "draw-2", changes: [change("v3", 500)]))
+        talk.sendCard()
+        controller.open(clientId: id, agent: agents[1])
+        for _ in 0..<400 where f.hub.chatFiles.messages.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        let last = try XCTUnwrap(f.hub.chatFiles.messages.last)
+        XCTAssertEqual(last.target, message.target, "it goes to its own chat")
+        XCTAssertEqual(last.files.count, 2)
+        made.link.heard(.draw(call: "draw-2", changes: [change("v4", 700)]))
+        XCTAssertEqual(canvas.canvas.things, [])
+        controller.closeTalk()
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(canvas.canvas.things.map(\.id), ["1", "v1", "v2", "v3", "v4"], "it stays after the discussion")
+        XCTAssertEqual(canvas.canvas.sent?.requests[last.id], last.requestID)
     }
 
     func testTypedTextStaysWithItsAgent() throws {

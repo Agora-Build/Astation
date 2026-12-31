@@ -6,22 +6,40 @@ import Flutter
 
 /// The real-time discussion of the open chat. Flutter hears of it on a channel of its own: words come often.
 @MainActor
-final class PhoneTalk: NSObject, FlutterStreamHandler {
+final class PhoneTalk: NSObject, FlutterStreamHandler, RemoteTalkChats {
+  /// A chat it is or was about. `target` is Flutter's name for it.
+  struct Chat {
+    let target: [String: Any]
+    let chat: RemoteTalkChat
+    let canvas: RemoteTalkCanvas
+    var key: String { PhoneTalk.key(target) }
+  }
+
   private var talk: RemoteTalk?
-  /// Flutter's name for it, and its chat.
+  /// Flutter's name for it.
   private var id = 0
-  private var target: [String: Any] = [:]
+  /// The chat it is about, and all it was about.
+  private var current: Chat?
+  private var chats: [Chat] = []
+  /// The agents Flutter could open.
+  private var agents: [(other: RemoteTalkOther, target: [String: Any])] = []
+  private var opens = 0
   private var watch: AnyCancellable?
   private var update: Task<Void, Never>?
   private var sink: FlutterEventSink?
   var isRunning: Bool { talk?.isOver == false }
   /// It is over, whatever ended it.
   var ended: () -> Void = {}
+  /// Flutter opens an agent's chat, has read it and answers its names. Nil: the owner hasn't allowed it yet.
+  var opensChat: (_ target: [String: Any], _ allowed: Bool) async throws -> [String: String]? = { _, _ in nil }
+  var makesChat: (_ target: [String: Any], _ about: [String: String]) throws -> Chat = { _, _ in throw AgentTalkChat.Refused() }
 
-  func start(_ id: Int, about target: [String: Any], chat: RemoteTalkChat, voice: RemoteTalkVoice, link: RemoteTalkLink, language: String) {
+  func start(_ id: Int, about chat: Chat, agents: [[String: Any]], voice: RemoteTalkVoice, link: RemoteTalkLink, language: String) {
     end()
-    let talk = RemoteTalk(chat: chat, voice: voice, link: link)
-    (self.talk, self.id, self.target) = (talk, id, target)
+    (self.id, current, chats) = (id, chat, [chat])
+    tellAgents(agents)
+    let talk = RemoteTalk(chat: chat.chat, canvas: chat.canvas, chats: self, voice: voice, link: link)
+    self.talk = talk
     watch = talk.objectWillChange.sink { [weak self] in self?.show() }
     talk.start(language: language)
   }
@@ -42,6 +60,48 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
   func edit(_ text: String?) { talk?.edit(text) }
   func sendCard() { talk?.sendCard() }
   func dropCard() { talk?.dropCard() }
+  func usesCanvas() { talk?.usesCanvas() }
+  func leaveOutCanvas() { talk?.leaveOutCanvas() }
+  func allowChat(_ allowed: Bool) { talk?.allowChat(allowed) }
+  /// Flutter's list of `user` and `voice`.
+  func remember(_ rounds: [[String: String]]) {
+    talk?.remember(rounds.map { .init(user: $0["user"] ?? "", voice: $0["voice"] ?? "") })
+  }
+  func switchTo(_ target: [String: Any]) {
+    if let agent = agents.first(where: { $0.other.id == Self.key(target) }) { talk?.go(to: agent.other) }
+  }
+
+  /// Whether it is or was about this chat.
+  func discusses(_ target: [String: Any]) -> Bool { isRunning && chats.contains { $0.key == Self.key(target) } }
+
+  /// Flutter's list of `target`, `chat` and `about`.
+  func tellAgents(_ rows: [[String: Any]]) {
+    agents = rows.compactMap { row in
+      guard let target = row["target"] as? [String: Any], let chat = row["chat"] as? String, let about = row["about"] as? String else { return nil }
+      return (RemoteTalkOther(id: Self.key(target), chat: chat, about: about), target)
+    }
+  }
+
+  var others: [RemoteTalkOther] { agents.map(\.other).filter { $0.id != current?.key } }
+
+  func open(_ other: RemoteTalkOther, allowed: Bool) async throws -> (chat: RemoteTalkChat, canvas: RemoteTalkCanvas?)? {
+    opens += 1
+    let open = opens
+    let failure = PhoneAgentRequestError.refused("\(other.chat) couldn’t be opened. Try again.")
+    guard let target = agents.first(where: { $0.other.id == other.id })?.target else { throw failure }
+    guard let about = try await opensChat(target, allowed) else { return nil }
+    guard let chat = chats.first(where: { $0.key == other.id }) ?? (try? makesChat(target, about)) else { throw failure }
+    // Another switch may have come after this one.
+    if open == opens, isRunning {
+      if !chats.contains(where: { $0.key == chat.key }) { chats.append(chat) }
+      current = chat
+    }
+    return (chat.chat, chat.canvas)
+  }
+
+  nonisolated private static func key(_ target: [String: Any]) -> String {
+    ["host", "session", "processGeneration"].map { target[$0] as? String ?? "" }.joined(separator: "/")
+  }
 
   private func show() {
     guard update == nil else { return }
@@ -55,7 +115,7 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
     update?.cancel()
     update = nil
     guard let talk else { return }
-    sink?(talk.presentation.merging(["id": id, "target": target]) { $1 })
+    sink?(talk.presentation.merging(["id": id, "target": current?.target ?? [:]]) { $1 })
     if talk.isOver {
       (self.talk, watch) = (nil, nil)
       ended()
@@ -70,6 +130,40 @@ final class PhoneTalk: NSObject, FlutterStreamHandler {
   func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; return nil }
 }
 
+extension RemoteTalkCanvas {
+  /// The canvas of the chat `target`, on Flutter's side. `send` is the chat's, for the IDs of the canvas's files.
+  init(of target: [String: Any], in flutter: FlutterMethodChannel, send: @escaping (String, [String]) throws -> String) {
+    let chat = ["target": target]
+    self.init(
+      // A discussion begins in the chat, where the canvas isn't open, and an open one closes before the next chat.
+      isOpen: { false },
+      see: { then in flutter.invokeMethod("see", arguments: chat) { then($0 as? String ?? "") } },
+      draw: { flutter.invokeMethod("draw", arguments: ["target": target, "changes": $0]) },
+      finish: { then in
+        flutter.invokeMethod("finish", arguments: chat) {
+          let counts = $0 as? [Int] ?? [0, 0]
+          then(counts[0], counts[1])
+        }
+      },
+      send: { text in
+        guard let files = try await flutter.asked("files", chat) as? [String] else { throw AgentTalkChat.Refused() }
+        return try send(text, files)
+      })
+  }
+}
+
+extension FlutterMethodChannel {
+  /// Flutter's answer, or its reason.
+  @MainActor func asked(_ method: String, _ arguments: [String: Any]) async throws -> Any? {
+    try await withCheckedThrowingContinuation { next in
+      invokeMethod(method, arguments: arguments) {
+        if let refusal = $0 as? FlutterError { next.resume(throwing: refusal.message.map(PhoneAgentRequestError.refused) ?? AgentTalkChat.Refused()) }
+        else { next.resume(returning: $0 is NSNull ? nil : $0) }
+      }
+    }
+  }
+}
+
 /// A discussion's voice on this phone: Agora's engine with the phone's own microphone. It is there only meanwhile, so
 /// that voice input and Read aloud find the sound as they left it.
 @MainActor
@@ -82,6 +176,10 @@ final class PhoneTalkVoice: NSObject, RemoteTalkVoice {
 
   func join(_ started: RemoteTalkReply.Started) {
     guard engine == nil else { return }
+    // Voice input leaves the phone's sound running, at a rate only it needs.
+    let session = AVAudioSession.sharedInstance()
+    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    try? session.setPreferredSampleRate(48_000)
     let config = AgoraRtcEngineConfig(), log = AgoraLogConfig(), options = AgoraRtcChannelMediaOptions()
     config.appId = started.appID
     config.channelProfile = .liveBroadcasting

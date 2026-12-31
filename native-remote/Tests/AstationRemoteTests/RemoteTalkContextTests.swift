@@ -54,6 +54,35 @@ final class RemoteTalkContextTests: XCTestCase {
         XCTAssertFalse(about.contains("Earlier\n"))
     }
 
+    func testEarlierDiscussionsStandBeforeTheChat() {
+        var context = context([.init(fromAgent: true, at: nil, text: "Done.")])
+        context.earlier = [.init(user: "Is it\ntested?", voice: "Not yet."), .init(user: "Then test it.", voice: "")]
+        XCTAssertTrue(context.about().hasSuffix("""
+            Status: Ready
+
+            What was said in earlier discussions, which the user loaded:
+            - The user: Is it tested?
+              You: Not yet.
+            - The user: Then test it.
+              You:\u{20}
+
+            [Claude]
+            Done.
+            """), context.about())
+    }
+
+    func testTheNewestRoundsThatFitAreKept() {
+        let rounds = (0..<60).map { RemoteTalkRound(user: "Round \($0)", voice: String(repeating: "检", count: 700)) }
+        let kept = RemoteTalkRound.fitting(rounds)
+        XCTAssertEqual(kept.last, rounds.last)
+        XCTAssertEqual(kept, Array(rounds.suffix(kept.count)))
+        XCTAssertTrue((5..<8).contains(kept.count), "\(kept.count)")
+        var context = context([.init(fromAgent: true, at: nil, text: String(repeating: "x", count: 60_000))])
+        context.earlier = kept
+        XCTAssertLessThanOrEqual(context.about().utf8.count, RemoteTalkContext.limit)
+        XCTAssertTrue(context.about().contains("Round 59"))
+    }
+
     func testAnEmptyChatAndNames() {
         var empty = context([])
         (empty.group, empty.repo, empty.host) = (nil, nil, "Genie\nStatus: Ready")

@@ -101,6 +101,8 @@ final class PhoneAgentWorkspace {
   private(set) var failed = false
   /// The owner said No to the prompt that every opening host shares.
   var declined: (() -> Void)?
+  /// A running discussion is or was about this chat, by Flutter's name for it.
+  var discusses: ([String: Any]) -> Bool = { _ in false }
   /// The host's own word on its lock: from its welcome, then each `cred_changed`.
   var credReported: ((CredState?) -> Void)?
   /// The channel is ready, and then each change of the host's messages and tasks, and of its agents.
@@ -706,7 +708,7 @@ final class PhoneAgentWorkspace {
       }
       earlierPage = page
     } else {
-      if let selected, selected != target { client.leaveChat(selected) }
+      if let selected, selected != target { client.leaveChat(selected, isDiscussed: discusses(presentationTarget(selected))) }
       guard client.readChat(target, retryFailed: true) != nil else { throw RemoteChannelError.notReady }
       if selected != target { earlierPage = nil }
       selected = target
@@ -723,9 +725,11 @@ final class PhoneAgentWorkspace {
     guard let selected else { return }
     self.selected = nil
     earlierPage = nil
-    sessionClient?.leaveChat(selected)
+    sessionClient?.leaveChat(selected, isDiscussed: discusses(presentationTarget(selected)))
     changed()
   }
+
+  func leaveDiscussedChats() { sessionClient?.leaveDiscussedChats() }
 
   private func record(_ requestID: String) -> AtemSessionRequestRecord? {
     sessionClient?.journal.snapshot.requests.last { $0.requestId == requestID }
@@ -767,19 +771,19 @@ final class PhoneAgentWorkspace {
   func send(_ input: [String: Any], text: String, files picked: [ChatFileDraft]) throws {
     guard text.utf8.count <= 32_768 else { throw PhoneAgentRequestError.refused("This message is too long.") }
     let target = try checkedTarget(input)
-    guard try canSend(to: target), !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles else { throw RemoteChannelError.staleLink }
+    guard selected == target, try canSend(to: target), !text.isEmpty || !picked.isEmpty, picked.count <= ChatFileDraft.maximumFiles else { throw RemoteChannelError.staleLink }
     files.send(text, files: picked, to: target, through: sessionClient)
   }
 
   private func canSend(to target: AtemSessionTarget) throws -> Bool {
-    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true, client.hasChat(target) else { return false }
+    guard let client = sessionClient, welcome?.permissions.contains("control") == true, client.hasChat(target) else { return false }
     // A locked phone can't read its device list, and so hasn't changed it.
     return try PhoneLock.isLocked() || matches(membership())
   }
 
   /// The open chat for a discussion about it, which outlives this connection: `connection` finds the one that is there now.
   func discussed(_ input: [String: Any], _ about: RemoteTalkContext, connection: @escaping () -> PhoneAgentWorkspace?) throws -> AgentTalkChat {
-    guard let target = try? checkedTarget(input), (try? canSend(to: target)) == true else { throw AgentTalkChat.Refused() }
+    guard let target = try? checkedTarget(input), selected == target, (try? canSend(to: target)) == true else { throw AgentTalkChat.Refused() }
     let client = { connection()?.sessionClient.flatMap { $0.target(sessionId: target.session_id, process: target.process_gen) == target ? $0 : nil } }
     return AgentTalkChat(sender: files, .init(
       target: { target },

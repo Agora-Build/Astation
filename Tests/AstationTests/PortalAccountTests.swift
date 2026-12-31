@@ -603,6 +603,28 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertTrue(fixture.hub.projects.isEmpty)
     }
 
+    func testSigningOutEndsADiscussion() async throws {
+        let http = await linkedHTTP(), fixture = try PortalHubFixture(config: settings(), http: http)
+        defer { fixture.cleanup() }
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.hub.signedInAccount != nil }
+        let controller = AgentTerminalController(hubManager: fixture.hub), made = MadeUpTalk()
+        made.put(in: controller)
+        controller.open(clientId: "genie", agent: AtemAgentInfo(session: try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+            "session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222", "provider": "claude", "cwd_label": "Portal",
+            "state": "running", "activity": "ready", "activity_since": 1, "controller": NSNull(), "capabilities": ["chat-v1"], "created_at": 1] as [String: Any]))))
+        defer { controller.close() }
+        controller.openTalk()
+        await waitUntil { if case .ask? = controller.talk.page { true } else { false } }
+        controller.talk.allow()
+        made.start()
+        XCTAssertTrue(controller.talk.isRunning && made.voice.isOn)
+        try await fixture.hub.signOutAccount()
+        await waitUntil { !controller.talk.isRunning }
+        XCTAssertFalse(made.voice.isOn)
+        XCTAssertNil(controller.talk.page)
+    }
+
     func testGeneralShowsUnifiedServersAtMinimumWidth() throws {
         _ = NSApplication.shared
         let fixture = try PortalHubFixture(config: settings(), http: PortalHTTP())

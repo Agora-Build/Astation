@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import kotlin.properties.Delegates
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +30,18 @@ internal interface MobileTalkChat {
     fun delivery(message: String): MobileTalkDelivery
 }
 
+/** The chat's canvas, which Flutter has. What is drawn on it stays there after the discussion. */
+internal interface MobileTalkCanvas {
+    /** What the voice AI sees of it: the JSON object that answers its call. Null when Flutter doesn't say. */
+    fun see(then: (String?) -> Unit)
+    /** Draws the voice AI's changes at once, a JSON array. */
+    fun draw(changes: String)
+    /** All of a drawing has come. How many changes were drawn since the last time, and how many didn't fit. */
+    fun finish(then: (drawn: Int, leftOut: Int) -> Unit)
+    /** Sends the text with the canvas, as [MobileTalkChat.send] does without. */
+    suspend fun send(text: String): String
+}
+
 internal sealed interface MobileTalkDelivery {
     data object Sending : MobileTalkDelivery
     data class Failed(val reason: String) : MobileTalkDelivery
@@ -41,14 +54,15 @@ internal sealed interface MobileTalkDelivery {
 
 internal interface MobileTalkLink {
     var heard: (MobileTalkReply) -> Unit
-    fun start(about: String, agent: String, chat: String, language: String)
+    fun start(about: String, agent: String, chat: String, language: String, names: List<String>)
     fun send(request: MobileTalkRequest)
     fun stop()
 }
 
 /** A real-time discussion about one agent's work. The voice AI talks only with the user. What it wants to tell the
  * agent goes through here, and the user's yes is checked here. The twin of the Mac's and the iPhone's `RemoteTalk`. */
-internal class MobileTalk(private val chat: MobileTalkChat, private val voice: MobileTalkVoice, private val link: MobileTalkLink,
+internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: MobileTalkCanvas, private val chats: MobileTalkChats,
+    private val voice: MobileTalkVoice, private val link: MobileTalkLink,
     private val scope: CoroutineScope, private val now: () -> Long = System::currentTimeMillis,
     /** Something that shows did. */
     private val changed: () -> Unit = {}) {
@@ -57,16 +71,23 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         data object On : State
         data class Over(val why: String) : State
     }
-    enum class Activity { STARTING, LISTENING, SPEAKING, ASKING, CONFIRMING, MUTED }
+    enum class Activity { STARTING, LISTENING, SPEAKING, DRAWING, ASKING, CONFIRMING, MUTED, ENDING }
 
     sealed interface Item
     data class User(val text: String) : Item
     data class Voice(val text: String) : Item
-    data class Card(val text: String, val state: CardState) : Item
+    /** [hasCanvas]: the canvas goes along. [agent]: who it was for, once the discussion is about another chat. */
+    data class Card(val text: String, val state: CardState, val hasCanvas: Boolean = false, val agent: String? = null) : Item
+    /** Something the voice AI draws on the canvas. */
+    data class Drawing(val isDone: Boolean = false, val drawn: Int = 0, val leftOut: Int = 0) : Item
     /** Lines. */
     data class Asked(val text: String) : Item
     data class News(val text: String) : Item
     data class Trouble(val text: String) : Item
+    /** The user's yes is needed before the voice AI reads this chat. */
+    data class Allow(val chat: String) : Item
+    /** It is about this chat from here on, which the voice AI knows up to then. */
+    data class Switched(val chat: String, val agent: String, val upTo: Long?) : Item
 
     sealed interface CardState {
         data object Open : CardState
@@ -78,7 +99,9 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     data class Entry(val id: Int, val item: Item)
 
     /** Something of the discussion's that went to the agent. */
-    private data class Sent(val message: String, val entry: Int, val isQuestion: Boolean,
+    private data class Sent(val chat: MobileTalkChat,
+        /** Claude in Portal: its name once the discussion is about another chat. */
+        val agent: String, val message: String, val entry: Int, val isQuestion: Boolean,
         /** The tool call that waits for the host's answer, and until when. */
         val call: Pair<String, Long>?, val byHand: Boolean = false, val delivery: MobileTalkDelivery = MobileTalkDelivery.Sending)
 
@@ -93,10 +116,18 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         private set
     var startedAt: Long? by shown(null)
         private set
+    /** What it knows of earlier discussions, oldest first. */
+    var remembered: List<MobileTalkRound> by shown(emptyList())
+        private set
     private var isSpeaking by shown(false)
     private var sent: List<Sent> by shown(emptyList())
 
-    val agent = chat.context.agent
+    var agent by shown(chat.context.agent)
+        private set
+    /** Atem. The chat's name. */
+    var chatName by shown(chat.context.chat)
+        private set
+    private val firstAgent = agent
     private val words = MobileTalkWords()
     private val turns = mutableMapOf<Int, Int>()
     private val answers = mutableMapOf<Int, Int>()
@@ -109,6 +140,20 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     private var wasAsked = false
     private var known = ""
     private var approvals = emptySet<String>()
+    /** The voice AI may see the canvas: the user opened it, or it asked for it. */
+    private var sees = false
+    /** The newest drawing's call, its entry, and when its last change came. */
+    private var drawing: Triple<String, Int, Long>? = null
+    /** The call of a drawing that was under way at a switch. The rest of it isn't for the next chat's canvas. */
+    private var cutOff: String? = null
+    /** The chat that waits for the user's yes, and whether the voice AI asked for it. */
+    private var asksFor: Pair<MobileTalkOther, Boolean>? = null
+    /** Only the newest switch counts. */
+    private var switches = 0
+    /** Its tool call, its chat, and until when the answer waits. */
+    private var opening: Triple<String, String, Long>? = null
+    /** Since when the voice says goodbye. */
+    private var leaving: Long? by shown(null)
     private var clock: Job? = null
 
     private fun <T> shown(first: T) = Delegates.observable(first) { _, before, after -> if (before != after) changed() }
@@ -116,7 +161,9 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     val isOver get() = state is State.Over
     val activity get() = when {
         state == State.Starting -> Activity.STARTING
+        leaving != null -> Activity.ENDING
         isMuted -> Activity.MUTED
+        isDrawing -> Activity.DRAWING
         isSpeaking -> Activity.SPEAKING
         openCard != null -> Activity.CONFIRMING
         isAsking -> Activity.ASKING
@@ -126,19 +173,20 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     // Its beginning and end
 
     fun start(language: String) {
-        val context = chat.context
+        val context = context
         known = context.about()
         knownUpTo = context.latest
         approvals = chat.approvals
         link.heard = ::heard
         voice.received = ::received
         voice.failed = ::end
-        link.start(known, agent, context.chat, language)
+        link.start(known, agent, context.chat, language, chats.others.map { it.chat })
     }
 
     /** [why] is for an end the user didn't ask for. */
     fun end(why: String = "") {
         if (isOver) return
+        endDrawing()
         state = State.Over(why)
         isSpeaking = false
         clock?.cancel()
@@ -151,6 +199,15 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         isMuted = muted
         voice.setMuted(muted)
         isHere()
+    }
+
+    /** The user loaded these rounds of earlier discussions, oldest first, with those loaded before. The newest that fit count. */
+    fun remember(rounds: List<MobileTalkRound>) {
+        if (state != State.On) return
+        isHere()
+        remembered = MobileTalkRound.fitting(rounds)
+        known = context.about()
+        link.send(MobileTalkRequest.Context(known, sees))
     }
 
     private fun heard(reply: MobileTalkReply) {
@@ -166,6 +223,7 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
             }
             MobileTalkReply.Resumed -> Unit
             is MobileTalkReply.Call -> carryOut(reply.tool, reply.id)
+            is MobileTalkReply.Draw -> draw(reply.changes, reply.call)
             is MobileTalkReply.Ended -> end(ending(reply.reason))
             is MobileTalkReply.Error ->
                 if (state == State.Starting) end(problem(reply.code))
@@ -175,12 +233,15 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
 
     fun tick() {
         if (state != State.On) return
+        leaving?.let { if (now() - it >= if (isSpeaking) GOODBYE else GOODBYE_START) return end() }
         for (item in sent) {
             val (call, until) = item.call ?: continue
             if (until > now()) continue
             replace(item.copy(call = null))
-            answer(call, MobileTalkRequest.Outcome.Error("$agent’s host hasn’t taken it yet. You’ll get news when it has."))
+            answer(call, MobileTalkRequest.Outcome.Error("${name(item)}’s host hasn’t taken it yet. You’ll get news when it has."))
         }
+        opening?.let { (_, chat, until) -> if (until <= now()) settle("$chat isn’t open yet. You’ll get news when it is.") }
+        drawing?.let { (_, _, last) -> if (now() - last >= DRAWING_TIME) endDrawing() }
         refresh()
         share()
         val silence = now() - lastWords
@@ -204,7 +265,11 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     private fun received(data: ByteArray) {
         if (state != State.On) return
         when (val event = words.add(data)) {
-            is MobileTalkWords.Speaking -> isSpeaking = event.speaking
+            is MobileTalkWords.Speaking -> {
+                // It has said goodbye.
+                if (leaving != null && isSpeaking && !event.speaking) return end()
+                isSpeaking = event.speaking
+            }
             is MobileTalkWords.Words ->
                 if (event.byUser) {
                     newestTurn = maxOf(newestTurn, event.turn)
@@ -244,7 +309,15 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         val entry = openEntry ?: return
         isHere()
         beforeCard = newestTurn
-        if (text != null) put(entry.id, Card(text, CardState.Open))
+        if (text != null) put(entry.id, (entry.item as Card).copy(text = text))
+    }
+
+    /** The card's message goes without the canvas. */
+    fun leaveOutCanvas() {
+        val entry = openEntry ?: return
+        isHere()
+        beforeCard = newestTurn
+        put(entry.id, (entry.item as Card).copy(hasCanvas = false))
     }
 
     fun sendCard() {
@@ -262,12 +335,37 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
 
     /** Why it wasn't sent. */
     private fun send(entry: Entry, call: String?): String? {
-        val text = (entry.item as Card).text.trim()
+        val card = entry.item as Card
+        val text = card.text.trim()
         problemWith(text)?.let { return it }
-        val message = try { chat.send(text) } catch (error: Exception) { return reason(error).also { add(Trouble(it)) } }
-        sent = sent + Sent(message, entry.id, isQuestion = false, call = waiting(call), byHand = call == null)
-        put(entry.id, Card(text, CardState.Sending))
-        refresh()
+        val sending = card.copy(text = text, state = CardState.Sending)
+        val chat = chat
+        val agent = "$agent in $chatName"
+        fun went(message: String, call: Pair<String, Long>?) {
+            sent = sent + Sent(chat, agent, message, entry.id, isQuestion = false, call = call, byHand = call == null)
+            refresh()
+        }
+        fun refused(error: Exception) = reason(error).also { add(Trouble(it)) }
+        if (!card.hasCanvas) {
+            val message = try { chat.send(text) } catch (error: Exception) { return refused(error) }
+            put(entry.id, sending)
+            went(message, waiting(call))
+            return null
+        }
+        put(entry.id, sending)
+        val waiting = waiting(call)
+        val canvas = canvas
+        scope.launch {
+            val message = try { canvas.send(text) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                // An open card goes to the chat the discussion is about now.
+                if (chat === this@MobileTalk.chat) put(entry.id, sending.copy(state = CardState.Open)) else remove(entry.id)
+                val reason = refused(error)
+                return@launch if (call != null) fail(call, reason) else tell("$failure $reason")
+            }
+            went(message, waiting)
+        }
         return null
     }
 
@@ -275,14 +373,14 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
 
     // Tools
 
-    private val isAsking get() = sent.any { it.isQuestion &&
+    private val isAsking get() = sent.any { it.isQuestion && it.chat === chat &&
         (it.delivery == MobileTalkDelivery.Sending || it.delivery == MobileTalkDelivery.Delivered) }
 
     private fun carryOut(tool: MobileTalkReply.Tool, call: String) {
         when (tool) {
             is MobileTalkReply.Tool.ShowMessage -> {
                 problemWith(tool.text)?.let { return fail(call, it) }
-                show(tool.text.trim())
+                show(tool.text.trim(), tool.canvas)
                 answer(call, MobileTalkRequest.Outcome.Shown)
             }
             MobileTalkReply.Tool.SendMessage -> {
@@ -295,19 +393,170 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
                 if (isAsking) return fail(call, "still waiting for the first answer")
                 problemWith(question)?.let { return fail(call, it) }
                 val message = try { chat.send(question) } catch (error: Exception) { return fail(call, reason(error)) }
-                sent = sent + Sent(message, add(Asked("Asked $agent: “$question”")), isQuestion = true, call = waiting(call))
+                sent = sent + Sent(chat, "$agent in $chatName", message, add(Asked("Asked $agent: “$question”")), isQuestion = true, call = waiting(call))
                 refresh()
+            }
+            MobileTalkReply.Tool.SeeCanvas -> {
+                letSee()
+                canvas.see { seen ->
+                    if (!isOver) if (seen != null) answer(call, MobileTalkRequest.Outcome.Canvas(seen)) else fail(call, "The canvas can’t be read.")
+                }
+            }
+            MobileTalkReply.Tool.Draw ->
+                if (drawing?.first == call) endDrawing { if (!isOver) answer(call, MobileTalkRequest.Outcome.Drew(it.drawn, it.leftOut)) }
+                else answer(call, MobileTalkRequest.Outcome.Drew(0, 0))
+            is MobileTalkReply.Tool.SwitchChat -> {
+                val others = chats.others
+                val fitting = others.named(tool.chat)
+                when (fitting.size) {
+                    1 -> go(fitting[0], call = call, byVoice = true)
+                    0 -> fail(call, "No other chat has this name. There are: ${others.lines.joinToString("; ")}")
+                    else -> fail(call, "More than one chat has this name. Ask which one, and use its line.")
+                }
+            }
+            MobileTalkReply.Tool.HangUp -> {
+                answer(call, MobileTalkRequest.Outcome.Leaving)
+                if (leaving == null) leaving = now()
             }
             MobileTalkReply.Tool.Unknown -> fail(call, "unknown tool")
         }
     }
 
-    private fun show(text: String) {
+    private fun show(text: String, hasCanvas: Boolean) {
         // The same words again are still what the user said yes to.
-        if (openCard?.text == text) return
+        if (openCard?.text == text && openCard?.hasCanvas == hasCanvas) return
         openEntry?.let { remove(it.id) }
         beforeCard = newestTurn
-        add(Card(text, CardState.Open))
+        add(Card(text, CardState.Open, hasCanvas))
+    }
+
+    // Another chat
+
+    /** The user picked it. */
+    fun go(to: MobileTalkOther) {
+        if (state != State.On) return
+        isHere()
+        go(to, call = null, byVoice = false)
+    }
+
+    /** The user's answer to the question whether the voice AI may read the chat. */
+    fun allowChat(allowed: Boolean) {
+        val (other, byVoice) = asksFor ?: return
+        if (state != State.On) return
+        isHere()
+        dropQuestion()
+        if (allowed) go(other, allowed = true, call = null, byVoice = byVoice)
+        else if (byVoice) tell("[The user pressed Not now. This is still about $chatName.]")
+    }
+
+    private fun dropQuestion() {
+        asksFor = null
+        entries = entries.filter { it.item !is Allow }
+    }
+
+    private fun go(other: MobileTalkOther, allowed: Boolean = false, call: String?, byVoice: Boolean) {
+        dropQuestion()
+        settle("Another switch came after this one.")
+        opening = call?.let { Triple(it, other.chat, now() + ANSWER_TIME) }
+        val switch = ++switches
+        scope.launch {
+            val opened = try { chats.open(other, allowed) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (state != State.On || switches != switch) return@launch
+                val reason = (error as? AgentRequestRefused)?.message ?: "${other.chat} couldn’t be opened. Try again."
+                add(Trouble(reason))
+                if (!settle(reason) && byVoice) tell("[${other.chat} couldn’t be opened. This is still about $chatName.] $reason")
+                return@launch
+            }
+            if (state != State.On || switches != switch) return@launch
+            if (opened != null) return@launch use(opened.chat, opened.canvas, byVoice)
+            asksFor = other to byVoice
+            add(Allow(other.chat))
+            settle("The user has to press Allow for ${other.chat} first. News tells you when they did.")
+        }
+    }
+
+    /** Answers the switch's call, if it still waits. */
+    private fun settle(problem: String): Boolean {
+        val (call) = opening ?: return false
+        opening = null
+        fail(call, problem)
+        return true
+    }
+
+    private fun use(chat: MobileTalkChat, canvas: MobileTalkCanvas, byVoice: Boolean) {
+        openEntry?.let {
+            remove(it.id)
+            add(Trouble("The message for $agent wasn’t sent."))
+        }
+        entries = entries.map { (id, item) -> Entry(id, if (item is Card) item.copy(agent = item.agent ?: agent) else item) }
+        endDrawing()
+        this.chat = chat
+        this.canvas = canvas
+        cutOff = drawing?.first
+        // Its canvas isn't open yet.
+        sees = false
+        approvals = chat.approvals
+        beforeCard = newestTurn
+        val context = context
+        agent = context.agent
+        chatName = context.chat
+        known = context.about()
+        add(Switched(chatName, agent, context.latest))
+        // Agora has it from the next answer on, the result is for this one.
+        link.send(MobileTalkRequest.Context(known, sees))
+        val call = opening?.first
+        opening = null
+        if (call != null) answer(call, MobileTalkRequest.Outcome.Switched(chatName, context.about(MOST_SWITCHED)))
+        else if (byVoice) tell("[This is about $chatName now.]")
+    }
+
+    /** Of an agent the discussion may have left. */
+    private fun name(item: Sent) = if (item.chat === chat) agent else item.agent
+
+    // The canvas
+
+    /** The user opened the canvas, or drew on it. */
+    fun usesCanvas() {
+        if (isOver) return
+        isHere()
+        letSee()
+    }
+
+    private fun letSee() {
+        if (sees) return
+        sees = true
+        link.send(MobileTalkRequest.Context(known, canvas = true))
+    }
+
+    private fun drawingAt(entry: Int) = entries.find { it.id == entry }?.item as? Drawing
+    private val isDrawing get() = drawing?.let { drawingAt(it.second) }?.isDone == false
+
+    private fun draw(changes: String, call: String) {
+        if (state != State.On || call == cutOff) return
+        var entry = drawing?.takeIf { it.first == call }?.second
+        if (entry == null) {
+            endDrawing()
+            entry = add(Drawing())
+        }
+        drawing = Triple(call, entry, now())
+        // It goes on after a pause that looked like its end.
+        drawingAt(entry)?.let { put(entry, it.copy(isDone = false)) }
+        canvas.draw(changes)
+    }
+
+    private fun endDrawing(then: (Drawing) -> Unit = {}) {
+        val entry = drawing?.second ?: return
+        val item = drawingAt(entry) ?: return
+        if (item.isDone) return then(item)
+        put(entry, item.copy(isDone = true))
+        canvas.finish { drawn, leftOut ->
+            val now = drawingAt(entry) ?: return@finish
+            val done = now.copy(drawn = now.drawn + drawn, leftOut = now.leftOut + leftOut)
+            put(entry, done)
+            then(done)
+        }
     }
 
     private fun waiting(call: String?) = call?.let { it to now() + ANSWER_TIME }
@@ -325,16 +574,18 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     /** The app calls it when something of the chat has changed, so that the voice AI doesn't wait for the next second. */
     fun refresh() {
         if (state != State.On) return
-        var ended: Pair<Boolean, String>? = null
+        // By the agent's name: from the chat it is about, whether a question was answered, and the last message.
+        val ended = linkedMapOf<String, Triple<Boolean, Boolean, String>>()
         for (item in sent) {
-            val delivery = chat.delivery(item.message)
+            val delivery = item.chat.delivery(item.message)
+            val agent = name(item)
             if (delivery == item.delivery) continue
             var call = item.call
             when (delivery) {
                 MobileTalkDelivery.Sending -> mark(item, CardState.Sending)
                 is MobileTalkDelivery.Failed -> {
                     mark(item, CardState.Failed(delivery.reason))
-                    if (call != null) fail(call.first, delivery.reason) else tell("$failure ${delivery.reason}")
+                    if (call != null) fail(call.first, delivery.reason) else tell("[The message couldn’t be sent to $agent.] ${delivery.reason}")
                     call = null
                 }
                 MobileTalkDelivery.Withdrawn -> {
@@ -350,7 +601,8 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
                         call = null
                     }
                     if (delivery is MobileTalkDelivery.Done) {
-                        ended = (item.isQuestion || ended?.first == true) to delivery.last
+                        val earlier = ended.remove(agent)
+                        ended[agent] = Triple(item.chat === chat, item.isQuestion || earlier?.second == true, delivery.last)
                         val line = MobileTalkContext.line(delivery.last, 160)
                         add(News(when {
                             !item.isQuestion -> "$agent finished"
@@ -360,11 +612,12 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
                     }
                 }
             }
-            if (delivery == MobileTalkDelivery.Withdrawn || delivery is MobileTalkDelivery.Done) sent = sent.filter { it.message != item.message }
+            if (delivery == MobileTalkDelivery.Withdrawn || delivery is MobileTalkDelivery.Done) sent = sent.filter { it.entry != item.entry }
             else replace(item.copy(call = call, delivery = delivery))
         }
-        ended?.let { (question, last) ->
-            share()
+        for ((agent, end) in ended) {
+            val (isCurrent, question, last) = end
+            if (isCurrent) share()
             tell("[$agent ${if (question) "answered" else "finished"}] ${last.first(MOST_TOLD)}")
         }
         val waiting = chat.approvals
@@ -372,7 +625,7 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         approvals = waiting
     }
 
-    private fun replace(item: Sent) { sent = sent.map { if (it.message == item.message) item else it } }
+    private fun replace(item: Sent) { sent = sent.map { if (it.entry == item.entry) item else it } }
 
     /** What happened to the card. */
     private fun mark(item: Sent, state: CardState) {
@@ -383,23 +636,30 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
     /** What the voice AI knows, again, once the chat has something new and no turn runs. */
     private fun share() {
         if (!chat.hasNews) return
-        val context = chat.context
+        val context = context
         val about = context.about()
         if (about == known) return
         known = about
-        knownUpTo = context.latest
-        link.send(MobileTalkRequest.Context(about))
+        val switched = entries.lastOrNull { it.item is Switched }
+        if (switched != null) put(switched.id, Switched(chatName, agent, context.latest)) else knownUpTo = context.latest
+        link.send(MobileTalkRequest.Context(about, sees))
     }
 
-    /** What the panel shows of it, as `talk-state.json` in the shared tests has it. */
+    /** The chat as it is now, with those the user can switch to. */
+    private val context get() = chat.context.copy(others = chats.others.lines, earlier = remembered)
+
+    /** What the panel shows of it, as `talk-state.json`, `talk-canvas.json` and `talk-switch.json` in the shared tests
+     * have it. */
     val presentation: Map<String, Any> get() = buildMap {
         put("agent", agent)
+        put("firstAgent", firstAgent)
         put("state", when (state) { State.Starting -> "starting"; State.On -> "on"; is State.Over -> "over" })
         (state as? State.Over)?.let { put("why", it.why) }
         put("activity", activity.name.lowercase())
         put("muted", isMuted)
         startedAt?.let { put("startedAt", it) }
         knownUpTo?.let { put("knownUpTo", it) }
+        if (remembered.isNotEmpty()) put("remembers", remembered.size)
         put("entries", this@MobileTalk.entries.map { (id, item) ->
             when (item) {
                 is User -> mapOf("id" to id, "kind" to "user", "text" to item.text)
@@ -407,7 +667,14 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
                 is Asked -> mapOf("id" to id, "kind" to "asked", "text" to item.text)
                 is News -> mapOf("id" to id, "kind" to "news", "text" to item.text)
                 is Trouble -> mapOf("id" to id, "kind" to "trouble", "text" to item.text)
-                is Card -> mapOf("id" to id, "kind" to "card", "text" to item.text) + when (val state = item.state) {
+                is Drawing -> mapOf("id" to id, "kind" to "drawing", "state" to if (item.isDone) "done" else "drawing", "drawn" to item.drawn,
+                    "leftOut" to item.leftOut)
+                is Allow -> mapOf("id" to id, "kind" to "allow", "chat" to item.chat)
+                is Switched -> mapOf("id" to id, "kind" to "switched", "chat" to item.chat, "agent" to item.agent) +
+                    (item.upTo?.let { mapOf("knownUpTo" to it) } ?: emptyMap())
+                is Card -> mapOf("id" to id, "kind" to "card", "text" to item.text) +
+                    (item.agent?.let { mapOf("agent" to it) } ?: emptyMap()) +
+                    (if (item.hasCanvas) mapOf("canvas" to true) else emptyMap()) + when (val state = item.state) {
                     CardState.Open -> mapOf("state" to "open") + (problemWith(item.text)?.let { mapOf("problem" to it) } ?: emptyMap())
                     CardState.Sending -> mapOf("state" to "sending")
                     CardState.Sent -> mapOf("state" to "sent")
@@ -425,6 +692,13 @@ internal class MobileTalk(private val chat: MobileTalkChat, private val voice: M
         /** The Station waits 15 seconds for a call's result. */
         private const val ANSWER_TIME = 10_000L
         private const val MOST_TOLD = 4_000
+        /** An interrupted drawing has no end. So long without a change, and it counts as done. */
+        private const val DRAWING_TIME = 5_000L
+        /** So long the voice has to begin its goodbye, and to finish it. */
+        private const val GOODBYE_START = 3_000L
+        private const val GOODBYE = 10_000L
+        /** Of a new chat in a call's result, where JSON makes it longer. */
+        private const val MOST_SWITCHED = 24 * 1024
 
         /** Why this can't go to the agent as a message. */
         fun problemWith(text: String): String? = when {

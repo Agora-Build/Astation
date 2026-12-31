@@ -139,6 +139,10 @@ jobs:
           PY
 
       - name: Run Swift tests (no live audio or paid services)
+        timeout-minutes: 30
+        env:
+          # The log ends at a test that hangs.
+          NSUnbufferedIO: "YES"
         run: swift test
 
       - name: Verify development app bundle

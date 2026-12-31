@@ -607,6 +607,23 @@ void main() {
     expect(message.files.single.removed, isTrue);
   });
 
+  testWidgets('a canvas counts as its picture', (tester) async {
+    final picture = _file('p', name: 'Canvas.png'), log = _file('l');
+    final list = _file('j', name: 'Canvas.json');
+    expect(shownFiles([log, picture, list]), [log, picture]);
+    expect(filesPlace([picture, list], 'Genie'), 'File on Genie');
+    // Alone it is a file like any other.
+    expect(shownFiles([log, list]), [log, list]);
+
+    final gateway = await open(tester);
+    await show(tester, gateway, [
+      _message(SendingState.sending, files: [picture, list]),
+    ]);
+    expect(find.text('Canvas.png'), findsOneWidget);
+    expect(find.text('Canvas.json'), findsNothing);
+    await close(tester, gateway);
+  });
+
   test('the phone’s answers are read as agreed', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     const channel = MethodChannel('build.agora.astation/mobile.v1');

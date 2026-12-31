@@ -293,9 +293,79 @@ extension AgentChatWire {
         return (parts, notes)
     }
 
-    /// What its text parts say, without the framing and the notes.
+    /// What its text parts say, without the framing and the notes, and without what an agent draws.
     var written: String {
-        framed?.prompt ?? shown.parts.compactMap { $0.kind == "text" ? $0.markdown : nil }.joined(separator: "\n\n")
+        if role == "assistant", !canvasBlocks.isEmpty {
+            let words = (parts ?? []).flatMap(\.canvasPieces).compactMap { if case .words(let words) = $0 { words } else { nil } }
+            return words.isEmpty ? CanvasBlocks.only : words.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return framed?.prompt ?? shown.parts.compactMap { $0.kind == "text" ? $0.markdown : nil }.joined(separator: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// What an agent draws with this message, in its order.
+    var canvasBlocks: [CanvasBlocks.Block] {
+        guard role == "assistant" else { return [] }
+        return (parts ?? []).flatMap(\.canvasPieces).compactMap { if case .block(let block) = $0 { block } else { nil } }
+    }
+}
+
+extension AgentChatPart {
+    /// An agent's text, and between it what the agent draws.
+    var canvasPieces: [CanvasBlocks.Piece] { kind == "text" ? CanvasBlocks.split(markdown ?? "") : [] }
+}
+
+/// An agent draws on a chat's canvas with code blocks of the language `canvas`. They are no text to read.
+enum CanvasBlocks {
+    struct Block: Equatable {
+        let text: String
+        /// Its end is there.
+        let isWhole: Bool
+    }
+    enum Piece: Equatable { case words(String), block(Block) }
+
+    /// Stands for a message that has nothing else.
+    static let only = "Drew on the canvas"
+
+    static func split(_ markdown: String) -> [Piece] {
+        guard markdown.contains("canvas") else { return [.words(markdown)] }
+        var pieces: [Piece] = [], words: [String] = [], block: [String]?, open: (mark: Character, count: Int)?
+        func endWords() {
+            let text = words.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if text.contains(where: { !$0.isWhitespace }) { pieces.append(.words(text)) }
+            words = []
+        }
+        for line in markdown.components(separatedBy: "\n") {
+            let start = line.drop { $0 == " " || $0 == "\t" }, mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
+            let rest = start.dropFirst(count).trimmingCharacters(in: .whitespaces)
+            if let fence = open {
+                let isEnd = mark == fence.mark && count >= fence.count && rest.isEmpty
+                if isEnd { open = nil }
+                if let lines = block {
+                    if isEnd { pieces.append(.block(Block(text: lines.joined(separator: "\n"), isWhole: true))) }
+                    block = isEnd ? nil : lines + [line]
+                } else { words.append(line) }
+            } else if mark == "`" || mark == "~", count >= 3, !rest.contains("`") {
+                open = (mark, count)
+                if rest.split(whereSeparator: \.isWhitespace).first == "canvas" { endWords(); block = [] } else { words.append(line) }
+            } else { words.append(line) }
+        }
+        if let block { pieces.append(.block(Block(text: block.joined(separator: "\n"), isWhole: false))) }
+        guard !pieces.isEmpty else { return [.words(markdown)] }
+        endWords()
+        return pieces
+    }
+
+    /// The same for a message's preview, which is one line and can end in the middle.
+    static func preview(_ line: String) -> String {
+        let words = line.replacing(#/(`{3,}|~{3,})canvas(?:\s.*?)?(?:\1|$)/#, with: " ").replacing(#/\s+/#, with: " ").trimmingCharacters(in: .whitespaces)
+        return words.isEmpty && !line.isEmpty ? only : words
+    }
+}
+
+extension Array {
+    /// The files of a message as one sees them: the list of a canvas belongs to its picture.
+    func withoutCanvasList(_ name: (Element) -> String) -> [Element] {
+        contains { name($0) == "Canvas.png" } ? filter { name($0) != "Canvas.json" } : self
     }
 }

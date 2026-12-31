@@ -34,11 +34,11 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
     private var open = false
     private val waiting = mutableListOf<MobileTalkRequest>()
 
-    override fun start(about: String, agent: String, chat: String, language: String) {
+    override fun start(about: String, agent: String, chat: String, language: String, names: List<String>) {
         waitForStation()
         // Known before it runs: on the main thread that is right away, and it may be over at once.
         val run = scope.launch(start = CoroutineStart.LAZY) {
-            var first: MobileTalkRequest = MobileTalkRequest.Start(about, agent, chat, language)
+            var first: MobileTalkRequest = MobileTalkRequest.Start(about, agent, chat, language, names)
             while (true) {
                 try { listen(first) }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -90,7 +90,7 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
                 is MobileTalkReply.Ended -> finish(reply)
                 // It closes the socket after this one. A refused `resume` is tried again.
                 is MobileTalkReply.Error -> if (open) heard(reply) else if (talk == null) finish(reply)
-                is MobileTalkReply.Call -> heard(reply)
+                is MobileTalkReply.Call, is MobileTalkReply.Draw -> heard(reply)
             }
             currentCoroutineContext().ensureActive()
         }

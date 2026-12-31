@@ -22,8 +22,18 @@ private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgen
 final class RunnerTests: XCTestCase {
   private final class Messenger: NSObject, FlutterBinaryMessenger {
     private var handlers: [String: FlutterBinaryMessageHandler] = [:]
-    func send(onChannel channel: String, message: Data?) {}
-    func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply?) {}
+    func send(onChannel channel: String, message: Data?) { send(onChannel: channel, message: message, binaryReply: nil) }
+    /// What Flutter is asked, of which session, and what it answers.
+    private(set) var asked: [String] = []
+    var answers: [String: Any] = [:]
+    func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply?) {
+      let codec = FlutterStandardMethodCodec.sharedInstance()
+      guard let message, let call = codec.decodeMethodCall(message) as FlutterMethodCall? else { return }
+      let arguments = call.arguments as? [String: Any], session = (arguments?["target"] as? [String: Any])?["session"] as? String
+      asked.append([call.method, session, arguments?["changes"] as? String].compactMap(\.self).joined(separator: " "))
+      let answer = answers[call.method]
+      callback?((answer as? FlutterError).map(codec.encodeErrorEnvelope) ?? codec.encodeSuccessEnvelope(answer))
+    }
     func setMessageHandlerOnChannel(_ channel: String,
       binaryMessageHandler handler: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection {
       handlers[channel] = handler
@@ -53,8 +63,9 @@ final class RunnerTests: XCTestCase {
   private final class Line: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     private(set) var stopped = false
-    func start(about: String, agent: String, chat: String, language: String) {}
-    func send(_ request: RemoteTalkRequest) {}
+    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {}
+    private(set) var said: [RemoteTalkRequest] = []
+    func send(_ request: RemoteTalkRequest) { said.append(request) }
     func stop() { stopped = true }
   }
 
@@ -66,6 +77,148 @@ final class RunnerTests: XCTestCase {
     func delivery(of message: String) -> RemoteTalkDelivery { .sending }
   }
 
+  private func target(_ session: String) -> [String: Any] {
+    ["account": "runner-tests", "host": genie.atem_device_id, "trustGeneration": 3, "session": session, "processGeneration": "process-" + session]
+  }
+
+  private func canvas(_ messenger: Messenger) -> RemoteTalkCanvas {
+    RemoteTalkCanvas(of: target("Portal"), in: FlutterMethodChannel(name: "canvas", binaryMessenger: messenger)) { text, files in
+      ([text] + files).joined(separator: ", ")
+    }
+  }
+
+  private func chat(_ messenger: Messenger, _ session: String = "Portal") -> PhoneTalk.Chat {
+    let chat = Chat()
+    chat.context.chat = session
+    return .init(target: target(session), chat: chat, canvas: canvas(messenger))
+  }
+
+  func testFlutterHasTheCanvasOfADiscussion() async throws {
+    let messenger = Messenger()
+    messenger.answers = ["see": #"{"things":[]}"#, "finish": [6, 1], "files": ["picture", "list"]]
+    let canvas = canvas(messenger)
+    var seen = "", counts = (0, 0)
+    canvas.see { seen = $0 }
+    canvas.draw("[]")
+    canvas.finish { counts = ($0, $1) }
+    XCTAssertEqual(seen, #"{"things":[]}"#)
+    XCTAssertTrue(counts == (6, 1))
+    let sent = try await canvas.send("Add this drawing.")
+    XCTAssertEqual(sent, "Add this drawing., picture, list")
+    XCTAssertEqual(messenger.asked, ["see Portal", "draw Portal []", "finish Portal", "files Portal"])
+
+    messenger.answers["files"] = FlutterError(code: "files", message: "Open Astation to send the canvas.", details: nil)
+    do { _ = try await canvas.send("Again"); XCTFail("it went") } catch {
+      XCTAssertEqual(error.localizedDescription, "Open Astation to send the canvas.")
+    }
+  }
+
+  func testADiscussionGoesFromChatToChat() async throws {
+    let messenger = Messenger(), talk = PhoneTalk(), line = Line()
+    var shown: [[String: Any]] = [], made: [String] = []
+    _ = talk.onListen(withArguments: nil) { if let row = $0 as? [String: Any] { shown.append(row) } }
+    let flutter = FlutterMethodChannel(name: "asks", binaryMessenger: messenger)
+    talk.opensChat = { try await flutter.asked("open", ["target": $0, "allowed": $1]) as? [String: String] }
+    talk.makesChat = { [self] target, _ in
+      let session = target["session"] as? String ?? ""
+      made.append(session)
+      return chat(messenger, session)
+    }
+    talk.start(1, about: chat(messenger), agents: ["Portal", "Atem", "Vox"].map { ["target": target($0), "chat": $0, "about": "Claude on Genie"] },
+      voice: Voice(), link: line, language: "en")
+    line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
+    XCTAssertEqual(talk.others.map(\.chat), ["Atem", "Vox"])
+    XCTAssertFalse(talk.discusses(target("Atem")))
+    func until(_ met: () -> Bool) async throws { for _ in 0..<100 where !met() { try await Task.sleep(for: .milliseconds(10)) } }
+    talk.remember([["user": "Tested?", "voice": "Not yet."]])
+    try await until { shown.last?["remembers"] != nil }
+    XCTAssertEqual(shown.last?["remembers"] as? Int, 1)
+
+    // Flutter says that the owner hasn't allowed it.
+    talk.switchTo(target("Atem"))
+    try await until { (shown.last?["entries"] as? [Any])?.isEmpty == false }
+    XCTAssertEqual(((shown.last?["entries"] as? [[String: Any]])?.first)?["kind"] as? String, "allow")
+    XCTAssertEqual(made, [])
+    messenger.answers["open"] = ["chat": "Atem"]
+    talk.allowChat(true)
+    try await until { talk.discusses(self.target("Atem")) }
+    XCTAssertEqual(talk.others.map(\.chat), ["Portal", "Vox"])
+    XCTAssertTrue(talk.discusses(target("Portal")), "its answers are waited for")
+
+    // Back to the first one, which is the same object again.
+    talk.switchTo(target("Portal"))
+    try await until { talk.others.map(\.chat) == ["Atem", "Vox"] }
+    XCTAssertEqual(made, ["Atem"])
+    messenger.answers["open"] = FlutterError(code: "talk", message: "Vox couldn’t be opened. Try again.", details: nil)
+    line.heard(.call(id: "call-1", .switchChat("Vox")))
+    try await until { line.said.contains(.result(call: "call-1", .error("Vox couldn’t be opened. Try again."))) }
+    XCTAssertEqual(messenger.asked, ["open Atem", "open Atem", "open Portal", "open Vox"])
+    XCTAssertTrue(line.said.contains(.result(call: "call-1", .error("Vox couldn’t be opened. Try again."))))
+
+    talk.end()
+    XCTAssertEqual((shown.last?["target"] as? [String: Any])?["session"] as? String, "Portal")
+    XCTAssertFalse(talk.discusses(target("Portal")))
+  }
+
+  /// A host's connection follows the open chat, and those a discussion has left.
+  func testADiscussionsEarlierChatsAreFollowedUntilItsEnd() throws {
+    var chats: [String] = []
+    let route = RemoteTerminalConnection(clientId: "channel", connectionId: "attachment")
+    let context = AtemSessionContext(route: route, account: genie.account_id, device: genie.atem_device_id, pairingSession: "phone")
+    let client = AtemSessionClient(context: { context }, send: { _, _ in true }, observeAllChats: false, sendChat: { wire, _ in
+      chats.append("\(wire.op) \(wire.agentId)")
+      return true
+    }, openChannel: { _ in })
+    client.start()
+    var welcome = AtemSessionMessage(op: "welcome")
+    welcome.revision = AtemSessionWire.revision
+    welcome.features = AtemSessionWire.features.sorted()
+    (welcome.account_id, welcome.atem_device_id, welcome.host_trust_gen) = (genie.account_id, genie.atem_device_id, 3)
+    welcome.runtime_gen = UUID().uuidString.lowercased()
+    welcome.controller_session = UUID().uuidString.lowercased()
+    welcome.attachment_gen = UUID().uuidString.lowercased()
+    welcome.client_kind = "native"
+    welcome.permissions = ["view", "control"]
+    welcome.authorization_ms_left = 60_000
+    welcome.server_time = 1_760_500_000_000
+    client.channelWelcomed(welcome, from: route)
+
+    let ids = ["ses-aaaaaaaaaaaa", "ses-bbbbbbbbbbbb", "ses-cccccccccccc"], process = "22222222-2222-4222-8222-222222222222"
+    var list = AtemSessionMessage(op: "sessions")
+    (list.runtime_gen, list.runtime_epoch, list.seq) = (welcome.runtime_gen, 7, 1)
+    list.sessions = try ids.map {
+      let row: [String: Any] = ["session_id": $0, "process_gen": process, "provider": "claude", "cwd_label": "Atem", "state": "running",
+        "activity": "ready", "activity_since": 1_760_500_000_000, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"],
+        "created_at": 1_760_490_000_000]
+      return try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: row))
+    }
+    client.receive(list, from: route)
+    let targets = try ids.map { try XCTUnwrap(client.target(sessionId: $0, process: process)) }
+    let (a, b, c) = (targets[0], targets[1], targets[2])
+    func news() -> [String] { defer { chats = [] }; return chats }
+
+    XCTAssertNotNil(client.readChat(a))
+    client.leaveChat(a)
+    XCTAssertNotNil(client.readChat(b))
+    XCTAssertEqual(news(), ["open \(ids[0])", "close \(ids[0])", "open \(ids[1])"], "one at a time")
+
+    client.leaveChat(b, isDiscussed: true)
+    XCTAssertNotNil(client.readChat(c))
+    XCTAssertEqual(news(), ["open \(ids[2])"])
+    XCTAssertNotNil(client.activitySnapshot(b), "its answers are waited for")
+    // Back to it, and to one that nobody discusses.
+    client.leaveChat(c, isDiscussed: true)
+    XCTAssertNotNil(client.readChat(b))
+    client.leaveChat(b, isDiscussed: true)
+    XCTAssertNotNil(client.readChat(a))
+    XCTAssertEqual(news(), ["open \(ids[0])"])
+
+    client.leaveDiscussedChats()
+    XCTAssertEqual(Set(news()), ["close \(ids[1])", "close \(ids[2])"])
+    XCTAssertNotNil(client.activitySnapshot(a))
+    XCTAssertNil(client.activitySnapshot(b))
+  }
+
   /// Signed in, with a host and a discussion that began.
   private func talking(_ messenger: Messenger = Messenger()) throws -> (bridge: MobileWorkspaceBridge, line: Line, voice: Voice) {
     let bridge = MobileWorkspaceBridge(messenger: messenger)
@@ -74,7 +227,7 @@ final class RunnerTests: XCTestCase {
     bridge.accountLogin = login
     bridge.agents = [workspace()]
     let line = Line(), voice = Voice()
-    bridge.discussion.start(1, about: [:], chat: Chat(), voice: voice, link: line, language: "en")
+    bridge.discussion.start(1, about: chat(messenger), agents: [], voice: voice, link: line, language: "en")
     line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
     return (bridge, line, voice)
   }
@@ -141,7 +294,7 @@ final class RunnerTests: XCTestCase {
     let (bridge, line, _) = try talking(messenger)
     bridge.discussion.end()
     // One that hasn't begun yet can't listen from behind another app.
-    bridge.discussion.start(2, about: [:], chat: Chat(), voice: Voice(), link: line, language: "en")
+    bridge.discussion.start(2, about: chat(messenger), agents: [], voice: Voice(), link: line, language: "en")
     XCTAssertTrue(bridge.discussion.isRunning)
     post(UIApplication.didEnterBackgroundNotification)
     XCTAssertFalse(bridge.discussion.isRunning)
@@ -343,6 +496,8 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertFalse(picker.canPaste)
     board.setData(try Data(contentsOf: picture("shot.png", .png)), forPasteboardType: UTType.png.identifier)
     XCTAssertTrue(picker.canPaste)
+    // iOS needs a moment when one copy follows another at once.
+    try await Task.sleep(for: .milliseconds(300))
     let picked = try await picker.pick("paste", from: UIViewController())
     let file = try XCTUnwrap(picked.first).get()
     XCTAssertEqual(file.mediaType, "image/png")
@@ -352,8 +507,8 @@ final class PhoneChatFilesTests: XCTestCase {
 
   func testSomethingMadeInTheAppIsAFileToo() async throws {
     let picker = PhoneChatFilePicker(), drawn = try Data(contentsOf: picture("drawn.png", .png))
-    let file = try await picker.add(drawn, name: "Whiteboard.png").get()
-    XCTAssertEqual([file.name, file.mediaType], ["Whiteboard.png", "image/png"])
+    let file = try await picker.add(drawn, name: "Canvas.png").get()
+    XCTAssertEqual([file.name, file.mediaType], ["Canvas.png", "image/png"])
     XCTAssertTrue(file.isCopy)
     XCTAssertEqual(try Data(contentsOf: file.url), drawn)
     XCTAssertNotNil(ChatPictures.url(file.id), "the chat shows it")

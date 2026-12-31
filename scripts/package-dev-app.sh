@@ -37,6 +37,16 @@ if [[ ! -x "$build_dir/astation" ]]; then
     printf 'Build the Swift app first: swift build -c %s --product astation\n' "$configuration" >&2
     exit 1
 fi
+# An app with an old core starts and looks fine, but does without whatever the core has learned since.
+core="$repo_dir/build/libastation_core.a"
+if [[ ! -f "$core" || -n "$(find "$repo_dir/core/src" "$repo_dir/core/include" -type f -newer "$core")" ]]; then
+    printf 'The C++ core is missing or older than its source. Build it first: cmake --build build\n' >&2
+    exit 1
+fi
+if [[ "$core" -nt "$build_dir/astation" ]]; then
+    printf 'The app was linked before the C++ core was built. Build it again: swift build -c %s --product astation\n' "$configuration" >&2
+    exit 1
+fi
 running_pids="$(/usr/sbin/lsof -t -a -d txt "$app_executable" 2>/dev/null || true)"
 if [[ -f "$app_executable" && -n "$running_pids" ]]; then
     printf 'Quit Astation Dev before replacing its development bundle.\n' >&2

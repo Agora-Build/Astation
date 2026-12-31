@@ -161,10 +161,36 @@ class PreviewGateway implements AstationGateway {
     int id,
     AgentTarget target,
     TalkAbout about, {
+    required List<TalkAgent> agents,
+    required TalkAsks asks,
     required String language,
-  }) async => talks.add((id: id, target: target, about: about));
+  }) async {
+    talkAsks = asks;
+    talkAgents = agents;
+    talks.add((id: id, target: target, about: about));
+  }
+
+  /// The newest discussion's, with the agents it knows.
+  TalkAsks? talkAsks;
+  List<TalkAgent> talkAgents = const [];
+  TalkCanvas? get talkCanvas => talkAsks?.canvas(talks.last.target);
   @override
   Stream<TalkState> get talk => talkStates.stream;
+  @override
+  Future<void> tellTalkAgents(List<TalkAgent> agents) async =>
+      talkAgents = agents;
+  @override
+  Future<void> switchTalk(AgentTarget target) async =>
+      talkCalls.add('switch ${target.session}');
+  @override
+  Future<void> allowTalkChat(bool allowed) async =>
+      talkCalls.add('allow $allowed');
+
+  /// The earlier rounds the newest discussion was given, each time.
+  final remembered = <List<TalkRound>>[];
+  @override
+  Future<void> rememberTalk(List<TalkRound> rounds) async =>
+      remembered.add(rounds);
   @override
   Future<void> muteTalk(bool muted) async => talkCalls.add('mute $muted');
   @override
@@ -176,6 +202,10 @@ class PreviewGateway implements AstationGateway {
       talkCalls.add(text == null ? 'edit' : 'edit $text');
   @override
   Future<void> dropTalkCard() async => talkCalls.add('drop');
+  @override
+  Future<void> useTalkCanvas() async => talkCalls.add('use canvas');
+  @override
+  Future<void> leaveOutTalkCanvas() async => talkCalls.add('leave out');
   @override
   Future<void> keepAwake(Object use, bool on) async =>
       on ? awakeFor.add(use) : awakeFor.remove(use);
@@ -1101,7 +1131,11 @@ class PreviewGateway implements AstationGateway {
     ),
   ];
   String claudeModel = 'sonnet';
+
+  /// Further running agents, each with an empty chat.
+  List<AgentSummary> moreAgents = const [];
   AgentActivity claudeActivity = AgentActivity.waiting;
+  AgentActivity codexActivity = AgentActivity.ready;
 
   /// What the Codex chat offers for tasks, and the tasks it lists.
   bool canSendTask = false;
@@ -1294,7 +1328,7 @@ class PreviewGateway implements AstationGateway {
                 target: codex,
                 name: 'Astation mobile',
                 provider: 'Codex',
-                activity: AgentActivity.ready,
+                activity: codexActivity,
                 lifecycle: AgentLifecycle.running,
                 updatedAt: clock.subtract(const Duration(minutes: 2)),
                 preview: hostPreviews
@@ -1320,6 +1354,7 @@ class PreviewGateway implements AstationGateway {
               signInNeeded: claudeSignInNeeded,
             ),
             ..._launches.values,
+            ...moreAgents,
           ],
     profiles: !_listed ? const [] : profiles,
     approvals: !_listed
@@ -1417,7 +1452,7 @@ class PreviewGateway implements AstationGateway {
                   ...?sent[claude],
                 ],
               ),
-            for (final agent in _launches.values)
+            for (final agent in [..._launches.values, ...moreAgents])
               if (openChats?.contains(agent.target) ?? true)
                 Conversation(
                   target: agent.target,
@@ -1738,9 +1773,13 @@ class PreviewGateway implements AstationGateway {
   Future<void> watchHostPresence(String context, bool visible) async =>
       presenceWatches.add((context, visible));
   Object? watchFailure;
+
+  /// The chats opened, in turn.
+  final watched = <AgentTarget>[];
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {
     if (watchFailure case final failure?) throw failure;
+    watched.add(target);
   }
 
   @override

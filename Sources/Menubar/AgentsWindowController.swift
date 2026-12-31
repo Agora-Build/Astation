@@ -4,7 +4,7 @@ import SwiftUI
 /// A window that shows groups, Atem hosts and their registered agents, opened from the menubar.
 class AgentsWindowController: NSWindowController {
     private var terminal: AgentTerminalController?
-    private var whiteboard: WhiteboardWindowController?
+    private var canvas: CanvasWindowController?
     private weak var hubManager: AstationHubManager?
     private var screenFit = ScreenFit(smallestWidth: ConnectionsView.smallestWidth)
 
@@ -25,11 +25,16 @@ class AgentsWindowController: NSWindowController {
         self.init(window: window)
         self.terminal = terminal
         self.hubManager = hubManager
-        whiteboard = WhiteboardWindowController(terminal: terminal, over: window)
+        canvas = CanvasWindowController(terminal: terminal, over: window)
         // A closed window holds no agent open, and one in the Dock holds no control.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
             [weak hubManager, weak terminal] _ in
-            MainActor.assumeIsolated { hubManager?.hostListVisible(false); terminal?.close() }
+            MainActor.assumeIsolated { hubManager?.hostListVisible(false); terminal?.closeTalk(); terminal?.close() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) {
+            [weak hubManager, weak terminal] _ in
+            terminal?.closeTalk()
+            hubManager?.earlierMessages.finishWriting()
         }
         NotificationCenter.default.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) {
             [weak terminal] _ in MainActor.assumeIsolated { terminal?.releaseForegroundControl() }

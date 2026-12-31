@@ -439,25 +439,27 @@ talks to a host: what the voice wants shown, sent or asked goes to the app as a
 
 | The app sends | |
 |---|---|
-| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US"}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell` |
+| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US","names":["Atem"],"canvas":true}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell`: which agent, chat and host it is, the chat, and the lines of the chats the user can switch to. `names` are those chats' names, up to 100, for the voice to understand them. With `canvas` the voice may see the canvas; missing means no |
 | `{"op":"resume","talk":"…"}` | First, within 30 seconds after losing the socket |
-| `{"op":"context","about":"…"}` | Replaces `about` |
+| `{"op":"context","about":"…","canvas":true}` | Replaces `about` and `canvas` |
 | `{"op":"tell","text":"[Claude answered] …"}` | News for the voice to tell |
-| `{"op":"result","call":"…","result":{…}}` | Within 15 seconds after its `call` |
+| `{"op":"result","call":"…","result":{…}}` | Within 15 seconds after its `call`, up to 48 KiB. For `see_canvas` within 2 seconds: `{"canvas":"<its sizes>","things":[…],"picture":"<base64 PNG>"}`, up to 240,000 bytes in all when it has a `picture`. For `draw`: `{"drawn":6,"left_out":1}`. For `switch_chat`: the new chat's `context`, sent with a `context` message before; the AI goes on with it in the same answer |
 | `{"op":"stop"}` | |
 
 | The Station sends | |
 |---|---|
 | `{"op":"started","talk","app_id","channel","uid","token","agent_uid","minutes"}` | The app joins `channel` with these |
 | `{"op":"resumed"}` | |
-| `{"op":"call","call","tool","arguments"}` | `show_message {"text"}`, `send_message {}` or `ask_agent {"question"}` |
+| `{"op":"call","call","tool","arguments"}` | `show_message {"text","canvas"}`, `send_message {}`, `ask_agent {"question"}`, `see_canvas {}`, `switch_chat {"chat"}`, `hang_up {}`, or `draw {}` once a drawing is finished. With `canvas` the canvas goes with the message. After `hang_up` the app lets the voice finish and sends `stop` |
+| `{"op":"draw","call","changes":[{…}]}` | The next changes to the canvas, while the AI writes them: at most 50 for a `call`, 4 KiB each. Nothing answers it. Its `call` follows, unless the user interrupts |
 | `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word; the apps ask "Are you still there?" after one minute and stop 20 seconds later), `time_limit` (30 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
 | `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (10 talks a day for an account; one that didn't start doesn't count), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
 
 Agora asks `POST /api/talk/v1/chat/completions` for each answer, in the OpenAI
 format, with a token that is good for that one talk. The Station neither stores
 nor logs what is said or what `about` tells: it goes to Agora and comes back
-with each request.
+with each request. The canvas goes only to the AI, which must take pictures: the
+Station asks the app for it before each answer while the voice may see it.
 
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's

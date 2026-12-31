@@ -280,12 +280,17 @@ final class AtemE2EIdentity {
     /// that restarts at night doesn't wait until morning.
     let screenLocked: () -> Bool
     private let lock = NSRecursiveLock()
+    /// The account of each paired host, by the last read. Every message from a host asks for it, and a Keychain read takes
+    /// about a millisecond, so one read answers for `remembers` seconds. A change this app makes counts at once.
+    private var paired: (accounts: [String: String], at: TimeInterval)?
+    private let remembers: TimeInterval
 
     init(storage: AtemIdentityStorage, crypto: AtemIdentityCryptography = AtemSecureEnclaveCryptography(),
-         screenLocked: @escaping () -> Bool = { false }) {
+         screenLocked: @escaping () -> Bool = { false }, remembers: TimeInterval = 1) {
         self.storage = storage
         self.crypto = crypto
         self.screenLocked = screenLocked
+        self.remembers = remembers
     }
 
     /// The error of a key store that is locked with the screen.
@@ -318,11 +323,13 @@ final class AtemE2EIdentity {
         }
         guard create else { return nil }
         let record = Stored(material: try crypto.create())
+        paired = nil
         try storage.write(JSONEncoder().encode(record), creating: true)
         return record
     }
 
     private func save(_ record: Stored) throws {
+        paired = nil
         try storage.write(JSONEncoder().encode(record), creating: false)
     }
 
@@ -683,7 +690,12 @@ final class AtemE2EIdentity {
 
     func isVerified(account: String, deviceId: String) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return try read(create: false)?.devices[deviceId]?.account == account
+        let now = ProcessInfo.processInfo.systemUptime
+        if let paired, now - paired.at < remembers { return paired.accounts[deviceId] == account }
+        paired = nil
+        let accounts = try read(create: false)?.devices.mapValues(\.account) ?? [:]
+        paired = (accounts, now)
+        return accounts[deviceId] == account
     }
 
     /// This account's host pins by host ID, read without creating an identity.

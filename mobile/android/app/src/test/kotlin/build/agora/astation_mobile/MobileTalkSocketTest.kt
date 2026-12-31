@@ -113,7 +113,7 @@ class MobileTalkSocketTest {
         client.dispatcher.executorService.shutdown()
     }
 
-    private fun start() = socket.start("Agent: Claude", "Claude\n" + "x".repeat(200), "Portal", "zh-Hans-CN")
+    private fun start() = socket.start("Agent: Claude", "Claude\n" + "x".repeat(200), "Portal", "zh-Hans-CN", listOf("Atem\n"))
 
     private suspend fun until(what: String, met: () -> Boolean) {
         repeat(400) { if (!met()) delay(10) }
@@ -133,31 +133,57 @@ class MobileTalkSocketTest {
         assertEquals("Agent: Claude", first.getString("about"))
         assertEquals("the Station takes 100 plain characters", "Claude" + "x".repeat(94), first.getString("agent"))
         assertEquals("zh-Hans-CN", first.getString("language"))
+        assertEquals("""["Atem"]""", first.getJSONArray("names").toString())
 
         station.send("""{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"}}""")
         station.send("""{"op":"call","call":"r1_b","tool":"send_message","arguments":{}}""")
         station.send("""{"op":"call","call":"r1_c","tool":"ask_agent","arguments":{"question":"Is it tested?"}}""")
         station.send("""{"op":"call","call":"r1_d","tool":"approve","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_e","tool":"see_canvas","arguments":{}}""")
+        station.send("""{"op":"draw","call":"r1_f","changes":[{"x":10.5},null]}""")
+        station.send("""{"op":"draw","call":"r1_f","changes":"none"}""")
+        station.send("""{"op":"call","call":"r1_f","tool":"draw","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_g","tool":"show_message","arguments":{"text":"Add this","canvas":true}}""")
+        station.send("""{"op":"call","call":"r1_h","tool":"switch_chat","arguments":{"chat":"Atem"}}""")
+        station.send("""{"op":"call","call":"r1_i","tool":"switch_chat","arguments":{}}""")
+        station.send("""{"op":"call","call":"r1_j","tool":"hang_up","arguments":{}}""")
         station.send("""{"op":"something new"}""")
         station.send("""{"op":"error","code":"ai_unavailable"}""")
         // An error after `started` isn't the end.
-        until("calls") { heard.size == 6 }
+        until("calls") { heard.size == 13 }
         assertEquals(listOf(MobileTalkReply.Call("r1_a", Tool.ShowMessage("Run the tests")), MobileTalkReply.Call("r1_b", Tool.SendMessage),
             MobileTalkReply.Call("r1_c", Tool.AskAgent("Is it tested?")), MobileTalkReply.Call("r1_d", Tool.Unknown),
-            MobileTalkReply.Error("ai_unavailable")), heard.drop(1))
+            MobileTalkReply.Call("r1_e", Tool.SeeCanvas), MobileTalkReply.Draw("r1_f", """[{"x":10.5},null]"""),
+            MobileTalkReply.Call("r1_f", Tool.Draw), MobileTalkReply.Call("r1_g", Tool.ShowMessage("Add this", canvas = true)),
+            MobileTalkReply.Call("r1_h", Tool.SwitchChat("Atem")), MobileTalkReply.Call("r1_i", Tool.Unknown),
+            MobileTalkReply.Call("r1_j", Tool.HangUp), MobileTalkReply.Error("ai_unavailable")), heard.drop(1))
 
         socket.send(MobileTalkRequest.Result("r1_a", Outcome.Shown))
         socket.send(MobileTalkRequest.Result("r1_b", Outcome.Error("not confirmed")))
         socket.send(MobileTalkRequest.Tell("[Claude finished] Done."))
         socket.send(MobileTalkRequest.Context("Agent: Claude\nNew"))
-        until("said") { station.messages.size == 5 }
-        assertEquals(listOf("start", "result", "result", "tell", "context"), station.ops)
+        socket.send(MobileTalkRequest.Context("Agent: Claude\nNew", canvas = true))
+        socket.send(MobileTalkRequest.Result("r1_e", Outcome.Canvas("""{"canvas":"Wide","things":[{"x":10}],"picture":"iVBO/w=="}""")))
+        socket.send(MobileTalkRequest.Result("r1_f", Outcome.Drew(6, 1)))
+        socket.send(MobileTalkRequest.Result("r1_f", Outcome.Drew(6, 0)))
+        socket.send(MobileTalkRequest.Result("r1_h", Outcome.Switched("Atem", "Agent: Codex")))
+        socket.send(MobileTalkRequest.Result("r1_j", Outcome.Leaving))
+        until("said") { station.messages.size == 11 }
+        assertEquals(listOf("start", "result", "result", "tell", "context", "context") + List(5) { "result" }, station.ops)
+        val (switched, leaving) = station.messages.takeLast(2).map { it.getJSONObject("result") }
+        assertEquals("Atem" to "Agent: Codex", switched.getString("switched") to switched.getString("context"))
+        assertTrue(leaving.getBoolean("leaving"))
+        assertEquals(listOf(false, true), station.messages.slice(4..5).map { it.optBoolean("canvas") })
+        val seen = station.messages[6].getJSONObject("result")
+        assertEquals("Wide" to "iVBO/w==", seen.getString("canvas") to seen.getString("picture"))
+        assertEquals(10, seen.getJSONArray("things").getJSONObject(0).getInt("x"))
+        assertEquals(listOf(6 to 1, 6 to null), station.messages.slice(7..8).map { it.getJSONObject("result") }.map { it.getInt("drawn") to it.opt("left_out") })
         assertTrue(station.messages[1].getJSONObject("result").getBoolean("shown"))
         assertEquals("not confirmed", station.messages[2].getJSONObject("result").getString("error"))
 
         socket.stop()
         until("stop") { station.ops.last() == "stop" }
-        assertEquals(6, heard.size)
+        assertEquals(13, heard.size)
     }
 
     @Test fun resumesAfterADropAndSaysThenWhatWaited() = test {
@@ -268,7 +294,7 @@ class MobileTalkSocketTest {
         val now = CoroutineScope(coroutineContext + kotlinx.coroutines.Dispatchers.Unconfined)
         val socket = MobileTalkSocket(now) { throw MobileLoginFailure("sign_in_required") }
         socket.heard = { heard += it }
-        socket.start("", "", "", "en")
+        socket.start("", "", "", "en", emptyList())
         assertEquals(listOf(MobileTalkReply.Error("sign_in_required")), heard)
     }
 }

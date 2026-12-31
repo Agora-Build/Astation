@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'canvas_blocks.dart';
 import 'message_status.dart';
 
 enum ServerEnvironment {
@@ -33,7 +34,15 @@ enum DeviceAccess {
   revoked,
 }
 
-enum AgentActivity { ready, working, waiting, unknown }
+enum AgentActivity {
+  ready('Ready'),
+  working('Working'),
+  waiting('Waiting'),
+  unknown('Unknown');
+
+  const AgentActivity(this.label);
+  final String label;
+}
 
 /// A host row's status, the same five on every Astation app.
 enum HostStatus {
@@ -783,18 +792,62 @@ enum AnywayResult { done, setAside, notPossible }
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});
 
+/// What the owner said in an earlier discussion, and what the voice AI said
+/// until they spoke again.
+typedef TalkRound = ({String user, String voice});
+
+/// An agent a discussion can be about: Atem, "Claude on Genie".
+typedef TalkAgent = ({AgentTarget target, String chat, String about});
+
 enum TalkPhase { starting, on, over }
 
-enum TalkActivity { starting, listening, speaking, asking, confirming, muted }
+enum TalkActivity {
+  starting,
+  listening,
+  speaking,
+  drawing,
+  asking,
+  confirming,
+  muted,
+  ending,
+}
 
-enum TalkEntryKind { user, voice, asked, news, trouble, card }
+enum TalkEntryKind {
+  user,
+  voice,
+  asked,
+  news,
+  trouble,
+  card,
+  drawing,
+
+  /// Whether the voice AI may read a chat.
+  allow,
+  switched,
+}
 
 enum TalkCardState { open, sending, sent, failed }
 
-/// A line of a real-time discussion, or a message the voice AI wants to send.
+/// What the voice AI draws on the canvas: how many changes, and how many didn't
+/// fit.
+typedef TalkDrawing = ({bool isDone, int drawn, int leftOut});
+
+/// A line of a real-time discussion, a message the voice AI wants to send,
+/// something it draws, or another chat.
 @immutable
 class TalkEntry {
-  const TalkEntry(this.id, this.kind, this.text, {this.card, this.problem});
+  const TalkEntry(
+    this.id,
+    this.kind,
+    this.text, {
+    this.card,
+    this.problem,
+    this.hasCanvas = false,
+    this.drawing,
+    this.chat = '',
+    this.agent,
+    this.knownUpTo,
+  });
   final int id;
   final TalkEntryKind kind;
   final String text;
@@ -803,18 +856,64 @@ class TalkEntry {
   final TalkCardState? card;
   final String? problem;
 
+  /// The canvas goes along with the card's message.
+  final bool hasCanvas;
+  final TalkDrawing? drawing;
+
+  /// What it asks about, or went to.
+  final String chat;
+
+  /// Who that chat's agent is, or whom a card was for: null for the one the
+  /// discussion is about.
+  final String? agent;
+
+  /// The time of that chat's newest message.
+  final DateTime? knownUpTo;
+
   factory TalkEntry.fromJson(Map<String, Object?> json) {
     final kind = _enum(json, 'kind', TalkEntryKind.values);
     return TalkEntry(
       _integer(json, 'id'),
       kind,
-      _string(json, 'text', empty: true, maximum: 1000000),
+      switch (kind) {
+        TalkEntryKind.drawing ||
+        TalkEntryKind.allow ||
+        TalkEntryKind.switched => '',
+        _ => _string(json, 'text', empty: true, maximum: 1000000),
+      },
       card: kind == TalkEntryKind.card
           ? _enum(json, 'state', TalkCardState.values)
           : null,
       problem: json['problem'] as String?,
+      hasCanvas: json['canvas'] == true,
+      drawing: kind == TalkEntryKind.drawing
+          ? (
+              isDone: json['state'] == 'done',
+              drawn: _integer(json, 'drawn'),
+              leftOut: _integer(json, 'leftOut'),
+            )
+          : null,
+      chat: json['chat'] as String? ?? '',
+      agent: json['agent'] as String?,
+      knownUpTo: _moment(json, 'knownUpTo'),
     );
   }
+
+  /// Of a line that is kept.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'kind': kind.name,
+    if (text.isNotEmpty) 'text': text,
+    if (card case final card?) 'state': card.name,
+    if (hasCanvas) 'canvas': true,
+    if (drawing case final drawing?) ...{
+      'state': drawing.isDone ? 'done' : 'drawing',
+      'drawn': drawing.drawn,
+      'leftOut': drawing.leftOut,
+    },
+    if (chat.isNotEmpty) 'chat': chat,
+    'agent': ?agent,
+  };
 }
 
 /// A real-time discussion as the phone's native side has it.
@@ -829,6 +928,9 @@ class TalkState {
     this.startedAt,
     this.knownUpTo,
     this.entries = const [],
+    this.target,
+    this.firstAgent,
+    this.remembers = 0,
   });
 
   /// The number it was started with.
@@ -841,9 +943,16 @@ class TalkState {
   final bool muted;
   final DateTime? startedAt;
 
-  /// The time of the chat's newest message that the voice AI knows.
+  /// The time of the first chat's newest message that the voice AI knows.
   final DateTime? knownUpTo;
   final List<TalkEntry> entries;
+
+  /// Whose chat it is about now, and whose it was about first.
+  final AgentTarget? target;
+  final String? firstAgent;
+
+  /// How many rounds of earlier discussions the voice AI knows.
+  final int remembers;
 
   factory TalkState.fromJson(Map<String, Object?> json) => TalkState(
     id: _integer(json, 'id'),
@@ -854,13 +963,15 @@ class TalkState {
     startedAt: _moment(json, 'startedAt'),
     knownUpTo: _moment(json, 'knownUpTo'),
     entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
+    target: AgentTarget.fromJson(_object(json['target'])),
+    firstAgent: _string(json, 'firstAgent'),
+    remembers: json['remembers'] as int? ?? 0,
   );
-
-  static DateTime? _moment(Map<String, Object?> json, String key) =>
-      json[key] == null
-      ? null
-      : DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 }
+
+DateTime? _moment(Map<String, Object?> json, String key) => json[key] == null
+    ? null
+    : DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 
 enum NoteOutcome { done, failed, news }
 
@@ -900,6 +1011,10 @@ class ChatMessage {
 
   /// A command of the agent's own, such as /compact.
   final bool command;
+
+  /// [markdown] as people read it: what the agent draws isn't text.
+  String get words =>
+      role == MessageRole.assistant ? withoutCanvas(markdown) : markdown;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is

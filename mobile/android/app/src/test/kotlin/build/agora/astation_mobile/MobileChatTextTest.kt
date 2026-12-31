@@ -67,4 +67,17 @@ class MobileChatTextTest {
         users("<system-reminder\n".repeat(15_000))
         assertTrue(System.nanoTime() - started < 2_000_000_000)
     }
+
+    @Test
+    fun `what the agent draws on the canvas is no text`() {
+        fun agents(text: String) = MobileChatText.written(byUser = false, text)
+        val block = "```canvas\n{\"do\":\"add\"}\n```"
+        assertEquals("Here:\n\nBetter?", agents("Here:\n\n$block\n\nBetter?"))
+        assertEquals("One.\n\nTwo.", agents("One.\r\n$block\n$block\nTwo."))
+        assertEquals("Drew on the canvas", agents(block))
+        assertEquals("it still writes it", "Here:", agents("Here:\n```canvas\n{\"do\":"))
+        for (kept in listOf("Look:\n```json\n{\"canvas\": 1}\n```", "The canvas is ready.", "````md\n$block\n````", "Use ```canvas``` here."))
+            assertEquals(kept, agents(kept))
+        assertEquals("a person's own words stay as they are", block, users(block))
+    }
 }

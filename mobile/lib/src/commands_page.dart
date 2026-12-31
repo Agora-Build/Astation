@@ -7,9 +7,9 @@ import 'account_widgets.dart';
 import 'chat.dart';
 import 'commands.dart';
 import 'controller.dart';
+import 'line_icon.dart';
 import 'models.dart';
 import 'theme.dart';
-import 'whiteboard.dart';
 
 const _mono = TextStyle(fontFamily: 'PlexMono', fontSize: 12, height: 1.5);
 const _line = BorderSide(color: AppColors.line);

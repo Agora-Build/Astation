@@ -89,6 +89,24 @@ enum AtemClientListModel {
     }
 }
 
+extension AstationHubManager {
+    /// The list of hosts in the Agents window.
+    @MainActor var hostRows: [AtemClientListModel.HostRow] {
+        AtemClientListModel.hostRows(
+            online: AtemClientListModel.onlineClients(supportedAtemClients),
+            listed: needsAccountSignIn ? [] : listedHostIDs,
+            displayName: stationHostName,
+            pairedOn: pairedOnLabel(host:),
+            agents: { [self] id in
+                let agents = agentsByClientId[id] ?? []
+                return (agents.filter(\.isRunning).count, approvalInbox.waitingAgents(sourceID: id)
+                    .union(agents.filter(\.isWaiting).map(\.id)).union(pausedTasks(clientID: id).map { $0.sessions.first ?? $0.id }).count)
+            },
+            asks: { [self] in hostLocks.locks[$0]?.request != nil },
+            status: hostStatus(clientID:))
+    }
+}
+
 // MARK: - Main window view
 
 struct ConnectionsView: View {
@@ -107,6 +125,10 @@ struct ConnectionsView: View {
 
     /// The group whose page is open, while the account has it.
     private var group: AccountGroup? { groups.groups.first { $0.id == terminal.selectedGroup } }
+    /// The agent whose page is open.
+    private var opened: AgentTerminalController.Opened? {
+        group == nil && terminal.opened?.clientID == selectedClientId ? terminal.opened : nil
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -121,7 +143,7 @@ struct ConnectionsView: View {
                     GroupsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks, pages: pages,
                         groups: groups, work: work, group: group,
                         showHost: { terminal.select(client: hubManager.clientID(host: $0)) }, showConnections: showConnections)
-                } else if let opened = terminal.opened, opened.clientID == selectedClientId {
+                } else if let opened {
                     AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
                         groups: groups, help: terminal.help, recall: terminal.recall, talk: terminal.talk,
                         commands: hubManager.commands(clientID: opened.clientID), opened: opened)
@@ -133,6 +155,7 @@ struct ConnectionsView: View {
                 }
             }
                 .frame(minWidth: 520, maxWidth: .infinity)
+                .modifier(BesideTalk(talk: terminal.talk, agent: opened?.kind))
         }
         .frame(minWidth: Self.smallestWidth, minHeight: 400)
         .background(Color(WindowLook.page))
@@ -194,6 +217,20 @@ struct ConnectionsView: View {
     }
 }
 
+/// A discussion stands at the right of every page. An agent's page makes room for it by itself.
+private struct BesideTalk: ViewModifier {
+    @ObservedObject var talk: ChatTalk
+    let agent: String?
+    /// In a narrower window it covers a part of the page.
+    @State private var isWide = true
+
+    func body(content: Content) -> some View {
+        content.padding(.trailing, talk.isShown && isWide && agent == nil ? ExplainPanel.width : 0)
+            .overlay(alignment: .trailing) { if talk.isShown { TalkPanel(talk: talk, agent: AgentAuthText.provider(agent ?? "")) } }
+            .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }
+    }
+}
+
 // MARK: - Client list panel
 
 private struct ClientListPanel: View {
@@ -208,23 +245,8 @@ private struct ClientListPanel: View {
     let onNewGroup: () -> Void
     let onPairHost: () -> Void
 
-    private var rows: [AtemClientListModel.HostRow] {
-        AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients),
-            listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
-            displayName: hubManager.stationHostName,
-            pairedOn: hubManager.pairedOnLabel(host:),
-            agents: { id in
-                let agents = hubManager.agentsByClientId[id] ?? []
-                return (agents.filter(\.isRunning).count, inbox.waitingAgents(sourceID: id)
-                    .union(agents.filter(\.isWaiting).map(\.id)).union(hubManager.pausedTasks(clientID: id).map { $0.sessions.first ?? $0.id }).count)
-            },
-            asks: { locks.locks[$0]?.request != nil },
-            status: hubManager.hostStatus(clientID:))
-    }
-
     var body: some View {
-        let rows = rows
+        let rows = hubManager.hostRows
         VStack(alignment: .leading, spacing: 0) {
             if hubManager.sessionStatusByClientId.values.contains(where: \.unsupportedVersion) {
                 Text("This Atem version is not supported. Upgrade Atem.")

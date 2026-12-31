@@ -36,7 +36,7 @@ public enum RemoteTalkDelivery: Equatable, Sendable {
 
 @MainActor public protocol RemoteTalkLink: AnyObject {
     var heard: (RemoteTalkReply) -> Void { get set }
-    func start(about: String, agent: String, chat: String, language: String)
+    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool)
     func send(_ request: RemoteTalkRequest)
     func stop()
 }
@@ -48,20 +48,35 @@ extension RemoteTalkSocket: RemoteTalkLink {}
 @MainActor
 public final class RemoteTalk: ObservableObject {
     public enum State: Equatable { case starting, on, over(String) }
-    public enum Activity: Equatable { case starting, listening, speaking, asking, confirming, muted }
+    public enum Activity: Equatable { case starting, listening, speaking, drawing, asking, confirming, muted, ending }
 
     public struct Card: Equatable {
         /// A failed one stands in the chat, with Try Again.
         public enum State: Equatable { case open, sending, sent, failed(String) }
         public var text: String
         public var state: State
+        /// The canvas goes along.
+        public var hasCanvas = false
+        /// Who it was for, once the discussion is about another chat.
+        public var agent: String?
+    }
+
+    /// Something the voice AI draws on the canvas.
+    public struct Drawing: Equatable {
+        public var isDone = false
+        public var drawn = 0
+        public var leftOut = 0
     }
 
     public struct Entry: Identifiable, Equatable {
         public enum Item: Equatable {
-            case user(String), voice(String), card(Card)
+            case user(String), voice(String), card(Card), drawing(Drawing)
             /// Lines.
             case asked(String), news(String), trouble(String)
+            /// The owner's yes is needed before the voice AI reads this chat.
+            case allow(String)
+            /// It is about this chat from here on, which the voice AI knows up to then.
+            case switched(chat: String, agent: String, upTo: Date?)
         }
         public let id: Int
         public var item: Item
@@ -69,6 +84,9 @@ public final class RemoteTalk: ObservableObject {
 
     /// Something of the discussion's that went to the agent.
     private struct Sent {
+        let chat: RemoteTalkChat
+        /// Claude in Portal: its name once the discussion is about another chat.
+        let agent: String
         let message: String
         let entry: Int
         let isQuestion: Bool
@@ -85,6 +103,13 @@ public final class RemoteTalk: ObservableObject {
     /// The Station waits 15 seconds for a call's result.
     static let answerTime: TimeInterval = 10
     static let mostTold = 4_000
+    /// An interrupted drawing has no end. So long without a change, and it counts as done.
+    static let drawingTime: TimeInterval = 5
+    /// So long the voice has to begin its goodbye, and to finish it.
+    static let goodbyeStart: TimeInterval = 3
+    static let goodbye: TimeInterval = 10
+    /// Of a new chat in a call's result, where JSON makes it longer.
+    static let mostSwitched = 24 * 1024
 
     @Published public private(set) var state = State.starting
     @Published public private(set) var entries: [Entry] = []
@@ -92,11 +117,17 @@ public final class RemoteTalk: ObservableObject {
     /// The newest message the voice AI knows of.
     @Published public private(set) var knownUpTo: Date?
     @Published public private(set) var startedAt: Date?
+    /// What it knows of earlier discussions, oldest first.
+    @Published public private(set) var remembered: [RemoteTalkRound] = []
     @Published private var isSpeaking = false
     @Published private var sent: [Sent] = []
 
-    public let agent: String
-    private let chat: RemoteTalkChat, voice: RemoteTalkVoice, link: RemoteTalkLink
+    @Published public private(set) var agent: String
+    /// Atem. The chat's name.
+    @Published public private(set) var chatName: String
+    public let firstAgent: String
+    private var chat: RemoteTalkChat, canvas: RemoteTalkCanvas?
+    private let chats: RemoteTalkChats?, voice: RemoteTalkVoice, link: RemoteTalkLink
     private let now: () -> Date
     private var words = RemoteTalkWords()
     private var turns: [Int: Int] = [:], answers: [Int: Int] = [:]
@@ -109,18 +140,35 @@ public final class RemoteTalk: ObservableObject {
     private var wasAsked = false
     private var known = ""
     private var approvals: Set<String> = []
+    /// The voice AI may see the canvas: the owner opened it, or it asked for it.
+    private var sees = false
+    /// The newest drawing's call, its entry, and when its last change came.
+    private var drawing: (call: String, entry: Int, last: Date)?
+    /// The call of a drawing that was under way at a switch. The rest of it isn't for the next chat's canvas.
+    private var cutOff: String?
+    /// The chat that waits for the owner's yes, and whether the voice AI asked for it.
+    private var asksFor: (other: RemoteTalkOther, byVoice: Bool)?
+    /// Only the newest switch counts.
+    private var switches = 0
+    /// Its tool call, until the answer or `until`.
+    private var opening: (call: String, chat: String, until: Date)?
+    /// Since when the voice says goodbye.
+    @Published private var leaving: Date?
     private var clock: Task<Void, Never>?
 
-    public init(chat: RemoteTalkChat, voice: RemoteTalkVoice, link: RemoteTalkLink, now: @escaping () -> Date = Date.init) {
-        (self.chat, self.voice, self.link, self.now) = (chat, voice, link, now)
-        agent = chat.context.agent
+    public init(chat: RemoteTalkChat, canvas: RemoteTalkCanvas? = nil, chats: RemoteTalkChats? = nil, voice: RemoteTalkVoice, link: RemoteTalkLink, now: @escaping () -> Date = Date.init) {
+        (self.chat, self.canvas, self.chats, self.voice, self.link, self.now) = (chat, canvas, chats, voice, link, now)
+        let context = chat.context
+        (agent, firstAgent, chatName) = (context.agent, context.agent, context.chat)
     }
 
     public var isOver: Bool { if case .over = state { true } else { false } }
 
     public var activity: Activity {
         if state == .starting { return .starting }
+        if leaving != nil { return .ending }
         if isMuted { return .muted }
+        if isDrawing { return .drawing }
         if isSpeaking { return .speaking }
         if openCard != nil { return .confirming }
         return isAsking ? .asking : .listening
@@ -129,17 +177,19 @@ public final class RemoteTalk: ObservableObject {
     // MARK: Its beginning and end
 
     public func start(language: String) {
-        let context = chat.context
-        (known, knownUpTo, approvals) = (context.about(), context.latest, chat.approvals)
+        let context = context
+        (known, knownUpTo, approvals, sees) = (context.about(), context.latest, chat.approvals, canvas?.isOpen() == true)
         link.heard = { [weak self] in self?.heard($0) }
         voice.received = { [weak self] in self?.received($0) }
         voice.failed = { [weak self] in self?.end($0) }
-        link.start(about: known, agent: agent, chat: context.chat, language: language)
+        link.start(about: known, agent: agent, chat: context.chat, language: language,
+            names: chats?.others.map(\.chat) ?? [], canvas: sees)
     }
 
     /// `why` is for an end the user didn't ask for.
     public func end(_ why: String = "") {
         guard !isOver else { return }
+        endDrawing()
         state = .over(why)
         isSpeaking = false
         clock?.cancel()
@@ -152,6 +202,15 @@ public final class RemoteTalk: ObservableObject {
         isMuted = muted
         voice.setMuted(muted)
         isHere()
+    }
+
+    /// The user loaded these rounds of earlier discussions, oldest first, with those loaded before. The newest that fit count.
+    public func remember(_ rounds: [RemoteTalkRound]) {
+        guard state == .on else { return }
+        isHere()
+        remembered = RemoteTalkRound.fitting(rounds)
+        known = context.about()
+        link.send(.context(about: known, canvas: sees))
     }
 
     private func heard(_ reply: RemoteTalkReply) {
@@ -170,6 +229,7 @@ public final class RemoteTalk: ObservableObject {
             voice.join(started)
         case .resumed: break
         case .call(let id, let tool): carryOut(tool, for: id)
+        case .draw(let call, let changes): draw(changes, for: call)
         case .ended(let reason): end(Self.ending(reason))
         case .error(let code):
             if state == .starting { end(Self.problem(code)) }
@@ -179,11 +239,17 @@ public final class RemoteTalk: ObservableObject {
 
     func tick() {
         guard state == .on else { return }
+        if let leaving {
+            let passed = now().timeIntervalSince(leaving)
+            if passed >= (isSpeaking ? Self.goodbye : Self.goodbyeStart) { return end() }
+        }
         for index in sent.indices {
             guard let call = sent[index].call, call.until <= now() else { continue }
             sent[index].call = nil
-            answer(call.id, .error("\(agent)’s host hasn’t taken it yet. You’ll get news when it has."))
+            answer(call.id, .error("\(name(sent[index]))’s host hasn’t taken it yet. You’ll get news when it has."))
         }
+        if let opening, opening.until <= now() { settle("\(opening.chat) isn’t open yet. You’ll get news when it is.") }
+        if let drawing, now().timeIntervalSince(drawing.last) >= Self.drawingTime { endDrawing() }
         refresh()
         share()
         let silence = now().timeIntervalSince(lastWords)
@@ -203,7 +269,10 @@ public final class RemoteTalk: ObservableObject {
     private func received(_ data: Data) {
         guard state == .on, let event = words.add(data) else { return }
         switch event {
-        case .speaking(let speaking): isSpeaking = speaking
+        case .speaking(let speaking):
+            // It has said goodbye.
+            if leaving != nil, isSpeaking, !speaking { return end() }
+            isSpeaking = speaking
         case .words(.user, let turn, let text):
             newestTurn = max(newestTurn, turn)
             // "Yes, I'm here" isn't a yes to the card.
@@ -249,6 +318,15 @@ public final class RemoteTalk: ObservableObject {
         entries[index].item = .card(card)
     }
 
+    /// The card's message goes without the canvas.
+    public func leaveOutCanvas() {
+        guard let index = openIndex, var card = card(at: index) else { return }
+        isHere()
+        beforeCard = newestTurn
+        card.hasCanvas = false
+        entries[index].item = .card(card)
+    }
+
     public func sendCard() {
         guard state == .on, let index = openIndex else { return }
         isHere()
@@ -267,17 +345,40 @@ public final class RemoteTalk: ObservableObject {
         guard var card = card(at: index) else { return nil }
         let text = card.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = Self.problem(with: text) { return problem }
+        let entry = entries[index].id
+        (card.text, card.state) = (text, .sending)
+        if card.hasCanvas, let canvas {
+            entries[index].item = .card(card)
+            let waiting = waiting(call), chat = chat, agent = "\(agent) in \(chatName)"
+            Task {
+                do { went(try await canvas.send(text), to: chat, of: agent, entry, waiting, byHand: call == nil) } catch {
+                    if let index = entries.firstIndex(where: { $0.id == entry }), var card = self.card(at: index) {
+                        card.state = .open
+                        // An open card goes to the chat the discussion is about now.
+                        if chat === self.chat { entries[index].item = .card(card) } else { entries.remove(at: index) }
+                    }
+                    let reason = refused(error)
+                    if let call { answer(call, .error(reason)) } else { tell("\(failure) \(reason)") }
+                }
+            }
+            return nil
+        }
         do {
             let message = try chat.send(text)
-            (card.text, card.state) = (text, .sending)
-            sent.append(Sent(message: message, entry: entries[index].id, isQuestion: false, call: waiting(call), byHand: call == nil))
             entries[index].item = .card(card)
-            refresh()
+            went(message, to: chat, of: "\(agent) in \(chatName)", entry, waiting(call), byHand: call == nil)
             return nil
-        } catch {
-            add(.trouble(error.localizedDescription))
-            return error.localizedDescription
-        }
+        } catch { return refused(error) }
+    }
+
+    private func went(_ message: String, to chat: RemoteTalkChat, of agent: String, _ entry: Int, _ call: (id: String, until: Date)?, byHand: Bool) {
+        sent.append(Sent(chat: chat, agent: agent, message: message, entry: entry, isQuestion: false, call: call, byHand: byHand))
+        refresh()
+    }
+
+    private func refused(_ error: Error) -> String {
+        add(.trouble(error.localizedDescription))
+        return error.localizedDescription
     }
 
     /// Why this can't go to the agent as a message.
@@ -291,13 +392,13 @@ public final class RemoteTalk: ObservableObject {
 
     // MARK: Tools
 
-    private var isAsking: Bool { sent.contains { $0.isQuestion && [.sending, .delivered].contains($0.delivery) } }
+    private var isAsking: Bool { sent.contains { $0.isQuestion && $0.chat === chat && [.sending, .delivered].contains($0.delivery) } }
 
     private func carryOut(_ tool: RemoteTalkReply.Tool, for call: String) {
         switch tool {
-        case .showMessage(let text):
+        case .showMessage(let text, let hasCanvas):
             if let problem = Self.problem(with: text) { return answer(call, .error(problem)) }
-            show(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            show(text.trimmingCharacters(in: .whitespacesAndNewlines), hasCanvas: hasCanvas && canvas != nil)
             answer(call, .shown)
         case .sendMessage:
             guard let index = openIndex else { return answer(call, .error("no card")) }
@@ -309,19 +410,161 @@ public final class RemoteTalk: ObservableObject {
             if let problem = Self.problem(with: question) { return answer(call, .error(problem)) }
             do {
                 let message = try chat.send(question)
-                sent.append(Sent(message: message, entry: add(.asked("Asked \(agent): “\(question)”")), isQuestion: true, call: waiting(call)))
+                sent.append(Sent(chat: chat, agent: "\(agent) in \(chatName)", message: message, entry: add(.asked("Asked \(agent): “\(question)”")), isQuestion: true, call: waiting(call)))
                 refresh()
             } catch { answer(call, .error(error.localizedDescription)) }
+        case .seeCanvas:
+            guard let canvas else { return answer(call, .error("no canvas")) }
+            letSee()
+            canvas.see { [weak self] seen in
+                let fields = try? JSONDecoder().decode([String: RemoteTalkJSON].self, from: Data(seen.utf8))
+                self?.answer(call, fields.map { .canvas($0) } ?? .error("The canvas can’t be read."))
+            }
+        case .draw:
+            guard let drawing, drawing.call == call else { return answer(call, .drew(drawn: 0, leftOut: 0)) }
+            endDrawing { [weak self] in self?.answer(call, .drew(drawn: $0.drawn, leftOut: $0.leftOut)) }
+        case .switchChat(let name):
+            let others = chats?.others ?? [], fitting = others.named(name)
+            if fitting.count == 1 { return go(to: fitting[0], for: call, byVoice: true) }
+            answer(call, .error(fitting.isEmpty ? "No other chat has this name. There are: \(others.lines.joined(separator: "; "))"
+                : "More than one chat has this name. Ask which one, and use its line."))
+        case .hangUp:
+            answer(call, .leaving)
+            leaving = leaving ?? now()
         case .unknown: answer(call, .error("unknown tool"))
         }
     }
 
-    private func show(_ text: String) {
+    private func show(_ text: String, hasCanvas: Bool) {
         // The same words again are still what the user said yes to.
-        if openCard?.text == text { return }
+        if openCard?.text == text, openCard?.hasCanvas == hasCanvas { return }
         if let index = openIndex { entries.remove(at: index) }
         beforeCard = newestTurn
-        add(.card(Card(text: text, state: .open)))
+        add(.card(Card(text: text, state: .open, hasCanvas: hasCanvas)))
+    }
+
+    // MARK: Another chat
+
+    /// The menu's.
+    public var others: [RemoteTalkOther] { chats?.others ?? [] }
+
+    /// The user picked it.
+    public func go(to other: RemoteTalkOther) {
+        guard state == .on else { return }
+        isHere()
+        go(to: other, for: nil, byVoice: false)
+    }
+
+    /// The owner's answer to the question whether the voice AI may read the chat.
+    public func allowChat(_ allowed: Bool) {
+        guard state == .on, let (other, byVoice) = asksFor else { return }
+        isHere()
+        dropQuestion()
+        if allowed { go(to: other, allowed: true, for: nil, byVoice: byVoice) }
+        else if byVoice { tell("[The user pressed Not now. This is still about \(chatName).]") }
+    }
+
+    private func dropQuestion() {
+        asksFor = nil
+        entries.removeAll { if case .allow = $0.item { true } else { false } }
+    }
+
+    private func go(to other: RemoteTalkOther, allowed: Bool = false, for call: String?, byVoice: Bool) {
+        guard let chats else { return }
+        dropQuestion()
+        settle("Another switch came after this one.")
+        opening = call.map { ($0, other.chat, now().addingTimeInterval(Self.answerTime)) }
+        switches += 1
+        let this = switches
+        Task {
+            do {
+                let opened = try await chats.open(other, allowed: allowed)
+                guard state == .on, switches == this else { return }
+                if let opened { return use(opened.chat, opened.canvas, byVoice: byVoice) }
+                asksFor = (other, byVoice)
+                add(.allow(other.chat))
+                settle("The user has to press Allow for \(other.chat) first. News tells you when they did.")
+            } catch {
+                guard state == .on, switches == this else { return }
+                let reason = refused(error)
+                if !settle(reason), byVoice { tell("[\(other.chat) couldn’t be opened. This is still about \(chatName).] \(reason)") }
+            }
+        }
+    }
+
+    /// Answers the switch's call, if it still waits.
+    @discardableResult private func settle(_ problem: String) -> Bool {
+        guard let call = opening?.call else { return false }
+        opening = nil
+        answer(call, .error(problem))
+        return true
+    }
+
+    private func use(_ chat: RemoteTalkChat, _ canvas: RemoteTalkCanvas?, byVoice: Bool) {
+        if let index = openIndex {
+            entries.remove(at: index)
+            add(.trouble("The message for \(agent) wasn’t sent."))
+        }
+        for index in entries.indices { if var card = card(at: index), card.agent == nil { card.agent = agent; entries[index].item = .card(card) } }
+        endDrawing()
+        cutOff = drawing?.call
+        (self.chat, self.canvas, sees, approvals, beforeCard) = (chat, canvas, canvas?.isOpen() == true, chat.approvals, newestTurn)
+        let context = context
+        (agent, chatName, known) = (context.agent, context.chat, context.about())
+        add(.switched(chat: chatName, agent: agent, upTo: context.latest))
+        // Agora has it from the next answer on, the result is for this one.
+        link.send(.context(about: known, canvas: sees))
+        if let call = opening?.call { answer(call, .switched(chatName, context: context.about(limit: Self.mostSwitched))) }
+        else if byVoice { tell("[This is about \(chatName) now.]") }
+        opening = nil
+    }
+
+    /// Of an agent the discussion may have left.
+    private func name(_ item: Sent) -> String { item.chat === chat ? agent : item.agent }
+
+    // MARK: The canvas
+
+    /// The owner opened the canvas, or drew on it.
+    public func usesCanvas() {
+        guard !isOver else { return }
+        isHere()
+        letSee()
+    }
+
+    private func letSee() {
+        guard !sees else { return }
+        sees = true
+        link.send(.context(about: known, canvas: true))
+    }
+
+    private var isDrawing: Bool { drawing.flatMap { drawing in self[drawing.entry] }?.isDone == false }
+
+    private subscript(entry: Int) -> Drawing? {
+        get { if case .drawing(let drawing) = entries.first(where: { $0.id == entry })?.item { drawing } else { nil } }
+        set { if let newValue, let index = entries.firstIndex(where: { $0.id == entry }) { entries[index].item = .drawing(newValue) } }
+    }
+
+    private func draw(_ changes: [RemoteTalkJSON], for call: String) {
+        guard state == .on, call != cutOff, let canvas, let data = try? JSONEncoder().encode(changes) else { return }
+        if drawing?.call == call { drawing?.last = now() } else {
+            endDrawing()
+            drawing = (call, add(.drawing(Drawing())), now())
+        }
+        // It goes on after a pause that looked like its end.
+        if let entry = drawing?.entry { self[entry]?.isDone = false }
+        canvas.draw(String(decoding: data, as: UTF8.self))
+    }
+
+    private func endDrawing(_ then: @escaping (Drawing) -> Void = { _ in }) {
+        guard let entry = drawing?.entry, let now = self[entry] else { return }
+        guard !now.isDone, let canvas else { return then(now) }
+        self[entry]?.isDone = true
+        canvas.finish { [weak self] drawn, leftOut in
+            guard let self, var done = self[entry] else { return }
+            (done.drawn, done.leftOut) = (done.drawn + drawn, done.leftOut + leftOut)
+            self[entry] = done
+            then(done)
+        }
     }
 
     private func waiting(_ call: String?) -> (id: String, until: Date)? {
@@ -339,16 +582,16 @@ public final class RemoteTalk: ObservableObject {
     /// The app calls it when something of the chat has changed, so that the voice AI doesn't wait for the next second.
     public func refresh() {
         guard state == .on else { return }
-        var ended: (question: Bool, last: String)?
+        var ended: [(agent: String, isCurrent: Bool, question: Bool, last: String)] = []
         for var item in sent {
-            let delivery = chat.delivery(of: item.message)
+            let delivery = item.chat.delivery(of: item.message), agent = name(item)
             guard delivery != item.delivery else { continue }
             let first = item.delivery == .sending
             switch delivery {
             case .sending: mark(item, .sending)
             case .failed(let reason):
                 mark(item, .failed(reason))
-                if let call = item.call { answer(call.id, .error(reason)) } else { tell("\(failure) \(reason)") }
+                if let call = item.call { answer(call.id, .error(reason)) } else { tell("[The message couldn’t be sent to \(agent).] \(reason)") }
                 item.call = nil
             case .withdrawn:
                 mark(item, nil)
@@ -361,7 +604,8 @@ public final class RemoteTalk: ObservableObject {
                     item.call = nil
                 }
                 if case .done(let last) = delivery {
-                    ended = (item.isQuestion || ended?.question == true, last)
+                    let earlier = ended.firstIndex { $0.agent == agent }.map { ended.remove(at: $0) }
+                    ended.append((agent, item.chat === chat, item.isQuestion || earlier?.question == true, last))
                     let line = Self.line(last)
                     add(.news(!item.isQuestion ? "\(agent) finished" : line.isEmpty ? "\(agent) answered" : "\(agent) answered: \(line)"))
                 }
@@ -373,9 +617,9 @@ public final class RemoteTalk: ObservableObject {
             default: sent[index] = item
             }
         }
-        if let ended {
-            share()
-            tell("[\(agent) \(ended.question ? "answered" : "finished")] \(ended.last.prefix(Self.mostTold))")
+        for ended in ended {
+            if ended.isCurrent { share() }
+            tell("[\(ended.agent) \(ended.question ? "answered" : "finished")] \(ended.last.prefix(Self.mostTold))")
         }
         let waiting = chat.approvals
         if !waiting.isSubset(of: approvals) { tell("[\(agent) waits for an approval on the card.]") }
@@ -394,10 +638,21 @@ public final class RemoteTalk: ObservableObject {
     /// What the voice AI knows, again, once the chat has something new and no turn runs.
     private func share() {
         guard chat.hasNews else { return }
-        let context = chat.context, about = context.about()
+        let context = context, about = context.about()
         guard about != known else { return }
-        (known, knownUpTo) = (about, context.latest)
-        link.send(.context(about: about))
+        known = about
+        if let index = entries.lastIndex(where: { if case .switched = $0.item { true } else { false } }) {
+            entries[index].item = .switched(chat: chatName, agent: agent, upTo: context.latest)
+        } else { knownUpTo = context.latest }
+        link.send(.context(about: about, canvas: sees))
+    }
+
+    /// The chat as it is now, with those the user can switch to.
+    private var context: RemoteTalkContext {
+        var context = chat.context
+        context.others = chats?.others.lines ?? []
+        context.earlier = remembered
+        return context
     }
 
     private static func line(_ text: String) -> String {

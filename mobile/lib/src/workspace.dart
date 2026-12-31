@@ -721,12 +721,7 @@ class AgentStatus extends StatelessWidget {
         ? 'Reconnecting'
         : agent.lifecycle == AgentLifecycle.stopped
         ? 'Stopped'
-        : switch (agent.activity) {
-            AgentActivity.ready => 'Ready',
-            AgentActivity.working => 'Working',
-            AgentActivity.waiting => 'Waiting',
-            AgentActivity.unknown => 'Unknown',
-          };
+        : agent.activity.label;
     return StatusDot(label: label, color: color, fontSize: fontSize);
   }
 }
