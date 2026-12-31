@@ -64,11 +64,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
     lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
     @MainActor private(set) lazy var talk = makeTalk()
     private var accountChange: AnyCancellable?
+    private var messagesBack: AnyCancellable?
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
             if chat.map(EarlierMessages.ChatID.init) != whiteboard.chat { whiteboard.close() }
             recall.show(chat)
+            if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
         }
     }
@@ -109,6 +111,16 @@ final class AgentTerminalController: NSObject, ObservableObject {
         selectedClientId = client
     }
 
+    /// An agent's chat at the card with its question or plan. What is typed in a chat that is already open stays.
+    @MainActor func show(_ entry: ApprovalInboxEntry) {
+        hubManager.approvalInbox.shown = entry.id
+        select(client: entry.sourceID)
+        if opened?.clientID == entry.sourceID, opened?.agentID == entry.target.session_id { tab = .chat }
+        else if let agent = hubManager.agentsByClientId[entry.sourceID]?.first(where: { $0.id == entry.target.session_id }) {
+            open(clientId: entry.sourceID, agent: agent)
+        } else { close() }
+    }
+
     private var promptTarget: AtemSessionTarget? {
         terminal.session.flatMap { sessions.target(sessionId: $0.terminalId, process: $0.generation) }
     }
@@ -138,6 +150,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
         recall.willOpen = { [weak self] in
             self?.help.closeExplanation()
             MainActor.assumeIsolated { self?.talk.hide() }
+        }
+        messagesBack = hubManager.chatFiles.$messages.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, let chat else { return }
+            files.takeBack(for: chat, through: sessions)
         }
         accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.closeTalk()
@@ -411,6 +427,18 @@ final class AgentTerminalController: NSObject, ObservableObject {
               name != sessions.registry[target.session_id]?.model else { return }
         _ = sessions.submit(target, kind: "model", text: name)
         refresh()
+    }
+
+    /// The Chat tab's message box takes the keyboard when it comes up.
+    var boxTakesKeyboard = false
+
+    /// Puts a command and its output in front of what is in the Chat tab's message box. The owner sends it.
+    @MainActor func sendToAgent(_ run: AtemSessionCommands.Run) {
+        let message = AtemSessionCommands.message(run, before: prompt)
+        prompt = message.text
+        boxTakesKeyboard = true
+        tab = .chat
+        if let file = message.file { files.add([ChatFileSource(text: file, name: AtemSessionCommands.outputFile)]) }
     }
 
     /// Sends the Chat tab's message. It waits in the chat until the agent has it.

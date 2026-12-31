@@ -423,6 +423,169 @@ class SessionRule {
   );
 }
 
+typedef AskedOption = ({String label, String description});
+
+@immutable
+class AskedQuestion {
+  const AskedQuestion({
+    this.header = '',
+    required this.text,
+    this.several = false,
+    required this.options,
+  });
+  final String header;
+  final String text;
+
+  /// More than one of [options] can be chosen, and own words with them.
+  final bool several;
+  final List<AskedOption> options;
+
+  factory AskedQuestion.fromJson(Map<String, Object?> json) => AskedQuestion(
+    header: _string(json, 'header', empty: true),
+    text: _string(json, 'text'),
+    several: _bool(json, 'several'),
+    options: _list(
+      json['options'],
+      (option) => (
+        label: _string(option, 'label'),
+        description: _string(option, 'description', empty: true),
+      ),
+      maximum: 8,
+    ),
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is AskedQuestion &&
+      header == other.header &&
+      text == other.text &&
+      several == other.several &&
+      listEquals(options, other.options);
+  @override
+  int get hashCode =>
+      Object.hash(header, text, several, Object.hashAll(options));
+}
+
+/// The numbers of the options chosen for a question, rising from 0, and the
+/// owner's own words, empty without any.
+typedef AskAnswer = ({List<int> options, String words});
+
+/// What Claude wants to know before it goes on: up to four questions, or
+/// whether its plan is right.
+@immutable
+class Ask {
+  const Ask.questions(this.questions) : plan = null;
+  const Ask.plan(String this.plan) : questions = const [];
+
+  final List<AskedQuestion> questions;
+
+  /// Markdown.
+  final String? plan;
+
+  /// The most bytes of the owner's words, here and with a denial.
+  static const maximumWords = 2048;
+
+  /// Whether [words] can go to the host.
+  static bool fits(String words) =>
+      utf8.encode(words).length <= maximumWords &&
+      !words.runes.any(
+        (c) => (c < 32 && c != 9 && c != 10) || (c >= 127 && c <= 159),
+      );
+
+  /// Whether [answers] answer all [questions], each as it asks.
+  bool takes(List<AskAnswer> answers) =>
+      questions.isNotEmpty &&
+      answers.length == questions.length &&
+      answers.indexed.every((item) {
+        final (index, (:options, :words)) = item;
+        final question = questions[index];
+        final given = options.length + (words.isEmpty ? 0 : 1);
+        return (question.several ? given > 0 : given == 1) &&
+            options.indexed.every(
+              (option) =>
+                  option.$2 > (option.$1 == 0 ? -1 : options[option.$1 - 1]) &&
+                  option.$2 < question.options.length,
+            ) &&
+            fits(words);
+      });
+
+  /// Null for an ordinary approval.
+  static Ask? fromJson(Map<String, Object?> json) => json['plan'] != null
+      ? Ask.plan(_string(json, 'plan', maximum: 32768))
+      : json['questions'] != null
+      ? Ask.questions(
+          _list(json['questions'], AskedQuestion.fromJson, maximum: 4),
+        )
+      : null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Ask &&
+      plan == other.plan &&
+      listEquals(questions, other.questions);
+  @override
+  int get hashCode => Object.hash(plan, Object.hashAll(questions));
+}
+
+enum AskState {
+  pending,
+  answered,
+
+  /// A plan's yes.
+  allowed,
+  denied,
+  terminal,
+  expired,
+  closed;
+
+  static AskState parse(Object? state) => switch (state) {
+    'pending' => pending,
+    'answered' => answered,
+    'allowed' || 'always_allowed' || 'auto_allowed' => allowed,
+    'denied' => denied,
+    'answered_terminal' => terminal,
+    'expired' => expired,
+    'closed' => closed,
+    _ => throw const FormatException('Invalid native state.'),
+  };
+}
+
+/// What the chat has of a question or plan.
+@immutable
+class AskRecord {
+  const AskRecord({
+    required this.id,
+    required this.ask,
+    required this.state,
+    this.answers = const [],
+    this.note,
+  });
+  final String id;
+  final Ask ask;
+  final AskState state;
+
+  /// One for each question once it is [AskState.answered].
+  final List<AskAnswer> answers;
+
+  /// The words a denial had.
+  final String? note;
+
+  factory AskRecord.fromJson(Map<String, Object?> json) => AskRecord(
+    id: _string(json, 'id'),
+    ask: Ask.fromJson(json)!,
+    state: AskState.parse(json['state']),
+    answers: _list(
+      json['answers'] ?? const [],
+      (answer) => (
+        options: List<int>.unmodifiable(answer['options']! as List),
+        words: answer['text'] as String? ?? '',
+      ),
+      maximum: 4,
+    ),
+    note: json['note'] as String?,
+  );
+}
+
 @immutable
 class ApprovalRequest {
   const ApprovalRequest({
@@ -437,6 +600,7 @@ class ApprovalRequest {
     required this.state,
     this.rules = const [],
     this.closeReason,
+    this.ask,
   });
   final String id;
   final AgentTarget target;
@@ -449,6 +613,9 @@ class ApprovalRequest {
   final ApprovalState state;
   final List<ApprovalRule> rules;
   final String? closeReason;
+
+  /// Set when it is no tool to allow, but a question or a plan.
+  final Ask? ask;
   bool isPending(DateTime now) =>
       state == ApprovalState.pending &&
       (expiresAt == null || now.isBefore(expiresAt!));
@@ -468,6 +635,7 @@ class ApprovalRequest {
         state: _enum(json, 'state', ApprovalState.values),
         rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
         closeReason: json['closeReason'] as String?,
+        ask: Ask.fromJson(json),
       );
 }
 
@@ -533,6 +701,13 @@ enum SendingState {
   /// The host has it, and the chat will show it.
   sent,
 
+  /// The host keeps it until the agent can take it. Another device may have
+  /// sent it.
+  kept,
+
+  /// Its text and files belong in the message box again.
+  back,
+
   /// The agent was working when it got it, and reads it at its next step.
   queued,
 
@@ -555,6 +730,8 @@ class SendingMessage {
     this.sent = 0,
     this.total = 0,
     this.detail,
+    this.reason,
+    this.anyway = false,
     this.canCancel = false,
     this.discussed = false,
   });
@@ -570,10 +747,18 @@ class SendingMessage {
   final int total;
   final SendingState state;
 
-  /// Why it failed.
+  /// Why it failed, or is back.
   final String? detail;
 
-  /// False once the host may have it.
+  /// Why the host keeps it: `task`, `typing`, `approval`, `question`, `menu`
+  /// or `agent`.
+  final String? reason;
+
+  /// It can go in spite of the text typed in the terminal, with those before
+  /// it.
+  final bool anyway;
+
+  /// False once the host may have it, unless it is kept there.
   final bool canCancel;
 
   factory SendingMessage.fromJson(Map<String, Object?> json) => SendingMessage(
@@ -584,10 +769,16 @@ class SendingMessage {
     total: _integer(json, 'total'),
     state: _enum(json, 'state', SendingState.values),
     detail: json['detail'] as String?,
+    reason: json['reason'] as String?,
+    anyway: json['anyway'] == true,
     canCancel: _bool(json, 'canCancel'),
     discussed: _bool(json, 'discussed'),
   );
 }
+
+/// What Send Anyway did with the text typed in the terminal: it is in the
+/// input again, or a key there brings it back, or nothing went.
+enum AnywayResult { done, setAside, notPossible }
 
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});
@@ -689,6 +880,7 @@ class ChatMessage {
     required this.markdown,
     required this.createdAt,
     this.tools = const [],
+    this.asks = const [],
     this.notes = const [],
     this.files = const [],
     this.discussed = false,
@@ -699,6 +891,7 @@ class ChatMessage {
   final String markdown;
   final DateTime createdAt;
   final List<ToolActivity> tools;
+  final List<AskRecord> asks;
   final List<ChatNote> notes;
   final List<ChatFile> files;
 
@@ -800,6 +993,7 @@ class ChatMessage {
     markdown: _string(json, 'markdown', empty: true, maximum: 262144),
     createdAt: _date(json['createdAt']),
     tools: _list(json['tools'], ToolActivity.fromJson, maximum: 64),
+    asks: _list(json['asks'] ?? const [], AskRecord.fromJson, maximum: 64),
     files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
     discussed: _bool(json, 'discussed'),
     command: json['command'] == true,

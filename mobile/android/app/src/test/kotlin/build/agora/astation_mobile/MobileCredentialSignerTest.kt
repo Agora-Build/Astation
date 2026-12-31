@@ -104,4 +104,17 @@ class MobileCredentialSignerTest {
             MobileCredentialSigner.validate(request, "dev-phone")
         }
     }
+
+    @Test fun aCommandIsSignedOnlyRightAfterTheOwnersYes() {
+        val command = request(SigningPurpose.COMMAND, fresh = true, label = "atem-command-v1")
+        MobileCredentialSigner.validateCommand(command, "dev-phone", confirmed = true)
+        fun reason(request: SignRequest, confirmed: Boolean) = assertThrows(MobileDeviceIdentityFailure::class.java) {
+            MobileCredentialSigner.validateCommand(request, "dev-phone", confirmed)
+        }.reason
+        assertEquals("confirmation_required", reason(command, confirmed = false))
+        for (wrong in listOf(command.copy(freshConfirmation = false), command.copy(keyId = "dev-other"), command.copy(label = "atem-host-lock-v1"),
+            command.copy(bodyJson = "{}"), command.copy(purpose = SigningPurpose.CREDENTIALS)))
+            assertEquals("invalid_signing_request", reason(wrong, confirmed = true))
+        assertThrows(MobileDeviceIdentityFailure::class.java) { MobileCredentialSigner.validateHostLock(command, "dev-phone", confirmed = true) }
+    }
 }

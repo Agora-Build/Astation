@@ -293,9 +293,13 @@ extension ChatFileSender.Message {
     let id: String
     let state: State
     let canCancel: Bool
+    let isKept: Bool
+    let isAskedBack: Bool
     let files: [String]
   }
-  var shown: Shown { Shown(id: id, state: state, canCancel: canCancel, files: files.map(\.id)) }
+  var shown: Shown {
+    Shown(id: id, state: state, canCancel: canCancel, isKept: isKept, isAskedBack: isAskedBack, files: files.map(\.id))
+  }
 
   /// `reached`: the message's host is connected.
   func presentation(reached: Bool) -> [String: Any] {
@@ -303,13 +307,36 @@ extension ChatFileSender.Message {
       "total": total, "canCancel": canCancel, "discussed": discussed]
     switch state {
     case .sending: row["state"] = reached ? "sending" : "waiting"
-    case .sent: row["state"] = "sent"
+    case .sent: row["state"] = isKept ? "kept" : "sent"
     case .queued: row["state"] = "queued"
     case .held: row["state"] = "held"
     case .menu: row["state"] = "menu"
     case .failed(let reason): (row["state"], row["detail"]) = ("failed", reason)
+    case .back(let why): (row["state"], row["detail"]) = ("back", why)
     }
     return row
+  }
+}
+
+extension AtemSessionClient {
+  /// The messages the chat doesn't show yet: those that wait on the host, whichever device sent them, then this phone's
+  /// own on their way.
+  func sending(_ own: [ChatFileSender.Message], in target: AtemSessionTarget, _ chat: AtemSessionChat.Snapshot) -> [[String: Any]] {
+    let own = own.filter { $0.target == target }, waiting = chat.status?.waiting
+    let kept = chat.waiting.filter { message in
+      message.text != nil && !chat.messages.contains { $0.requestId == message.requestId }
+    }.prefix(32)
+    return kept.map { message in
+      let here = own.first { $0.requestID == message.requestId }
+      var row: [String: Any] = ["requestId": here?.id ?? message.requestId, "text": message.text ?? "",
+        "files": message.files.map(\.presentation), "sent": 0, "total": 0, "state": "kept",
+        "canCancel": canReviewApprovals && here?.isAskedBack != true, "discussed": false]
+      row["reason"] = waiting?.reason
+      // It sends all that wait, so it stands under the last.
+      row["anyway"] = message == kept.last && canReviewApprovals && waiting?.anyway == true && !isSendingAnyway(target)
+      return row
+    } + own.filter { message in !message.isAnothers && !kept.contains { $0.requestId == message.requestID } }
+      .map { $0.presentation(reached: true) }
   }
 }
 
@@ -321,7 +348,7 @@ extension Sequence<ChatFileSender.Message> {
   /// Chats that aren't open now, for the messages that wait in them.
   @MainActor
   func waitingChats(owner: String, reached: (AtemSessionTarget) -> Bool) -> [[String: Any]] {
-    Dictionary(grouping: self, by: \.target).prefix(32).map { target, messages in
+    Dictionary(grouping: filter { !$0.isAnothers }, by: \.target).prefix(32).map { target, messages in
       ["target": PhoneAgentWorkspace.presentationTarget(target, owner: owner), "messages": [[String: Any]](), "loading": true,
        "earlier": "none", "canRetryChat": false, "sending": messages.map { $0.presentation(reached: reached(target)) }]
     }

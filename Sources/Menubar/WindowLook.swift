@@ -13,6 +13,7 @@ enum WindowLook {
     static let hover = color(0xE4E6EC, 0x313137)
     static let chip = color(0xDCDFE6, 0x3A3A41)
     static let menu = color(0xF4F4F6, 0x2B2B30)
+    static let asks = color(0xFDF3E1, 0x39301F)
     /// A terminal is dark in both looks.
     static let terminal = Color(color(0x26282D, 0x141416))
     static let terminalText = Color(rgb(0xF2F3F5)), terminalOutput = Color(rgb(0xB9BDC7))

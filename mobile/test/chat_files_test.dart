@@ -233,7 +233,12 @@ void main() {
   testWidgets('a message with files waits, arrives and never shows twice', (
     tester,
   ) async {
-    final gateway = await open(tester);
+    final gateway = await open(
+      tester,
+      // Without an open card, whose time is counted each second.
+      preview: PreviewGateway(signedIn: true)
+        ..answered.addAll(['approval-test', 'approval-docs']),
+    );
     await show(tester, gateway, [_message(SendingState.waiting)]);
     expect(find.text('See the log.'), findsOneWidget);
     expect(find.text('Waiting for Genie'), findsOneWidget);
@@ -343,6 +348,88 @@ void main() {
     await tester.tap(find.text('Close Menu and Send'));
     expect(gateway.retried.last, ('request', false));
     expect(gateway.retried.length, 3);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a message that waits on the host says why', (tester) async {
+    final gateway = await open(tester);
+    Future<void> kept(
+      String? reason, {
+      bool anyway = false,
+      bool canCancel = true,
+    }) => show(tester, gateway, [
+      SendingMessage(
+        requestId: 'request',
+        text: 'See the log.',
+        files: [_file('a')],
+        state: SendingState.kept,
+        reason: reason,
+        anyway: anyway,
+        canCancel: canCancel,
+      ),
+    ]);
+    for (final (reason, why) in [
+      ('task', ': an Atem task is running'),
+      ('typing', ': text is typed in the terminal'),
+      ('approval', ': an approval comes first'),
+      ('question', ': a question in the terminal comes first'),
+      ('menu', ': Codex has a menu open'),
+      ('agent', ': Codex isn’t ready yet'),
+      ('something new', ': Codex isn’t ready yet'),
+      (null, ''),
+    ]) {
+      await kept(reason);
+      expect(find.text('Waits on Genie$why'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(find.text('Send Anyway'), findsNothing);
+    }
+    expect(find.text('a.log'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.askedBack, ['request']);
+    expect(written(tester), '', reason: 'the host may have given it');
+    await kept('typing', canCancel: false);
+    expect(find.text('Cancel'), findsNothing);
+
+    const where = 'The text typed in the terminal is set aside.';
+    for (final (result, note) in [
+      (AnywayResult.done, null),
+      (null, null),
+      (AnywayResult.setAside, '$where Press ↑ there to bring it back.'),
+      (
+        AnywayResult.notPossible,
+        'The text in the terminal couldn’t be set aside, so your message still waits.',
+      ),
+    ]) {
+      gateway.anyway = result;
+      await kept('typing', anyway: true);
+      await tester.tap(find.text('Send Anyway'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('in the terminal '),
+        findsNWidgets(note == null ? 0 : 1),
+      );
+      if (note != null) expect(find.text(note), findsOneWidget);
+    }
+    expect(gateway.sentAnyway, List.filled(4, codex));
+    await close(tester, gateway);
+  });
+
+  testWidgets('what the host gives back is in the box again', (tester) async {
+    final gateway = await open(tester);
+    await tester.enterText(composer, 'Another thing');
+    await show(tester, gateway, [
+      _message(SendingState.back, detail: 'The session ended; not sent.'),
+    ]);
+    expect(written(tester), 'See the log.\nAnother thing');
+    expect(find.text('a.log'), findsOneWidget);
+    expect(find.text('The session ended; not sent.'), findsOneWidget);
+    expect(gateway.sending, isEmpty);
+
+    await show(tester, gateway, [_message(SendingState.back, files: const [])]);
+    expect(written(tester), 'See the log.\nSee the log.\nAnother thing');
+    expect(find.text('The session ended; not sent.'), findsNothing);
     await close(tester, gateway);
   });
 
@@ -581,6 +668,16 @@ void main() {
     expect(await gateway.cancelFiles('r'), isNull);
     await gateway.retryFiles('r', takeover: true);
     await gateway.dropFiles(['a']);
+    for (final result in AnywayResult.values) {
+      answer = result.name;
+      expect(await gateway.sendAnyway('c', codex), result);
+    }
+    answer = null;
+    expect(await gateway.sendAnyway('c', codex), isNull);
+    final anyway = [
+      'sendAnyway',
+      {'context': 'c', 'target': codex.toJson()},
+    ];
     expect(calls, [
       [
         'pickFiles',
@@ -613,6 +710,7 @@ void main() {
           'ids': ['a'],
         },
       ],
+      for (final _ in [...AnywayResult.values, null]) anyway,
     ]);
   });
 }

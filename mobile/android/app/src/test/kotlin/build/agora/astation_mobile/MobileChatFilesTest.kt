@@ -4,6 +4,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -67,6 +69,55 @@ class MobileChatFilesTest {
         override fun controls(target: MobileChatTarget) = control
         override fun takeControl(target: MobileChatTarget, takeover: Boolean) { closing += if (takeover) "take over" else "control" }
         override fun closeMenu(target: MobileChatTarget): String { closing += "close"; return "close-${closing.size}" }
+
+        /** The open chat, with what the host sent and what was asked in it. */
+        val packets = mutableListOf<JSONObject>()
+        var anyway: String? = null
+        /** The journal knows these. */
+        val own = mutableSetOf<String>()
+        lateinit var chat: MobileAgentChat
+        private var sequence = 0
+        fun opens(vararg waiting: String) {
+            sequence = 0
+            chat = MobileAgentChat(target.session, target.process, JSONObject(), { packets += JSONObject(it).getJSONObject("data") }, { time },
+                MobileChatFileRows { null }, sender::arrived, object : MobileAgentChat.Waits {
+                    override fun keeps(message: MobileAgentChat.Kept) = sender.keeps(message, target, message.request in own)
+                    override fun keepsOnly(requests: List<String>, unsent: Boolean) = sender.keepsOnly(requests, target)
+                    override fun answered(request: String, cancelled: Boolean) = sender.answeredBack(request, cancelled)
+                    override fun sentAnyway(outcome: String) { anyway = outcome }
+                })
+            says("opened", "status" to JSONObject().put("state", "ready"), *(if (waiting.isEmpty()) emptyArray() else arrayOf("waiting" to JSONArray(waiting.toList()))))
+        }
+        fun says(op: String, vararg more: Pair<String, Any>) {
+            val data = JSONObject(mapOf("v" to 1, "op" to op, "agentId" to target.session, "conversationId" to chat.conversation,
+                "generation" to target.process, "sequence" to sequence++) + more)
+            assertTrue(op, chat.receive(JSONObject().put("type", "agentChat").put("data", data).toString()))
+            assertTrue("$op is known", chat.isOpen)
+        }
+        fun status(reason: String?, anyway: Boolean = false) = says("status", "state" to "ready",
+            *(if (reason == null) emptyArray() else arrayOf("waiting" to JSONObject().put("n", 1).put("reason", reason).also { if (anyway) it.put("anyway", true) })))
+        fun waits(request: String, text: String, vararg files: String) {
+            says("waiting", "requestId" to request, "text" to text, "at" to 1, "files" to JSONArray(files.map {
+                JSONObject().put("file_id", UUID.randomUUID().toString()).put("name", it).put("size", 10).put("media_type", "text/plain") }))
+        }
+        /** Sends a message that the host accepts and then keeps. */
+        fun keep(text: String, files: List<MobileChatFile> = emptyList()): String {
+            sender.send(text, files, target, this)
+            answer()
+            val request = prompts.last().request
+            own += request
+            became(request, "accepted")
+            sender.advance(this)
+            waits(request, text, *files.map { it.name }.toTypedArray())
+            return request
+        }
+        fun rows(controls: Boolean = true, asked: Boolean = false) =
+            MobileChatFileRows { null }.sending(sender.messages.filter { it.target == target }, chat, controls, asked)
+        val cancels get() = packets.filter { it.getString("op") == "cancel" }.map { it.getString("requestId") }
+
+        override fun kept(request: String) = chat.waiting.find { it.request == request }?.let { target to it }
+        override fun openChat(target: MobileChatTarget) = if (this::chat.isInitialized && chat.isOpen) chat.conversation else null
+        override fun askBack(target: MobileChatTarget, request: String): Boolean { chat.cancel(request); return true }
 
         fun became(request: String, status: String, detail: String? = null) {
             records[request] = MobilePromptJournal.Record(request, target.session, target.process, "digest", status, detail)
@@ -475,6 +526,144 @@ class MobileChatFilesTest {
         host.working = false // The turn is over, so the agent has read it.
         host.sender.advance(host)
         assertTrue(host.sender.messages.isEmpty())
+    }
+
+    private val another = "99999999-9999-4999-8999-999999999999"
+
+    @Test fun onlyAMessageMayWaitOnTheHost() {
+        assertEquals(listOf("queue", "queue", null), listOf("Go on", "!ls", "/compact").map { MobileAgentPrompts.delivery(listOf("chat.queue"), it) })
+        assertNull(MobileAgentPrompts.delivery(listOf("chat.send_acquire"), "Go on"))
+    }
+
+    @Test fun aMessageThatWaitsOnTheHostSaysWhy() {
+        val host = Host().apply { opens(); working = true }
+        val request = host.keep("Also the linter")
+        host.status("task")
+        assertEquals(mapOf("requestId" to request, "text" to "Also the linter", "files" to emptyList<Any>(), "sent" to 0L, "total" to 0L,
+            "state" to "kept", "reason" to "task", "canCancel" to true, "anyway" to false, "discussed" to false), host.rows().single())
+        assertEquals("someone who may only look", false, host.rows(controls = false).single()["canCancel"])
+        host.waits(another, "And the tests", "b.txt")
+        host.status("typing", anyway = true)
+        assertEquals(listOf("Also the linter" to false, "And the tests" to true), host.rows().map { it["text"] to it["anyway"] })
+        assertEquals(listOf("b.txt"), (host.rows().last()["files"] as List<*>).map { (it as Map<*, *>)["name"] })
+        assertEquals("asked once", listOf(false, false), host.rows(asked = true).map { it["anyway"] })
+
+        host.chat.sendAnyway()
+        assertEquals("send_anyway", host.packets.last().getString("op"))
+        host.says("send_anyway_result", "outcome" to "not_possible")
+        assertEquals("notPossible", host.anyway)
+        host.says("send_anyway_result", "outcome" to "done", "draft" to "set_aside")
+        assertEquals("setAside", host.anyway)
+        host.says("send_anyway_result", "outcome" to "done", "draft" to "back")
+        assertEquals("done", host.anyway)
+
+        // The first one goes to the working agent.
+        host.says("waiting_gone", "requestId" to request, "outcome" to "given")
+        host.became(request, "completed", "delivered while busy")
+        host.sender.advance(host)
+        assertEquals(listOf("And the tests" to "kept", "Also the linter" to "queued"), host.rows().map { it["text"] to it["state"] })
+        host.says("message", "messageId" to "m1", "role" to "user", "createdAt" to 1, "requestId" to request,
+            "parts" to JSONArray().put(JSONObject().put("kind", "text").put("markdown", "Also the linter")))
+        host.says("waiting_gone", "requestId" to another, "outcome" to "given")
+        assertTrue(host.rows().isEmpty())
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun aMessageThatWaitsComesBackWhereOneCancels() {
+        val host = Host().apply { opens() }
+        val file = file("a.txt", 10)
+        val request = host.keep("Look at this", listOf(file))
+        assertNull("the host has it", host.sender.cancel(host.message.id, host))
+        host.sender.askBack(request, host)
+        host.sender.advance(host)
+        assertEquals("asked once", listOf(request), host.cancels)
+        assertEquals(false, host.rows().single()["canCancel"])
+        host.says("waiting_gone", "requestId" to request, "outcome" to "cancelled")
+        host.says("cancel_result", "requestId" to request, "outcome" to "cancelled")
+        assertEquals(listOf("back" to null), host.rows().map { it["state"] to it["detail"] })
+        val back = requireNotNull(host.sender.cancel(host.message.id, host))
+        assertEquals("Look at this" to listOf(file), back.text to back.files)
+        assertTrue(file.file.exists())
+
+        // Another device's: its files aren't here.
+        host.waits(another, "And this", "b.txt")
+        host.sender.askBack(another, host)
+        assertEquals("one line for it", listOf("kept"), host.rows().map { it["state"] })
+        host.says("waiting_gone", "requestId" to another, "outcome" to "cancelled")
+        host.says("cancel_result", "requestId" to another, "outcome" to "cancelled")
+        assertEquals(listOf("back" to "This message had files. Add them again."), host.rows().map { it["state"] to it["detail"] })
+        assertEquals("And this", host.sender.cancel(host.message.id, host)?.text)
+
+        // The agent has it already.
+        host.waits(another, "Too late")
+        host.sender.askBack(another, host)
+        host.says("waiting_gone", "requestId" to another, "outcome" to "given")
+        host.says("cancel_result", "requestId" to another, "outcome" to "given")
+        assertTrue(host.sender.messages.isEmpty())
+    }
+
+    @Test fun whatTheHostDidNotGive() {
+        val host = Host().apply { opens() }
+        val gone = host.keep("Go on")
+        host.says("waiting_gone", "requestId" to gone, "outcome" to "cancelled")
+        host.became(gone, "rejected", "cancelled")
+        host.sender.advance(host)
+        assertTrue("another device took it back", host.sender.messages.isEmpty())
+
+        val request = host.keep("Go on")
+        host.says("waiting_gone", "requestId" to request, "outcome" to "not_sent")
+        host.became(request, "rejected", "could not write to the terminal")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Back("Could not write to the terminal."), host.message.state)
+        host.sender.cancel(host.message.id, host)
+
+        // A command never waited, so its text isn't put back by itself.
+        host.sender.send("/compact", emptyList(), target, host)
+        host.became(host.prompts.last().request, "accepted")
+        host.sender.advance(host)
+        host.became(host.prompts.last().request, "rejected", "could not write to the terminal")
+        host.sender.advance(host)
+        assertEquals(failed("Could not write to the terminal."), host.message.state)
+        host.sender.cancel(host.message.id, host)
+
+        host.keep("Go on")
+        host.sender.forgotten(target)
+        assertEquals(failed("It isn’t clear whether the agent got this message."), host.message.state)
+    }
+
+    @Test fun aLostAnswerIsAskedForAgain() {
+        val host = Host().apply { opens() }
+        val request = host.keep("Go on")
+        host.sender.askBack(request, host)
+        host.attachment = "attachment-2"
+        host.opens(request)
+        host.sender.advance(host)
+        host.sender.advance(host)
+        assertEquals(listOf(request, request), host.cancels)
+        host.says("error", "requestId" to request, "code" to "forbidden")
+        host.waits(request, "Go on")
+        assertEquals("one can ask again", true, host.rows().single()["canCancel"])
+        host.sender.askBack(request, host)
+        assertEquals(3, host.cancels.size)
+        host.says("cancel_result", "requestId" to request, "outcome" to "cancelled")
+        assertEquals(MobileChatFileSender.State.Back(null), host.message.state)
+    }
+
+    @Test fun aMessageFromBeforeTheAppStartedAgainIsStillThisPhones() {
+        val host = Host()
+        val request = UUID.randomUUID().toString()
+        host.own += request
+        host.became(request, "accepted")
+        host.opens(request, another)
+        assertTrue("its text comes later", host.rows().isEmpty())
+        host.waits(request, "Go on", "a.txt")
+        host.waits(another, "And this")
+        assertEquals("the other one is another device's", listOf(request), host.sender.messages.map { it.request })
+        assertEquals(listOf("Go on", "And this"), host.rows().map { it["text"] })
+        host.says("waiting_gone", "requestId" to request, "outcome" to "not_sent")
+        host.became(request, "rejected", "not sent")
+        host.sender.advance(host)
+        assertEquals(MobileChatFileSender.State.Back("Not sent. This message had files. Add them again."), host.message.state)
     }
 
     @Test fun aMessageTheHostCannotTakeNowSaysWhy() {

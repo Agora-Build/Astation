@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show Size, WidgetsBinding;
 
 import 'account_group.dart';
+import 'commands.dart';
 import 'discussion.dart';
 import 'earlier.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
+import 'questions.dart';
 import 'read_aloud.dart';
 import 'rewrite.dart';
 import 'voice_input.dart';
@@ -64,6 +66,9 @@ typedef AgentsPage = ({String? host, String? group});
 /// How many hosts the phone's bridge keeps connected at once.
 const openHosts = 5;
 
+/// The tabs of an agent's chat, from left to right.
+enum ChatTab { chat, tasks, commands }
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -100,6 +105,7 @@ class WorkspaceController extends ChangeNotifier {
   late final voice = VoiceInput(this);
   late final rewriter = Rewriter(this);
   late final talk = Discussion(this);
+  late final commands = Commands(this);
   late final earlier = Earlier(gateway.earlierFolder);
 
   String? selectedHost;
@@ -142,8 +148,7 @@ class WorkspaceController extends ChangeNotifier {
   final Map<AgentTarget, List<String>> _fileNotes = {};
   final Map<String, ValueNotifier<double>> _sendingParts = {};
   final Map<String, DateTime> _arrived = {};
-  // The composer sends a task instead of a chat message, with these choices.
-  final Set<AgentTarget> _taskMode = {};
+  final Map<AgentTarget, ChatTab> _chatTabs = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
@@ -237,6 +242,31 @@ class WorkspaceController extends ChangeNotifier {
           ? a.target.key.compareTo(b.target.key)
           : byActivity;
     });
+  }
+
+  // What is chosen and typed on each open question or plan.
+  final Map<String, AskDraft> _askDrafts = {};
+  AskDraft askDraft(ApprovalRequest request) {
+    final kept = _askDrafts[request.key];
+    return kept != null && kept.ask == request.ask
+        ? kept
+        : _askDrafts[request.key] = AskDraft(request.target, request.ask!);
+  }
+
+  String? _askToShow;
+
+  /// Opens the chat at the card of [request].
+  Future<void> openAsk(ApprovalRequest request) {
+    _askToShow = request.key;
+    _chatTabs.remove(request.target);
+    return selectConversation(request.target);
+  }
+
+  /// Whether [request]'s card is the one to show, once.
+  bool takeAskToShow(ApprovalRequest request) {
+    if (_askToShow != request.key) return false;
+    _askToShow = null;
+    return true;
   }
 
   Conversation? conversation(AgentTarget target) {
@@ -350,48 +380,59 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sends what is in the box with a picture of the drawing after its files,
-  /// and starts the drawing over. False when all of it stays, with [error] or
-  /// [fileNotes] saying why.
-  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+  /// Adds a file the app made to the message being written. Null when that
+  /// can't be, with [error] or [fileNotes] saying why.
+  Future<ChatFile?> addMadeFile(
+    AgentTarget target,
+    String name,
+    FutureOr<Uint8List> Function() bytes,
+  ) async {
     final state = snapshot;
-    if (state == null || pickingFiles != null || !canOperate(target)) {
-      return false;
-    }
+    if (state == null || pickingFiles != null) return null;
     error = null;
     _fileNotes.remove(target);
     if (files(target).length == maximumFiles) {
       _fileNotes[target] = const [_tooManyFiles];
       notifyListeners();
-      return false;
+      return null;
     }
-    final drawing = earlier.drawing(target);
     pickingFiles = target;
     notifyListeners();
     PickedFile? made;
     try {
-      made = await gateway.addFile(
-        state.context,
-        'Whiteboard.png',
-        await drawing.picture(paper),
-      );
+      made = await gateway.addFile(state.context, name, await bytes());
     } catch (failure) {
       error = _message(failure);
     }
     pickingFiles = null;
-    if (_disposed) return false;
+    if (_disposed) return null;
     final file = made?.file;
     if (snapshot?.context != state.context ||
         snapshot?.account?.id != target.account) {
       _dropFiles([?file]);
-      return false;
+      return null;
     }
     if (file == null) {
       _fileNotes[target] = [?made?.refusal];
-      notifyListeners();
-      return false;
+    } else {
+      _putFiles(target, [...files(target), file]);
     }
-    _putFiles(target, [...files(target), file]);
+    notifyListeners();
+    return file;
+  }
+
+  /// Sends what is in the box with a picture of the drawing after its files,
+  /// and starts the drawing over. False when all of it stays, with [error] or
+  /// [fileNotes] saying why.
+  Future<bool> sendDrawing(AgentTarget target, Size paper) async {
+    if (!canOperate(target)) return false;
+    final drawing = earlier.drawing(target);
+    final file = await addMadeFile(
+      target,
+      'Whiteboard.png',
+      () => drawing.picture(paper),
+    );
+    if (file == null) return false;
     if (await send(target)) {
       drawing.reset();
       earlier.saveTyped();
@@ -472,15 +513,31 @@ class WorkspaceController extends ChangeNotifier {
               for (final message in chat.sending)
                 if (message.text.isNotEmpty &&
                     message.state != SendingState.sent &&
+                    message.state != SendingState.kept &&
                     message.state != SendingState.queued)
                   ChatCommand.asTyped(message.text),
             ]
             case final waiting when waiting.isNotEmpty)
           chat.target: waiting.join('\n'),
     };
+    for (final chat in next.conversations) {
+      for (final message in chat.sending) {
+        if (message.state == SendingState.back &&
+            _comingBack.add(message.requestId)) {
+          cancelFiles(
+            chat.target,
+            message,
+          ).whenComplete(() => _comingBack.remove(message.requestId)).ignore();
+        }
+      }
+    }
   }
 
-  /// Puts a message back into the box, before what is there by now.
+  /// The messages on their way back into their box.
+  final _comingBack = <String>{};
+
+  /// Puts a message back into the box, before what is there by now. One that
+  /// the host keeps comes once the host has let it go.
   Future<void> cancelFiles(AgentTarget target, SendingMessage message) async {
     try {
       final back = await gateway.cancelFiles(message.requestId);
@@ -495,7 +552,11 @@ class WorkspaceController extends ChangeNotifier {
           draft(target),
         ].where((text) => text.isNotEmpty).join('\n'),
       );
-      _putFiles(target, [...back.files, ...files(target)]);
+      _putFiles(
+        target,
+        [...back.files, ...files(target)],
+        [if (message.state == SendingState.back) ?message.detail],
+      );
     } catch (failure) {
       if (_disposed) return;
       error = _message(failure);
@@ -514,6 +575,29 @@ class WorkspaceController extends ChangeNotifier {
       error = _message(failure);
       notifyListeners();
     }
+  }
+
+  /// What waits for [target] goes in spite of the text typed in its terminal.
+  Future<void> sendAnyway(AgentTarget target) async {
+    AnywayResult? result;
+    try {
+      result = await gateway.sendAnyway(snapshot!.context, target);
+    } catch (failure) {
+      if (!_disposed) error = _message(failure);
+    }
+    final note = switch (result) {
+      AnywayResult.setAside =>
+        'The text typed in the terminal is set aside.${switch (agent(target)?.provider.toLowerCase()) {
+          'claude' => ' Press Ctrl+S there to bring it back.',
+          'codex' => ' Press ↑ there to bring it back.',
+          _ => '',
+        }}',
+      AnywayResult.notPossible => 'The text in the terminal couldn’t be set aside, so your message still waits.',
+      AnywayResult.done || null => null,
+    };
+    if (_disposed) return;
+    if (note != null) _fileNotes[target] = [note];
+    notifyListeners();
   }
 
   /// The message the Station's AI is drafting an answer to.
@@ -721,6 +805,7 @@ class WorkspaceController extends ChangeNotifier {
       voice.cancel();
       rewriter.clear();
       _walks.clear();
+      _askDrafts.clear();
       _clearFiles();
       _clearTaskChoices();
       _previews.clear();
@@ -819,6 +904,7 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
     _walks.removeWhere((target, _) => ended(target));
+    _askDrafts.removeWhere((_, draft) => ended(draft.target));
     _files.removeWhere((target, files) {
       if (!ended(target)) return false;
       _dropFiles(files);
@@ -1775,9 +1861,11 @@ class WorkspaceController extends ChangeNotifier {
     Duration(hours: 24),
   ];
 
-  bool composingTask(AgentTarget target) => _taskMode.contains(target);
-  void setComposingTask(AgentTarget target, bool task) {
-    if (task ? !_taskMode.add(target) : !_taskMode.remove(target)) return;
+  /// The open tab of [target]'s page. On Tasks the composer sends a task.
+  ChatTab chatTab(AgentTarget target) => _chatTabs[target] ?? ChatTab.chat;
+  void openChatTab(AgentTarget target, ChatTab tab) {
+    if (chatTab(target) == tab) return;
+    _chatTabs[target] = tab;
     voice.done();
     notifyListeners();
   }
@@ -1790,8 +1878,16 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// [host] runs no commands any more, so its CMD tabs are gone.
+  void leaveCommands(String host) {
+    _chatTabs.removeWhere(
+      (target, tab) => target.host == host && tab == ChatTab.commands,
+    );
+    notifyListeners();
+  }
+
   void _clearTaskChoices() {
-    _taskMode.clear();
+    _chatTabs.clear();
     _taskDeadline.clear();
   }
 
@@ -1982,22 +2078,26 @@ class WorkspaceController extends ChangeNotifier {
     String decision, {
     ApprovalRule? rule,
     String? message,
+    List<AskAnswer>? answers,
   }) async {
     final current = _pendingReview(request);
     if (current == null || !current.canAnswer || !request.canAnswer) {
       return null;
     }
-    if (message != null &&
-        (decision != 'deny' ||
-            utf8.encode(message).length > 512 ||
-            message.runes.any(
-              (c) => (c < 32 && c != 10) || (c >= 127 && c <= 159),
-            ))) {
-      error = 'Use a denial message of up to 512 UTF-8 bytes with no control characters except line breaks.';
+    if (message != null && (decision != 'deny' || !Ask.fits(message))) {
+      error =
+          'Use a denial message of up to ${Ask.maximumWords} UTF-8 bytes with no control characters except line breaks and tabs.';
       notifyListeners();
       return null;
     }
-    if (!['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
+    // A question is answered, or not. Everything else is allowed or denied.
+    final asked = current.ask?.questions.isNotEmpty == true;
+    if (!(asked
+                ? const ['answer', 'deny']
+                : const ['allowOnce', 'allowAlways', 'deny'])
+            .contains(decision) ||
+        (decision == 'answer') != (answers != null) ||
+        (answers != null && !current.ask!.takes(answers)) ||
         (decision != 'allowAlways' && rule != null) ||
         (decision == 'allowAlways' &&
             (rule == null ||
@@ -2016,6 +2116,7 @@ class WorkspaceController extends ChangeNotifier {
         decision,
         ruleId: rule?.id,
         message: message,
+        answers: answers,
       ),
     );
   }
@@ -2700,6 +2801,7 @@ class WorkspaceController extends ChangeNotifier {
     voice.dispose();
     rewriter.dispose();
     talk.dispose();
+    commands.dispose();
     earlier.dispose();
     super.dispose();
   }
@@ -2719,6 +2821,9 @@ String latestLine(List<ChatMessage> messages) {
       text = plainLine(
         tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
       );
+    }
+    if (!written && message.asks.isNotEmpty) {
+      text = plainLine(askTitle(message.asks.last.ask));
     }
     if (text.isEmpty) continue;
     if (user && written) {

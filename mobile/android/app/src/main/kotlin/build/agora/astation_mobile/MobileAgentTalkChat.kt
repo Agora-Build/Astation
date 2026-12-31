@@ -48,6 +48,7 @@ internal class MobileAgentTalkChat(private val target: MobileChatTarget, private
                 MobileChatFileSender.State.Held -> MobileTalkDelivery.Failed("Another device controls this agent.")
                 MobileChatFileSender.State.Menu -> MobileTalkDelivery.Failed("The agent has a menu open.")
                 is MobileChatFileSender.State.Failed -> MobileTalkDelivery.Failed(state.reason)
+                is MobileChatFileSender.State.Back -> state.why?.let(MobileTalkDelivery::Failed) ?: MobileTalkDelivery.Withdrawn
                 MobileChatFileSender.State.Sent, MobileChatFileSender.State.Queued -> MobileTalkDelivery.Delivered
             }
         }

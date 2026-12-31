@@ -140,8 +140,10 @@ final class ChatRecall: ObservableObject {
     private func fill(_ text: String) {
         list = nil
         prompt.wrappedValue = text
-        focus += 1
+        focusBox()
     }
+
+    func focusBox() { focus += 1 }
 
     /// "Today, 7:58 AM", "Monday, 6:40 PM", or an earlier one with its date.
     static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {

@@ -63,6 +63,7 @@ final class AgentTalkChat: RemoteTalkChat {
             case .held: return .failed("Another device controls this agent.")
             case .menu: return .failed("The agent has a menu open.")
             case .failed(let reason): return .failed(reason)
+            case .back(let why): return why.map { .failed($0) } ?? .withdrawn
             case .sent, .queued: return .delivered
             }
         }

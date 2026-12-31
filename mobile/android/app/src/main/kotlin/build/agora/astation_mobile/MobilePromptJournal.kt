@@ -112,6 +112,10 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         persist(next, lastLaunch, record.id)
     }
 
+    /** The host doesn't know these requests, so an answer among them never arrived. A question can be answered again then. */
+    fun neverArrived(ids: List<String>) = ids.mapNotNull(::get).filter { it.kind == "approval" && it.status == "pending" }
+        .forEach { save(it.copy(status = "refused")) }
+
     fun saveLaunch(receipt: MobileLaunchReceipt) {
         check(writable)
         val before = lastLaunch

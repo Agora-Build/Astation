@@ -568,6 +568,7 @@ void main() {
         'refused': SendingState.failed,
         'there': SendingState.sent,
         'read next': SendingState.queued,
+        'on the host': SendingState.kept,
         '/links': SendingState.waiting,
       });
       expect(controller.draft(codex), 'typed since');

@@ -630,6 +630,14 @@ public final class RemoteAppleDeviceIdentity {
             : crypto.signWithoutInteraction(request.input, material: material))
     }
 
+    /// A command statement the shared core built, only when the caller has just confirmed it with the owner.
+    public func signCommand(_ request: SignRequest, keyID: String, confirmed: Bool) throws -> Data {
+        guard request.purpose == .command, request.freshConfirmation, confirmed, request.keyId == keyID,
+              request.label == "atem-command-v1", request.bodyJson == nil else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+    }
+
     /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).
     func signRowsRequest(_ input: Data) throws -> Data {
         guard RemoteRowsRequest.isInput(input) else { throw RemoteChannelError.invalidInput }

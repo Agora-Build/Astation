@@ -15,6 +15,8 @@ final class AtemSessionChat {
         var holes_more = false
         var page: AtemChatPage?
         var status: AgentChatStatus?
+        /// The messages that wait on the host, in their order.
+        var waiting: [AgentChatKept] = []
         var unavailable: [String] = []
         var error: String?
         var closed = false
@@ -49,6 +51,8 @@ final class AtemSessionChat {
         var openedAt: TimeInterval = 0
         var retryOpenAt: TimeInterval?
     }
+    /// More than a host keeps for an agent.
+    private static let mostWaiting = 64
     private var views: [String: View] = [:]
     private var requested: [String: TimeInterval] = [:]
     /// Chats behind the opened one. A host sends a page message by message, so together they would hold it up.
@@ -253,6 +257,8 @@ final class AtemSessionChat {
                   event.generation == nil || event.generation == view.snapshot.binding.target.process_gen else { return false }
             if let page = event.page_id {
                 refusePage(page, code: event.code, in: &view)
+            } else if event.requestId != nil {
+                // The answer to a cancel, which the chat goes on after.
             } else if event.code == "busy", view.snapshot.sequence == nil {
                 view.retryOpenAt = view.retryOpenAt ?? now() + 1
             } else {
@@ -267,6 +273,10 @@ final class AtemSessionChat {
                   (event.unavailable?.count ?? 0) <= 32,
                   event.unavailable?.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) != false else { return false }
             view.snapshot.status = event.status
+            if case .requests(let waiting) = event.waiting {
+                guard waiting.count <= Self.mostWaiting, waiting.allSatisfy(AtemSessionWire.uuid) else { return false }
+                view.snapshot.waiting = waiting.map { AgentChatKept(requestId: $0) }
+            }
             view.snapshot.unavailable = event.unavailable ?? []
             view.retryOpenAt = nil
         } else {
@@ -344,13 +354,23 @@ final class AtemSessionChat {
             view.snapshot.holes = holes; view.snapshot.holes_more = event.holes_more == true
         case "status":
             if let state = event.state, let since = event.since {
-                let status = AgentChatStatus(state: state, since: since, detail: event.detail, menu: event.menu)
+                var status = AgentChatStatus(state: state, since: since, detail: event.detail, menu: event.menu)
+                if case .status(let waiting) = event.waiting { status.waiting = waiting }
                 if status.isValid { view.snapshot.status = status } else { valid = false }
             } else { valid = false }
         case "error":
             if let pageID = event.page_id {
                 refusePage(pageID, code: event.code, in: &view)
-            } else { view.snapshot.error = event.code ?? "chat_unavailable" }
+            } else if event.requestId == nil { view.snapshot.error = event.code ?? "chat_unavailable" }
+        case "waiting":
+            guard let id = event.requestId, AtemSessionWire.uuid(id), let text = event.text, text.utf8.count <= 131_072,
+                  event.files.map({ $0.count <= 10 && $0.allSatisfy(\.isValid) }) != false else { valid = false; break }
+            let kept = AgentChatKept(requestId: id, text: text, files: event.files ?? [])
+            if let index = view.snapshot.waiting.firstIndex(where: { $0.requestId == id }) { view.snapshot.waiting[index] = kept }
+            else if view.snapshot.waiting.count < Self.mostWaiting { view.snapshot.waiting.append(kept) }
+            else { valid = false }
+        case "waiting_gone": view.snapshot.waiting.removeAll { $0.requestId == event.requestId }
+        case "cancel_result", "send_anyway_result": break
         case "rules": break
         case "complete": valid = ["done", "interrupted"].contains(event.outcome ?? "")
         case "heartbeat": break
@@ -367,6 +387,24 @@ final class AtemSessionChat {
         if view.snapshot.holes.count > 16 { view.snapshot.holes = Array(view.snapshot.holes.suffix(16)); view.snapshot.holes_more = true }
         views[event.agentId] = view
         return true
+    }
+
+    /// The messages that wait on the host, as this chat was told.
+    func waiting(_ target: AtemSessionTarget) -> [AgentChatKept] {
+        views[target.session_id].flatMap { $0.snapshot.binding.target == target && !$0.snapshot.closed ? $0.snapshot.waiting : nil } ?? []
+    }
+
+    /// The chat's ID while the host has it open.
+    func openID(_ target: AtemSessionTarget) -> String? {
+        views[target.session_id].flatMap { $0.snapshot.binding.target == target && $0.snapshot.sequence != nil && !$0.snapshot.closed ? $0.snapshot.chat_id : nil }
+    }
+
+    /// Asks for something about the messages that wait. False when the chat isn't open.
+    func ask(_ op: String, _ target: AtemSessionTarget, request: String? = nil) -> Bool {
+        guard let id = openID(target), let binding = views[target.session_id]?.snapshot.binding else { return false }
+        var event = AgentChatWire(op: op, conversationId: id, agentId: target.session_id, binding: binding)
+        event.requestId = request
+        return send(event)
     }
 
     private func close(_ snapshot: Snapshot) {

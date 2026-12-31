@@ -831,13 +831,50 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.prompt, "half a thought\nand more")
     }
 
+    func testAMessageTheHostGivesBackWaitsForItsOwnChat() async throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        controller.open(clientId: id, agent: agents[0])
+        defer { controller.close() }
+        let target = try XCTUnwrap(controller.session?.target)
+        func give(back text: String) throws {
+            let id = f.hub.chatFiles.send(text, files: [], to: target, through: client)
+            for state in [AtemReceiptState.accepted, .rejected] {
+                var receipt = AtemSessionMessage(op: "receipt")
+                (receipt.request_id, receipt.target, receipt.kind, receipt.state, receipt.updated_at) = (
+                    f.hub.chatFiles.messages.first { $0.id == id }?.requestID, target, "prompt", state, 100)
+                if state == .rejected { receipt.detail = "the session ended; not sent" }
+                client.receive(receipt, from: try XCTUnwrap(client.context).route)
+                client.tick()
+            }
+        }
+        func settle(_ met: () -> Bool) async throws {
+            for _ in 0..<200 where !met() { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        controller.prompt = "typed since"
+        try give(back: "Go on")
+        try await settle { f.hub.chatFiles.messages.isEmpty }
+        XCTAssertEqual(controller.prompt, "Go on\ntyped since")
+        XCTAssertEqual(controller.files.notes, ["The session ended; not sent."])
+
+        controller.prompt = ""
+        controller.open(clientId: id, agent: agents[1])
+        try give(back: "For the first one")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(controller.prompt, "")
+        controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(controller.prompt, "For the first one")
+        XCTAssertTrue(f.hub.chatFiles.messages.isEmpty)
+    }
+
     func testTheMenuOverTheChatTakesClicks() throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
         _ = try welcomed(f)
         controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first))
         defer { controller.close() }
         let hosting = NSHostingView(rootView: AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
-            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk, opened: try XCTUnwrap(controller.opened)))
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
+            commands: f.hub.commands(clientID: id), opened: try XCTUnwrap(controller.opened)))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting; window.orderBack(nil)
         defer { window.close() }
@@ -852,6 +889,33 @@ final class StationHostSessionRoutingTests: XCTestCase {
         settle()
         XCTAssertEqual(controller.recall.list, .links)
         XCTAssertEqual(controller.prompt, "")
+    }
+
+    func testAListOpensTheChatAtTheQuestion() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), inbox = f.hub.approvalInbox
+        f.hub.approvalSessionDidChange = { inbox.sync(sourceID: $0, client: $1, host: $2) }
+        let (client, process) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        var request = AtemSessionMessage(op: "approval_request")
+        (request.approval_id, request.session_id, request.process_gen) = ("88888888-8888-4888-8888-888888888888", agents[0].id, process)
+        (request.tool, request.summary, request.created_at, request.always_rules) = ("AskUserQuestion", "Merge?", 1, [])
+        request.questions = [AtemQuestion(header: "", question: "Merge?", multi_select: false, options: [.init(label: "Yes", description: "")])]
+        client.receive(request, from: try XCTUnwrap(client.context).route)
+        let entry = try XCTUnwrap(inbox.entries.first)
+        controller.open(clientId: id, agent: agents[1])
+        defer { controller.close() }
+
+        controller.show(entry)
+        XCTAssertEqual(controller.opened?.agentID, agents[0].id)
+        XCTAssertEqual([controller.tab, controller.selectedClientId == id ? .chat : .terminal], [.chat, .chat])
+        XCTAssertEqual(inbox.shown, entry.id)
+        inbox.drafts[entry].choose(0, of: 0, several: false)
+        controller.prompt = "half a message"; controller.tab = .terminal
+        controller.show(entry)
+        XCTAssertEqual(controller.tab, .chat)
+        XCTAssertEqual(controller.prompt, "half a message")
+        controller.open(clientId: id, agent: agents[1]); controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(inbox.drafts[entry].answers, [.init(options: [0])], "the choice is there after a look at another agent")
+        XCTAssertFalse(controller.prompt.contains("Yes"))
     }
 
     func testOnlyTheChatInFrontKeepsControl() throws {

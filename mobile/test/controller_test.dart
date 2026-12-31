@@ -1072,8 +1072,8 @@ void main() {
       gateway.emit();
       await pumpEventQueue();
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
-      controller.setComposingTask(codex, true);
-      expect(controller.composingTask(codex), isTrue);
+      controller.openChatTab(codex, ChatTab.tasks);
+      expect(controller.chatTab(codex), ChatTab.tasks);
       controller.setTaskDeadline(codex, const Duration(minutes: 30));
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
       controller.setTaskDeadline(codex, const Duration(hours: 4));
@@ -1185,20 +1185,20 @@ void main() {
       await controller.selectConversation(codex);
       gateway.emit();
       await pumpEventQueue();
-      controller.setComposingTask(codex, true);
+      controller.openChatTab(codex, ChatTab.tasks);
       controller.setTaskDeadline(codex, const Duration(hours: 24));
       // A new native context alone clears them.
       gateway.generation++;
       gateway.emit();
       await pumpEventQueue();
-      expect(controller.composingTask(codex), isFalse);
+      expect(controller.chatTab(codex), ChatTab.chat);
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
       await controller.selectConversation(codex);
-      controller.setComposingTask(codex, true);
+      controller.openChatTab(codex, ChatTab.tasks);
       controller.setTaskDeadline(codex, const Duration(hours: 24));
       await controller.selectEnvironment(ServerEnvironment.production);
       await controller.signIn();
-      expect(controller.composingTask(codex), isFalse);
+      expect(controller.chatTab(codex), ChatTab.chat);
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
     });
   });

@@ -511,10 +511,42 @@ class _Lines extends CustomPainter {
 
 /// The design's own icons, which Flutter doesn't have.
 class LineIcon extends CustomPainter {
-  const LineIcon(this.path);
+  const LineIcon(this.path, {this.color = AppColors.ink, this.width = 2});
 
   /// On a square of 24.
   final Path Function() path;
+  final Color color;
+  final double width;
+
+  static Path face() {
+    const round = Radius.circular(2);
+    return Path()
+      ..moveTo(4, 8)
+      ..lineTo(4, 6)
+      ..relativeArcToPoint(const Offset(2, -2), radius: round)
+      ..relativeLineTo(2, 0)
+      ..moveTo(16, 4)
+      ..relativeLineTo(2, 0)
+      ..relativeArcToPoint(const Offset(2, 2), radius: round)
+      ..relativeLineTo(0, 2)
+      ..moveTo(20, 16)
+      ..relativeLineTo(0, 2)
+      ..relativeArcToPoint(const Offset(-2, 2), radius: round)
+      ..relativeLineTo(-2, 0)
+      ..moveTo(8, 20)
+      ..lineTo(6, 20)
+      ..relativeArcToPoint(const Offset(-2, -2), radius: round)
+      ..relativeLineTo(0, -2)
+      ..moveTo(9, 9.5)
+      ..relativeLineTo(0, 1.5)
+      ..moveTo(15, 9.5)
+      ..relativeLineTo(0, 1.5)
+      ..moveTo(12, 9.5)
+      ..relativeLineTo(0, 3.5)
+      ..relativeLineTo(-1, 0)
+      ..moveTo(9.3, 15.5)
+      ..relativeCubicTo(1.6, 1.3, 3.8, 1.3, 5.4, 0);
+  }
 
   static Path whiteboard() => Path()
     ..addRRect(
@@ -552,9 +584,9 @@ class LineIcon extends CustomPainter {
     ..drawPath(
       path(),
       Paint()
-        ..color = AppColors.ink
+        ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
+        ..strokeWidth = width
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );

@@ -47,7 +47,8 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case approval(session: String, request: String, approval: String, decision: ApprovalChoice, rule: String?, message: String?)
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
-    case receipts(session: String, requests: [String])
+    /// `process` is the one they were sent to, for a session the host no longer lists.
+    case receipts(session: String, requests: [String], process: String? = nil)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
@@ -77,6 +78,16 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case workQuery(task: String)
     /// `host.messages`: a message's status, and one to Astation with its content.
     case messageQuery(id: String)
+    /// `host.commands`: the switch, on with the owner's signature and off without one, answered by `commands`.
+    case commandsSet(on: CredSigned?)
+    /// `host.commands`: a session's runs, answered by `command_runs`. The host then sends this channel their changes,
+    /// until the next one; nil ends them.
+    case commandOpen(session: String?)
+    /// `host.commands`: a command the owner has just confirmed, answered by its run.
+    case commandRun(CredSigned)
+    case commandStop(session: String, run: String)
+    /// `host.commands`: a run's output from this byte on, answered by `command_text`.
+    case commandRead(session: String, run: String, from: UInt64)
 }
 
 /// What a channel its owner wasn't asked for may carry: reading an unlock that waits on the host, answering it, and the
@@ -274,6 +285,21 @@ public final class RemoteAgentChannel {
         return outgoing.id
     }
 
+    /// What the owner confirms to turn commands on for this host. It fits this channel only, and for five minutes.
+    public func commandsOnRequest() throws -> any CommandRequestProtocol { try commanding().commandsOnRequest(now: clock()) }
+
+    /// What the owner confirms to run `text` in the session's folder. It fits this channel only, and for five minutes.
+    public func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try commanding().commandRunRequest(session: session, text: text, now: clock())
+    }
+
+    private func commanding() throws -> RemoteChannelCore {
+        checkDeadline()
+        guard phase == .ready else { throw RemoteChannelError.notReady }
+        guard !unlockOnly else { throw RemoteChannelError.unlockOnly }
+        return core
+    }
+
     public func linkLost(generation: UUID) {
         guard generation == route.linkGeneration else { return }
         finish(RemoteChannelError.staleLink)
@@ -327,12 +353,16 @@ protocol RemoteChannelCore: AnyObject {
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent]
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol
     func disconnect()
 }
 
 extension RemoteChannelCore {
     var sessions: [SessionInfo] { [] }
     var welcomeFeatures: [String]? { nil }
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
 }
 
 @MainActor
@@ -360,6 +390,10 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         try connection.onWelcome(frame: frame, log: log, nowMs: now)
     }
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent] { try connection.onFrame(frame: frame, nowMs: now) }
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { try connection.commandsOnRequest(log: log, nowMs: now) }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        try connection.commandRunRequest(log: log, sessionId: session, text: text, nowMs: now)
+    }
     func disconnect() { connection.disconnect() }
 
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing {
@@ -378,10 +412,11 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .interrupt(session, request): return try connection.submitInterrupt(sessionId: session, requestId: request, nowMs: now)
         case let .stop(session, request): return try connection.submitStop(sessionId: session, requestId: request, nowMs: now)
         case let .approval(session, request, approval, decision, rule, message):
-            return try connection.submitApproval(sessionId: session, requestId: request, approvalId: approval, decision: decision, ruleId: rule, message: message, nowMs: now)
+            return try connection.submitApproval(sessionId: session, requestId: request, approvalId: approval, decision: decision, ruleId: rule, message: message, answers: nil, nowMs: now)
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
-        case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
+        case let .receipts(session, requests, process):
+            return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now, processGen: process)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         case .unlockBegin: return try connection.sendUnlockBegin(nowMs: now)
@@ -396,6 +431,12 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
         case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
         case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
+        case let .commandsSet(signed): return try connection.sendCommandsSet(on: signed, nowMs: now)
+        case let .commandOpen(session): return try connection.sendCommandOpen(sessionId: session, nowMs: now)
+        case let .commandRun(signed): return try connection.sendCommandRun(command: signed, nowMs: now)
+        case let .commandStop(session, run): return try connection.sendCommandStop(sessionId: session, runId: run, nowMs: now)
+        case let .commandRead(session, run, from):
+            return try connection.sendCommandRead(sessionId: session, runId: run, from: from, nowMs: now)
         }
     }
 }

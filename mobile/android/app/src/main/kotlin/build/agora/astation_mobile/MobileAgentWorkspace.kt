@@ -4,6 +4,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -83,10 +84,10 @@ internal object MobileAgentLimit {
         if (connected.size < HOSTS) null else connected.first { it != chat }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos]
- * and [files] outlive it. */
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos],
+ * [commands] and [files] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, override val host: String, val trust: Long, private val tasks: MobileHostTasks,
-    private val needs: MobileAgentNeeds, private val repos: MobileHostRepos,
+    private val needs: MobileAgentNeeds, private val repos: MobileHostRepos, private val commands: MobileSessionCommands,
     private val files: MobileChatFileSender, private val fileRows: MobileChatFileRows,
     private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileTalkHost {
     /** What the rest of the app hears of this host. */
@@ -154,6 +155,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         head = log.head().hash
         socket = relay
         val client = ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, device, device, null), null)
+        val commandLink = object : MobileSessionCommandLink {
+            override fun commandsOnRequest(now: Long) = client.commandsOnRequest(log, now.toULong())
+            override fun commandRunRequest(session: String, text: String, now: Long) = client.commandRunRequest(log, session, text, now.toULong())
+            override fun perform(operation: MobileCommandOperation) = sendCommand(operation)
+        }
         client.use {
             core = client
             try {
@@ -163,7 +169,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 welcome = info
                 this.device = device
                 listener.creds(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.cred))
-                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, ::changed)
+                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, ::changed) { session, process ->
+                    if (session !in kept) files.forgotten(MobileChatTarget(host, trust, session, process))
+                }
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
@@ -177,6 +185,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
                     relay::frame, tasks, manages && "host.activity" in info.features, ::changed, listener::needsChanged, agentNeeds = needs)
                 this.items = items
+                commands.connected(commandLink, info.runtimeGen, "host.commands" in info.features && "control" in info.permissions, manages)
                 changed()
                 coroutineScope {
                     launch { items.follow() }
@@ -185,7 +194,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                         while (true) {
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
-                            prompts?.tick(sessions.keys)
+                            prompts?.tick(sessions.keys, files.messages.filter { it.target.host == host }.map { it.request }.toSet())
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
@@ -207,6 +216,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 val waiting = hostExchanges.values.toList()
                 hostExchanges.clear()
                 for (read in waiting) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
+                anyway?.complete(null)
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
@@ -214,6 +224,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 launches = null
                 items?.disconnect()
                 items = null
+                commands.disconnected(commandLink)
                 listener.creds(MobileCustody.ChannelEvent.Closed)
                 listener.needsChanged()
                 core = null
@@ -274,6 +285,22 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return try { relay.frame(outgoing.frame); outgoing.id } catch (_: Exception) { relay.close(); null }
     }
 
+    private fun sendCommand(operation: MobileCommandOperation): String {
+        val client = core
+        val relay = socket
+        if (client == null || relay == null || !current() || finished || now() >= authorizedUntil) throw MobileCommandLinkClosed()
+        val now = now().toULong()
+        val outgoing = when (operation) {
+            is MobileCommandOperation.Set -> client.sendCommandsSet(operation.on, now)
+            is MobileCommandOperation.Open -> client.sendCommandOpen(operation.session, now)
+            is MobileCommandOperation.Run -> client.sendCommandRun(operation.signed, now)
+            is MobileCommandOperation.Stop -> client.sendCommandStop(operation.session, operation.run, now)
+            is MobileCommandOperation.Read -> client.sendCommandRead(operation.session, operation.run, operation.from, now)
+        }
+        try { relay.frame(outgoing.frame) } catch (_: Exception) { relay.close(); throw MobileCommandLinkClosed() }
+        return outgoing.id
+    }
+
     override fun openFile(target: MobileChatTarget, file: MobileChatFile) = sendFile(target) {
         it.sendFileOpen(target.session, ChatFile(file.id, file.name, file.size.toULong(), file.digest, file.mediaType), now().toULong())
     }
@@ -304,6 +331,45 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     }
 
     override fun closeMenu(target: MobileChatTarget) = if (runs(target)) prompts?.closeMenu(sessions.getValue(target.session)) else null
+
+    override fun kept(request: String) = followedChat?.let { target ->
+        chat?.waiting?.find { it.request == request }?.let { target to it }
+    }
+
+    override fun openChat(target: MobileChatTarget) = chat(target)?.takeIf { it.isOpen }?.conversation
+
+    override fun askBack(target: MobileChatTarget, request: String) =
+        access == "control" && openChat(target) != null && runCatching { requireNotNull(chat).cancel(request) }.isSuccess
+
+    private var anyway: CompletableDeferred<String?>? = null
+
+    /** What waits for the open agent goes in spite of the text typed in its terminal. What became of that text, or null
+     * without an answer. */
+    suspend fun sendAnyway(input: Map<*, *>): String? {
+        val target = target(input)
+        check(access == "control" && openChat(target) != null && anyway == null)
+        val answer = CompletableDeferred<String?>().also { anyway = it }
+        try {
+            requireNotNull(chat).sendAnyway()
+            changed()
+            return withTimeoutOrNull(15_000) { answer.await() }
+        } finally {
+            anyway = null
+            changed()
+        }
+    }
+
+    /** What the open chat of [target] says of the messages that wait. */
+    private fun waits(target: MobileChatTarget) = object : MobileAgentChat.Waits {
+        override fun keeps(message: MobileAgentChat.Kept) = files.keeps(message, target, isOwn = prompts?.record(message.request) != null)
+        override fun keepsOnly(requests: List<String>, unsent: Boolean) {
+            files.keepsOnly(requests, target)
+            // This connection isn't told of what went out on another one.
+            if (unsent) prompts?.askSoon()
+        }
+        override fun answered(request: String, cancelled: Boolean) = files.answeredBack(request, cancelled)
+        override fun sentAnyway(outcome: String) { anyway?.complete(outcome) }
+    }
 
     override fun canSend(target: MobileChatTarget) = runs(target) && "chat-v1" in sessions.getValue(target.session).capabilities &&
         prompts?.canSend(target.session, target.process) == true
@@ -480,6 +546,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 hostExchanges[event.re]?.answer?.completeExceptionally(HostWorkRefused(event.code))
                 items?.refused(event.re, event.code)
                 event.re?.let { listener.creds(MobileCustody.ChannelEvent.Refused(it, event.code)) }
+                event.re?.let { commands.refused(it, event.code, event.detail) }
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
@@ -499,6 +566,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op in CREDS ->
                     listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
+                event.family == "session" && commands.receive(event.op, event.json) -> Unit
                 event.family == "session" && event.op == "load" -> {
                     val said = runCatching { loadRead(event.json) }.getOrNull()
                     if (said != null && said != load) { load = said; update = true }
@@ -565,7 +633,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
             val active = MobileAgentChat(item.sessionId, item.processGen, binding,
                 { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now,
-                fileRows, files::arrived)
+                fileRows, files::arrived, waits(MobileChatTarget(host, trust, item.sessionId, item.processGen)))
             chat = active
             active.open()
             prompts?.select(item.sessionId, item.processGen)
@@ -643,7 +711,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val active = requireNotNull(chat)
         val row = sessions.getValue(target.session)
         return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true, files::isDiscussed) +
-            ("sending" to files.messages.filter { it.target == target }.map { fileRows.row(it, reached = true) }) +
+            ("sending" to fileRows.sending(files.messages.filter { it.target == target }, active, access == "control", anyway != null)) +
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +

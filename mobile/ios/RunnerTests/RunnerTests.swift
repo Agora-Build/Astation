@@ -1,3 +1,4 @@
+import AtemClient
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
@@ -11,7 +12,7 @@ private let genie = RemoteWorkHost(account: "account", device: "genie", trust: 3
 @MainActor
 private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgentWorkspace {
   PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), files: sender,
-    membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
+    commands: AtemSessionCommands { _, _ in throw CancellationError() }, membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
     openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
     current: { true }, changed: {})
 }
@@ -378,7 +379,7 @@ final class PhoneChatFilesTests: XCTestCase {
     let chat = try XCTUnwrap(sender.messages.waitingChats(owner: "owner") { _ in false }.first)
     XCTAssertEqual((chat["target"] as? [String: Any])?["account"] as? String, "owner")
     let row = try XCTUnwrap((chat["sending"] as? [[String: Any]])?.first)
-    XCTAssertEqual(Set(row.keys), ["requestId", "text", "files", "sent", "total", "state", "canCancel"])
+    XCTAssertEqual(Set(row.keys), ["requestId", "text", "files", "sent", "total", "state", "canCancel", "discussed"])
     XCTAssertEqual([row["requestId"], row["text"], row["state"]] as? [String], [id, "text", "waiting"])
     XCTAssertEqual(sender.messages[0].presentation(reached: true)["state"] as? String, "sending")
     let shown = try XCTUnwrap((row["files"] as? [[String: Any]])?.first)
@@ -387,6 +388,112 @@ final class PhoneChatFilesTests: XCTestCase {
     let other = AgentChatFile(file_id: "other", name: "other.png", size: 1, media_type: "image/png", removed: true).presentation
     XCTAssertNil(other["picture"], "from another device")
     XCTAssertEqual(other["removed"] as? Bool, true)
+  }
+
+  func testFlutterGetsWhatWaitsOnTheHost() throws {
+    let target = AtemSessionTarget(account_id: "account", atem_device_id: "genie", host_trust_gen: 1, session_id: "ses-aaaaaaaaaaaa",
+      process_gen: "22222222-2222-4222-8222-222222222222")
+    let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "genie", connectionId: "one"), account: "account",
+      device: "genie", pairingSession: "pairing")
+    let sender = ChatFileSender()
+    var chats: [AgentChatWire] = [], prompts: [AtemSessionMessage] = []
+    let client = AtemSessionClient(context: { context }, send: { message, _ in
+      if message.op == "submit" { prompts.append(message) }
+      return true
+    }, files: sender, sendChat: { message, _ in chats.append(message); return true }, openChannel: { _ in })
+    client.start()
+    var welcome = AtemSessionMessage(op: "welcome")
+    (welcome.revision, welcome.features, welcome.client_kind, welcome.permissions) = (9, AtemSessionWire.features.sorted(), "native", ["view", "control"])
+    (welcome.account_id, welcome.atem_device_id, welcome.host_trust_gen) = ("account", "genie", 1)
+    welcome.runtime_gen = "11111111-1111-4111-8111-111111111111"
+    welcome.controller_session = "44444444-4444-4444-8444-444444444444"
+    welcome.attachment_gen = "33333333-3333-4333-8333-333333333333"
+    (welcome.authorization_ms_left, welcome.server_time) = (60_000, 1_760_500_000_000)
+    client.channelWelcomed(welcome, from: context.route)
+    var list = AtemSessionMessage(op: "sessions")
+    (list.runtime_gen, list.runtime_epoch, list.seq) = (welcome.runtime_gen, 1, 1)
+    list.sessions = [try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+      "session_id": target.session_id, "process_gen": target.process_gen, "provider": "codex", "cwd_label": "Astation", "state": "running",
+      "activity": "ready", "activity_since": 1, "controller": NSNull(), "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1] as [String: Any]))]
+    client.receive(list, from: context.route)
+    _ = client.readChat(target)
+    let chat = try XCTUnwrap(chats.last { $0.op == "open" }?.conversationId)
+    var sequence = 0
+    func event(_ op: String, _ fields: [String: Any]) throws {
+      let data: [String: Any] = ["v": 1, "op": op, "conversationId": chat, "agentId": target.session_id, "generation": target.process_gen, "sequence": sequence]
+      sequence += 1
+      client.receiveChat(try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data.merging(fields) { $1 })),
+        from: context.route)
+    }
+    func rows() throws -> [[String: Any]] { client.sending(sender.messages, in: target, try XCTUnwrap(client.chatSnapshot(target))) }
+
+    try event("opened", ["status": ["state": "ready", "since": 1_760_500_000_000]])
+    let id = sender.send("Go on", files: [], to: target, through: client)
+    XCTAssertEqual(prompts.map(\.deliver), ["queue"])
+    let request = try XCTUnwrap(prompts.first?.request_id), another = "99999999-9999-4999-8999-999999999999"
+    try event("waiting", ["requestId": request, "text": "Go on", "at": 1])
+    try event("waiting", ["requestId": another, "text": "And this", "files": [["file_id": another, "name": "a.txt", "size": 10, "media_type": "text/plain"]],
+      "at": 1])
+    try event("status", ["state": "ready", "since": 1_760_500_000_000, "waiting": ["n": 2, "reason": "typing", "anyway": true] as [String: Any]])
+    var shown = try rows()
+    XCTAssertEqual(shown.map { $0["requestId"] as? String }, [id, another])
+    XCTAssertEqual(shown.map { $0["text"] as? String }, ["Go on", "And this"])
+    XCTAssertEqual(shown.map { $0["state"] as? String }, ["kept", "kept"])
+    XCTAssertEqual(shown.map { $0["reason"] as? String }, ["typing", "typing"])
+    XCTAssertEqual(shown.map { $0["canCancel"] as? Bool }, [true, true])
+    XCTAssertEqual(shown.map { $0["anyway"] as? Bool }, [false, true])
+    XCTAssertEqual(((shown[1]["files"] as? [[String: Any]])?.first)?["name"] as? String, "a.txt")
+
+    var outcome: AtemSessionClient.Anyway?
+    client.sendAnyway(target) { outcome = $0 }
+    XCTAssertEqual(try rows().map { $0["anyway"] as? Bool }, [false, false], "asked once")
+    try event("send_anyway_result", ["outcome": "done", "draft": "set_aside"])
+    XCTAssertEqual(outcome, .setAside)
+
+    sender.askBack(another, through: client)
+    XCTAssertEqual(chats.last?.requestId, another)
+    shown = try rows()
+    XCTAssertEqual(shown.map { $0["canCancel"] as? Bool }, [true, false])
+    try event("waiting_gone", ["requestId": another, "outcome": "cancelled"])
+    try event("cancel_result", ["requestId": another, "outcome": "cancelled"])
+    // What the owner takes back comes as a row of its own, and Flutter collects it.
+    let back = try XCTUnwrap(rows().last)
+    XCTAssertEqual([back["requestId"], back["state"], back["detail"]] as? [String], [another, "back", "This message had files. Add them again."])
+  }
+
+  func testFlutterGetsWhatClaudeAsks() throws {
+    let merge = AtemQuestion(header: "Pull requests", question: "Merge both?", multi_select: false,
+      options: [.init(label: "Yes", description: "Squash-merge."), .init(label: "Not yet", description: "")])
+    let card = AtemApprovalRequest(approval_id: "a", session_id: "s", process_gen: "p", tool: "AskUserQuestion", summary: "Merge both?",
+      created_at: 1, always_rules: [], questions: [merge])
+    let ask = try XCTUnwrap(card.ask)
+    let question = try XCTUnwrap((ask["questions"] as? [[String: Any]])?.first)
+    XCTAssertNil(ask["plan"])
+    XCTAssertEqual([question["header"], question["text"]] as? [String], ["Pull requests", "Merge both?"])
+    XCTAssertEqual(question["several"] as? Bool, false)
+    XCTAssertEqual(question["options"] as? [[String: String]],
+      [["label": "Yes", "description": "Squash-merge."], ["label": "Not yet", "description": ""]])
+    var plan = card
+    (plan.questions, plan.plan) = (nil, "## Move it")
+    XCTAssertEqual(plan.ask as? [String: String], ["plan": "## Move it"])
+    plan.plan = nil
+    XCTAssertNil(plan.ask, "an ordinary approval")
+
+    let part = AgentChatPart(id: "p", kind: "approval", approval_id: "a", state: "answered", questions: [merge],
+      answers: [AtemAnswer(options: [], text: "Only one")])
+    let answered = try XCTUnwrap(part.ask)
+    XCTAssertEqual([answered["id"], answered["state"]] as? [String], ["a", "answered"])
+    let answer = try XCTUnwrap((answered["answers"] as? [[String: Any]])?.first)
+    XCTAssertEqual(answer["options"] as? [Int], [])
+    XCTAssertEqual(answer["text"] as? String, "Only one")
+    // As the channel takes it: a value it doesn't know would end the app there.
+    XCTAssertNotNil(FlutterStandardMessageCodec.sharedInstance().encode(answered))
+    XCTAssertNil(AgentChatPart(id: "p", kind: "approval", approval_id: "a", state: "allowed").ask)
+
+    let codec = FlutterStandardMessageCodec.sharedInstance()
+    let sent = try XCTUnwrap(codec.decode(codec.encode([["options": [0, 2], "text": "And this"], ["options": [1]]])) as? [[String: Any]])
+    XCTAssertEqual(try sent.map(AtemAnswer.init(chosen:)), [AtemAnswer(options: [0, 2], text: "And this"), AtemAnswer(options: [1])])
+    XCTAssertThrowsError(try AtemAnswer(chosen: ["text": "And this"]))
   }
 
   func testAMessageThatIsTooLongIsNotTaken() {
@@ -400,6 +507,136 @@ final class PhoneChatFilesTests: XCTestCase {
       XCTAssertNotEqual($0.localizedDescription, "This message is too long.")
     }
     XCTAssertTrue(sender.messages.isEmpty)
+  }
+}
+
+/// What Flutter hears of the CMD tabs. The same as Android's `MobileCommandsTest`.
+@MainActor
+final class PhoneCommandsTests: XCTestCase {
+  private final class Request: CommandRequestProtocol {
+    let run: CommandRunStatement?
+    init(_ run: CommandRunStatement?) { self.run = run }
+    func statement() -> CommandStatement {
+      CommandStatement(account: "account", signer: "phone", hostId: "genie", channelId: "channel", ageMs: 1, runId: "run-1", run: run)
+    }
+    func statementBytes() -> Data { Data((run?.text ?? "on").utf8) }
+    func signRequest() -> SignRequest {
+      SignRequest(keyId: "phone", purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
+    }
+    func finish(signature: Data) throws -> CredSigned { CredSigned(statement: statementBytes(), signature: signature) }
+  }
+
+  private final class Link: AtemSessionCommandLink {
+    private(set) var sent = 0
+    var last: String { "\(sent)" }
+    func commandsOnRequest() throws -> any CommandRequestProtocol { Request(nil) }
+    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+      Request(CommandRunStatement(sessionId: session, processGen: "process", text: text))
+    }
+    func perform(_ operation: RemoteAgentOperation) throws -> String { sent += 1; return last }
+  }
+
+  private var events: [[String: Any]] = []
+  private var asked: [(String?, PhoneCommands.Names)] = []
+  private let link = Link()
+  private let s = "ses-1"
+
+  private var page: [String: Any] { events.last?["page"] as? [String: Any] ?? [:] }
+  private var run: [String: Any] { (page["runs"] as? [[String: Any]])?.last ?? [:] }
+  private var question: [String: Any]? { events.last?["question"] as? [String: Any] }
+  private func host(_ id: String) -> [String: Any] { (events.last?["hosts"] as? [String: [String: Any]])?[id] ?? [:] }
+
+  private func commands(on: Bool) -> PhoneCommands {
+    let commands = PhoneCommands { [unowned self] _, question, names in
+      asked.append((question.run?.text, names))
+      return Data("signature".utf8)
+    }
+    _ = commands.onListen(withArguments: nil) { [unowned self] in
+      // As the channel takes it: a value it doesn't know would end the app there.
+      XCTAssertNotNil(FlutterStandardMessageCodec.sharedInstance().encode($0))
+      events.append($0 as? [String: Any] ?? [:])
+    }
+    commands.host("genie").connected(link, runtime: "runtime-1", offered: true, manages: true)
+    commands.host("genie").receive(.commands(re: nil, on: on))
+    return commands
+  }
+
+  private func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
+
+  func testTheSwitchAndItsQuestion() async throws {
+    let commands = commands(on: false)
+    XCTAssertEqual(events.count, 1, "changes come together, a moment later")
+    try await settle()
+    XCTAssertEqual(events.count, 2)
+    XCTAssertEqual(["on", "ready", "manages", "changing"].map { host("genie")[$0] as? Bool }, [false, true, true, false])
+    XCTAssertNil(host("genie")["note"])
+
+    commands.ask("genie", nil)
+    let question = try XCTUnwrap(question)
+    XCTAssertEqual(question["host"] as? String, "genie")
+    XCTAssertNil(question["text"])
+    await commands.confirm("genie", question: "another", names: .init(host: "Genie"))
+    XCTAssertTrue(asked.isEmpty)
+    await commands.confirm("genie", question: question["id"] as? String ?? "", names: .init(host: "Genie"))
+    try await settle()
+    XCTAssertEqual(asked.map(\.1), [.init(host: "Genie")])
+    XCTAssertNil(self.question)
+    XCTAssertEqual(host("genie")["changing"] as? Bool, true)
+  }
+
+  func testACommandFromTheBoxToItsOutput() async throws {
+    let commands = commands(on: true)
+    commands.show("genie", s, name: "Genie")
+    commands.host("genie").receive(.commandRuns(re: link.last, sessionId: s, runs: []))
+    commands.type("genie", s, "make", number: 3)
+    try await settle()
+    XCTAssertEqual(page["draft"] as? String, "make")
+    XCTAssertEqual(page["typed"] as? Int, 3)
+    XCTAssertEqual(page["canRun"] as? Bool, true)
+    XCTAssertNil(page["hint"])
+    commands.ask("genie", s)
+    XCTAssertEqual(question?["text"] as? String, "make")
+    XCTAssertEqual(question?["length"] as? String, "1 line. Scroll to read all of it.")
+    await commands.confirm("genie", question: question?["id"] as? String ?? "", names: .init(host: "Genie", session: "Portal"))
+    try await settle()
+    XCTAssertEqual(asked.map(\.0), ["make"])
+    XCTAssertEqual(asked.map(\.1), [.init(host: "Genie", session: "Portal")])
+    XCTAssertEqual(page["sending"] as? Bool, true)
+    XCTAssertEqual(page["draft"] as? String, "make")
+
+    let run = CommandRun(runId: "run-1", deviceId: "phone", text: "make", startedAt: 1, endedAt: nil, elapsedMs: 0, state: .running, exitCode: nil, size: 4)
+    commands.host("genie").receive(.command(re: link.last, sessionId: s, run: run))
+    try await settle()
+    XCTAssertEqual(page["sending"] as? Bool, false)
+    XCTAssertEqual(page["draft"] as? String, "")
+    XCTAssertEqual(page["hint"] as? String, "One command runs at a time.")
+    XCTAssertEqual(self.run["state"] as? String, "Running · 0:00")
+    XCTAssertNil(self.run["output"])
+    commands.host("genie").appeared("run-1", s)
+    commands.host("genie").receive(.commandText(re: link.last, runId: "run-1", from: 0, text: "all\n", next: 4))
+    try await settle()
+    XCTAssertEqual(self.run["output"] as? [String: String], ["head": "all\n", "tail": ""])
+    XCTAssertEqual(self.run["read"] as? Bool, true)
+    let count = events.count
+    try await Task.sleep(for: .milliseconds(1100))
+    XCTAssertGreaterThan(events.count, count, "its time counts on")
+    XCTAssertNil(self.run["output"], "the output only when there is more")
+    commands.show("genie", s, name: "Genie")
+    try await settle()
+    XCTAssertNotNil(self.run["output"], "and for a page that opens again")
+  }
+
+  func testAfterSigningOutNothingIsLeft() async throws {
+    let commands = commands(on: true)
+    commands.show("genie", s, name: "Genie")
+    commands.type("genie", s, "secret", number: 1)
+    let old = commands.host("genie")
+    commands.forget()
+    XCTAssertTrue(events.last?["page"] == nil && (events.last?["hosts"] as? [String: Any])?.isEmpty == true)
+    old.receive(.commands(re: nil, on: true))
+    try await settle()
+    XCTAssertEqual((events.last?["hosts"] as? [String: Any])?.isEmpty, true)
+    XCTAssertEqual(commands.host("genie").page(s).draft, "")
   }
 }
 #endif

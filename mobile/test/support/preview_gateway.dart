@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_tool.dart';
+import 'package:astation_mobile/src/commands.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/mcp_server.dart';
@@ -50,6 +51,65 @@ class PreviewRecording implements Recording {
   Future<void> cancel() async => cancelled = true;
 }
 
+/// What the pages ask of the phone's native side for the CMD tab, and what a
+/// test has it say.
+class PreviewCommands implements CommandLink {
+  final states = StreamController<CommandsState>.broadcast();
+  final calls = <String>[];
+
+  /// The question that comes when one is asked for, and what a message gets.
+  CommandsState? asked;
+  ({String text, String? file, String name})? sent;
+  String? copied;
+
+  @override
+  Stream<CommandsState> get changes => states.stream;
+  @override
+  Future<void> show(AgentTarget target, String host) async =>
+      calls.add('show ${target.session} on $host');
+  @override
+  Future<void> hide(AgentTarget target) async =>
+      calls.add('hide ${target.session}');
+  @override
+  Future<void> type(AgentTarget target, String text, int number) async =>
+      calls.add('type $number $text');
+  @override
+  Future<void> ask(String host, [String? session]) async {
+    calls.add('ask ${session ?? host}');
+    if (asked case final state?) states.add(state);
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  @override
+  Future<void> confirm(
+    CommandQuestion question, {
+    required String host,
+    required String chat,
+  }) async => calls.add('confirm ${question.id} on $host in $chat');
+  @override
+  Future<void> cancel(String host) async => calls.add('cancel $host');
+  @override
+  Future<void> turnOff(String host) async => calls.add('off $host');
+  @override
+  Future<void> stop(AgentTarget target, String run) async =>
+      calls.add('stop $run');
+  @override
+  Future<void> appeared(AgentTarget target, String run) async =>
+      calls.add('appeared $run');
+  @override
+  Future<({String text, String? file, String name})?> message(
+    AgentTarget target,
+    String run,
+    String before,
+  ) async {
+    calls.add('message $run before $before');
+    return sent;
+  }
+
+  @override
+  Future<String?> text(AgentTarget target, String run) async => copied;
+}
+
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
   @override
@@ -71,6 +131,8 @@ class PreviewGateway implements AstationGateway {
 
   @override
   final PreviewSpeech speech = PreviewSpeech();
+  @override
+  final PreviewCommands commands = PreviewCommands();
 
   @override
   Future<String?> earlierFolder() async => null;
@@ -163,11 +225,20 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> dropFiles(List<String> ids) async => droppedFiles.addAll(ids);
 
+  /// The kept messages the host was asked for, and the chats that sent anyway.
+  final askedBack = <String>[];
+  final sentAnyway = <AgentTarget>[];
+  AnywayResult? anyway;
+
   @override
   Future<({String text, List<ChatFile> files})?> cancelFiles(
     String requestId,
   ) async {
     final message = sending.singleWhere((row) => row.requestId == requestId);
+    if (message.state == SendingState.kept) {
+      askedBack.add(requestId);
+      return null;
+    }
     if (!message.canCancel) return null;
     sending = [...sending]..remove(message);
     emit();
@@ -989,6 +1060,17 @@ class PreviewGateway implements AstationGateway {
   final Map<String, _SignInLaunch> _signIns = {};
   String? lastDecision;
   String? lastRule;
+  String? lastMessage;
+  List<AskAnswer>? lastAnswers;
+
+  /// Claude's question or plan, the only card then.
+  ApprovalRequest? askCard;
+
+  /// What the host makes of an answer to it.
+  Future<CommandResult> Function()? onAnswer;
+
+  /// This phone may write to Claude.
+  bool writes = true;
   Uri? lastExternal;
 
   /// What stands above Codex's messages, and the older ones already loaded.
@@ -1232,7 +1314,7 @@ class PreviewGateway implements AstationGateway {
                   ? 'I need your approval to run the test suite.'
                   : '',
               connected: true,
-              canControl: true,
+              canControl: writes,
               model: claudeModel,
               models: const ['sonnet', 'opus'],
               signInNeeded: claudeSignInNeeded,
@@ -1242,6 +1324,8 @@ class PreviewGateway implements AstationGateway {
     profiles: !_listed ? const [] : profiles,
     approvals: !_listed
         ? const []
+        : askCard != null
+        ? [askCard!]
         : [
             ApprovalRequest(
               id: 'approval-test',
@@ -1668,6 +1752,12 @@ class PreviewGateway implements AstationGateway {
     String attachment,
   ) async => false;
   @override
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target) async {
+    sentAnyway.add(target);
+    return anyway;
+  }
+
+  @override
   Future<void> releaseControl(
     String context,
     AgentTarget target,
@@ -1762,10 +1852,14 @@ class PreviewGateway implements AstationGateway {
     String decision, {
     String? ruleId,
     String? message,
+    List<AskAnswer>? answers,
   }) async {
     commandCount++;
     lastDecision = decision;
     lastRule = ruleId;
+    lastMessage = message;
+    lastAnswers = answers;
+    if (onAnswer case final onAnswer?) return onAnswer();
     answered.add(request.id);
     if (decision == 'allowAlways') {
       rules.add(

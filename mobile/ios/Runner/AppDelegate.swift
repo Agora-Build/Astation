@@ -113,6 +113,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
   let discussion = PhoneTalk()
+  private lazy var commands = PhoneCommands { [weak self] request, asked, names in
+    guard let self else { throw CancellationError() }
+    return try await signCommand(request, asked, names)
+  }
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
@@ -159,6 +163,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     FlutterEventChannel(name: "build.agora.astation/workspace.v1", binaryMessenger: messenger).setStreamHandler(self)
     FlutterEventChannel(name: "build.agora.astation/files.v1", binaryMessenger: messenger).setStreamHandler(fileProgress)
     FlutterEventChannel(name: "build.agora.astation/talk.v1", binaryMessenger: messenger).setStreamHandler(discussion)
+    FlutterEventChannel(name: "build.agora.astation/commands.v1", binaryMessenger: messenger).setStreamHandler(commands)
     Task.detached {
       PhoneChatFileCopies.removeLeftovers()
       ChatPictures.removeOld()
@@ -453,6 +458,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if reset || (homeOwner != nil && homeOwner != accountLogin?.subject) {
       suspendHome()
       discussion.end()
+      commands.forget()
       homeApplicant = nil
       homeOwner = nil
       stationDevices = [:]
@@ -968,6 +974,47 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
     await askOwner(reason, current: current) == .allowed
+  }
+
+  /// One question for each command, whatever the owner confirmed before.
+  private func signCommand(_ request: SignRequest, _ asked: AtemSessionCommands.Question, _ names: PhoneCommands.Names) async throws -> Data {
+    guard let applicant = agentApplicant else { throw RemoteChannelError.notReady }
+    let epoch = contextID, host = HostDisplayName.isolated(names.host)
+    let reason = asked.run == nil ? "Let Astation run commands on \(host)."
+      : "Run “\(HostDisplayName.isolated(asked.start))” on \(host) in \(HostDisplayName.isolated(names.session))."
+    guard await confirmManagerAction(reason, current: { [weak self] in
+      self?.contextID == epoch && UIApplication.shared.isProtectedDataAvailable
+    }) else { throw CancellationError() }
+    return try applicant.signCommand(request)
+  }
+
+  /// The CMD tab and its switch. What becomes of a call shows on the commands' own channel.
+  private func commandCall(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    guard let host = args["host"] as? String else { reply(FlutterMethodNotImplemented); return }
+    let session = args["session"] as? String ?? "", run = args["run"] as? String ?? ""
+    switch method {
+    case "showCommands": commands.show(host, session, name: args["name"] as? String ?? "")
+    case "hideCommands": commands.hide(host, session)
+    case "typeCommand": commands.type(host, session, args["text"] as? String ?? "", number: args["number"] as? Int ?? 0)
+    case "askCommand": commands.ask(host, args["session"] as? String)
+    case "confirmCommand":
+      let names = PhoneCommands.Names(host: args["name"] as? String ?? "", session: args["chat"] as? String ?? "")
+      Task { await commands.confirm(host, question: args["question"] as? String ?? "", names: names) }
+    case "cancelCommand": commands.host(host).cancelQuestion()
+    case "turnCommandsOff": commands.host(host).turnOff()
+    case "stopCommand": commands.host(host).stop(run, session)
+    case "commandAppeared": commands.host(host).appeared(run, session)
+    case "commandMessage":
+      reply(commands.run(host, session, run).map { run in
+        let (text, file) = AtemSessionCommands.message(run, before: args["before"] as? String ?? "")
+        return ["text": text, "file": file ?? NSNull(), "name": AtemSessionCommands.outputFile] as [String: Any]
+      })
+      return
+    default:
+      reply(commands.run(host, session, run).map(AtemSessionCommands.text))
+      return
+    }
+    reply(nil)
   }
 
   /// A change to Atem credentials is signed after the owner's check, which shows what changes.
@@ -1635,7 +1682,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let tasks = agentTasks[host] ?? RemoteAgentTasks(host: host)
         agentTasks[host] = tasks
         let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks, files: fileSender,
-          membership: applicant.localMembership,
+          commands: commands.host(host.atem_device_id), membership: applicant.localMembership,
           openJournal: { [weak self] log, device in
             guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
             return try sharedJournal(log, device)
@@ -1775,7 +1822,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-         "setModel", "sendTask", "removeTask":
+         "setModel", "sendTask", "removeTask", "sendAnyway":
       guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
             let agents = connection(target["host"]),
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
@@ -1795,6 +1842,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.interrupt(target, review: review))
           } else if call.method == "requestControl", let attachment = args["attachment"] as? String {
             reply(try await agents.requestControl(target, attachment: attachment))
+          } else if call.method == "sendAnyway" {
+            reply(try await agents.sendAnyway(target))
           } else if call.method == "releaseControl", let lease = args["lease"] as? String {
             try agents.releaseControl(target, lease: lease)
             reply(nil)
@@ -1851,6 +1900,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         discussion.start(id, about: target, chat: chat, voice: PhoneTalkVoice(), link: try login.talkLink(), language: args["language"] as? String ?? "en")
         reply(nil)
       } catch { refuseTalk(error, reply: reply) }
+    case "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
+         "commandAppeared", "commandMessage", "commandText":
+      commandCall(call.method, args, reply: reply)
     case "endTalk":
       discussion.end()
       reply(nil)
@@ -1887,7 +1939,14 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       dropFiles(args["ids"] as? [String] ?? [])
       reply(nil)
     case "cancelFiles":
-      guard let id = args["requestId"] as? String, let message = fileSender.cancel(id, through: fileClient(id)) else { reply(nil); return }
+      guard let id = args["requestId"] as? String else { reply(nil); return }
+      guard let message = fileSender.cancel(id, through: fileClient(id)) else {
+        // It waits on its host, which says whether it still has it. Then it comes back by itself.
+        let request = fileSender.messages.first { $0.id == id }?.requestID ?? id
+        fileSender.askBack(request, through: agents.lazy.compactMap(\.sessionClient).first { $0.keptMessage(request) != nil })
+        showFiles()
+        reply(nil); return
+      }
       for file in message.files { pickedFiles[file.id] = file }
       showFiles()
       reply(["text": message.text, "files": message.files.map(\.presentation)])

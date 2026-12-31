@@ -18,16 +18,21 @@ struct MessageBox: View {
     var press: ((MessageBoxKey) -> Bool)?
     /// Another number gives the box the keyboard.
     var focus = 0
+    /// A shell command, which nothing may change.
+    var isCommand = false
+    var leastLines = 1
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var window
     @State private var focused = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
-        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus)
+        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus, isCommand: isCommand,
+            leastLines: leastLines)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
+                        .font(Font(MessageEditor.font(isCommand)))
                         .foregroundStyle(Color(nsColor: .placeholderTextColor))
                         .lineLimit(1)
                         .padding(.horizontal, MessageEditor.inset.width).padding(.vertical, MessageEditor.inset.height)
@@ -41,13 +46,15 @@ struct MessageBox: View {
                     shape.inset(by: -1).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).allowsHitTesting(false)
                 }
             }
-            .help("Return sends. Shift-Return starts a new line.")
+            .help("Return \(isCommand ? "runs it" : "sends"). Shift-Return starts a new line.")
     }
 }
 
 private struct MessageEditor: NSViewRepresentable {
     static let inset = NSSize(width: 7, height: 4)
-    private static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    static func font(_ isCommand: Bool) -> NSFont {
+        isCommand ? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize)
+    }
 
     @Binding var text: String
     @Binding var focused: Bool
@@ -55,13 +62,15 @@ private struct MessageEditor: NSViewRepresentable {
     let pasteFiles: ((NSPasteboard) -> Bool)?
     let press: ((MessageBoxKey) -> Bool)?
     let focus: Int
+    let isCommand: Bool
+    let leastLines: Int
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let editor = MessageTextView(usingTextLayoutManager: false)
         editor.delegate = context.coordinator
-        editor.font = Self.font
+        editor.font = Self.font(isCommand)
         editor.isRichText = false
         editor.allowsUndo = true
         editor.drawsBackground = false
@@ -74,6 +83,15 @@ private struct MessageEditor: NSViewRepresentable {
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticSpellingCorrectionEnabled = false
+        if isCommand {
+            editor.isAutomaticTextReplacementEnabled = false
+            editor.isAutomaticTextCompletionEnabled = false
+            editor.isAutomaticLinkDetectionEnabled = false
+            editor.isAutomaticDataDetectionEnabled = false
+            editor.isContinuousSpellCheckingEnabled = false
+            editor.isGrammarCheckingEnabled = false
+            editor.smartInsertDeleteEnabled = false
+        }
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -108,10 +126,10 @@ private struct MessageEditor: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         let width = proposal.width ?? 200
-        return CGSize(width: width, height: Self.height(of: text, width: width))
+        return CGSize(width: width, height: Self.height(of: text, font: Self.font(isCommand), width: width, leastLines: leastLines))
     }
 
-    private static func height(of text: String, width: CGFloat) -> CGFloat {
+    private static func height(of text: String, font: NSFont, width: CGFloat, leastLines: Int) -> CGFloat {
         let storage = NSTextStorage(string: text, attributes: [.font: font]), layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: max(width - inset.width * 2, 20), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -120,7 +138,7 @@ private struct MessageEditor: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         let line = layout.defaultLineHeight(for: font)
-        return ceil(max(line, layout.usedRect(for: container).maxY)) + inset.height * 2
+        return ceil(max(line * CGFloat(leastLines), layout.usedRect(for: container).maxY)) + inset.height * 2
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

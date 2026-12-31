@@ -22,6 +22,10 @@ const changedElsewhere =
 String get deviceCheck =>
     defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
 
+/// Where a button or a line is only that.
+String get deviceCheckTitle =>
+    '${deviceCheck[0].toUpperCase()}${deviceCheck.substring(1)}';
+
 /// A page under Account, below its back link. Android's Back does the same as
 /// the link, once a chat open beside the page is closed. Each [page] of it
 /// opens at its top.

@@ -11,6 +11,7 @@ import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
 import 'chat_files.dart';
+import 'commands_page.dart';
 import 'controller.dart';
 import 'discussion.dart';
 import 'earlier.dart';
@@ -19,6 +20,7 @@ import 'gateway.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'note.dart';
+import 'questions.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
 import 'rewrite_box.dart';
@@ -48,12 +50,11 @@ class _ConversationPaneState extends State<ConversationPane> {
   final _composer = LayerLink();
   double _swipe = 0;
 
-  /// Right goes back: Tasks to Chat, Chat to Chats. Left opens Tasks.
-  void _swiped(
-    DragEndDetails details, {
-    required bool tasksOffered,
-    required bool tasks,
-  }) {
+  /// The tab that shows, and the one before it.
+  ChatTab _tab = ChatTab.chat, _lastTab = ChatTab.chat;
+
+  /// Right goes a tab back, and from Chat to Chats. Left goes a tab on.
+  void _swiped(DragEndDetails details, List<ChatTab> tabs) {
     final controller = widget.controller;
     final speed = details.primaryVelocity ?? 0;
     final travel = _swipe;
@@ -61,12 +62,13 @@ class _ConversationPaneState extends State<ConversationPane> {
     final fling = speed.abs() > 300;
     final right = fling ? speed > 0 : travel > 80;
     final left = fling ? speed < 0 : travel < -80;
+    final index = tabs.indexOf(_tab);
     if (right) {
-      tasks
-          ? controller.setComposingTask(widget.target, false)
-          : controller.closeConversation();
-    } else if (left && !tasks && tasksOffered) {
-      controller.setComposingTask(widget.target, true);
+      index == 0
+          ? controller.closeConversation()
+          : controller.openChatTab(widget.target, tabs[index - 1]);
+    } else if (left && index + 1 < tabs.length) {
+      controller.openChatTab(widget.target, tabs[index + 1]);
     }
   }
 
@@ -75,6 +77,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final _boxScroll = ScrollController();
   VoiceInput get _voice => widget.controller.voice;
   Discussion get _talk => widget.controller.talk;
+  Listenable get _switches => widget.controller.commands.switches;
 
   // As they last stood, for while the host is away and until the chat is back.
   AgentSummary? _agent;
@@ -84,7 +87,8 @@ class _ConversationPaneState extends State<ConversationPane> {
   void initState() {
     super.initState();
     _voice.addListener(_spoke);
-    _talk.running.addListener(_talked);
+    _talk.running.addListener(_changed);
+    _switches.addListener(_changed);
     // What was typed when the app last ran shows once it is read.
     widget.controller.earlier.read(widget.target).then((_) {
       if (mounted) setState(() {});
@@ -94,7 +98,8 @@ class _ConversationPaneState extends State<ConversationPane> {
   @override
   void dispose() {
     _voice.removeListener(_spoke);
-    _talk.running.removeListener(_talked);
+    _talk.running.removeListener(_changed);
+    _switches.removeListener(_changed);
     _draft.dispose();
     _typing.dispose();
     _boxScroll.dispose();
@@ -113,7 +118,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     });
   }
 
-  void _talked() {
+  void _changed() {
     if (mounted) setState(() {});
   }
 
@@ -236,7 +241,18 @@ class _ConversationPaneState extends State<ConversationPane> {
         (conversation.canSendTask ||
             conversation.taskNotice != null ||
             conversation.tasks.isNotEmpty);
-    final taskMode = tasksOffered && controller.composingTask(widget.target);
+    final tabs = [
+      ChatTab.chat,
+      if (tasksOffered) ChatTab.tasks,
+      if (controller.commands.offered(widget.target)) ChatTab.commands,
+    ];
+    final chosen = controller.chatTab(widget.target);
+    final tab = tabs.contains(chosen) ? chosen : ChatTab.chat;
+    if (tab != _tab) {
+      _lastTab = _tab;
+      _tab = tab;
+    }
+    final taskMode = tab == ChatTab.tasks;
     final files = controller.files(widget.target);
     final withFiles =
         files.isNotEmpty || controller.pickingFiles == agent.target;
@@ -343,19 +359,21 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
             const Divider(height: 1),
-            if (tasksOffered)
+            if (tabs.length > 1)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-                child: _ModeSwitch(
-                  tasks: taskMode,
-                  open: conversation.tasks
-                      .where((task) => !task.entry.isFinal)
-                      .length,
-                  onChanged: (tasks) =>
-                      controller.setComposingTask(agent.target, tasks),
+                child: _Tabs(
+                  tabs,
+                  open: tab,
+                  tasks: tasksOffered
+                      ? conversation.tasks
+                            .where((task) => !task.entry.isFinal)
+                            .length
+                      : 0,
+                  onOpen: (tab) => controller.openChatTab(agent.target, tab),
                 ),
               ),
-            if (live?.connected == false)
+            if (live?.connected == false && tab != ChatTab.commands)
               const Padding(
                 padding: EdgeInsets.all(12),
                 child: Text(
@@ -370,11 +388,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                 onHorizontalDragStart: (_) => _swipe = 0,
                 onHorizontalDragUpdate: (details) =>
                     _swipe += details.primaryDelta ?? 0,
-                onHorizontalDragEnd: (details) => _swiped(
-                  details,
-                  tasksOffered: tasksOffered,
-                  tasks: taskMode,
-                ),
+                onHorizontalDragEnd: (details) => _swiped(details, tabs),
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 220),
                   switchInCurve: Curves.easeOutCubic,
@@ -383,31 +397,39 @@ class _ConversationPaneState extends State<ConversationPane> {
                     fit: StackFit.expand,
                     children: [...previous, ?current],
                   ),
-                  // Tasks sits to the right of Chat: each slides in from its side.
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween(
-                        begin: Offset(
-                          child.key == const ValueKey('task-thread')
-                              ? .25
-                              : -.25,
-                          0,
-                        ),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: taskMode
-                      ? _TaskThread(
-                          key: const ValueKey('task-thread'),
+                  // Each slides in from its own side, and out to it.
+                  transitionBuilder: (child, animation) {
+                    final own = (child.key! as ValueKey<ChatTab>).value;
+                    final other = own == tab ? _lastTab : tab;
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position: Tween(
+                          begin: Offset(
+                            own.index > other.index ? .25 : -.25,
+                            0,
+                          ),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: tab == ChatTab.commands
+                      ? CommandThread(
+                          key: const ValueKey(ChatTab.commands),
                           controller: controller,
-                          conversation: conversation,
+                          target: agent.target,
+                        )
+                      : taskMode
+                      ? _TaskThread(
+                          key: const ValueKey(ChatTab.tasks),
+                          controller: controller,
+                          conversation: conversation!,
                           onAsk: _askTask,
                         )
-                      : _ChatTimeline(
-                          key: const ValueKey('chat-thread'),
+                      : ChatTimeline(
+                          key: const ValueKey(ChatTab.chat),
                           children: [
                             if (loaded &&
                                 current.earlier != EarlierMessages.none)
@@ -518,6 +540,18 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
             if (live == null)
               _HostAway(controller: controller, target: agent.target)
+            else if (tab == ChatTab.commands)
+              CommandBox(
+                controller: controller,
+                target: agent.target,
+                talk: talking
+                    ? TalkButton(
+                        running: true,
+                        onPressed: () =>
+                            showTalk(context, controller, agent.target),
+                      )
+                    : null,
+              )
             else
               Padding(
                 padding: EdgeInsets.fromLTRB(
@@ -535,7 +569,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       _TaskOptions(
                         controller: controller,
                         target: agent.target,
-                        conversation: conversation,
+                        conversation: conversation!,
                       ),
                     // Ready needs no label and Working has its own bubble.
                     if (!agent.connected ||
@@ -601,7 +635,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 };
                               },
                             ),
-                          _MessageBox(
+                          MessageBox(
                             fieldKey: const ValueKey('message-composer'),
                             controller: _draft,
                             focusNode: _typing,
@@ -685,7 +719,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                       : null,
                                 ),
                               if (taskMode || written || withFiles)
-                                _sendButton(
+                                sendButton(
                                   key: const ValueKey('send-message'),
                                   tooltip: taskMode ? 'Send task' : 'Send',
                                   onPressed: taskMode
@@ -779,13 +813,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     for (final message
         in widget.controller.conversation(widget.target)?.sending ??
             const <SendingMessage>[])
-      _SendingMessage(
-        key: ValueKey(('sending', message.requestId)),
-        controller: widget.controller,
-        target: widget.target,
-        provider: _agent?.provider ?? '',
-        message: message,
-      ),
+      if (message.state != SendingState.back)
+        _SendingMessage(
+          key: ValueKey(('sending', message.requestId)),
+          controller: widget.controller,
+          target: widget.target,
+          provider: _agent?.provider ?? '',
+          message: message,
+        ),
   ];
 
   Future<void> _chooseModel(
@@ -976,14 +1011,16 @@ class _HostAwayState extends State<_HostAway> with WidgetsBindingObserver {
 }
 
 /// Where the owner writes, with the buttons at its end: to the agent, or about
-/// a message in [_Explanation].
-class _MessageBox extends StatelessWidget {
-  const _MessageBox({
+/// a message in [_Explanation], or a command.
+class MessageBox extends StatelessWidget {
+  const MessageBox({
+    super.key,
     required this.fieldKey,
     required this.controller,
     required this.hint,
-    required this.maxLength,
     required this.buttons,
+    this.maxLength,
+    this.isCommand = false,
     this.enabled = true,
     this.onChanged,
     this.leading,
@@ -997,7 +1034,10 @@ class _MessageBox extends StatelessWidget {
   final Key fieldKey;
   final TextEditingController controller;
   final String hint;
-  final int maxLength;
+  final int? maxLength;
+
+  /// The words go to a shell exactly as they are typed.
+  final bool isCommand;
   final bool enabled;
   final ValueChanged<String>? onChanged;
   final Widget? leading;
@@ -1016,6 +1056,18 @@ class _MessageBox extends StatelessWidget {
 
   /// With [scroll]: a swipe up (true) or down in the words.
   final ValueChanged<bool>? onSwipe;
+
+  static const _words = TextStyle(
+    fontSize: 16,
+    height: 1.4,
+    leadingDistribution: TextLeadingDistribution.even,
+  );
+  static const command = TextStyle(
+    fontFamily: 'PlexMono',
+    fontSize: 14,
+    height: 1.6,
+    leadingDistribution: TextLeadingDistribution.even,
+  );
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1079,7 +1131,14 @@ class _MessageBox extends StatelessWidget {
       minLines: 1,
       maxLines: 6,
       maxLength: maxLength,
-      textCapitalization: TextCapitalization.sentences,
+      textCapitalization: isCommand
+          ? TextCapitalization.none
+          : TextCapitalization.sentences,
+      autocorrect: !isCommand,
+      enableSuggestions: !isCommand,
+      enableIMEPersonalizedLearning: !isCommand,
+      smartDashesType: isCommand ? SmartDashesType.disabled : null,
+      smartQuotesType: isCommand ? SmartQuotesType.disabled : null,
       contextMenuBuilder: (_, field) => PasteMenu(
         field,
         canPaste: () async => onPasteFiles != null && await canPasteFiles!(),
@@ -1096,18 +1155,15 @@ class _MessageBox extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         counterText: '',
       ),
-      style: const TextStyle(
-        fontSize: 16,
-        height: 1.4,
-        leadingDistribution: TextLeadingDistribution.even,
-      ),
+      style: isCommand ? command : _words,
     ),
   );
 }
 
-Widget _sendButton({
+Widget sendButton({
   Key? key,
   required String tooltip,
+  IconData icon = Icons.arrow_upward,
   required VoidCallback? onPressed,
 }) => IconButton.filled(
   key: key,
@@ -1121,19 +1177,21 @@ Widget _sendButton({
     minimumSize: const Size(40, 40),
     fixedSize: const Size(40, 40),
   ),
-  icon: const Icon(Icons.arrow_upward, size: 20),
+  icon: Icon(icon, size: 20),
 );
 
-/// Chat | Tasks: a sliding pill, with the count of tasks still open.
-class _ModeSwitch extends StatelessWidget {
-  const _ModeSwitch({
-    required this.tasks,
+/// Chat | Tasks | CMD: a sliding pill, with the count of tasks still open.
+class _Tabs extends StatelessWidget {
+  const _Tabs(
+    this.tabs, {
     required this.open,
-    required this.onChanged,
+    required this.tasks,
+    required this.onOpen,
   });
-  final bool tasks;
-  final int open;
-  final ValueChanged<bool> onChanged;
+  final List<ChatTab> tabs;
+  final ChatTab open;
+  final int tasks;
+  final ValueChanged<ChatTab> onOpen;
 
   static const _motion = Duration(milliseconds: 220);
 
@@ -1141,7 +1199,7 @@ class _ModeSwitch extends StatelessWidget {
   Widget build(BuildContext context) => Center(
     child: Container(
       key: const ValueKey('composer-mode'),
-      width: 256,
+      width: tabs.length == 2 ? 256 : 324,
       height: 40,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -1156,9 +1214,12 @@ class _ModeSwitch extends StatelessWidget {
           AnimatedAlign(
             duration: _motion,
             curve: Curves.easeOutCubic,
-            alignment: tasks ? Alignment.centerRight : Alignment.centerLeft,
+            alignment: Alignment(
+              tabs.indexOf(open) * 2 / (tabs.length - 1) - 1,
+              0,
+            ),
             child: FractionallySizedBox(
-              widthFactor: .5,
+              widthFactor: 1 / tabs.length,
               heightFactor: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -1177,17 +1238,25 @@ class _ModeSwitch extends StatelessWidget {
           ),
           Row(
             children: [
-              _segment(
-                'Chat',
-                Icons.chat_bubble_outline_rounded,
-                selected: !tasks,
-              ),
-              _segment(
-                'Tasks',
-                Icons.checklist_rounded,
-                selected: tasks,
-                count: open,
-              ),
+              for (final tab in tabs)
+                switch (tab) {
+                  ChatTab.chat => _segment(
+                    tab,
+                    'Chat',
+                    Icons.chat_bubble_outline_rounded,
+                  ),
+                  ChatTab.tasks => _segment(
+                    tab,
+                    'Tasks',
+                    Icons.checklist_rounded,
+                    count: tasks,
+                  ),
+                  ChatTab.commands => _segment(
+                    tab,
+                    'CMD',
+                    Icons.terminal_rounded,
+                  ),
+                },
             ],
           ),
         ],
@@ -1195,12 +1264,8 @@ class _ModeSwitch extends StatelessWidget {
     ),
   );
 
-  Widget _segment(
-    String label,
-    IconData icon, {
-    required bool selected,
-    int count = 0,
-  }) {
+  Widget _segment(ChatTab tab, String label, IconData icon, {int count = 0}) {
+    final selected = tab == open;
     final color = selected ? AppColors.ink : AppColors.muted;
     return Expanded(
       child: Semantics(
@@ -1211,7 +1276,7 @@ class _ModeSwitch extends StatelessWidget {
         child: GestureDetector(
           key: ValueKey(('mode', label)),
           behavior: HitTestBehavior.opaque,
-          onTap: selected ? null : () => onChanged(label == 'Tasks'),
+          onTap: selected ? null : () => onOpen(tab),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1419,7 +1484,7 @@ class _TaskThread extends StatelessWidget {
     final now = DateTime.now();
     final dates = MaterialLocalizations.of(context);
     final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
-    return _ChatTimeline(
+    return ChatTimeline(
       children: [
         const SizedBox(height: 8),
         for (final task in tasks.reversed)
@@ -1685,15 +1750,15 @@ class EmptyConversation extends StatelessWidget {
   );
 }
 
-class _ChatTimeline extends StatefulWidget {
-  const _ChatTimeline({super.key, required this.children});
+class ChatTimeline extends StatefulWidget {
+  const ChatTimeline({super.key, required this.children});
   final List<Widget> children;
 
   @override
-  State<_ChatTimeline> createState() => _ChatTimelineState();
+  State<ChatTimeline> createState() => _ChatTimelineState();
 }
 
-class _ChatTimelineState extends State<_ChatTimeline> {
+class _ChatTimelineState extends State<ChatTimeline> {
   static const center = ValueKey('newer-chat-messages');
   final scroll = ScrollController(keepScrollOffset: false);
   Key? anchor;
@@ -1721,7 +1786,9 @@ class _ChatTimelineState extends State<_ChatTimeline> {
         ? -1
         : rows.indexWhere((row) => row.key == anchor);
     if (index < 0) {
-      index = rows.lastIndexWhere((row) => row is MessageView);
+      index = rows.lastIndexWhere(
+        (row) => row is MessageView || row is CommandTitle,
+      );
       if (index < 0) index = rows.indexWhere((row) => row.key != null);
       anchor = index < 0 ? null : rows[index].key;
     }
@@ -1733,7 +1800,7 @@ class _ChatTimelineState extends State<_ChatTimeline> {
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-        child: CustomScrollView(
+        child: AnchoredScrollView(
           primary: false,
           controller: scroll,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1832,11 +1899,16 @@ class MessageView extends StatelessWidget {
                       ),
                     ),
             ),
-          if (words) _markdown(context, controller, message.markdown),
+          if (words) chatMarkdown(context, controller, message.markdown),
           if (message.tools.isNotEmpty)
             Padding(
               padding: EdgeInsets.only(top: words ? 10 : 0),
               child: _tools(),
+            ),
+          for (final ask in _asks)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: AskView(ask, provider: provider),
             ),
           // A step on the way to the answer needs no buttons: holding its words
           // copies them.
@@ -1857,13 +1929,23 @@ class MessageView extends StatelessWidget {
     );
   }
 
+  /// One that waits has its card at the end of the chat, where this phone may
+  /// answer it.
+  Iterable<AskRecord> get _asks => message.asks.where(
+    (ask) =>
+        ask.state != AskState.pending ||
+        controller.snapshot?.access != DeviceAccess.control,
+  );
+
   bool get _toolsAbove =>
       _wordless(message) &&
       previous?.role == message.role &&
-      previous!.tools.isNotEmpty;
+      previous!.tools.isNotEmpty &&
+      previous!.asks.isEmpty;
 
   bool get _toolsBelow =>
       message.tools.isNotEmpty &&
+      message.asks.isEmpty &&
       next?.role == message.role &&
       _wordless(next!) &&
       next!.tools.isNotEmpty;
@@ -2058,7 +2140,7 @@ class MessageView extends StatelessWidget {
             child: InkWell(
               key: const ValueKey('framed-task-open'),
               borderRadius: BorderRadius.circular(6),
-              onTap: () => controller.setComposingTask(target, true),
+              onTap: () => controller.openChatTab(target, ChatTab.tasks),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: label,
@@ -2084,7 +2166,7 @@ Widget _bubbleBody(
 ) {
   final words = _LongText(
     text,
-    builder: (part) => _markdown(context, controller, part, whole: text),
+    builder: (part) => chatMarkdown(context, controller, part, whole: text),
   );
   if (files.isEmpty) return words;
   return Column(
@@ -2162,7 +2244,8 @@ class _SendingMessage extends StatelessWidget {
       // The line's buttons reach below it.
       space:
           message.state == SendingState.sent ||
-              message.state == SendingState.queued
+              message.state == SendingState.queued ||
+              message.state == SendingState.kept && !message.canCancel
           ? 22
           : 4,
       foot: SendingLine(
@@ -2174,6 +2257,7 @@ class _SendingMessage extends StatelessWidget {
         onCancel: () => controller.cancelFiles(target, message),
         onRetry: ({required takeover}) =>
             controller.retryFiles(message, takeover: takeover),
+        onAnyway: () => controller.sendAnyway(target),
       ),
       child: _bubbleBody(
         context,
@@ -2282,7 +2366,7 @@ class _CodeLink extends md.InlineSyntax {
 }
 
 /// [whole]: the message a folded [text] is part of.
-Widget _markdown(
+Widget chatMarkdown(
   BuildContext context,
   WorkspaceController controller,
   String text, {
@@ -2763,13 +2847,13 @@ class _ExplanationState extends State<_Explanation> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-              child: _MessageBox(
+              child: MessageBox(
                 fieldKey: const ValueKey('explain-question'),
                 controller: _box,
                 hint: 'Ask about this message',
                 maxLength: 4000,
                 buttons: (written) => [
-                  _sendButton(
+                  sendButton(
                     tooltip: 'Ask',
                     onPressed: written && !_waiting ? _ask : null,
                   ),
@@ -2803,7 +2887,7 @@ class _ExplanationState extends State<_Explanation> {
           ),
         ),
       if (round.answer case final answer?)
-        _markdown(context, widget.controller, answer)
+        chatMarkdown(context, widget.controller, answer)
       else if (round.problem case final problem?)
         Text(problem, style: const TextStyle(color: AppColors.muted))
       else
@@ -3207,6 +3291,9 @@ class ApprovalCard extends StatelessWidget {
   final ApprovalRequest request;
   @override
   Widget build(BuildContext context) {
+    if (request.ask != null) {
+      return QuestionCard(controller: controller, request: request);
+    }
     final pending = request.isPending(controller.now());
     final enabled =
         pending && request.canAnswer && controller.canReview(request.target);
@@ -3342,7 +3429,7 @@ class ApprovalCard extends StatelessWidget {
           controller: message,
           minLines: 2,
           maxLines: 4,
-          maxLength: 512,
+          maxLength: Ask.maximumWords,
           decoration: const InputDecoration(
             labelText: 'Message to the agent (optional)',
           ),

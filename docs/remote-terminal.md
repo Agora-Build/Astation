@@ -63,6 +63,14 @@ agent offers a rule) and **Deny**. Answering needs no control of the terminal.
 Approval Notifications still lists every request, with the saved rules and a
 reason for a denial.
 
+A question of Claude shows there with its choices. Choose one, or several where
+the question allows it, or write your own words under **Something else…**; one
+**Send** answers all the questions of a card, and **Don't Answer** turns them
+down. A plan shows with **Go Ahead** and **Change It…**, which sends Claude what
+to change. What you chose stays while the card is open, on this Mac only and
+never on disk. Approval Notifications and alerts show the question or the plan's
+first line, and **Open Chat** goes to the card.
+
 Control expires after 15 seconds without renewal; Astation renews every five
 seconds. Local input on the host takes priority and revokes remote control.
 The Astation view then becomes read-only. Reconnecting always opens a fresh view
@@ -110,6 +118,15 @@ completed, rejected and outcome unknown. Disconnect never replays a prompt;
 reconnect queries its original request ID. Inspect the agent before manually
 trying again when the outcome is unknown. Closing the window releases control
 while Astation continues receipt recovery.
+
+A message goes out also when the agent can't take it yet: the host keeps up to
+20 for an agent and gives them later, in order. Every device's chat shows them
+as **Waits on** the host, with why: an Atem task, text typed in the terminal, an
+approval, a question or a menu. **Cancel** puts the text back in the message box
+of the device where you press it. **Send Anyway** shows when the host can set the
+typed text aside, and sends all that wait; Astation then says which key brings
+the text back if it isn't back by itself. The agent's `/` commands never wait. A
+message the host couldn't give comes back to the box with the host's reason.
 
 **Written to terminal** confirms a PTY write; it does not mean the agent has
 accepted a prompt or finished a response. Watch its live output for those states.

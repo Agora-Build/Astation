@@ -74,6 +74,7 @@ class AstationHubManager: ObservableObject {
             deviceRound?.cancel()
             MainActor.assumeIsolated {
                 activity.clear(); hostLocks.forget()
+                hostCommands.values.forEach { $0.forget() }; hostCommands = [:]
                 seenRepos = RemoteSeenRepos(); reposAsked = [:]; RepoLabels.shared.byKey = [:]
             }
         }
@@ -1027,6 +1028,33 @@ class AstationHubManager: ObservableObject {
 
     /// How busy the host of `clientID` is, while a channel to it says.
     @MainActor func hostLoad(clientID: String) -> HostLoad? { r9Connections[clientID]?.hostLoad }
+
+    /// The shell commands of the host of `clientID`, kept until the account is signed out.
+    @MainActor func commands(clientID: String) -> AtemSessionCommands {
+        if let commands = hostCommands[clientID] { return commands }
+        let commands = AtemSessionCommands { [weak self] request, question in
+            guard let self, await confirmCommand(commandReason(question, clientID: clientID)) else { throw CancellationError() }
+            return try atemE2EIdentity.signCommand(request, keyID: AstationIdentity.shared.id,
+                expectedPublicKey: atemE2EIdentity.remotePublicKeys(create: false).signing, confirmed: true)
+        }
+        hostCommands[clientID] = commands
+        return commands
+    }
+    @MainActor private var hostCommands: [String: AtemSessionCommands] = [:]
+    /// Asks for Touch ID, each time anew.
+    var confirmCommand: @MainActor (_ reason: String) async -> Bool = { reason in
+        await withCheckedContinuation { done in
+            DeviceOwnerAuth.authenticate(reason: reason, logged: "run a command") { done.resume(returning: $0) }
+        }
+    }
+
+    /// After "Astation is trying to". It has only the start of the command: the owner has read the whole one in the sheet.
+    @MainActor private func commandReason(_ question: AtemSessionCommands.Question, clientID: String) -> String {
+        let host = hostName(clientID: clientID, device: StationHostSessions.host(clientID: clientID))
+        guard let run = question.run else { return "let you run commands on \(host)" }
+        let session = agentsByClientId[clientID]?.first { $0.id == run.sessionId }?.name
+        return "run “\(question.start)” on \(host)" + (session.map { " in \($0)" } ?? "")
+    }
 
     /// The defaults that hosts set for themselves, of the hosts that report to this Mac now.
     @MainActor var hostDefaults: [(host: String, set: AtemClient.HostDefault)] {
@@ -2938,7 +2966,7 @@ class AstationHubManager: ObservableObject {
                     let entry = ActivityEntry(entry)
                     self.activity.take(entry, from: context.device)
                     self.activityChanges.send((entry, context.device))
-                },
+                }, commands: { [weak self] in self?.commands(clientID: context.route.clientId) },
                 generation: generation)
             r9Connections[context.route.clientId] = link
             nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context)

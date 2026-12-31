@@ -10,7 +10,7 @@ enum AtemSessionWire {
         "receipt.result", "approval.session_rules", "approval.card_reason", "chat.send_acquire", "approval.lease_free",
         "membership.carry", "push.sealed", "approval.seen", "grant.revoke", "recovery.wait",
         "host.launch", "host.workspaces", "host.work", "host.messages", "host.attachments",
-        "host.task_hints", "host.agent_options", "host.unlock", "session.model"]
+        "host.task_hints", "host.agent_options", "host.unlock", "session.model", "chat.queue"]
     static let maximumCounter = UInt64(AtemSessionJSON.maximumInteger)
     static let submissionKinds = ["prompt", "interrupt", "stop", "approval", "approval_rule_revoke", "model"]
     static func diagnosticErrorCode(_ value: String?) -> String {
@@ -250,12 +250,14 @@ struct AtemSessionMessage: Codable, Equatable {
     var summary: String?
     var created_at: UInt64?
     var always_rules: [AtemApprovalRule]?
+    var questions: [AtemQuestion]?
+    var plan: String?
     var rules: [AtemApprovalRule]?
     var revision: UInt64?
     var features: [String]?
     var host_error: String?
     var acquire: Bool?
-    /// `force_send`: a working agent gets the prompt at once instead of refusing it.
+    /// `queue`: the host keeps the prompt while the agent can't take it.
     var deliver: String?
     var expected_controller: AtemSessionController?
     var lease: AtemSessionSendLease?
@@ -307,7 +309,7 @@ struct AtemSessionMessage: Codable, Equatable {
             try AtemSessionWire.check(canonical.utf8.count <= 65_536)
             if kind == "approval" { try AtemApprovalAnswer.validate(payload!) }
             try AtemSessionWire.check(acquire == nil || (acquire == true && kind == "prompt" && binding?.lease_epoch == nil))
-            try AtemSessionWire.check(deliver == nil || (deliver == "force_send" && kind == "prompt"))
+            try AtemSessionWire.check(deliver == nil || (deliver == "queue" && kind == "prompt"))
             try AtemSessionWire.check(takeover == nil || (takeover == true && acquire == true && expected_controller?.valid == true))
             try AtemSessionWire.check(expected_controller == nil || takeover == true)
             if ["prompt", "interrupt", "stop", "model"].contains(kind ?? ""), acquire != true {
@@ -367,7 +369,7 @@ struct AtemSessionMessage: Codable, Equatable {
     var approval: AtemApprovalRequest? {
         guard let approval_id, let session_id, let process_gen, let tool, let summary, let created_at, let always_rules else { return nil }
         return AtemApprovalRequest(approval_id: approval_id, session_id: session_id, process_gen: process_gen,
-            tool: tool, summary: summary, created_at: created_at, always_rules: always_rules)
+            tool: tool, summary: summary, created_at: created_at, always_rules: always_rules, questions: questions, plan: plan)
     }
 }
 

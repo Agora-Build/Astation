@@ -44,7 +44,27 @@ private final class FakeCore: RemoteChannelCore {
         if let operationError { isClosed = closeOnOperationError; throw operationError }
         return Outgoing(id: "request-\(operations.count)", frame: Data("operation".utf8))
     }
+    private(set) var commandTimes: [UInt64] = []
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol {
+        commandTimes.append(now)
+        return FakeCommandRequest(nil)
+    }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        commandTimes.append(now)
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", text: text))
+    }
     func disconnect() { disconnects += 1; isClosed = true }
+}
+
+private final class FakeCommandRequest: CommandRequestProtocol {
+    let run: CommandRunStatement?
+    init(_ run: CommandRunStatement?) { self.run = run }
+    func statement() -> CommandStatement { CommandStatement(account: "account-a", signer: "device-a", hostId: "host-a", channelId: "channel-a", ageMs: 0, runId: "run", run: run) }
+    func statementBytes() -> Data { Data((run?.text ?? "").utf8) }
+    func signRequest() -> SignRequest {
+        SignRequest(keyId: "device-a", purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
+    }
+    func finish(signature: Data) throws -> CredSigned { CredSigned(statement: statementBytes(), signature: signature) }
 }
 
 @MainActor
@@ -112,7 +132,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .prompt(session: "session", request: "durable-id", text: "test"),
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
-            .receipts(session: "session", requests: ["durable-id"]),
+            .receipts(session: "session", requests: ["durable-id"], process: "process"),
             .activityList(group: "group", after: 41),
             .workResume(task: "task", request: "decision"),
             .workDone(task: "task", request: "decision"),
@@ -127,6 +147,24 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertThrowsError(try h.channel.perform(.list))
         XCTAssertThrowsError(try h.channel.start())
         XCTAssertEqual(h.core.operations, operations)
+    }
+
+    /// The statement comes from the open connection, which also says when it was made.
+    @MainActor
+    func testACommandsStatementComesFromTheReadyChannel() async throws {
+        let h = Harness()
+        XCTAssertThrowsError(try h.channel.commandRunRequest(session: "s", text: "ls")) { XCTAssertEqual($0 as? RemoteChannelError, .notReady) }
+        try await h.welcome()
+        let request = try h.channel.commandRunRequest(session: "s", text: "ls\n-la")
+        XCTAssertEqual(request.statement().run?.text, "ls\n-la")
+        h.now = 900
+        XCTAssertNil(try h.channel.commandsOnRequest().statement().run)
+        XCTAssertEqual(h.core.commandTimes, [100, 900], "by the clock the welcome was heard with")
+        let signed = try request.finish(signature: Data("signature".utf8))
+        XCTAssertEqual(try h.channel.perform(.commandRun(signed)), "request-1")
+        XCTAssertEqual(h.core.operations, [.commandRun(CredSigned(statement: Data("ls\n-la".utf8), signature: Data("signature".utf8)))])
+        h.channel.disconnect()
+        XCTAssertThrowsError(try h.channel.commandsOnRequest())
     }
 
     /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
@@ -154,12 +192,16 @@ final class RemoteAgentChannelTests: XCTestCase {
             .receipts(session: "s", requests: ["r"]), .unlockBegin, .hostLock(.init(statement: Data(), signature: Data())),
             .credRequests, .credAnswer(request: "r", answer: .global), .keyGet, .keyPut(state: nil, grants: []),
             .activityList(group: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
-            .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m")]
+            .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m"), .commandsSet(on: nil), .commandOpen(session: "s"),
+            .commandRun(CredSigned(statement: Data(), signature: Data())), .commandStop(session: "s", run: "r"),
+            .commandRead(session: "s", run: "r", from: 0)]
         for operation in refused {
             XCTAssertThrowsError(try h.channel.perform(operation), "\(operation)") {
                 XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly)
             }
         }
+        XCTAssertThrowsError(try h.channel.commandsOnRequest()) { XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly) }
+        XCTAssertThrowsError(try h.channel.commandRunRequest(session: "s", text: "ls")) { XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly) }
         XCTAssertTrue(h.core.operations.isEmpty)
         XCTAssertEqual(h.channel.phase, .ready)
         let sent = h.sent.count

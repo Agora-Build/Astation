@@ -9,7 +9,7 @@ enum PhoneAgentRequestError: LocalizedError {
 }
 
 @MainActor
-protocol PhoneAgentLink: AnyObject {
+protocol PhoneAgentLink: AtemSessionCommandLink {
   @discardableResult func perform(_ operation: RemoteAgentOperation) throws -> String
   func disconnect()
 }
@@ -124,6 +124,8 @@ final class PhoneAgentWorkspace {
   private let tasks: RemoteAgentTasks
   /// Outlives this channel too: files go on over the next one.
   private let files: ChatFileSender
+  /// And so do the host's shell commands.
+  private let commands: AtemSessionCommands
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
@@ -161,7 +163,7 @@ final class PhoneAgentWorkspace {
   }
 
   init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, files: ChatFileSender,
-       membership: @escaping () throws -> MembershipLog,
+       commands: AtemSessionCommands, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
@@ -171,6 +173,7 @@ final class PhoneAgentWorkspace {
     self.deviceID = deviceID
     self.tasks = tasks
     self.files = files
+    self.commands = commands
     self.membership = membership
     self.openLink = openLink
     self.owner = owner
@@ -224,6 +227,7 @@ final class PhoneAgentWorkspace {
     deadline = nil
     timer?.cancel()
     timer = nil
+    if let relay { commands.disconnected(relay) }
     relay?.disconnect()
     relay = nil
     welcome = nil
@@ -233,6 +237,7 @@ final class PhoneAgentWorkspace {
     finishControlRequest()
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
+    sessionClient?.endAnyways()
     sessionClient = nil
     hostWork?.onChange = nil
     hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
@@ -309,6 +314,8 @@ final class PhoneAgentWorkspace {
         activityChanges += 1
         changed()
       }
+    case .update(.family("session", let op, let json)) where commands.receive(op: op, json: json): break
+    case .update(.error(let code, let re?, let detail, _)) where commands.refused(re: re, code: code, detail: detail): break
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
       guard let sessionClient, let route else { return }
@@ -336,7 +343,7 @@ final class PhoneAgentWorkspace {
   }
 
   private func startSessionClientIfReady() throws {
-    guard isCurrent, let welcome, relay != nil, sessionClient == nil else { return }
+    guard isCurrent, let welcome, let relay, sessionClient == nil else { return }
     let log = try membership()
     guard matches(log) else { throw RemoteChannelError.staleLink }
     let journal = try openJournal(log, deviceID)
@@ -352,6 +359,9 @@ final class PhoneAgentWorkspace {
         self?.transmit(AgentChatPacket(data: message), from: source) == true
       }, openChannel: { _ in })
     sessionClient = client
+    commands.connected(relay, runtime: welcome.runtimeGen,
+      offered: welcome.features.contains("host.commands") && welcome.permissions.contains("control"),
+      manages: log.member(deviceId: deviceID)?.roles.contains("manage") == true)
     client.keepsControl = { [weak self] target in
       self?.selected == target && UIApplication.shared.applicationState == .active
     }
@@ -819,6 +829,22 @@ final class PhoneAgentWorkspace {
     if current { changed() }
   }
 
+  /// What became of the text typed in the terminal, nil without an answer.
+  func sendAnyway(_ input: [String: Any]) async throws -> String? {
+    guard let client = sessionClient else { throw RemoteChannelError.staleLink }
+    let target = try checkedTarget(input)
+    return await withCheckedContinuation { answer in
+      client.sendAnyway(target) { outcome in
+        switch outcome {
+        case .done: answer.resume(returning: "done")
+        case .setAside: answer.resume(returning: "setAside")
+        case .notPossible: answer.resume(returning: "notPossible")
+        case nil: answer.resume(returning: nil)
+        }
+      }
+    }
+  }
+
   func releaseControl(_ input: [String: Any], lease: String) throws {
     let target = try checkedTarget(input)
     guard let client = sessionClient, controlLease(target, client: client) == lease,
@@ -912,8 +938,12 @@ final class PhoneAgentWorkspace {
       var row: [String: Any] = ["target": presentationTarget(target), "id": item.approval_id, "reviewId": entry.id,
         "summary": item.tool, "command": item.summary, "rules": item.always_rules.map(present),
         "state": "pending", "canAnswer": entry.enabled]
+      row.merge(item.ask ?? [:]) { row, _ in row }
       if let record = client.journal.snapshot.requests.last(where: { $0.target == target && $0.approvalID == item.approval_id }) {
-        row["receipt"] = result(record.requestId)
+        var receipt = result(record.requestId)
+        // Flutter has its words by the code.
+        if item.isAsk, record.receipt == nil, let code = record.refusal?.code, code == "stale_target" { receipt["detail"] = code }
+        row["receipt"] = receipt
       }
       return row
     }
@@ -961,11 +991,14 @@ final class PhoneAgentWorkspace {
       case "allowOnce": decision = .allowOnce
       case "allowAlways": decision = .allowAlways
       case "deny": decision = .deny
+      case "answer": decision = .answer
       default: throw RemoteChannelError.invalidInput
       }
-      let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: args["ruleId"] as? String, message: args["message"] as? String)
+      let answers = try (args["answers"] as? [[String: Any]])?.map(AtemAnswer.init(chosen:))
+      let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: args["ruleId"] as? String,
+        message: args["message"] as? String, answers: answers)
       try AtemApprovalAnswer.validate(answer.payload)
-      requestID = client.answerApproval(approval, decision: decision, ruleID: answer.ruleID, message: answer.message)
+      requestID = client.answerApproval(approval, decision: decision, ruleID: answer.ruleID, message: answer.message, answers: answers)
     }
     guard let requestID else { throw RemoteChannelError.notReady }
     return await firstAnswer(requestID)
@@ -996,12 +1029,13 @@ final class PhoneAgentWorkspace {
     let messages: [[String: Any]] = snapshot.messages.compactMap { message in
       guard let id = message.messageId, let role = message.role, let date = message.createdAt?.date else { return nil }
       let parts = message.parts ?? []
-      let tools = parts.filter { $0.kind == "tool" || $0.kind == "approval" }.prefix(64).map {
+      let asks = parts.compactMap(\.ask).prefix(64)
+      let tools = parts.filter { ($0.kind == "tool" || $0.kind == "approval") && $0.ask == nil }.prefix(64).map {
         ["title": String(decoding: ($0.name ?? $0.tool ?? "Approval").utf8.prefix(4096), as: UTF8.self),
          "detail": String(decoding: ($0.summary ?? "").utf8.prefix(4096), as: UTF8.self)]
       }
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
-        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools,
+        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools, "asks": Array(asks),
         "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId), "command": message.command == true]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
@@ -1011,7 +1045,7 @@ final class PhoneAgentWorkspace {
     var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages, "canRetryChat": failed,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
       "earlier": !hasEarlier ? "none" : reply?.pending == true ? "loading" : reply?.error != nil ? "failed" : "available"]
-    result["sending"] = files.messages.filter { $0.target == selected }.map { $0.presentation(reached: true) }
+    result["sending"] = client.sending(files.messages, in: selected, snapshot)
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
@@ -1021,5 +1055,42 @@ final class PhoneAgentWorkspace {
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
     return (selected, result)
+  }
+}
+
+// What Claude asks, as Flutter shows and answers it. Nil for an ordinary approval.
+private func present(_ questions: [AtemQuestion]?, _ plan: String?) -> [String: Any]? {
+  if let plan { return ["plan": plan] }
+  guard let questions else { return nil }
+  return ["questions": questions.map { question in
+    ["header": question.header, "text": question.question, "several": question.multi_select,
+     "options": question.options.map { ["label": $0.label, "description": $0.description] }] as [String: Any]
+  }]
+}
+
+extension AtemApprovalRequest {
+  var ask: [String: Any]? { present(questions, plan) }
+}
+
+extension AgentChatPart {
+  /// With what became of it.
+  var ask: [String: Any]? {
+    guard var ask = present(questions, plan) else { return nil }
+    ask["id"] = approval_id
+    ask["state"] = state
+    ask["note"] = note
+    ask["answers"] = answers?.map { answer in
+      var row: [String: Any] = ["options": answer.options]
+      row["text"] = answer.text
+      return row
+    }
+    return ask
+  }
+}
+
+extension AtemAnswer {
+  init(chosen: [String: Any]) throws {
+    guard let options = chosen["options"] as? [Int] else { throw RemoteChannelError.invalidInput }
+    self.init(options: options, text: chosen["text"] as? String)
   }
 }

@@ -6,6 +6,7 @@ import 'account_connection.dart';
 import 'account_group.dart';
 import 'agent_request.dart';
 import 'agent_tool.dart';
+import 'commands.dart';
 import 'host_lock.dart';
 import 'mcp_server.dart';
 import 'message_status.dart';
@@ -188,6 +189,9 @@ abstract class AstationGateway {
 
   /// What writes down the owner's voice.
   Speech get speech;
+
+  /// Shell commands on the hosts.
+  CommandLink get commands;
 
   /// Where the owner's earlier messages and the links are kept, out of
   /// backups.
@@ -609,6 +613,10 @@ abstract class AstationGateway {
     String attachment,
   );
   Future<void> releaseControl(String context, AgentTarget target, String lease);
+
+  /// Every message that waits goes in spite of the text typed in the terminal.
+  /// Null when the host didn't answer.
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target);
   Future<CommandResult> stopAgent(
     String context,
     AgentTarget target,
@@ -635,6 +643,7 @@ abstract class AstationGateway {
     String decision, {
     String? ruleId,
     String? message,
+    List<AskAnswer>? answers,
   });
   Future<CommandResult> revokeRule(String context, SessionRule rule);
   Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope);
@@ -1351,6 +1360,8 @@ class NativeGateway implements AstationGateway {
   @override
   Speech get speech => _speech;
   @override
+  CommandLink get commands => const NativeCommandLink();
+  @override
   Future<String?> earlierFolder() => _folder('earlier');
   static Future<String?> _folder(String name) =>
       _methods.invokeMethod<String>('folder', {'name': name});
@@ -1779,6 +1790,15 @@ class NativeGateway implements AstationGateway {
       }) ==
       true;
   @override
+  Future<AnywayResult?> sendAnyway(String context, AgentTarget target) async =>
+      switch (await _invoke<String>('sendAnyway', {
+        'context': context,
+        'target': target.toJson(),
+      })) {
+        final result? => AnywayResult.values.byName(result),
+        null => null,
+      };
+  @override
   Future<void> releaseControl(
     String context,
     AgentTarget target,
@@ -1816,6 +1836,7 @@ class NativeGateway implements AstationGateway {
     String decision, {
     String? ruleId,
     String? message,
+    List<AskAnswer>? answers,
   }) => _command('answerApproval', {
     ..._target(context, request.target),
     'approvalId': request.id,
@@ -1823,6 +1844,11 @@ class NativeGateway implements AstationGateway {
     'decision': decision,
     'ruleId': ?ruleId,
     'message': ?message,
+    if (answers != null)
+      'answers': [
+        for (final (:options, :words) in answers)
+          {'options': options, if (words.isNotEmpty) 'text': words},
+      ],
   });
   @override
   Future<CommandResult> revokeRule(String context, SessionRule rule) =>

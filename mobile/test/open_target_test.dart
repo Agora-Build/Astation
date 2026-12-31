@@ -80,6 +80,7 @@ class ManagerGateway extends PreviewGateway {
       ],
       profiles: base.profiles,
       agents: base.agents,
+      conversations: base.conversations,
       approvals: approvals ? base.approvals : const [],
       lockRevision: base.lockRevision,
     );

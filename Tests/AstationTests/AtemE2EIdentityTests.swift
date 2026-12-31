@@ -406,6 +406,22 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertThrowsError(try id.signCustodyRead(Data("lock".utf8), expectedPublicKey: key))
     }
 
+    /// Each command, and the switch, needs a confirmation of its own.
+    func testACommandIsSignedOnlyWhenTheOwnerHasJustConfirmedIt() throws {
+        let crypto = TestAtemCryptography(), id = identity(TestAtemStorage(), crypto), key = try id.remotePublicKeys().signing
+        func request(_ purpose: SigningPurpose = .command, fresh: Bool = true, key: String = "mac", label: String = "atem-command-v1",
+                     body: String? = nil) -> SignRequest {
+            SignRequest(keyId: key, purpose: purpose, freshConfirmation: fresh, label: label, input: Data("command".utf8), bodyJson: body)
+        }
+        XCTAssertEqual(try id.signCommand(request(), keyID: "mac", expectedPublicKey: key, confirmed: true).count, 64)
+        XCTAssertThrowsError(try id.signCommand(request(), keyID: "mac", expectedPublicKey: key, confirmed: false))
+        XCTAssertThrowsError(try id.signCommand(request(), keyID: "mac", expectedPublicKey: Data(key.reversed()), confirmed: true), "another identity's key")
+        for refused in [request(.channel), request(fresh: false), request(key: "other"), request(label: "atem-host-lock-v1"), request(body: "{}")] {
+            XCTAssertThrowsError(try id.signCommand(refused, keyID: "mac", expectedPublicKey: key, confirmed: true), "\(refused)")
+        }
+        XCTAssertEqual(crypto.signingCalls, 1, "a refused request reaches no key")
+    }
+
     /// With the screen locked this Mac's keys serve a host's automatic lock and unlock, and nothing else.
     func testALockedScreenLeavesOnlyAHostsAutomaticLockAndUnlock() throws {
         let crypto = TestAtemCryptography()
@@ -443,6 +459,8 @@ final class AtemE2EIdentityTests: XCTestCase {
             }),
             ("a lock statement that gives access back", { _ = try id.signHostLock(request(.hostLock, "atem-host-lock-v1", fresh: true),
                 keyID: "mac", expectedPublicKey: key, confirmed: true) }),
+            ("a command", { _ = try id.signCommand(request(.command, "atem-command-v1", fresh: true), keyID: "mac", expectedPublicKey: key,
+                confirmed: true) }),
             ("a credential", { _ = try id.signCredentialStatement(request(.credentialsRoutine, "atem-cred-row-v1"), keyID: "mac",
                 expectedPublicKey: key) }),
             ("a memory row", { _ = try id.signRowsRequest(rows, expectedPublicKey: key) }),

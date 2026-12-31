@@ -232,6 +232,7 @@ class SendingLine extends StatelessWidget {
     required this.arrived,
     required this.onCancel,
     required this.onRetry,
+    required this.onAnyway,
   });
   final SendingMessage message;
   final ValueListenable<double> part;
@@ -242,9 +243,38 @@ class SendingLine extends StatelessWidget {
   final String arrived;
   final VoidCallback onCancel;
   final void Function({required bool takeover}) onRetry;
+  final VoidCallback onAnyway;
+
+  /// The host keeps the message, and why.
+  Widget get _kept {
+    final why = switch (message.reason) {
+      null => '',
+      'task' => ': an Atem task is running',
+      'typing' => ': text is typed in the terminal',
+      'approval' => ': an approval comes first',
+      'question' => ': a question in the terminal comes first',
+      'menu' => ': $agent has a menu open',
+      _ => ': $agent isn’t ready yet',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        MessageFoot('Waits on $host$why'),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (message.anyway) _Choice('Send Anyway', onAnyway, first: true),
+            if (message.canCancel)
+              _Choice('Cancel', onCancel, first: !message.anyway),
+          ],
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (message.state == SendingState.kept) return _kept;
     final onItsWay =
         message.state == SendingState.sending ||
         message.state == SendingState.waiting;
@@ -301,6 +331,7 @@ class SendingLine extends StatelessWidget {
                 message.detail ?? 'It couldn’t be sent. Try again.',
                 color: Theme.of(context).colorScheme.error,
               ),
+              SendingState.kept || SendingState.back => const SizedBox(),
             },
             Wrap(
               alignment: WrapAlignment.end,

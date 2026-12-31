@@ -46,14 +46,22 @@ struct AgentChatPart: Codable, Equatable {
     var rule_id: String?
     var note: String?
     var reason: String?
+    var questions: [AtemQuestion]?
+    var plan: String?
+    /// Once the state is `answered`, one for each question.
+    var answers: [AtemAnswer]?
 
     var contentBytes: Int {
         if id == "atem:truncated", kind == "text", markdown == "\u{2026} (truncated)" { return 0 }
-        let textBytes = [markdown, name, summary, tool, note].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+        let textBytes = [markdown, name, summary, tool, note, plan].reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let ruleBytes = (always_rules ?? []).reduce(0) { total, rule in
             total + rule.rule_id.utf8.count + rule.label.utf8.count + rule.scope.utf8.count
         }
-        return textBytes + ruleBytes
+        return textBytes + ruleBytes + askBytes
+    }
+
+    private var askBytes: Int {
+        (questions ?? []).reduce(0) { $0 + $1.contentBytes } + (answers ?? []).reduce(0) { $0 + ($1.text?.utf8.count ?? 0) }
     }
 
     var isValid: Bool {
@@ -67,10 +75,12 @@ struct AgentChatPart: Codable, Equatable {
                 && summary.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 512) } == true
                 && always_rules.map { $0.count <= 8 && $0.allSatisfy(\.valid)
                     && Set($0.map(\.rule_id)).count == $0.count } == true
-                && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed"].contains(state ?? "")
+                && ["pending", "allowed", "always_allowed", "denied", "answered_terminal", "expired", "closed", "auto_allowed", "answered"].contains(state ?? "")
+                && AtemApprovalRequest.validAsk(questions, plan, rules: always_rules)
+                && (state == "answered" ? questions.map { AtemAnswer.fit(answers ?? [], $0) } == true : answers == nil)
                 && rule_id.map(AtemSessionWire.opaque) != false
                 && (state != "auto_allowed" || (rule_id != nil && always_rules?.isEmpty == true))
-                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: 512, newlines: true) } != false
+                && note.map { AtemApprovalRequest.text($0, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true, tabs: true) } != false
                 && reason.map { AtemApprovalRequest.closeReasons.contains($0) } != false
                 && (state != "pending" || reason == nil)
         default: return false
@@ -78,24 +88,40 @@ struct AgentChatPart: Codable, Equatable {
     }
 
     var historyBytes: Int {
-        let strings = [markdown, name, summary, tool, note, approval_id, rule_id]
+        let strings = [markdown, name, summary, tool, note, approval_id, rule_id, plan]
         let text = strings.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
         let rules = (always_rules ?? []).reduce(0) { $0 + $1.rule_id.utf8.count + $1.label.utf8.count + $1.scope.utf8.count }
-        return id.utf8.count + (kind == "approval" ? 1024 : 64) + text + rules
+        return id.utf8.count + (kind == "approval" ? 1024 : 64) + text + rules + askBytes
     }
 }
 
 struct AgentChatStatus: Codable, Equatable {
+    /// Messages wait on the host, and why (session-v1 §J).
+    struct Waiting: Codable, Equatable {
+        let n: UInt64
+        let reason: String
+        /// The text typed in the terminal can be set aside for them.
+        var anyway: Bool?
+    }
     var state: String
     var since: AgentChatTimestamp
     var detail: String?
-    /// A menu of the agent takes the keys, so nothing can be sent to it.
+    /// A menu of the agent takes the keys.
     var menu: Bool?
+    var waiting: Waiting?
 
     var isValid: Bool {
         ["ready", "working", "waiting", "unknown"].contains(state)
-            && since.date != nil && (detail?.utf8.count ?? 0) <= 4096
+            && since.date != nil && (detail?.utf8.count ?? 0) <= 4096 && (waiting?.reason.utf8.count ?? 0) <= 128
     }
+}
+
+/// A message the host keeps until the agent can take it.
+struct AgentChatKept: Codable, Equatable {
+    let requestId: String
+    /// Nil until the host has told it.
+    var text: String?
+    var files: [AgentChatFile] = []
 }
 
 /// A file that came with a user's message. Its content stays on the host; `removed` once it is gone there too.
@@ -114,6 +140,25 @@ struct AgentChatFile: Codable, Equatable {
 }
 
 struct AgentChatWire: Codable, Equatable {
+    /// `opened` lists the requests that wait; `status` says how many and why.
+    enum Waiting: Codable, Equatable {
+        case requests([String])
+        case status(AgentChatStatus.Waiting)
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let requests = try? value.decode([String].self) { self = .requests(requests) }
+            else { self = .status(try value.decode(AgentChatStatus.Waiting.self)) }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .requests(let requests): try value.encode(requests)
+            case .status(let status): try value.encode(status)
+            }
+        }
+    }
     var v = 1
     var op: String
     var conversationId: String
@@ -129,6 +174,7 @@ struct AgentChatWire: Codable, Equatable {
     var since: AgentChatTimestamp?
     var detail: String?
     var menu: Bool?
+    var waiting: Waiting?
     var status: AgentChatStatus?
     var role: String?
     var origin: String?
@@ -140,6 +186,8 @@ struct AgentChatWire: Codable, Equatable {
     var history: Bool?
     var before: String?
     var outcome: String?
+    /// Where Send Anyway left the text typed in the terminal: `back` in it, or `set_aside`.
+    var draft: String?
     var code: String?
     var binding: AtemSessionBinding?
     var approvalRules: [AtemApprovalRule]?
@@ -159,8 +207,8 @@ struct AgentChatWire: Codable, Equatable {
     var wireBytes = 0
 
     enum CodingKeys: String, CodingKey {
-        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, command, text, state, since, detail, menu
-        case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, code, binding, approvalRules
+        case v, op, conversationId, agentId, generation, sequence, requestId, messageId, command, text, state, since, detail, menu, waiting
+        case status, role, origin, turnId, createdAt, parts, part, files, history, before, outcome, draft, code, binding, approvalRules
         case page_id, next, turn_id, request_id, page, oldest_retained, truncated, holes, holes_more, after_message_id, reason, unavailable
     }
 }

@@ -173,7 +173,8 @@ class StayAtEndPhysics extends ScrollPhysics {
     required bool isScrolling,
     required double velocity,
   }) {
-    if (!isScrolling && oldPosition.extentAfter == 0) {
+    // The old position doesn't know a jump since the last layout.
+    if (!isScrolling && newPosition.pixels >= oldPosition.maxScrollExtent) {
       return newPosition.maxScrollExtent;
     }
     return super.adjustPositionForNewDimensions(
@@ -181,6 +182,88 @@ class StayAtEndPhysics extends ScrollPhysics {
       newPosition: newPosition,
       isScrolling: isScrolling,
       velocity: velocity,
+    );
+  }
+}
+
+/// A scroll view with an [anchor] that can bring one of its children to a
+/// place in it. Flutter's own leaves the anchor out, so a text box that is
+/// typed in, or a row a screen reader goes to, ends up off the screen.
+class AnchoredScrollView extends CustomScrollView {
+  const AnchoredScrollView({
+    super.key,
+    super.controller,
+    super.primary,
+    super.physics,
+    super.center,
+    super.anchor,
+    super.slivers,
+    super.semanticChildCount,
+    super.keyboardDismissBehavior,
+  });
+
+  @override
+  Widget buildViewport(
+    BuildContext context,
+    ViewportOffset offset,
+    AxisDirection axisDirection,
+    List<Widget> slivers,
+  ) => _AnchoredViewport(
+    axisDirection: axisDirection,
+    offset: offset,
+    center: center,
+    anchor: anchor,
+    slivers: slivers,
+  );
+}
+
+class _AnchoredViewport extends Viewport {
+  _AnchoredViewport({
+    super.axisDirection,
+    required super.offset,
+    super.center,
+    super.anchor,
+    super.slivers,
+  });
+
+  @override
+  RenderViewport createRenderObject(BuildContext context) =>
+      _RenderAnchoredViewport(
+        axisDirection: axisDirection,
+        crossAxisDirection: Viewport.getDefaultCrossAxisDirection(
+          context,
+          axisDirection,
+        ),
+        anchor: anchor,
+        offset: offset,
+      );
+}
+
+class _RenderAnchoredViewport extends RenderViewport {
+  _RenderAnchoredViewport({
+    super.axisDirection,
+    required super.crossAxisDirection,
+    required super.offset,
+    super.anchor,
+  });
+
+  @override
+  RevealedOffset getOffsetToReveal(
+    RenderObject target,
+    double alignment, {
+    Rect? rect,
+    Axis? axis,
+  }) {
+    final revealed = super.getOffsetToReveal(
+      target,
+      alignment,
+      rect: rect,
+      axis: axis,
+    );
+    final shift = size.height * anchor;
+    return RevealedOffset(
+      offset: revealed.offset + shift,
+      rect: revealed.rect.translate(0, -shift),
     );
   }
 }

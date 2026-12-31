@@ -112,6 +112,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             updatePresencePolling()
         }
     }
+    private val commands = MobileCommands(accountScope, android.os.SystemClock::elapsedRealtime, sign = ::signCommand)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -204,6 +205,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
+        EventChannel(messenger, "build.agora.astation/commands.v1").setStreamHandler(commands)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
         restoring = accountScope.launch {
@@ -362,6 +364,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             deviceRoundHead = null
             discussion.end()
             disconnectAgents()
+            commands.forget()
             hostTasks.clear()
             hostNeeds.clear()
             fileSender.clear()
@@ -882,6 +885,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "cancelFiles" -> {
                 val id = call.argument<String>("requestId").orEmpty()
                 val message = fileSender.cancel(id, fileHost(id))
+                if (message == null) {
+                    // It waits on its host, which says whether it still has it. Then it comes back by itself.
+                    val request = fileSender.messages.find { it.id == id }?.request ?: id
+                    fileSender.askBack(request, agentWorkspaces.values.find { it.kept(request) != null })
+                }
                 message?.files?.associateByTo(pickedFiles) { it.id }
                 result.success(message?.let { mapOf("text" to it.text, "files" to it.files.map(fileRows::row)) })
             }
@@ -903,6 +911,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "sendTalkCard" -> { discussion.sendCard(); result.success(null) }
             "editTalkCard" -> { discussion.edit(call.argument<String>("text")); result.success(null) }
             "dropTalkCard" -> { discussion.dropCard(); result.success(null) }
+            "showCommands", "hideCommands", "typeCommand", "askCommand", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
+            "commandAppeared", "commandMessage", "commandText" -> commands(call, result)
             "folder" -> when (val name = call.argument<String>("name")) {
                 "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
                 else -> result.error("unavailable", null, null)
@@ -1033,7 +1043,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(null)
             }
             "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-            "setModel" -> accountScope.launch {
+            "setModel", "sendAnyway" -> accountScope.launch {
                 try {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     val workspace = agentWorkspace(target)
@@ -1059,6 +1069,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    } else if (call.method == "sendAnyway") {
+                        workspace.sendAnyway(target)
                     } else if (call.method == "setModel") {
                         check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
                         workspace.setModel(target, requireNotNull(call.argument<String>("model")))
@@ -1138,6 +1150,49 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             if (discussion.isRunning) MobileTalkService.start(this, about["chat"].orEmpty(), discussion::end)
             result.success(null)
         } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
+    }
+
+    /** The CMD tab and its switch. What becomes of a call shows on [commands]' own channel. */
+    private fun commands(call: MethodCall, result: MethodChannel.Result) {
+        val host = requireNotNull(call.argument<String>("host"))
+        val session = call.argument<String>("session").orEmpty()
+        val run = call.argument<String>("run").orEmpty()
+        when (call.method) {
+            "showCommands" -> commands.show(host, session, call.argument<String>("name").orEmpty())
+            "hideCommands" -> commands.hide(host, session)
+            "typeCommand" -> commands.type(host, session, call.argument<String>("text").orEmpty(), call.argument<Int>("number") ?: 0)
+            "askCommand" -> commands.ask(host, call.argument<String>("session"))
+            "confirmCommand" -> {
+                val names = MobileCommands.Names(call.argument<String>("name").orEmpty(), call.argument<String>("chat").orEmpty())
+                accountScope.launch { commands.confirm(host, call.argument<String>("question").orEmpty(), names) }
+            }
+            "cancelCommand" -> commands.host(host).cancelQuestion()
+            "turnCommandsOff" -> commands.host(host).turnOff()
+            "stopCommand" -> commands.host(host).stop(run, session)
+            "commandAppeared" -> commands.host(host).appeared(run, session)
+            "commandMessage" -> return result.success(commands.run(host, session, run)?.let {
+                val (text, file) = MobileSessionCommands.message(it, call.argument<String>("before").orEmpty())
+                mapOf("text" to text, "file" to file, "name" to MobileSessionCommands.OUTPUT_FILE)
+            })
+            "commandText" -> return result.success(commands.run(host, session, run)?.let(MobileSessionCommands::text))
+        }
+        result.success(null)
+    }
+
+    /** One question for each command, whatever the phone was unlocked for before. */
+    private suspend fun signCommand(request: uniffi.atem_client_ffi.SignRequest, asked: MobileSessionCommands.Question,
+        names: MobileCommands.Names): ByteArray? {
+        val active = requireNotNull(account)
+        val owner = requireNotNull(active.subject)
+        val context = contextId
+        val host = MobileHostName.isolate(names.host)
+        val approved = if (asked.run == null) confirmOwner("Turn on Run Commands", "Let Astation run commands on $host.")
+            else confirmOwner("Run on $host?", "“${MobileHostName.isolate(asked.start)}” in ${MobileHostName.isolate(names.session)}")
+        if (!approved) return null
+        return identityLock.withLock {
+            if (contextId != context || account !== active || active.subject != owner || !foreground) throw MobileDeviceIdentityFailure("context_changed")
+            MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { it.signCommand(request, confirmed = true) }
+        }
     }
 
     /** Files for the message being written, and why others can't be sent. */
@@ -1779,8 +1834,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = isKept(workspace) && contextId == context && account === active && active.subject == owner &&
             agentsInUse && !isFinishing && !isDestroyed && (discussion.isRunning || !deviceLocked)
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos, fileSender, fileRows,
-            ::current, object : MobileAgentWorkspace.Listener {
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos,
+            commands.host(host), fileSender, fileRows, ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
             override fun creds(event: MobileCustody.ChannelEvent) {
                 accountScope.launch { custody.agentEvent(host, workspace, event) }
