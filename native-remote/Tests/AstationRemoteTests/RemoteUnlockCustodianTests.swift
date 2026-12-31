@@ -361,6 +361,22 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
     }
 
+    func testAnApprovalWaitsForTheLockThisAppIsSetting() async throws {
+        let (flow, station) = try lockingSubject((locked: false, auto: true))
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .channel("host-a"))
+        try await settle { prompts.count == 1 }
+        station.copies = ["host-a"]
+        station.storing = 0.15
+        let locking = Task { await self.locks!.secondCopies(["host-a"]) }
+        try await settle { station.linkReads == 1 }
+        try await flow.approve(first) { [.fresh] }
+        let locked = await locking.value
+        XCTAssertEqual(locked, ["host-a"])
+        XCTAssertEqual(station.held("host-a").map { [$0.locked, $0.auto] }, [false, true], "the lock came first, and is cleared")
+        guard sent.count == 1, case .grant = sent[0].body else { return XCTFail("the grant") }
+    }
+
     func testAnUnlockThatEndsWhileTheOwnerConfirmsIsntGranted() async throws {
         let (flow, station) = try lockingSubject((locked: true, auto: true))
         let (statement, signature) = try request("for-epoch-2")

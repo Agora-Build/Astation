@@ -1,5 +1,6 @@
 package build.agora.astation_mobile
 
+import com.google.crypto.tink.subtle.Base64
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -7,6 +8,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
+import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.WelcomeInfo
@@ -29,7 +31,15 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     private val forgotten: (session: String, process: String) -> Unit = { _, _ -> }) : MobileDecisions {
     companion object {
         /** The host keeps a message while the agent can't take it. A command goes at once or not at all. */
-        fun delivery(features: List<String>, text: String) = "queue".takeIf { "chat.queue" in features && !text.startsWith("/") }
+        fun delivery(features: List<String>, text: String) =
+            "queue".takeIf { "chat.queue" in features && !text.startsWith("/") && !MobileSessionCommands.isInChat(text) }
+
+        fun payload(text: String, files: List<String> = emptyList()): JSONObject =
+            JSONObject().put("text", text).apply { if (files.isNotEmpty()) put("files", JSONArray(files)) }
+
+        /** With a `!` command go what was confirmed and its signature. Neither is ever saved. */
+        fun payload(text: String, command: CredSigned): JSONObject = payload(text).put("command", JSONObject()
+            .put("statement", Base64.encodeToString(command.statement, Base64.NO_WRAP)).put("signature", Base64.encodeToString(command.signature, Base64.NO_WRAP)))
     }
 
     private data class Target(val session: String, val process: String)
@@ -103,26 +113,31 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     /** Sends a prompt, with files the host has, without waiting for its answer: [record] has what came of it. The chat needn't
      * be open, and then [grant] gives its control back. The same request goes again only while it has no answer, or as the
      * answer asks for it. False when it can't go now. */
-    fun submit(session: String, process: String, id: String, text: String, files: List<String>, takeover: Boolean): Boolean {
-        val target = Target(session, process)
+    fun submit(session: String, process: String, id: String, text: String, files: List<String>, takeover: Boolean) =
+        submit(Target(session, process), id, text, payload(text, files), MobilePromptJournal.digest(payload(text, files)), takeover)
+
+    /** Sends a `!` command that its owner confirmed, once. [takeover]: the device whose control of the agent it takes over. */
+    fun run(session: String, process: String, id: String, text: String, command: CredSigned, takeover: MobileController?) =
+        submit(Target(session, process), id, text, payload(text, command), MobilePromptJournal.digest(payload(text)),
+            takeover = false, once = true, holder = takeover)
+
+    private fun submit(target: Target, id: String, text: String, payload: JSONObject, digest: String, takeover: Boolean,
+        once: Boolean = false, holder: MobileController? = journal[id]?.holder): Boolean {
         val held = lease?.takeIf { selection == target && now() < it.expires }
         if (closed || !active() || calls.size >= 64 || "control" !in host.permissions ||
             (held == null && "chat.send_acquire" !in host.features)) return false
-        val payload = JSONObject().put("text", text)
-        if (files.isNotEmpty()) payload.put("files", JSONArray(files))
-        val digest = MobilePromptJournal.digest(payload)
         val previous = journal[id]
         if (previous != null) {
-            if (previous.kind != "prompt" || previous.session != session || previous.process != process || previous.digest != digest) return false
+            if (previous.kind != "prompt" || previous.session != target.session || previous.process != target.process || previous.digest != digest) return false
             if (!previous.goesAgain(takeover)) return true
         }
         val binding = runCatching { binding(target, held?.epoch) }.getOrNull() ?: return false
         val body = JSONObject().put("binding", binding).put("kind", "prompt").put("payload", payload).put("request_id", id)
         delivery(host.features, text)?.let { body.put("deliver", it) }
         if (held == null) body.put("acquire", true)
-        if (held == null && previous?.status == "takeoverRequired") body.put("takeover", true).put("expected_controller",
-            JSONObject().put("controller_session", previous.controller).put("lease_epoch", previous.epoch))
-        try { journal.save((previous ?: journal.newRecord(session, process, digest).copy(id = id))
+        if (held == null && holder != null) body.put("takeover", true).put("expected_controller",
+            JSONObject().put("controller_session", holder.session).put("lease_epoch", holder.epoch))
+        try { journal.save((previous ?: journal.newRecord(target.session, target.process, digest).copy(id = id, once = once))
             .copy(status = "pending", detail = null, controller = null, epoch = null)) }
         catch (failure: Exception) { disconnect(); closeTransport(); return false }
         // Saved, so its receipt can be asked for on another connection.

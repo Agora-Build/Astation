@@ -264,6 +264,11 @@ final class AstationR9Connection {
             }
             items.onChanged = activityChanged
             self.items = items
+            let device = String(info.principal.dropFirst("member:".count))
+            // Before the session client, which asks for receipts at once.
+            commands()?.connected(self, runtime: info.runtimeGen,
+                offered: info.features.contains("host.commands") && info.permissions.contains("control"),
+                manages: membershipLog.member(deviceId: device)?.roles.contains("manage") == true)
             welcomed(.authenticatedWelcome(info))
             if !closed, current() {
                 let carriage = RemoteControlCarriage(log: membershipLog, hostID: context.device,
@@ -279,12 +284,6 @@ final class AstationR9Connection {
             if !closed, current(), let cred = info.cred { reported(cred) }
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
-            if !closed, current() {
-                let device = String(info.principal.dropFirst("member:".count))
-                commands()?.connected(self, runtime: info.runtimeGen,
-                    offered: info.features.contains("host.commands") && info.permissions.contains("control"),
-                    manages: membershipLog.member(deviceId: device)?.roles.contains("manage") == true)
-            }
         case .update(let update):
             // A host held at a change its Atem doesn't know answers so and closes; nothing here asks it again.
             if case .error(_, _, _, let json) = update,
@@ -432,6 +431,9 @@ extension AstationR9Connection: AtemSessionCommandLink {
     func commandsOnRequest() throws -> any CommandRequestProtocol { try ready().commandsOnRequest() }
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
         try ready().commandRunRequest(session: session, text: text)
+    }
+    func chatCommandRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try ready().chatCommandRequest(session: session, text: text)
     }
     func perform(_ operation: RemoteAgentOperation) throws -> String { try ready().perform(operation) }
 }

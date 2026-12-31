@@ -306,7 +306,8 @@ extension ChatFileSender.Message {
     var row: [String: Any] = ["requestId": id, "text": text, "files": files.map(\.presentation), "sent": received,
       "total": total, "canCancel": canCancel, "discussed": discussed]
     switch state {
-    case .sending: row["state"] = reached ? "sending" : "waiting"
+    // A shell command doesn't wait for its host.
+    case .sending: row["state"] = reached || isShell ? "sending" : "waiting"
     case .sent: row["state"] = isKept ? "kept" : "sent"
     case .queued: row["state"] = "queued"
     case .held: row["state"] = "held"

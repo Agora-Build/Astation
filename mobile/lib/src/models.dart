@@ -728,6 +728,16 @@ enum SendingState {
   failed,
 }
 
+final _shellCommand = RegExp(
+  r'^[\s\p{Z}\p{Cf}\u0085\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800'
+  r'\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}]*!',
+  unicode: true,
+);
+
+/// Whether a host takes a message for a `!` command: its first character that
+/// shows something is one. As `isChatCommand` of the apps' client.
+bool isShellCommand(String text) => _shellCommand.hasMatch(text);
+
 /// A message the chat doesn't show yet.
 @immutable
 class SendingMessage {
@@ -769,6 +779,9 @@ class SendingMessage {
 
   /// False once the host may have it, unless it is kept there.
   final bool canCancel;
+
+  /// A `!` command. The owner confirms each try.
+  bool get isCommand => isShellCommand(text);
 
   factory SendingMessage.fromJson(Map<String, Object?> json) => SendingMessage(
     requestId: _string(json, 'requestId'),
@@ -983,6 +996,19 @@ class ChatNote {
   final NoteOutcome outcome;
 }
 
+/// What a `!` command printed, and how it ended where the agent says so.
+@immutable
+class ShellOutput {
+  const ShellOutput(this.text, {this.exitCode});
+  final String text;
+  final int? exitCode;
+
+  factory ShellOutput.fromJson(Map<String, Object?> json) => ShellOutput(
+    _string(json, 'text', empty: true, maximum: 16384),
+    exitCode: json['exitCode'] as int?,
+  );
+}
+
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -996,6 +1022,7 @@ class ChatMessage {
     this.files = const [],
     this.discussed = false,
     this.command = false,
+    this.output,
   });
   final String id;
   final MessageRole role;
@@ -1009,12 +1036,20 @@ class ChatMessage {
   /// A real-time discussion sent it.
   final bool discussed;
 
-  /// A command of the agent's own, such as /compact.
+  /// A command of the agent's own, such as /compact, or a shell command that
+  /// it ran.
   final bool command;
 
   /// [markdown] as people read it: what the agent draws isn't text.
   String get words =>
       role == MessageRole.assistant ? withoutCanvas(markdown) : markdown;
+
+  /// Null while a shell command runs, and when its output isn't known.
+  final ShellOutput? output;
+
+  /// Somebody ran it in the agent with `!`, here or in its terminal.
+  bool get isShell =>
+      role == MessageRole.user && command && markdown.startsWith('!');
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is
@@ -1028,12 +1063,6 @@ class ChatMessage {
     r'|^\[Image: (?:original|source)[^\n]*\]$'
     r'|^</?pasted_content[^>\n]*>$',
     multiLine: true,
-  );
-
-  // What somebody ran in Claude Code's terminal with `!`, and what it printed.
-  // The Mac's twin is `TerminalText.split`.
-  static final _terminal = RegExp(
-    r'\s*<bash-(input|stdout|stderr)>([\s\S]*?)(?:</bash-\1>|(?![\s\S]))',
   );
 
   static String? _field(String note, String name) {
@@ -1057,36 +1086,14 @@ class ChatMessage {
     });
   }
 
-  /// The words its sender wrote, a line for each note that has one and a tool
-  /// for a command it begins with, or null when that leaves nothing.
+  /// The words its sender wrote and a line for each note that has one, or null
+  /// when that leaves nothing.
   ChatMessage? get withoutNotes {
-    if (role != MessageRole.user) return this;
-    final tools = [...this.tools];
-    var start = 0;
-    while (true) {
-      final part = _terminal.matchAsPrefix(markdown, start);
-      if (part == null) break;
-      start = part.end;
-      var detail = part[2]!.trim();
-      if (detail.isEmpty) continue;
-      // Claude Code escapes what a command printed, not the command.
-      if (part[1] != 'input') {
-        detail = detail
-            .replaceAll('&lt;', '<')
-            .replaceAll('&gt;', '>')
-            .replaceAll('&amp;', '&');
-      }
-      final title = switch (part[1]) {
-        'input' => 'Command',
-        'stdout' => 'Output',
-        _ => 'Errors',
-      };
-      tools.add(ToolActivity(title: title, detail: detail));
+    if (role != MessageRole.user || isShell || !_notes.hasMatch(markdown)) {
+      return this;
     }
-    final sent = markdown.substring(start);
-    if (start == 0 && !_notes.hasMatch(sent)) return this;
-    final words = sent.replaceAll(_notes, '').trim();
-    final notes = _notes.allMatches(sent).map(_note).nonNulls.toList();
+    final words = markdown.replaceAll(_notes, '').trim();
+    final notes = _notes.allMatches(markdown).map(_note).nonNulls.toList();
     if (words.isEmpty && tools.isEmpty && notes.isEmpty && files.isEmpty) {
       return null;
     }
@@ -1112,6 +1119,9 @@ class ChatMessage {
     files: _list(json['files'] ?? [], ChatFile.fromJson, maximum: 10),
     discussed: _bool(json, 'discussed'),
     command: json['command'] == true,
+    output: json['output'] == null
+        ? null
+        : ShellOutput.fromJson(_object(json['output'])),
   );
 }
 

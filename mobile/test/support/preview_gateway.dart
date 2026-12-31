@@ -80,12 +80,38 @@ class PreviewCommands implements CommandLink {
     await Future<void>.delayed(Duration.zero);
   }
 
+  /// Why a chat's `!` command can't go, and with [confirm] what comes of it.
+  String? refused;
+  CommandsState? answered;
+  @override
+  Future<String?> askInChat(
+    AgentTarget target,
+    String text, {
+    required String host,
+    required String agent,
+    required bool files,
+    String? again,
+  }) async {
+    calls.add(
+      'ask $agent on $host: $text${files ? ' with files' : ''}'
+      '${again == null ? '' : ' again $again'}',
+    );
+    if (refused != null) return refused;
+    if (asked case final state?) states.add(state);
+    await Future<void>.delayed(Duration.zero);
+    return null;
+  }
+
   @override
   Future<void> confirm(
     CommandQuestion question, {
     required String host,
     required String chat,
-  }) async => calls.add('confirm ${question.id} on $host in $chat');
+  }) async {
+    calls.add('confirm ${question.id} on $host in $chat');
+    if (answered case final state?) states.add(state);
+  }
+
   @override
   Future<void> cancel(String host) async => calls.add('cancel $host');
   @override

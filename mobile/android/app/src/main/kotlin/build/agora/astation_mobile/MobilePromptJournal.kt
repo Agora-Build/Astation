@@ -23,11 +23,15 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
     data class Record(val id: String, val session: String, val process: String, val digest: String,
         val status: String = "pending", val detail: String? = null, val updatedAt: Long? = null,
         val controller: String? = null, val epoch: Long? = null,
-        val kind: String = "prompt", val subject: String? = null) {
+        val kind: String = "prompt", val subject: String? = null,
+        /** A `!` command: the owner confirms each try, so it never goes again by itself. */
+        val once: Boolean = false) {
+        /** The device whose control stopped it. */
+        val holder get() = if (status == "takeoverRequired" && controller != null && epoch != null) MobileController(controller, epoch) else null
         val final get() = status in setOf("completed", "outcome_unknown", "rejected", "refused", "takeoverRequired")
         /** A prompt goes again while it has no answer. After a refusal, only once the files are back or its owner
          * takes over: the host has nothing of it then. */
-        fun goesAgain(takeover: Boolean) = updatedAt == null && when (status) {
+        fun goesAgain(takeover: Boolean) = !once && updatedAt == null && when (status) {
             "pending" -> true
             "takeoverRequired" -> takeover
             "refused" -> detail == "files_not_ready"
@@ -37,7 +41,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             "status" to if (status == "refused" || status == "takeoverRequired") "rejected" else status, "detail" to detail)
         fun json() = JSONObject().put("id", id).put("session", session).put("process", process).put("digest", digest)
             .put("status", status).put("detail", detail).put("updated", updatedAt).put("controller", controller).put("epoch", epoch)
-            .put("kind", kind).put("subject", subject)
+            .put("kind", kind).put("subject", subject).put("once", true.takeIf { once })
     }
 
     private var records = linkedMapOf<String, Record>()
@@ -89,7 +93,8 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
                 val record = Record(row.getString("id"), row.getString("session"), row.getString("process"),
                     row.getString("digest"), row.getString("status"), row.opt("detail") as? String,
                     (row.opt("updated") as? Number)?.toLong(), row.opt("controller") as? String, (row.opt("epoch") as? Number)?.toLong(),
-                    if (row.has("kind")) row.getString("kind") else "prompt", row.opt("subject") as? String)
+                    if (row.has("kind")) row.getString("kind") else "prompt", row.opt("subject") as? String,
+                    once = row.optBoolean("once"))
                 require(MobileHostPairing.uuid(record.id) && MobileHostPairing.uuid(record.process) && MobileDeviceEnrollment.hash(record.digest)
                     && record.session.isNotEmpty() && (record.final || record.status in listOf("pending","accepted","executing"))
                     && when (record.kind) {
@@ -112,8 +117,9 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         persist(next, lastLaunch, record.id)
     }
 
-    /** The host doesn't know these requests, so an answer among them never arrived. A question can be answered again then. */
-    fun neverArrived(ids: List<String>) = ids.mapNotNull(::get).filter { it.kind == "approval" && it.status == "pending" }
+    /** The host doesn't know these requests, so an answer or a `!` command among them never arrived. Its owner can give it
+     * again then. */
+    fun neverArrived(ids: List<String>) = ids.mapNotNull(::get).filter { (it.kind == "approval" || it.once) && it.status == "pending" }
         .forEach { save(it.copy(status = "refused")) }
 
     fun saveLaunch(receipt: MobileLaunchReceipt) {

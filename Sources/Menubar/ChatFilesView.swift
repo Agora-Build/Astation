@@ -347,7 +347,9 @@ private struct WaitingRows: View, Equatable {
         ForEach(rows) { row in
             VStack(alignment: .trailing, spacing: 4) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if row.text.contains(where: { !$0.isWhitespace }) { Text(ChatText.styled(row.text)) }
+                    if row.text.contains(where: { !$0.isWhitespace }) {
+                        Text(AgentChatWire.isShell(row.text) ? AttributedString(row.text) : ChatText.styled(row.text))
+                    }
                     if !row.files.isEmpty { ChatFileRow(files: row.files, host: host) }
                 }
                 .bubble(own: true)

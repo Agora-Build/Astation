@@ -17,7 +17,7 @@ struct ApprovalInboxEntry: Identifiable {
         client.journal.snapshot.requests.last { $0.target == target && $0.approvalID == request.approval_id }
     }
     /// Why the last answer to a question or a plan didn't arrive.
-    var refusal: String? { request.isAsk ? record.flatMap(AskText.refusal) : nil }
+    var refusal: String? { request.isAsk ? record.flatMap { AskText.refusal($0, from: provider.capitalized) } : nil }
     var status: String {
         if let receipt = record?.receipt {
             switch receipt.state {

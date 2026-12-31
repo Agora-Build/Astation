@@ -89,7 +89,8 @@ struct AgentPageView: View {
                             let approvals = approvals
                             if !approvals.isEmpty { ApprovalCards(entries: approvals, inbox: inbox).layoutPriority(1) }
                             Divider()
-                            ChatComposer(terminal: terminal, help: help, files: terminal.files, recall: recall)
+                            ChatComposer(terminal: terminal, help: help, files: terminal.files, recall: recall, commands: commands, host: hostName,
+                                agent: AgentAuthText.provider(opened.kind))
                         }
                     }
                     .padding(.trailing, beside)
@@ -216,11 +217,18 @@ private struct ChatComposer: View {
     @ObservedObject var help: ChatHelp
     @ObservedObject var files: ChatFileBox
     @ObservedObject var recall: ChatRecall
+    @ObservedObject var commands: AtemSessionCommands
+    let host: String
+    let agent: String
 
     var body: some View {
+        let isShell = AtemSessionCommands.chatCommand(terminal.prompt) != nil
         VStack(alignment: .leading, spacing: 6) {
             ChatFileTray(box: files)
             if let walk = recall.walk { WalkLine(walk: walk, stop: recall.stopWalking) }
+            if isShell, files.refusal == nil, commands.isReady, commands.on == true {
+                Text("Shell command on \(host), run by \(agent)").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 ChatFileMenu(box: files, openCanvas: terminal.openCanvas) { [weak terminal] in terminal?.terminalView?.window }
                     .disabled(!terminal.composer.canSend)
@@ -228,7 +236,7 @@ private struct ChatComposer: View {
                     let pasted = ChatFileSource.read(board)
                     files.add(pasted)
                     return !pasted.isEmpty
-                }, press: recall.press, focus: recall.focus)
+                }, press: recall.press, focus: recall.focus, isFixedWidth: isShell)
                 .disabled(!terminal.composer.canSend)
                 .accessibilityLabel("Message")
                 TalkButton(talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend)
@@ -253,6 +261,10 @@ private struct ChatComposer: View {
             terminal.boxTakesKeyboard = false
             recall.focusBox()
         }
+        .sheet(item: Binding(get: { commands.question?.isInChat == true ? commands.question : nil }, set: { if $0 == nil { commands.cancelQuestion() } })) {
+            CommandSheet(commands: commands, question: $0, host: host)
+        }
+        .onDisappear { if commands.question?.isInChat == true { commands.cancelQuestion() } }
         .overlay(alignment: .topLeading) {
             if !recall.offered.isEmpty, terminal.composer.canSend {
                 // Above the line, over the chat.

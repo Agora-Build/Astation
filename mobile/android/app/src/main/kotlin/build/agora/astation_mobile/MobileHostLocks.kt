@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.atem_client_ffi.AtemException
 import uniffi.atem_client_ffi.CredCause
 import uniffi.atem_client_ffi.CredConfirmation
@@ -82,6 +83,8 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
 
     private val creds = mutableMapOf<String, CredState>()
     private val seen = mutableMapOf<String, Newest>()
+    /** Hosts this phone is locking by itself now. */
+    private val locking = mutableSetOf<String>()
 
     /** The state [host] last reported. The lock statement never stands in for it. */
     fun cred(host: String): CredState? = creds[host]
@@ -181,15 +184,18 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
      * conflict someone may be unlocking the host.
      */
     suspend fun lockByItself(host: String, copy: Boolean = false, allowed: (Newest) -> Boolean = { true }): Boolean {
-        val log = env.log()
-        val newest = if (copy) {
-            val link = station.hostLink(scope.genesis, host)
-            if (!link.copies) return false
-            check(host, link.lock, log)
-        } else newest(host, log)
-        return write(host, log, newest, { false }, env::sign, tries = 1) {
-            if (it.locked || !allowed(it)) null else byHand(it)
-        }
+        if (!locking.add(host)) return false
+        try {
+            val log = env.log()
+            val newest = if (copy) {
+                val link = station.hostLink(scope.genesis, host)
+                if (!link.copies) return false
+                check(host, link.lock, log)
+            } else newest(host, log)
+            return write(host, log, newest, { false }, env::sign, tries = 1) {
+                if (it.locked || !allowed(it)) null else byHand(it)
+            }
+        } finally { locking.remove(host) }
     }
 
     /** [confirm] runs only when the core asks for the owner's fresh confirmation: always to switch it on. */
@@ -201,8 +207,10 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
     }
 
     /** A person's unlock, under the confirmation they just gave: a statement that locks the host, or whose signer is
-     * gone, is cleared first, and [grant] waits until the Station has that. */
+     * gone, is cleared first, and [grant] waits until the Station has that. A lock this phone is setting by itself comes
+     * first: stored after the unlock, it would lock the host again. */
     suspend fun unlock(host: String, grant: () -> Unit) {
+        withTimeoutOrNull(5_000) { while (host in locking) delay(100) }
         val log = env.log()
         write(host, log, newest(host, log), { true }, env::sign) {
             if (it.locked || it.signerGone) false to it.auto else null

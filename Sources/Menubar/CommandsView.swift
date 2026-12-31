@@ -37,7 +37,7 @@ struct CommandsView: View {
         }
         .onAppear { commands.show(session) }
         .onDisappear { commands.hide(session) }
-        .sheet(item: Binding(get: { commands.question?.run == nil ? nil : commands.question }, set: { if $0 == nil { commands.cancelQuestion() } })) {
+        .sheet(item: Binding(get: { commands.question?.run == nil || commands.question?.isInChat == true ? nil : commands.question }, set: { if $0 == nil { commands.cancelQuestion() } })) {
             CommandSheet(commands: commands, question: $0, host: host)
         }
     }
@@ -165,6 +165,11 @@ struct CommandSheet: View {
                 }
                 .padding(.vertical, 9)
             }
+            if let more = question.run == nil ? RunCommandsRow.integrations : question.agentsPart {
+                Text(more).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(EdgeInsets(top: text == nil ? 6 : 0, leading: 0, bottom: 6, trailing: 0))
+            }
             VStack(spacing: 7) {
                 Button { Task { await commands.confirm(question) } } label: { Text("Touch ID").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -186,12 +191,14 @@ struct RunCommandsRow: View {
     @ObservedObject var commands: AtemSessionCommands
     let host: String
 
+    static let integrations = "Integrations with all five permissions can then also run commands with ! in a chat, without asking you each time."
+
     var body: some View {
         if commands.isReady, commands.manages {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Run Commands").fontWeight(.semibold)
-                    Text("Adds a CMD tab to this host’s agents. Every command asks for Touch ID.")
+                    Text("Adds a CMD tab to this host’s agents. Each command you run asks for Touch ID. " + Self.integrations)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let note = commands.switchNote { Text(note).font(.caption).foregroundStyle(.red) }
                 }

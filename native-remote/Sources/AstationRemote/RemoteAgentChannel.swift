@@ -293,6 +293,11 @@ public final class RemoteAgentChannel {
         try commanding().commandRunRequest(session: session, text: text, now: clock())
     }
 
+    /// The same for the prompt `text`, which begins with `!`, in the session's chat.
+    public func chatCommandRequest(session: String, text: String) throws -> any CommandRequestProtocol {
+        try commanding().chatCommandRequest(session: session, text: text, now: clock())
+    }
+
     private func commanding() throws -> RemoteChannelCore {
         checkDeadline()
         guard phase == .ready else { throw RemoteChannelError.notReady }
@@ -355,6 +360,7 @@ protocol RemoteChannelCore: AnyObject {
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing
     func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol
     func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol
+    func chatCommandRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol
     func disconnect()
 }
 
@@ -363,6 +369,7 @@ extension RemoteChannelCore {
     var welcomeFeatures: [String]? { nil }
     func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
     func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+    func chatCommandRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
 }
 
 @MainActor
@@ -393,6 +400,9 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
     func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { try connection.commandsOnRequest(log: log, nowMs: now) }
     func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
         try connection.commandRunRequest(log: log, sessionId: session, text: text, nowMs: now)
+    }
+    func chatCommandRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        try connection.chatCommandRequest(log: log, sessionId: session, text: text, nowMs: now)
     }
     func disconnect() { connection.disconnect() }
 

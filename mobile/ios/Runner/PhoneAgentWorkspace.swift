@@ -775,6 +775,15 @@ final class PhoneAgentWorkspace {
     files.send(text, files: picked, to: target, through: sessionClient)
   }
 
+  /// The chat that a `!` command is for. What is in the way, the command's own question says.
+  func commandChat(_ input: [String: Any], host name: String) -> AtemSessionCommands.Chat {
+    let session = input["session"] as? String ?? ""
+    let target = AtemSessionTarget(account_id: host.account_id, atem_device_id: host.atem_device_id, host_trust_gen: host.host_trust_gen,
+      session_id: session, process_gen: input["processGeneration"] as? String ?? "")
+    return .init(target: target, client: online ? sessionClient : nil, sender: files, host: name,
+      hasTask: tasks.presentation(session: session, device: deviceID).contains { $0["status"] as? String == "working" })
+  }
+
   private func canSend(to target: AtemSessionTarget) throws -> Bool {
     guard let client = sessionClient, welcome?.permissions.contains("control") == true, client.hasChat(target) else { return false }
     // A locked phone can't read its device list, and so hasn't changed it.
@@ -1038,9 +1047,11 @@ final class PhoneAgentWorkspace {
         ["title": String(decoding: ($0.name ?? $0.tool ?? "Approval").utf8.prefix(4096), as: UTF8.self),
          "detail": String(decoding: ($0.summary ?? "").utf8.prefix(4096), as: UTF8.self)]
       }
-      return ["id": id, "role": role, "createdAt": dates.string(from: date),
+      var row: [String: Any] = ["id": id, "role": role, "createdAt": dates.string(from: date),
         "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools, "asks": Array(asks),
         "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId), "command": message.command == true]
+      row["output"] = parts.lazy.compactMap(\.output).first
+      return row
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     let failed = snapshot.closed || snapshot.error != nil
@@ -1089,6 +1100,14 @@ extension AgentChatPart {
       return row
     }
     return ask
+  }
+
+  /// What a `!` command printed.
+  var output: [String: Any]? {
+    guard kind == "output" else { return nil }
+    var output: [String: Any] = ["text": text ?? ""]
+    output["exitCode"] = exit_code
+    return output
   }
 }
 

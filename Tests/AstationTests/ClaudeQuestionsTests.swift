@@ -124,9 +124,11 @@ final class ClaudeQuestionWireTests: XCTestCase {
     }
 
     func testTheHostsRefusalsHaveOurWords() {
-        func words(_ detail: String?, _ code: String = "invalid_request") -> String {
-            AtemApprovalAnswer.words(for: AtemSessionRefusal(code: code, detail: detail))
+        func words(_ detail: String?, _ code: String = "invalid_request", from agent: String = "Claude") -> String {
+            AtemApprovalAnswer.words(for: AtemSessionRefusal(code: code, detail: detail), from: agent)
         }
+        XCTAssertEqual(words(nil, from: "Codex"), "Codex couldn’t take this answer. Try again.")
+        XCTAssertEqual(words(nil, "stale_target", from: "Codex"), "Codex no longer waits for this answer.")
         XCTAssertEqual(words("own words need the prompt permission"), "This device can’t send your own words. Choose one of the answers.")
         XCTAssertEqual(words("the approval is gone", "stale_target"), "Claude no longer waits for this answer.")
         for detail in ["one answer for each question", "a question has no answer"] { XCTAssertEqual(words(detail), "Answer every question first.") }

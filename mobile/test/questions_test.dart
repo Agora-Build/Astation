@@ -503,6 +503,19 @@ void main() {
     await close(tester, gateway);
   });
 
+  test('the words are about the agent that asks', () {
+    expect(askLabel(_two, 'codex'), 'Codex asks two things');
+    expect(askLabel(_one, null), 'The agent asks');
+    expect(
+      askRefusal(null, 'codex'),
+      'Codex couldn’t take this answer. Try again.',
+    );
+    expect(
+      askRefusal('stale_target', null),
+      'The agent no longer waits for this answer.',
+    );
+  });
+
   testWidgets('a refusal has its own words', (tester) async {
     for (final (detail, line) in const [
       (

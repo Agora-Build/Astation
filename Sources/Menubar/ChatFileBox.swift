@@ -13,6 +13,8 @@ final class ChatFileBox: NSObject, ObservableObject {
     /// Another chat has another one, and gets no file that was on its way to the last.
     private var chat = UUID()
     private var last: Task<Void, Never>?
+    /// Why the `!` command in the box can't go. It leaves with the next change of the text.
+    private(set) var refusal: String?
     private var photosFor: UUID?
 
     static let tooMany = "A message can have up to \(ChatFileDraft.maximumFiles) files."
@@ -59,7 +61,27 @@ final class ChatFileBox: NSObject, ObservableObject {
     /// Another chat, or none.
     func reset() {
         drafts.forEach { $0.removeCopy() }
-        (drafts, notes, reading, last, chat) = ([], [], 0, nil, UUID())
+        (drafts, notes, reading, last, chat, refusal) = ([], [], 0, nil, UUID(), nil)
+    }
+
+    func textChanged() {
+        guard let refusal else { return }
+        notes.removeAll { $0 == refusal }
+        self.refusal = nil
+    }
+
+    /// Asks the owner for the `!` command in the box. Until it is sent, everything stays there.
+    @MainActor func run(_ command: String, _ commands: AtemSessionCommands, in chat: AtemSessionCommands.Chat, hasDrawing: Bool = false) {
+        let typed = prompt.wrappedValue
+        (notes, refusal) = ([], nil)
+        commands.askInChat(command, hasFiles: hasDrawing || !drafts.isEmpty, in: chat) { [weak self, open = self.chat] outcome in
+            guard let self, self.chat == open else { return }
+            switch outcome {
+            case .sent: if prompt.wrappedValue == typed { prompt.wrappedValue = "" }
+            case .cancelled: break
+            case .refused(let why): (notes, refusal) = ([why], why)
+            }
+        }
     }
 
     /// The text it sent, nil when it sent nothing. The canvas goes after the files.

@@ -1006,6 +1006,26 @@ void main() {
       await close(tester, gateway);
     });
 
+    testWidgets('says what integrations can do then', (tester) async {
+      const words =
+          'Integrations with all five permissions can then also run commands '
+          'with ! in a chat, without asking you each time.';
+      final gateway = await host(tester, _genie);
+      await say(tester, gateway, host: _off);
+      expect(find.textContaining(words), findsOneWidget);
+      gateway.commands.asked = CommandsState(
+        hosts: const {_genie: _off},
+        question: _question('q', null),
+      );
+      await tester.tap(find.byKey(const ValueKey('run-commands')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('command-note'))).data,
+        words,
+      );
+      await close(tester, gateway);
+    });
+
     testWidgets('says why it didn’t change', (tester) async {
       final gateway = await host(tester, _genie);
       await say(
@@ -1031,7 +1051,7 @@ void main() {
         final gateway = await host(tester, _genie);
         await say(tester, gateway, host: _off);
         expect(
-          find.textContaining('Every command asks for $words.'),
+          find.textContaining('Each command you run asks for $words.'),
           findsOneWidget,
         );
         await close(tester, gateway);

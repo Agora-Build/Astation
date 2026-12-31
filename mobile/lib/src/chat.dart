@@ -15,6 +15,7 @@ import 'canvas_blocks.dart';
 import 'canvas_card.dart';
 import 'canvas_page.dart';
 import 'chat_files.dart';
+import 'commands.dart';
 import 'commands_page.dart';
 import 'controller.dart';
 import 'discussion.dart';
@@ -641,8 +642,36 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 };
                               },
                             ),
+                          if (!taskMode)
+                            ValueListenableBuilder(
+                              valueListenable: _draft,
+                              builder: (context, draft, _) =>
+                                  isShellCommand(draft.text) &&
+                                      controller.commandNote(agent.target) ==
+                                          null &&
+                                      controller.commands.runsInChat(
+                                        agent.target,
+                                      )
+                                  ? Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        6,
+                                        0,
+                                        6,
+                                        8,
+                                      ),
+                                      child: Text(
+                                        'Shell command on '
+                                        '${controller.hostName(agent.target.host)}, '
+                                        'run by ${providerName(agent.provider)}',
+                                        key: const ValueKey('shell-line'),
+                                        style: smallText,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
                           MessageBox(
                             fieldKey: const ValueKey('message-composer'),
+                            takesShell: !taskMode,
                             controller: _draft,
                             focusNode: _typing,
                             scroll: _boxScroll,
@@ -923,7 +952,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (ChatCommand.of(original) case final command?) {
       return _open(target, command);
     }
-    if (!await controller.send(target)) return;
+    final page = context;
+    final sent = await controller.send(
+      target,
+      confirm: (asked) => _confirmInChat(page, controller, target, asked),
+    );
+    if (!sent) return;
     if (mounted &&
         controller.selected == target &&
         _draft.text == original &&
@@ -931,6 +965,27 @@ class _ConversationPaneState extends State<ConversationPane> {
       _draft.clear();
     }
   }
+}
+
+/// Asks the owner about a chat's `!` command.
+Future<void> _confirmInChat(
+  BuildContext context,
+  WorkspaceController controller,
+  AgentTarget target,
+  CommandQuestion asked,
+) {
+  if (!context.mounted) {
+    controller.commands.cancel(asked);
+    return Future.value();
+  }
+  FocusManager.instance.primaryFocus?.unfocus();
+  return showCommandQuestion(
+    context,
+    controller,
+    asked,
+    target: target,
+    inChat: true,
+  );
 }
 
 /// Stands in place of the box while the chat's host is away. The host comes
@@ -1032,6 +1087,7 @@ class MessageBox extends StatelessWidget {
     required this.buttons,
     this.maxLength,
     this.isCommand = false,
+    this.takesShell = false,
     this.enabled = true,
     this.onChanged,
     this.leading,
@@ -1049,6 +1105,9 @@ class MessageBox extends StatelessWidget {
 
   /// The words go to a shell exactly as they are typed.
   final bool isCommand;
+
+  /// What begins with `!` goes to a shell too.
+  final bool takesShell;
   final bool enabled;
   final ValueChanged<String>? onChanged;
   final Widget? leading;
@@ -1103,7 +1162,13 @@ class MessageBox extends StatelessWidget {
                 final scroll? => BoxSwipe(
                   scroll: scroll,
                   onSwipe: enabled && listening == null ? onSwipe : null,
-                  child: _field(),
+                  child: takesShell
+                      ? ValueListenableBuilder(
+                          valueListenable: controller,
+                          builder: (_, value, _) =>
+                              _field(isShell: isShellCommand(value.text)),
+                        )
+                      : _field(),
                 ),
                 null => _field(),
               },
@@ -1123,7 +1188,7 @@ class MessageBox extends StatelessWidget {
     ),
   );
 
-  Widget _field() => Padding(
+  Widget _field({bool isShell = false}) => Padding(
     // One line is as tall as the send button's 48 px target, so it
     // centers on the button.
     padding: listening == null
@@ -1148,8 +1213,13 @@ class MessageBox extends StatelessWidget {
       autocorrect: !isCommand,
       enableSuggestions: !isCommand,
       enableIMEPersonalizedLearning: !isCommand,
-      smartDashesType: isCommand ? SmartDashesType.disabled : null,
-      smartQuotesType: isCommand ? SmartQuotesType.disabled : null,
+      // They can't change while one types, so no box a `!` command goes in has them.
+      smartDashesType: isCommand || takesShell
+          ? SmartDashesType.disabled
+          : null,
+      smartQuotesType: isCommand || takesShell
+          ? SmartQuotesType.disabled
+          : null,
       contextMenuBuilder: (_, field) => PasteMenu(
         field,
         canPaste: () async => onPasteFiles != null && await canPasteFiles!(),
@@ -1166,7 +1236,7 @@ class MessageBox extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         counterText: '',
       ),
-      style: isCommand ? command : _words,
+      style: isCommand || isShell ? command : _words,
     ),
   );
 }
@@ -2062,25 +2132,20 @@ class MessageView extends StatelessWidget {
     );
   }
 
-  /// Claude Code's own notes as lines, what was run in its terminal, then what
-  /// the owner or another agent sent this one.
+  /// Claude Code's own notes as lines, then what the owner or another agent
+  /// sent this one, or somebody ran in it.
   Widget _sent(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (message.command) _command(context),
-      for (final note in message.notes) _NoteLine(note, message.createdAt),
-      if (message.tools.isNotEmpty)
+      if (message.isShell)
         Padding(
-          padding: EdgeInsets.only(bottom: _toolsBelow ? 0 : 22),
-          child: _Terminal(
-            message.tools,
-            above: _toolsAbove,
-            below: _toolsBelow,
-          ),
-        ),
-      if (!message.command &&
-          (!_wordless(message) ||
-              message.notes.isEmpty && message.tools.isEmpty))
+          padding: const EdgeInsets.only(bottom: 22),
+          child: _Terminal(message, running: writing),
+        )
+      else if (message.command)
+        _command(context),
+      for (final note in message.notes) _NoteLine(note, message.createdAt),
+      if (!message.command && (!_wordless(message) || message.notes.isEmpty))
         _bubble(context),
     ],
   );
@@ -2316,17 +2381,20 @@ class _SendingMessage extends StatelessWidget {
         agent: provider.isEmpty ? 'The agent' : providerName(provider),
         arrived: _time(context, controller.arrivedAt(message)),
         onCancel: () => controller.cancelFiles(target, message),
-        onRetry: ({required takeover}) =>
-            controller.retryFiles(message, takeover: takeover),
+        onRetry: ({required takeover}) => message.isCommand
+            ? controller.runCommand(
+                target,
+                message.text,
+                again: message.requestId,
+                confirm: (asked) =>
+                    _confirmInChat(context, controller, target, asked),
+              )
+            : controller.retryFiles(message, takeover: takeover),
         onAnyway: () => controller.sendAnyway(target),
       ),
-      child: _bubbleBody(
-        context,
-        controller,
-        message.text,
-        message.files,
-        host,
-      ),
+      child: message.isCommand
+          ? Text(message.text, style: MessageBox.command)
+          : _bubbleBody(context, controller, message.text, message.files, host),
     );
   }
 }
@@ -3098,13 +3166,14 @@ class _ToolRowState extends State<_ToolRow> {
   }
 }
 
-/// What somebody ran in the agent's terminal, as a terminal shows it: the
-/// command, then what it printed. Claude Code writes the two as messages of
-/// their own, so the one [above] and the one [below] share its card.
+/// What somebody ran in the agent with `!`, as a terminal shows it: the
+/// command, then what it printed.
 class _Terminal extends StatelessWidget {
-  const _Terminal(this.lines, {required this.above, required this.below});
-  final List<ToolActivity> lines;
-  final bool above, below;
+  const _Terminal(this.message, {required this.running});
+  final ChatMessage message;
+
+  /// Unless its output is there already.
+  final bool running;
 
   static const _text = TextStyle(
     fontFamily: 'PlexMono',
@@ -3113,59 +3182,79 @@ class _Terminal extends StatelessWidget {
     color: Color(0xFFF1F3EC),
   );
   static const _prompt = Color(0xFFA3C585);
+  static const _quiet = Color(0xFFBCC5B6);
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.fromLTRB(14, above ? 0 : 12, 14, below ? 6 : 13),
-    decoration: BoxDecoration(
-      color: AppColors.ink,
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(above ? 0 : 14),
-        bottom: Radius.circular(below ? 0 : 14),
+  Widget build(BuildContext context) {
+    final output = message.output;
+    // Not its line breaks at the ends. Spaces at the start may line it up.
+    final printed = CommandOutput.columns(
+      output?.text.replaceAll(RegExp(r'^\n+|\n+$'), '') ?? '',
+    );
+    final isBlank = printed.trim().isEmpty;
+    final code = output?.exitCode ?? 0;
+    final state = output == null && running
+        ? 'Running'
+        : code != 0
+        ? 'Exit $code'
+        : null;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 13),
+      decoration: BoxDecoration(
+        color: AppColors.ink,
+        borderRadius: BorderRadius.circular(14),
       ),
-    ),
-    child: SelectionArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 6,
-        children: [
-          for (final line in lines)
-            if (line.title == 'Command')
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // The arrow itself, not its square, starts the line.
-                  Transform.translate(
-                    offset: const Offset(-6, 0),
-                    child: const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 19,
-                      color: _prompt,
-                      semanticLabel: 'Command',
-                    ),
+      child: SelectionArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // The arrow itself, not its square, starts the line.
+                Transform.translate(
+                  offset: const Offset(-6, 0),
+                  child: const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 19,
+                    color: _prompt,
+                    semanticLabel: 'Command',
                   ),
-                  Expanded(
-                    child: Text(
-                      line.detail,
-                      style: _text.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              )
-            else
-              _Printed(
-                line.detail,
-                style: _text.copyWith(
-                  color: line.title == 'Errors'
-                      ? const Color(0xFFF2A79D)
-                      : const Color(0xFFBCC5B6),
                 ),
+                Expanded(
+                  child: Text(
+                    message.markdown.substring(1).trimLeft(),
+                    style: _text.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (state != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 10),
+                    child: Text(
+                      state,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.5625,
+                        color: code != 0 ? const Color(0xFFF2A79D) : _quiet,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (output != null)
+              _Printed(
+                isBlank ? 'No output' : printed,
+                style: isBlank
+                    ? const TextStyle(fontSize: 12.5, color: _quiet)
+                    : _text.copyWith(color: _quiet),
                 button: _prompt,
               ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// What a command printed. Much of it starts folded.

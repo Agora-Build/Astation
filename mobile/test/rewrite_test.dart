@@ -153,6 +153,8 @@ void main() {
     expect(polish, findsNothing);
     await type(tester, '/compact');
     expect(polish, findsNothing, reason: 'a command stays as it is');
+    await type(tester, '!ls');
+    expect(polish, findsNothing);
     await type(tester, '嗯，看一下 log。');
     expect(polish, findsOneWidget);
     expect(enabled(tester, back), isFalse);

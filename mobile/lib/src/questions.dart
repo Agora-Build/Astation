@@ -67,11 +67,12 @@ String askTitle(Ask ask) => switch (ask.plan) {
   null => ask.questions.first.text,
 };
 
+String _named(String? provider, {String unknown = 'The agent'}) =>
+    provider == null || provider.isEmpty ? unknown : providerName(provider);
+
 /// "Claude asks two things"
 String askLabel(Ask ask, String? provider) {
-  final name = provider == null || provider.isEmpty
-      ? 'The agent'
-      : providerName(provider);
+  final name = _named(provider);
   return ask.plan != null
       ? '$name has a plan'
       : '$name asks${switch (ask.questions.length) {
@@ -95,17 +96,17 @@ TextDirection _direction(String text) =>
     ? TextDirection.rtl
     : TextDirection.ltr;
 
-/// Why Claude has no answer, by what the host says. The Mac has the same words.
-String _refusal(String? detail) => switch (detail) {
+/// Why the agent has no answer, by what the host says. The Mac has the same words.
+String askRefusal(String? detail, String? provider) => switch (detail) {
   'own words need the prompt permission' =>
     'This device can’t send your own words. Choose one of the answers.',
-  'stale_target' => 'Claude no longer waits for this answer.',
+  'stale_target' => '${_named(provider)} no longer waits for this answer.',
   'one answer for each question' ||
   'a question has no answer' => 'Answer every question first.',
   'the text is over 2048 bytes' => _tooLong,
   'the text has a control character' =>
     'This text has hidden control characters, so it can’t be sent.',
-  _ => 'Claude couldn’t take this answer. Try again.',
+  _ => '${_named(provider)} couldn’t take this answer. Try again.',
 };
 
 const _tooLong = 'This text is too long. It can have up to 2 KB.';
@@ -139,6 +140,8 @@ class _QuestionCardState extends State<QuestionCard> {
   /// The host has an answer, or there can't be one.
   bool get _locked =>
       _sending || !_request.canAnswer || !_request.isPending(_controller.now());
+
+  String? get _provider => _controller.agent(_request.target)?.provider;
 
   bool get _canWrite => _controller.agent(_request.target)?.canControl == true;
 
@@ -208,10 +211,7 @@ class _QuestionCardState extends State<QuestionCard> {
               askIcon(_ask),
               _locked && !refused && receipt != null
                   ? receipt.label
-                  : askLabel(
-                      _ask,
-                      _controller.agent(_request.target)?.provider,
-                    ),
+                  : askLabel(_ask, _provider),
             ),
             if (_ask.plan case final plan?)
               ..._plan(plan)
@@ -222,7 +222,7 @@ class _QuestionCardState extends State<QuestionCard> {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  _refusal(receipt!.detail),
+                  askRefusal(receipt!.detail, _provider),
                   style: const TextStyle(fontSize: 12.5, color: _problem),
                 ),
               ),
@@ -298,7 +298,8 @@ class _QuestionCardState extends State<QuestionCard> {
         padding: const EdgeInsets.only(top: 8),
         child: _WordsBox(
           _draft.change,
-          hint: 'What should Claude change?',
+          hint:
+              'What should ${_named(_provider, unknown: 'the agent')} change?',
           enabled: !_locked,
           takesKeyboard: _opened == 0,
           onChanged: (words) => setState(() => _draft.change = words),

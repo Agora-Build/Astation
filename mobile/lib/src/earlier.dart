@@ -516,7 +516,9 @@ class Earlier extends ChangeNotifier {
     if (message.role == MessageRole.assistant) {
       return (message.words, WrittenBy.agent);
     }
-    if (message.role != MessageRole.user) return (null, WrittenBy.other);
+    if (message.role != MessageRole.user || message.isShell) {
+      return (null, WrittenBy.other);
+    }
     final framed = FramedPrompt.parse(message.markdown);
     if (framed == null) {
       // Atem's own words, such as a task's result, start with its tag too.

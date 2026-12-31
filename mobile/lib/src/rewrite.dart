@@ -111,6 +111,7 @@ class Rewriter extends ChangeNotifier {
     return (polishes || translates) &&
         text.isNotEmpty &&
         !text.startsWith('/') &&
+        !isShellCommand(text) &&
         _controller.voice.listeningIn != target;
   }
 

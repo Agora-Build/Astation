@@ -8,20 +8,29 @@ import Foundation
 protocol AtemSessionCommandLink: AnyObject {
     func commandsOnRequest() throws -> any CommandRequestProtocol
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol
+    func chatCommandRequest(session: String, text: String) throws -> any CommandRequestProtocol
     /// The sent request's ID.
     func perform(_ operation: RemoteAgentOperation) throws -> String
 }
 
-/// The shell commands of one host's sessions: the switch, the runs with their output, and what is typed. Kept over a new
-/// connection and in memory only: no command, no output and nothing typed goes to the disk, the log or the Station.
+/// The shell commands of one host's sessions: the switch, the runs with their output, what is typed, and the owner's yes to
+/// a `!` command of an agent's chat. Kept over a new connection and in memory only: no command, no output and nothing typed
+/// goes to the disk, the log or the Station.
 @MainActor
 final class AtemSessionCommands: ObservableObject {
     /// What the owner reads before Touch ID or Face ID. It has the text that is signed, not the one in the box.
     struct Question: Identifiable {
         let id = UUID()
         fileprivate let statement: CommandStatement
+        fileprivate var asked: AskedInChat?
         /// nil: turn commands on.
         var run: CommandRunStatement? { statement.run }
+        /// It is for the agent's chat, and not for the CMD tab.
+        var isInChat: Bool { asked != nil }
+        /// What the agent does with a command of its chat.
+        var agentsPart: String? {
+            asked.map { $0.chat.provider == "codex" ? "Codex runs it. It keeps the output for your next message." : "\($0.chat.agent) runs it and reads the output." }
+        }
 
         /// The start of the command, for the system's own window.
         var start: String {
@@ -42,6 +51,40 @@ final class AtemSessionCommands: ObservableObject {
                  statement.run?.processGen, statement.run?.text].map { $0.map { Data($0.utf8) } }
             }
             return parts(statement) == parts(other)
+        }
+    }
+
+    /// The chat a `!` command is for, as the app has it now.
+    struct Chat {
+        let target: AtemSessionTarget
+        /// nil: its host is away.
+        let client: AtemSessionClient?
+        let sender: ChatFileSender
+        /// The host's name.
+        let host: String
+        /// An Atem task runs in the agent.
+        var hasTask = false
+
+        fileprivate var provider: String { client?.registry[target.session_id]?.provider ?? "" }
+        var agent: String { ["claude": "Claude", "codex": "Codex"][provider] ?? (provider.isEmpty ? "the agent" : provider) }
+    }
+    enum ChatOutcome: Equatable {
+        /// It is a message of the chat now.
+        case sent
+        /// The owner said no.
+        case cancelled
+        /// Nothing was sent, and why.
+        case refused(String)
+    }
+    fileprivate struct AskedInChat {
+        let chat: Chat
+        /// The message that is tried again.
+        let again: String?
+        let done: (ChatOutcome) -> Void
+
+        @MainActor func end(_ outcome: ChatOutcome) {
+            if let again, case .refused(let why) = outcome { chat.sender.notRun(again, why) }
+            done(outcome)
         }
     }
 
@@ -119,6 +162,7 @@ final class AtemSessionCommands: ObservableObject {
     @Published private var pages: [String: Page] = [:]
 
     private weak var link: AtemSessionCommandLink?
+    private var isOffered = false
     private var connection = UUID()
     private var runtime = ""
     private var pending: [String: Pending] = [:]
@@ -145,8 +189,12 @@ final class AtemSessionCommands: ObservableObject {
         self.link = link
         self.runtime = runtime
         self.manages = manages
+        isOffered = offered
         connection = UUID()
-        if !offered { on = nil }
+        guard offered else { on = nil; return }
+        // The host ends this device's older connections when it reads this. What they sent and it doesn't know by then never
+        // ran, so it goes out before anything asks for receipts.
+        if let id = try? link.perform(.commandOpen(session: nil)) { pending[id] = .open(nil) }
     }
 
     /// `old`: only if it is still the one in use.
@@ -156,10 +204,7 @@ final class AtemSessionCommands: ObservableObject {
         opened = nil
         pending = [:]
         isReady = false
-        if let question {
-            if let run = question.run { pages[run.sessionId]?.note = Self.lost } else { switchNote = Self.lostNow }
-            self.question = nil
-        }
+        if let question { end(question, question.run == nil ? Self.lostNow : Self.lost) }
         if isChanging { isChanging = false; switchNote = Self.lostNow }
         for id in pages.keys {
             pages[id]?.isListed = false
@@ -180,7 +225,10 @@ final class AtemSessionCommands: ObservableObject {
             if let re, pending.removeValue(forKey: re) == .set { isChanging = false }
             guard link != nil else { return }
             (self.on, isReady) = (on, true)
-            if let question, on == (question.run == nil) { self.question = nil }
+            if let question, on == (question.run == nil) {
+                self.question = nil
+                question.asked?.end(.refused(Self.reason("", "commands are off on this host")))
+            }
             if !on {
                 opened = nil
                 for id in pages.keys { pages[id]?.isListed = false }
@@ -284,6 +332,10 @@ final class AtemSessionCommands: ObservableObject {
         return problem == .otherSpace ? nil : problem
     }
 
+    private static func plain(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .spaceSeparator ? " " : $0 }))
+    }
+
     /// The line under the box: why Run is off, or why the last command didn't run.
     func hint(_ session: String, host: String) -> String? {
         let page = page(session)
@@ -298,7 +350,7 @@ final class AtemSessionCommands: ObservableObject {
         guard canRun(session), let link else { return }
         let draft = page(session).draft
         if commandTextProblem(text: draft) == .otherSpace {
-            pages[session]?.draft = String(String.UnicodeScalarView(draft.unicodeScalars.map { $0.properties.generalCategory == .spaceSeparator ? " " : $0 }))
+            pages[session]?.draft = Self.plain(draft)
             guard canRun(session) else { return }
         }
         do {
@@ -308,23 +360,59 @@ final class AtemSessionCommands: ObservableObject {
         } catch { pages[session]?.note = Self.reason(error) }
     }
 
-    func cancelQuestion() { if !isConfirming { question = nil } }
+    func cancelQuestion() {
+        guard !isConfirming, let question else { return }
+        self.question = nil
+        question.asked?.end(.cancelled)
+    }
+
+    /// The question is over. `why`: nothing was sent.
+    private func end(_ asked: Question, _ why: String?) {
+        question = nil
+        if let chat = asked.asked { chat.end(why.map(ChatOutcome.refused) ?? .cancelled) }
+        else if let run = asked.run { pages[run.sessionId]?.note = why }
+        else { switchNote = why }
+    }
 
     /// Touch ID or Face ID, and then the signed statement goes to the host. A no sends nothing. The host takes a statement
     /// for five minutes, and the owner may have read for longer: a new one is signed, when it says what the owner read.
     func confirm(_ asked: Question) async {
         guard !isConfirming, question?.id == asked.id else { return }
-        let note: String?
         isConfirming = true
         do {
-            guard let link else { throw RemoteChannelError.notReady }
-            let request = try asked.run.map { try link.commandRunRequest(session: $0.sessionId, text: $0.text) } ?? link.commandsOnRequest()
-            let statement = request.statement()
-            guard asked.fits(statement) else { throw asked.run == nil ? RemoteChannelError.staleLink : AnotherProcess() }
-            let signature = try await sign(request.signRequest(), asked)
+            let ready = try prepared(asked)
+            guard asked.fits(ready.statement) else { throw asked.run == nil ? RemoteChannelError.staleLink : AnotherProcess() }
+            let signature = try await sign(ready.request, asked)
             isConfirming = false
             // Its statement fits the connection it was made for and no other.
             guard question?.id == asked.id else { return }
+            try ready.send(signature)
+            question = nil
+            if let chat = asked.asked { chat.end(.sent) }
+            else if let run = asked.run { pages[run.sessionId]?.note = nil }
+            else { switchNote = nil }
+        } catch {
+            isConfirming = false
+            guard question?.id == asked.id else { return }
+            end(asked, error is CancellationError ? nil : Self.reason(error, inChat: asked.isInChat))
+        }
+    }
+
+    /// The statement that is signed, and what sends it then.
+    private func prepared(_ asked: Question) throws -> (statement: CommandStatement, request: SignRequest, send: (Data) throws -> Void) {
+        guard let link else { throw RemoteChannelError.notReady }
+        if let chat = asked.asked, let text = asked.run?.text {
+            let target = chat.chat.target, request = try link.chatCommandRequest(session: target.session_id, text: text)
+            let statement = request.statement()
+            return (statement, request.signRequest(), { signature in
+                let signed = try request.finish(signature: signature)
+                guard let client = chat.chat.client, chat.chat.sender.run(text, signed, request: statement.runId, to: target, through: client, again: chat.again)
+                else { throw NotTaken() }
+            })
+        }
+        let request = try asked.run.map { try link.commandRunRequest(session: $0.sessionId, text: $0.text) } ?? link.commandsOnRequest()
+        let statement = request.statement()
+        return (statement, request.signRequest(), { [self] signature in
             let signed = try request.finish(signature: signature)
             if let run = statement.run {
                 pending[try link.perform(.commandRun(signed))] = .run(run.sessionId, statement.runId)
@@ -333,14 +421,7 @@ final class AtemSessionCommands: ObservableObject {
                 pending[try link.perform(.commandsSet(on: signed))] = .set
                 isChanging = true
             }
-            note = nil
-        } catch is CancellationError {
-            note = nil
-        } catch { note = Self.reason(error) }
-        isConfirming = false
-        guard question?.id == asked.id else { return }
-        question = nil
-        if let run = asked.run { pages[run.sessionId]?.note = note } else { switchNote = note }
+        })
     }
 
     func stop(_ run: String, _ session: String) {
@@ -355,6 +436,61 @@ final class AtemSessionCommands: ObservableObject {
     func appeared(_ run: String, _ session: String) {
         guard seen.insert(run).inserted else { return }
         read(run, session)
+    }
+
+    // MARK: A chat's `!` commands
+
+    /// What a message box says without the blanks around it, when the host takes that for a shell command.
+    nonisolated static func chatCommand(_ typed: String) -> String? {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isChatCommand(text: text) ? text : nil
+    }
+
+    /// Asks the owner to confirm `text` without the blanks around it. When it can't go, `done` hears why at once. While another
+    /// device controls the agent, taking over comes first, on the message in the chat.
+    func askInChat(_ text: String, hasFiles: Bool = false, in chat: Chat, again: String? = nil, done: @escaping (ChatOutcome) -> Void = { _ in }) {
+        guard question == nil else { return }
+        let text = Self.chatCommand(text) ?? text, asked = AskedInChat(chat: chat, again: again, done: done)
+        if let why = problem(text, hasFiles: hasFiles, in: chat) { asked.end(.refused(why)); return }
+        if let client = chat.client, let holder = client.registry[chat.target.session_id]?.controller,
+           holder.controller_session != client.welcome?.controller_session, chat.sender.hold(text, for: chat.target, by: holder, again: again) {
+            asked.end(.sent)
+            return
+        }
+        do {
+            guard let link else { throw RemoteChannelError.notReady }
+            let statement = try link.chatCommandRequest(session: chat.target.session_id, text: Self.plain(text)).statement()
+            guard statement.run != nil else { throw RemoteChannelError.invalidInput }
+            question = Question(statement: statement, asked: asked)
+        } catch { asked.end(.refused(Self.reason(error, inChat: true))) }
+    }
+
+    /// Why it can't go. The host looks again, in the same order.
+    private func problem(_ text: String, hasFiles: Bool, in chat: Chat) -> String? {
+        let away = "Not connected to \(chat.host)."
+        guard let client = chat.client, client.hasRegistrySnapshot, link != nil else { return away }
+        guard client.canReviewApprovals else { return Self.reason("", "needs control") }
+        guard isOffered else { return Self.reason("", "host feature not available") }
+        guard isReady, let on else { return away }
+        guard on else {
+            return "Commands are off on \(chat.host). " + (manages ? "Switch them on, on the host’s page." : "A manager can switch them on, on the host’s page.")
+        }
+        guard client.target(sessionId: chat.target.session_id, process: chat.target.process_gen) == chat.target,
+              client.registry[chat.target.session_id]?.state == "running" else { return Self.reason("unknown_session", nil) }
+        if !text.unicodeScalars.dropFirst().contains(where: { !$0.properties.isWhitespace }) { return Self.chatReason("", "a ! command is empty") }
+        if text.utf8.contains(10) { return Self.chatReason("", "a command is one line") }
+        if hasFiles { return Self.chatReason("", "a ! command takes no files") }
+        if let why = Self.problem(text).flatMap(Self.reason) { return why }
+        return takesOne(chat, client) ? nil : "A ! command runs only while \(chat.agent) is ready."
+    }
+
+    /// The agent is ready for one, as far as it is known here.
+    private func takesOne(_ chat: Chat, _ client: AtemSessionClient) -> Bool {
+        let target = chat.target, open = client.chatSnapshot(target)
+        return client.registry[target.session_id]?.activity == "ready" && !chat.hasTask && open?.status?.menu != true
+            && open?.status?.waiting == nil && open?.waiting.isEmpty != false
+            && !client.approvals.values.contains { $0.session_id == target.session_id && $0.process_gen == target.process_gen }
+            && !chat.sender.messages(for: target).contains { [.sending, .sent, .queued].contains($0.state) }
     }
 
     // MARK: The host's runs
@@ -422,11 +558,12 @@ final class AtemSessionCommands: ObservableObject {
 
     // MARK: Words
 
-    private static let lost = "The connection was lost before this ran."
+    nonisolated static let lost = "The connection was lost before this ran."
     private static let lostNow = "The connection was lost. Try again."
     private static let restarted = "Atem was restarted, so it isn’t known whether this ran."
     private static let startedAgain = "The agent was started again. Try again."
     private struct AnotherProcess: Error {}
+    private struct NotTaken: Error {}
 
     static func reason(_ problem: CommandTextProblem) -> String? {
         switch problem {
@@ -438,14 +575,14 @@ final class AtemSessionCommands: ObservableObject {
         }
     }
 
-    private static func reason(_ error: Error) -> String {
-        if case .Request(let detail)? = error as? AtemError { return reason("", detail) }
+    private static func reason(_ error: Error, inChat: Bool = false) -> String {
+        if case .Request(let detail)? = error as? AtemError { return inChat ? chatReason("", detail) : reason("", detail) }
         if error is AnotherProcess { return startedAgain }
         return error is RemoteChannelError ? lostNow : reason("", nil)
     }
 
     /// The host's refusals, and the client's own before it sends anything.
-    static func reason(_ code: String, _ detail: String?) -> String {
+    nonisolated static func reason(_ code: String, _ detail: String?) -> String {
         switch (code, detail) {
         case (_, "commands are off on this host"?): return "Commands are off on this host."
         case (_, "needs control"?), (_, "only the owner's devices"?): return "This device can’t control this host."
@@ -458,6 +595,30 @@ final class AtemSessionCommands: ObservableObject {
         case (_, "confirmed too long ago"?): return "That took too long. Run it again."
         case ("stale_target", _) where detail != "its time doesn't fit": return startedAgain
         default: return "This didn’t work. Try again."
+        }
+    }
+
+    /// The same for a `!` command of a chat.
+    nonisolated static func chatReason(_ code: String, _ detail: String?) -> String {
+        switch (code, detail) {
+        case (_, "a ! command needs all five permissions"?): return "This needs all five permissions."
+        case (_, "a ! command needs its confirmation"?): return "This needs your confirmation. Try again."
+        case (_, "a ! command starts with the !"?): return "A ! command starts with the !."
+        case (_, "a ! command is empty"?): return "Write a command after the !."
+        case (_, "a command is one line"?): return "A ! command is one line."
+        case (_, "a ! command takes no files"?): return "A ! command can’t have files."
+        case (_, "a ! command never waits"?): return "A ! command never waits. Try again."
+        case (_, "the agent is busy; wait for the current turn to finish"?): return "The agent is working. Try again when it is ready."
+        case (_, "a task is running; send when it ends"?): return "A task is running. Try again when it ends."
+        case (_, "an approval is waiting; answer it, then send"?): return "An approval comes first. Answer it, then try again."
+        case (_, "the agent is asking a question in the terminal; answer it there, then send"?):
+            return "A question in the terminal comes first. Answer it there, then try again."
+        case (_, "a menu is open in the agent; close it, then send"?): return "The agent has a menu open. Close it, then try again."
+        case (_, "the terminal has unsent input; finish or clear it there"?):
+            return "Text is typed in the terminal. Send or clear it there, then try again."
+        case (_, "other messages wait"?): return "Other messages wait. Try again when the agent has them."
+        case ("busy", _): return "A ! command runs only while the agent is ready."
+        default: return reason(code, detail)
         }
     }
 

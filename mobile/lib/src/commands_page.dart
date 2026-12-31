@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account_widgets.dart';
+import 'agent_auth.dart';
 import 'chat.dart';
 import 'commands.dart';
 import 'controller.dart';
@@ -385,6 +386,10 @@ class _CommandBoxState extends State<CommandBox> {
   );
 }
 
+const integrationsRunToo =
+    'Integrations with all five permissions can then also run commands with ! '
+    'in a chat, without asking you each time.';
+
 /// The host's switch. Only a manager has it, and only while the host says
 /// whether commands are on.
 class RunCommandsRow extends StatelessWidget {
@@ -416,9 +421,9 @@ class RunCommandsRow extends StatelessWidget {
           AccountRow(
             title: 'Run Commands',
             sub:
-                'Adds a CMD tab to this host’s agents. Every command asks for '
+                'Adds a CMD tab to this host’s agents. Each command you run asks for '
                 '${Theme.of(context).platform == TargetPlatform.iOS ? '' : 'your '}'
-                '$deviceCheck.',
+                '$deviceCheck. $integrationsRunToo',
             wrap: true,
             trailing: RowSwitch(
               key: const ValueKey('run-commands'),
@@ -446,16 +451,22 @@ class RunCommandsRow extends StatelessWidget {
 
 /// The owner reads here what is signed: a command as a whole, or that commands
 /// are turned on. It goes when the question is answered, or no longer there.
+/// [inChat]: the agent runs it, not the host.
 Future<void> showCommandQuestion(
   BuildContext context,
   WorkspaceController controller,
   CommandQuestion asked, {
   AgentTarget? target,
+  bool inChat = false,
 }) async {
   await showDialog<void>(
     context: context,
-    builder: (_) =>
-        _CommandQuestion(controller: controller, asked: asked, target: target),
+    builder: (_) => _CommandQuestion(
+      controller: controller,
+      asked: asked,
+      target: target,
+      inChat: inChat,
+    ),
   );
   controller.commands.cancel(asked);
 }
@@ -465,10 +476,12 @@ class _CommandQuestion extends StatefulWidget {
     required this.controller,
     required this.asked,
     required this.target,
+    required this.inChat,
   });
   final WorkspaceController controller;
   final CommandQuestion asked;
   final AgentTarget? target;
+  final bool inChat;
 
   @override
   State<_CommandQuestion> createState() => _CommandQuestionState();
@@ -527,6 +540,18 @@ class _CommandQuestionState extends State<_CommandQuestion> {
         Expanded(child: line),
       ],
     );
+  }
+
+  /// What else the owner should know of it.
+  String? get _note {
+    if (widget.asked.text == null) return integrationsRunToo;
+    if (!widget.inChat) return null;
+    final agent = providerName(
+      widget.controller.agent(widget.target)?.provider ?? '',
+    );
+    return agent == 'Codex'
+        ? 'Codex runs it. It keeps the output for your next message.'
+        : '$agent runs it and reads the output.';
   }
 
   @override
@@ -618,6 +643,16 @@ class _CommandQuestionState extends State<_CommandQuestion> {
                     ),
                   ),
               ],
+              if (_note case final note?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 9),
+                  child: Text(
+                    note,
+                    key: const ValueKey('command-note'),
+                    textAlign: TextAlign.center,
+                    style: smallText,
+                  ),
+                ),
               const SizedBox(height: 16),
               FilledButton(
                 key: const ValueKey('confirm-command'),

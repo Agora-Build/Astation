@@ -2916,26 +2916,6 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(try sent([note], role: "assistant").parts, [note])
     }
 
-    func testACommandFromTheTerminalIsAToolAndNotTheOwnersMessage() throws {
-        func sent(_ parts: [String], role: String = "user") throws -> AgentChatWire {
-            let data: [String: Any] = ["v": 1, "op": "message", "conversationId": "c", "agentId": "a", "messageId": "m", "role": role,
-                "parts": parts.enumerated().map { ["id": "p\($0.offset)", "kind": "text", "markdown": $0.element] }]
-            return try JSONDecoder().decode(AgentChatWire.self, from: JSONSerialization.data(withJSONObject: data))
-        }
-        func rows(_ parts: [String], role: String = "user") throws -> [String] {
-            try sent(parts, role: role).shown.parts.map { [$0.kind, $0.name, $0.summary ?? $0.markdown].compactMap { $0 }.joined(separator: " ") }
-        }
-        let command = "<bash-input> bash ~/x/check.sh</bash-input>"
-        XCTAssertEqual(try rows([command]), ["tool Command bash ~/x/check.sh"])
-        XCTAssertEqual(try rows(["<bash-stdout>Started.</bash-stdout><bash-stderr>no disk</bash-stderr>"]), ["tool Output Started.", "tool Errors no disk"])
-        XCTAssertEqual(try rows(["<bash-stdout></bash-stdout><bash-stderr></bash-stderr>"]), [])
-        XCTAssertEqual(try rows(["<bash-stdout>line", "\u{2026} (truncated)"]), ["tool Output line\n\n\u{2026} (truncated)"])
-        XCTAssertEqual(try rows([command + "\nIs it done?"]), ["tool Command bash ~/x/check.sh", "text Is it done?"])
-        XCTAssertEqual(try rows(["What is <bash-input>ls</bash-input>?"]), ["text What is <bash-input>ls</bash-input>?"])
-        XCTAssertEqual(try rows([command], role: "assistant"), ["text " + command])
-        XCTAssertEqual(try sent([command]).written, "", "it isn't offered as an earlier message")
-    }
-
     func testOverlappingAndRepeatedMiddleHistoryPreservesTheNewestSnapshot() throws {
         let f = SessionFixture(); try f.ready()
         try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
@@ -3618,7 +3598,6 @@ final class ChatFileSenderTests: XCTestCase {
         for (text, code, detail, shown) in [
             ("Hello", "invalid_request", "the text is too long", "The text is too long."),
             ("/model opus", "invalid_request", nil, "Commands can’t be sent from the chat yet."),
-            (" !ls", "invalid_request", nil, "Commands can’t be sent from the chat yet."),
             ("Hello", "invalid_request", nil, general),
             ("/model opus", "receipt_limit", nil, general),
         ] as [(String, String, String?, String)] {
@@ -3633,14 +3612,14 @@ final class ChatFileSenderTests: XCTestCase {
 
     func testOnlyAMessageMayWaitOnTheHost() throws {
         let host = try FileHost(), f = host.fixture
-        for text in ["/compact", "!ls", "Go on"] {
+        for text in ["/compact", "Go on"] {
             let id = host.sender.send(text, files: [], to: f.target, through: f.client)
             var refusal = AtemSessionMessage(op: "error")
             refusal.re = host.prompts.last?.id; refusal.code = "busy"
             try f.receive(refusal); f.client.tick()
             _ = host.sender.cancel(id, through: f.client)
         }
-        XCTAssertEqual(host.prompts.map(\.deliver), [nil, "queue", "queue"], "the host refuses the second by itself")
+        XCTAssertEqual(host.prompts.map(\.deliver), [nil, "queue"])
 
         let old = SessionFixture()
         try old.handshake(features: AtemSessionWire.features.subtracting(["chat.queue"]).sorted()); try old.snapshot()
@@ -4419,16 +4398,46 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertNotNil(ChatPictures.image(ChatFileItem(picture)))
     }
 
-    func testALongOutputOfACommandOpensOnAClick() throws {
-        let printed = (1...12).map { "check-\($0).log" }.joined(separator: "\n")
-        for (id, text) in [("m1", "<bash-input>ls</bash-input>"), ("m2", "<bash-stdout>\(printed)</bash-stdout><bash-stderr>no disk</bash-stderr>"),
-                           ("m3", "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>")] {
-            try event("message", own(id, text: text, files: [], history: true))
+    private func ran(_ id: String, _ text: String, output: String?, code: Int? = nil, history: Bool = true) -> [String: Any] {
+        var fields = own(id, text: text, files: [], history: history)
+        fields["command"] = true
+        if let output {
+            var part: [String: Any] = ["id": "output", "kind": "output", "text": output]
+            part["exit_code"] = code
+            fields["parts"] = [["id": "p1", "kind": "text", "markdown": text], part]
         }
+        return fields
+    }
+
+    func testAShellCommandShowsWithWhatItPrinted() throws {
+        let printed = (1...12).map { "check-\($0).log" }.joined(separator: "\n")
+        try event("message", ran("m1", "!ls", output: printed + "\n"))
+        try event("message", ran("m2", "!make", output: "no rule\n", code: 2))
+        try event("message", ran("m3", "!true", output: "", code: 0))
+        try event("message", ran("m4", "!sleep 9", output: nil))
         try endPage()
-        XCTAssertEqual(texts, ["Command", "ls", (1...6).map { "check-\($0).log" }.joined(separator: "\n"), "Show all", "no disk"])
+        let start = (1...6).map { "check-\($0).log" }.joined(separator: "\n")
+        let others = ["Command", "make", "Exit 2", "no rule", "Command", "true", "No output", "Command", "sleep 9"]
+        XCTAssertEqual(texts, ["Command", "ls", start, "Show all"] + others)
         try press("Show all")
-        XCTAssertEqual(texts, ["Command", "ls", printed, "Show less", "no disk"])
+        XCTAssertEqual(texts, ["Command", "ls", printed, "Show less"] + others)
+    }
+
+    /// The message is there at once, and comes again with its output.
+    func testAShellCommandRunsUntilItsOutputComes() throws {
+        let f = host.fixture
+        try endPage()
+        try event("message", ran("m1", "!make", output: nil, history: false)); settle()
+        XCTAssertEqual(texts, ["Command", "make"])
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(activity: "working")]); settle()
+        XCTAssertEqual(texts, ["Command", "make", "Running"])
+        try event("message", ran("m1", "!make", output: "done", history: false)); settle()
+        XCTAssertEqual(texts, ["Command", "make", "done"], "its agent goes on")
+        // One that was interrupted has none, and what the agent does later isn't its doing.
+        try event("message", ran("m2", "!sleep 9", output: nil, history: false))
+        try event("complete", ["turnId": "turn-1", "outcome": "interrupted"])
+        try event("message", own("m3", text: "Go on", files: [])); settle()
+        XCTAssertFalse(texts.contains("Running"))
     }
 
     /// Nothing shows the reader's buttons under a note.

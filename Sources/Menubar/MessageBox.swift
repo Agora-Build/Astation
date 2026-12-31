@@ -20,6 +20,8 @@ struct MessageBox: View {
     var focus = 0
     /// A shell command, which nothing may change.
     var isCommand = false
+    /// In the fixed-width font, which may change while one types.
+    var isFixedWidth = false
     var leastLines = 1
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var window
@@ -28,11 +30,11 @@ struct MessageBox: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
         MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus, isCommand: isCommand,
-            leastLines: leastLines)
+            isFixedWidth: isCommand || isFixedWidth, leastLines: leastLines)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
-                        .font(Font(MessageEditor.font(isCommand)))
+                        .font(Font(MessageEditor.font(isCommand || isFixedWidth)))
                         .foregroundStyle(Color(nsColor: .placeholderTextColor))
                         .lineLimit(1)
                         .padding(.horizontal, MessageEditor.inset.width).padding(.vertical, MessageEditor.inset.height)
@@ -52,8 +54,8 @@ struct MessageBox: View {
 
 private struct MessageEditor: NSViewRepresentable {
     static let inset = NSSize(width: 7, height: 4)
-    static func font(_ isCommand: Bool) -> NSFont {
-        isCommand ? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize)
+    static func font(_ isFixedWidth: Bool) -> NSFont {
+        isFixedWidth ? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize)
     }
 
     @Binding var text: String
@@ -63,6 +65,7 @@ private struct MessageEditor: NSViewRepresentable {
     let press: ((MessageBoxKey) -> Bool)?
     let focus: Int
     let isCommand: Bool
+    let isFixedWidth: Bool
     let leastLines: Int
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -70,7 +73,7 @@ private struct MessageEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let editor = MessageTextView(usingTextLayoutManager: false)
         editor.delegate = context.coordinator
-        editor.font = Self.font(isCommand)
+        editor.font = Self.font(isFixedWidth)
         editor.isRichText = false
         editor.allowsUndo = true
         editor.drawsBackground = false
@@ -106,6 +109,8 @@ private struct MessageEditor: NSViewRepresentable {
         guard let editor = scroll.documentView as? MessageTextView else { return }
         editor.focusChanged = { focused = $0 }
         editor.pasteFiles = pasteFiles
+        let font = Self.font(isFixedWidth)
+        if editor.font != font { editor.font = font }
         if editor.string != text {
             editor.inputContext?.discardMarkedText()
             editor.string = text
@@ -126,7 +131,7 @@ private struct MessageEditor: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         let width = proposal.width ?? 200
-        return CGSize(width: width, height: Self.height(of: text, font: Self.font(isCommand), width: width, leastLines: leastLines))
+        return CGSize(width: width, height: Self.height(of: text, font: Self.font(isFixedWidth), width: width, leastLines: leastLines))
     }
 
     private static func height(of text: String, font: NSFont, width: CGFloat, leastLines: Int) -> CGFloat {

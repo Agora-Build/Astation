@@ -161,6 +161,7 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val commandLink = object : MobileSessionCommandLink {
             override fun commandsOnRequest(now: Long) = client.commandsOnRequest(log, now.toULong())
             override fun commandRunRequest(session: String, text: String, now: Long) = client.commandRunRequest(log, session, text, now.toULong())
+            override fun chatCommandRequest(session: String, text: String, now: Long) = client.chatCommandRequest(log, session, text, now.toULong())
             override fun perform(operation: MobileCommandOperation) = sendCommand(operation)
         }
         client.use {
@@ -319,6 +320,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
     override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) =
         runs(target) && prompts?.submit(target.session, target.process, request, text, files, takeover) == true
 
+    override fun run(target: MobileChatTarget, request: String, text: String, command: CredSigned, takeover: MobileController?) =
+        runs(target) && prompts?.run(target.session, target.process, request, text, command, takeover) == true
+
     override fun request(id: String) = prompts?.record(id)
 
     override fun menuOpen(target: MobileChatTarget) = chat(target)?.menuOpen == true
@@ -327,6 +331,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val row = sessions[target.session]?.takeIf { runs(target) } ?: return null
         return if (prompts?.controlLease(row) != null) true
             else if (row.controllerSession != null && row.controllerSession != welcome?.controllerSession) false else null
+    }
+
+    override fun controller(target: MobileChatTarget): MobileController? {
+        val row = sessions[target.session]?.takeIf { controls(target) == false } ?: return null
+        return MobileController(row.controllerSession ?: return null, row.leaseEpoch?.toLong() ?: return null)
     }
 
     override fun takeControl(target: MobileChatTarget, takeover: Boolean) {
@@ -389,6 +398,20 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         val target = target(input)
         require(canSend(target) && (text.isNotBlank() || picked.isNotEmpty()))
         files.send(text, picked, target, this)
+    }
+
+    /** A `!` command for the chat, before its owner is asked. [again]: the message that is tried once more. [name] and [agent]
+     * as the pages have them. */
+    fun command(input: Map<*, *>, text: String, name: String, agent: String, hasFiles: Boolean, again: String?): MobileSessionCommands.Chat {
+        val target = target(input)
+        val open = chat(target)
+        val ready = activity(target) == "ready" && open?.menuOpen != true && open?.why == null && open?.waiting.isNullOrEmpty() &&
+            approvals(target).isEmpty() && items?.rows(target.session).orEmpty().none { it["status"] == "working" } &&
+            !files.hasUnderway(target)
+        return MobileSessionCommands.Chat(target.session, text, name, agent, hasFiles, controls = access == "control", isReady = ready,
+            refused = { why -> again?.let { files.notRun(it, why) } }, hold = { files.hold(text, target, this, again) }) { confirmed, request, signed ->
+            files.run(confirmed, request, signed, target, this, again)
+        }
     }
 
     /** A message to the session that said what it needs. */

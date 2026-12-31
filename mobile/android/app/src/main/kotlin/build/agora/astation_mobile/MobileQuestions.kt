@@ -91,7 +91,7 @@ internal data class MobileAsk(val questions: List<Question>, val plan: String?) 
             fun bytes(json: JSONObject, vararg keys: String) = keys.sumOf { (json.opt(it) as? String)?.toByteArray()?.size ?: 0 }
             if (part.opt("id") == "atem:truncated" && part.opt("markdown") == "\u2026 (truncated)") return 0
             fun rows(json: JSONObject, key: String) = json.optJSONArray(key)?.let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.orEmpty()
-            return bytes(part, "markdown", "name", "summary", "tool", "note", "plan") +
+            return bytes(part, "markdown", "name", "summary", "tool", "note", "plan", "text") +
                 rows(part, "always_rules").sumOf { bytes(it, "rule_id", "label", "scope") } +
                 rows(part, "questions").sumOf { question ->
                     bytes(question, "header", "question") + rows(question, "options").sumOf { bytes(it, "label", "description") }

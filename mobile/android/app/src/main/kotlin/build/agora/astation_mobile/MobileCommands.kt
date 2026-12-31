@@ -27,6 +27,8 @@ internal class MobileCommands(private val scope: CoroutineScope, private val now
 
     private val hosts = mutableMapOf<String, MobileSessionCommands>()
     private var shown: Shown? = null
+    /** The last one from a chat. Its page wants to know what came of it. */
+    private var inChat: MobileSessionCommands.Question? = null
     private var names = Names("", "")
     private var update: Job? = null
     /** [update] comes soon, not with the next second. */
@@ -61,6 +63,14 @@ internal class MobileCommands(private val scope: CoroutineScope, private val now
         showNow()
     }
 
+    /** Whether to run a chat's `!` command. Why it can't, or null: then Flutter has the question before this returns. */
+    fun askInChat(host: String, chat: MobileSessionCommands.Chat): String? {
+        val why = host(host).askInChat(chat)
+        if (why == null) inChat = host(host).question
+        showNow()
+        return why
+    }
+
     suspend fun confirm(host: String, question: String, names: Names) {
         val asked = host(host).question?.takeIf { it.id == question } ?: return
         this.names = names
@@ -72,6 +82,7 @@ internal class MobileCommands(private val scope: CoroutineScope, private val now
     /** The account is signed out, or another one is signed in. */
     fun forget() {
         shown = null
+        inChat = null
         val gone = hosts.values.toList()
         hosts.clear()
         gone.forEach { it.forget() }
@@ -103,6 +114,7 @@ internal class MobileCommands(private val scope: CoroutineScope, private val now
         "question" to hosts.entries.firstNotNullOfOrNull { (id, host) ->
             host.question?.let { mapOf("host" to id, "id" to it.id, "text" to it.run?.text, "length" to if (it.run == null) null else it.length, "confirming" to host.isConfirming) }
         },
+        "answer" to inChat?.let { mapOf("id" to it.id, "sent" to it.isSent, "why" to it.why) },
         "page" to shown?.let { shown ->
             val host = host(shown.host)
             val page = host.page(shown.session)

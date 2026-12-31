@@ -77,9 +77,9 @@ enum AskText {
     }
 
     /// Why the host has no answer, though one was sent.
-    static func refusal(_ record: AtemSessionRequestRecord) -> String? {
-        if let receipt = record.receipt { return receipt.state == .rejected ? AtemApprovalAnswer.words(for: nil) : nil }
-        return record.refusal.map(AtemApprovalAnswer.words)
+    static func refusal(_ record: AtemSessionRequestRecord, from agent: String) -> String? {
+        if let receipt = record.receipt { return receipt.state == .rejected ? AtemApprovalAnswer.words(for: nil, from: agent) : nil }
+        return record.refusal.map { AtemApprovalAnswer.words(for: $0, from: agent) }
     }
 }
 
@@ -110,7 +110,7 @@ struct AskCard: View {
                 } else if let plan = entry.request.plan {
                     PlanView(markdown: plan).equatable().padding(.top, 9)
                     if let change = draft.change {
-                        box("What should Claude change?", change, id: boxID(0)) { drafts[entry].change = $0 }.padding(.top, 8)
+                        box("What should \(entry.provider.capitalized) change?", change, id: boxID(0)) { drafts[entry].change = $0 }.padding(.top, 8)
                     }
                 }
             }

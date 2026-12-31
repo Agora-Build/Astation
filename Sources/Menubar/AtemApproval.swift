@@ -132,14 +132,14 @@ struct AtemApprovalAnswer {
     static let tooLong = "This text is too long. It can have up to 2 KB."
 
     /// Why the host didn't take an answer to a question or a plan, in our words. The phones have the same.
-    static func words(for refusal: AtemSessionRefusal?) -> String {
-        if refusal?.code == "stale_target" { return "Claude no longer waits for this answer." }
+    static func words(for refusal: AtemSessionRefusal?, from agent: String) -> String {
+        if refusal?.code == "stale_target" { return "\(agent) no longer waits for this answer." }
         switch refusal?.detail {
         case "own words need the prompt permission": return "This device can’t send your own words. Choose one of the answers."
         case "one answer for each question", "a question has no answer": return "Answer every question first."
         case "the text is over 2048 bytes": return tooLong
         case "the text has a control character": return "This text has hidden control characters, so it can’t be sent."
-        default: return "Claude couldn’t take this answer. Try again."
+        default: return "\(agent) couldn’t take this answer. Try again."
         }
     }
 

@@ -1195,7 +1195,6 @@ void main() {
     shown([
       '<task-notification>\n${'<summary>\n' * 25000}',
       '<system-reminder\n' * 15000,
-      '<bash-stdout>\n' * 15000,
     ]);
     expect(DateTime.now().difference(started).inSeconds, lessThan(2));
     expect(shown([done], role: 'assistant'), [done]);
@@ -1217,32 +1216,94 @@ void main() {
     ]);
     expect(noted.last.notes.single.outcome, NoteOutcome.news);
     expect(noted.last.notes.single.summary, 'Background command "Wait" ended');
+  });
 
-    List<List<String>> tools(List<String> sent) => [
-      for (final message in read(sent))
-        [for (final tool in message.tools) '${tool.title}: ${tool.detail}'],
-    ];
-    const command = "<bash-input> echo '&lt;' && ls</bash-input>";
-    const ran = [
-      command,
-      '<bash-stdout>Started.\n&lt;system-reminder&gt; &amp;lt;\n</bash-stdout>'
-          '<bash-stderr>\nno disk\n</bash-stderr>',
-      '<bash-stdout></bash-stdout><bash-stderr></bash-stderr>',
-      '<bash-stdout>cut short\n\n… (truncated)',
-      '$command\nIs it done?',
-      'What is <bash-input>ls</bash-input>?',
-      'Why?\n<bash-stdout>x</bash-stdout>',
-    ];
-    expect(tools(ran), [
-      ["Command: echo '&lt;' && ls"],
-      ['Output: Started.\n<system-reminder> &lt;', 'Errors: no disk'],
-      ['Output: cut short\n\n… (truncated)'],
-      ["Command: echo '&lt;' && ls"],
-      <String>[],
-      <String>[],
-    ]);
-    expect(shown(ran), ['', '', '', 'Is it done?', ran[5], ran[6]]);
-    expect(shown([command], role: 'assistant'), [command]);
+  test('what a host takes for a shell command', () {
+    for (final text in [
+      '!ls',
+      '!',
+      '!!',
+      ' !ls',
+      '\n\t!ls',
+      '\u00a0\u200b !ls',
+      '\u2028!ls',
+      '\ufeff!ls',
+      '\u200e!ls',
+      '\u{e0001}!ls',
+      '\u2800!ls',
+      '\u3164!ls',
+      '\uffa0!ls',
+      '\u115f!ls',
+      '\u1160!ls',
+      '\u034f!ls',
+      '\u17b4!ls',
+      '\u180b!ls',
+      '\ufe0f!ls',
+      '\u{e0100}!ls',
+      ' \u2800\ufe0f\n\u3164!ls',
+    ]) {
+      expect(isShellCommand(text), isTrue, reason: text.runes.toString());
+    }
+    for (final text in [
+      '',
+      ' \u2800\n',
+      'ls',
+      'ls !',
+      '\u2800ls!',
+      '/config',
+      r'\!ls',
+      '\u001b!ls',
+      '\uff01ls',
+      '\u00a1ls',
+    ]) {
+      expect(isShellCommand(text), isFalse, reason: text.runes.toString());
+    }
+  });
+
+  test('a shell command keeps its text and has what it printed', () {
+    ChatMessage read(
+      Map<String, Object?> more, {
+      String text = '!ls -la',
+      String role = 'user',
+    }) => ChatMessage.fromJson({
+      'id': 'one',
+      'role': role,
+      'markdown': text,
+      'createdAt': '2026-12-30T10:24:00.000',
+      'tools': <Object?>[],
+      'discussed': false,
+      ...more,
+    }).withoutNotes!;
+
+    final running = read({'command': true, 'output': null});
+    expect((running.isShell, running.output), (true, null));
+    final done = read({
+      'command': true,
+      'output': {'text': 'a\nb\n', 'exitCode': 1},
+    });
+    expect((done.markdown, done.output?.text), ('!ls -la', 'a\nb\n'));
+    expect(done.output?.exitCode, 1);
+    final quiet = read({
+      'command': true,
+      'output': {'text': '', 'exitCode': null},
+    });
+    expect((quiet.output?.text, quiet.output?.exitCode), ('', null));
+    // As it was typed, whatever is in it.
+    const odd = '!echo x\n<system-reminder>y</system-reminder>';
+    expect(read({'command': true}, text: odd).markdown, odd);
+
+    expect(read({'command': true}, text: '/compact').isShell, isFalse);
+    expect(read({}, text: '!ls').isShell, isFalse);
+    expect(read({'command': true}, role: 'assistant').isShell, isFalse);
+    const tag = '<bash-input>ls</bash-input>';
+    expect(read({}, text: tag).markdown, tag);
+    expect(
+      () => read({
+        'command': true,
+        'output': {'text': 'a' * 16385},
+      }),
+      throwsFormatException,
+    );
   });
   group('a task or message Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset

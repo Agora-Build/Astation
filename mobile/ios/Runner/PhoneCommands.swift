@@ -20,6 +20,8 @@ final class PhoneCommands: NSObject, FlutterStreamHandler {
   private var hosts: [String: (commands: AtemSessionCommands, watch: AnyCancellable)] = [:]
   private var shown: Shown?
   private var names = Names()
+  /// What came of the last question that a chat asked. Without `why`, unless it was sent, the owner said no.
+  private var answer: (id: String, sent: Bool, why: String?)?
   private var update: Task<Void, Never>?
   /// `update` comes soon, not with the next second.
   private var isSoon = false
@@ -66,6 +68,23 @@ final class PhoneCommands: NSObject, FlutterStreamHandler {
     showNow()
   }
 
+  /// Whether to run a chat's `!` command. Why it can't go, or nil: then Flutter has the question before this returns.
+  /// `again`: the message that is tried once more.
+  func askInChat(_ text: String, hasFiles: Bool, in chat: AtemSessionCommands.Chat, again: String?) -> String? {
+    let commands = host(chat.target.atem_device_id)
+    guard commands.question == nil else { return AtemSessionCommands.reason("", nil) }
+    var refused: String?
+    answer = nil
+    commands.askInChat(text, hasFiles: hasFiles, in: chat, again: again) { [weak self] outcome in
+      if case .refused(let why) = outcome { refused = why }
+      self?.answer?.sent = outcome == .sent
+      self?.answer?.why = refused
+    }
+    answer = commands.question.map { ($0.id.uuidString, false, nil) }
+    showNow()
+    return refused
+  }
+
   func confirm(_ host: String, question: String, names: Names) async {
     guard let asked = self.host(host).question, asked.id.uuidString == question else { return }
     self.names = names
@@ -78,7 +97,7 @@ final class PhoneCommands: NSObject, FlutterStreamHandler {
 
   /// The account is signed out, or another one is signed in.
   func forget() {
-    shown = nil
+    (shown, answer) = (nil, nil)
     let gone = hosts.values
     hosts = [:]
     for host in gone { host.commands.forget() }
@@ -118,6 +137,7 @@ final class PhoneCommands: NSObject, FlutterStreamHandler {
       event["question"] = Self.known(["host": id, "id": asked.id.uuidString, "text": asked.run?.text,
         "length": asked.run == nil ? nil : asked.length, "confirming": host.commands.isConfirming])
     }
+    if let answer { event["answer"] = Self.known(["id": answer.id, "sent": answer.sent, "why": answer.why]) }
     if let shown {
       let host = host(shown.host), page = host.page(shown.session)
       event["page"] = Self.known(["host": shown.host, "session": shown.session, "draft": page.draft, "typed": shown.typed,
