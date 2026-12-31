@@ -1,10 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart' hide Ink;
+import 'package:flutter/services.dart';
 
 import 'canvas.dart';
+import 'canvas_card.dart';
 import 'canvas_painting.dart';
 import 'controller.dart';
 import 'line_icon.dart';
@@ -89,7 +91,7 @@ class _CanvasPageState extends State<_CanvasPage> {
   final _words = TextEditingController(), _text = TextEditingController();
   final _typingFocus = FocusNode();
   late final ChatCanvas _canvas;
-  late final _FinishedThings _finished;
+  late final FinishedThings _finished;
   late final AppLifecycleListener _app;
   Size _paper = Size.zero, _room = Size.zero;
 
@@ -130,6 +132,9 @@ class _CanvasPageState extends State<_CanvasPage> {
   bool _taken = false;
   bool _sending = false;
 
+  /// How the phone was held before the button turned the canvas.
+  Orientation? _turnedFrom;
+
   WorkspaceController get _controller => widget.controller;
 
   /// A point of the screen in the paper's units.
@@ -142,7 +147,8 @@ class _CanvasPageState extends State<_CanvasPage> {
   void initState() {
     super.initState();
     _canvas = _controller.earlier.canvas(widget.target);
-    _finished = _FinishedThings(_canvas);
+    _finished = FinishedThings(_canvas);
+    _canvas.watchers.add(_watches);
     _controller.addListener(_closeWithChat);
     // The system may have thrown the picture away meanwhile.
     _app = AppLifecycleListener(
@@ -152,13 +158,40 @@ class _CanvasPageState extends State<_CanvasPage> {
 
   @override
   void dispose() {
+    _canvas.watchers.remove(_watches);
     _controller.removeListener(_closeWithChat);
     _app.dispose();
+    if (_turnedFrom != null) unawaited(_turnBack());
     _words.dispose();
     _text.dispose();
     _typingFocus.dispose();
     _finished.drop();
     super.dispose();
+  }
+
+  bool _watches() => !MediaQuery.disableAnimationsOf(context);
+
+  /// Turns only the canvas, also when the phone keeps its rotation.
+  void _turn() {
+    final now = MediaQuery.orientationOf(context);
+    _turnedFrom ??= now;
+    unawaited(_hold(now == Orientation.landscape));
+  }
+
+  static Future<void> _hold(bool upright) =>
+      SystemChrome.setPreferredOrientations(
+        upright
+            ? const [DeviceOrientation.portraitUp]
+            : const [
+                DeviceOrientation.landscapeLeft,
+                DeviceOrientation.landscapeRight,
+              ],
+      );
+
+  /// First back to how it was: a phone that keeps its rotation would stay so.
+  Future<void> _turnBack() async {
+    await _hold(_turnedFrom == Orientation.portrait);
+    await SystemChrome.setPreferredOrientations(const []);
   }
 
   void _closeWithChat() {
@@ -175,6 +208,7 @@ class _CanvasPageState extends State<_CanvasPage> {
 
   void _start(PointerDownEvent event) {
     if (_finger != null || _sending) return;
+    _canvas.showAll();
     FocusManager.instance.primaryFocus?.unfocus();
     // The paper moves when the keyboard goes.
     if (_typing != null) return _typed();
@@ -794,7 +828,8 @@ class _CanvasPageState extends State<_CanvasPage> {
     ],
   );
 
-  Widget _closeButton() => _button('Close', Icons.close_rounded, _close);
+  Widget _closeButton() =>
+      _button('Close', const Icon(Icons.close_rounded, size: 20), _close);
 
   /// Not under a finger that does something. A button looks the same meanwhile.
   VoidCallback _alone(VoidCallback act) => () {
@@ -804,14 +839,15 @@ class _CanvasPageState extends State<_CanvasPage> {
   List<Widget> _steps() {
     final free = !_sending && _typing == null;
     return [
+      _button('Turn the canvas', _icon(LineIcon.turn), _alone(_turn)),
       _button(
         'One step back',
-        Icons.undo_rounded,
+        const Icon(Icons.undo_rounded, size: 20),
         free && _canvas.canGoBack ? _alone(_canvas.goBack) : null,
       ),
       _button(
         'One step forward',
-        Icons.redo_rounded,
+        const Icon(Icons.redo_rounded, size: 20),
         free && _canvas.canGoForward ? _alone(_canvas.goForward) : null,
       ),
     ];
@@ -837,13 +873,16 @@ class _CanvasPageState extends State<_CanvasPage> {
     ),
   );
 
-  Widget _button(String label, IconData icon, VoidCallback? onPressed) =>
+  static Widget _icon(Path Function() path) =>
+      CustomPaint(size: const Size.square(20), painter: LineIcon(path));
+
+  Widget _button(String label, Widget icon, VoidCallback? onPressed) =>
       IconButton(
         tooltip: label,
         onPressed: onPressed,
         color: AppColors.ink,
         disabledColor: AppColors.ink.withValues(alpha: .3),
-        icon: Icon(icon, size: 20),
+        icon: icon,
       );
 
   /// What the agent draws, and that it can be taken back.
@@ -864,20 +903,12 @@ class _CanvasPageState extends State<_CanvasPage> {
               ),
               child: Row(
                 children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      color: Ink.purple.color,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
+                  BeatingDot(beating: drawing),
+                  const SizedBox(width: 6),
                   Text(
                     drawing
                         ? '${widget.agent} is drawing'
-                        : '${widget.agent} drew $count '
-                              '${count == 1 ? 'thing' : 'things'}',
+                        : drew(widget.agent, (things: count, out: 0)),
                     style: const TextStyle(fontSize: 13),
                   ),
                 ],
@@ -1350,7 +1381,8 @@ class _CanvasPageState extends State<_CanvasPage> {
       key: const ValueKey('words'),
       field: TextField(
         controller: _words,
-        onChanged: (words) => _controller.saveDraft(widget.target, words),
+        onChanged: (words) =>
+            setState(() => _controller.saveDraft(widget.target, words)),
         textCapitalization: TextCapitalization.sentences,
         textInputAction: TextInputAction.done,
         // The box's own line breaks stay.
@@ -1362,7 +1394,7 @@ class _CanvasPageState extends State<_CanvasPage> {
       button: 'Send to ${widget.agent}',
       half: half,
       onPressed:
-          !_canvas.isEmpty &&
+          (!_canvas.isEmpty || words.trim().isNotEmpty) &&
               !_sending &&
               _controller.pickingFiles == null &&
               _controller.canOperate(widget.target)
@@ -1430,44 +1462,6 @@ class _Icon extends StatelessWidget {
   );
 }
 
-/// The things no finger changes, as one picture, so that with hundreds of them
-/// only the one under the finger is drawn anew.
-class _FinishedThings {
-  _FinishedThings(this._canvas);
-  final ChatCanvas _canvas;
-  ui.Image? _picture;
-  (int, double, double, double)? _of;
-
-  /// Null of an empty canvas. [height] is that of the screen: the paper has
-  /// room for less, and less still over the keyboard.
-  ui.Image? picture(double width, double height, double pixels) {
-    final of = (_canvas.version, width, height, pixels);
-    if (of == _of) return _picture;
-    drop();
-    _of = of;
-    if (_canvas.isEmpty) return null;
-    final recorder = ui.PictureRecorder();
-    _canvas.paint(
-      Canvas(recorder),
-      width * pixels,
-      _canvas.shown.where(_canvas.isDone),
-    );
-    final things = recorder.endRecording();
-    _picture = things.toImageSync(
-      (width * pixels).ceil(),
-      (height * pixels).ceil(),
-    );
-    things.dispose();
-    return _picture;
-  }
-
-  void drop() {
-    _picture?.dispose();
-    _picture = null;
-    _of = null;
-  }
-}
-
 class _Painter extends CustomPainter {
   _Painter(
     this.canvas,
@@ -1478,12 +1472,15 @@ class _Painter extends CustomPainter {
     required this.pixels,
   }) : super(repaint: Listenable.merge([canvas, canvas.live]));
   final ChatCanvas canvas;
-  final _FinishedThings finished;
+  final FinishedThings finished;
 
   /// The selected thing, or the one being typed.
   final Thing? Function() marked;
   final List<_Grip> Function(Thing) grips;
-  final double height, pixels;
+
+  /// That of the screen.
+  final double height;
+  final double pixels;
 
   static const _blue = Color(0xFF0A63E0);
 
@@ -1491,13 +1488,8 @@ class _Painter extends CustomPainter {
   void paint(Canvas on, Size size) {
     if (size.isEmpty) return;
     on.clipRect(Offset.zero & size);
-    if (finished.picture(size.width, height, pixels) case final picture?) {
-      on
-        ..save()
-        ..scale(1 / pixels)
-        ..drawImage(picture, Offset.zero, Paint())
-        ..restore();
-    }
+    // The paper has room for less, and less still over the keyboard.
+    finished.paint(on, Size(size.width, height), pixels);
     if (canvas.held != null) {
       canvas.paint(
         on,
@@ -1536,7 +1528,7 @@ class _Painter extends CustomPainter {
     }
   }
 
-  // A new one comes with each build of the page, as after [_FinishedThings.drop].
+  // A new one comes with each build of the page, as after [FinishedThings.drop].
   @override
   bool shouldRepaint(_Painter old) => true;
 }

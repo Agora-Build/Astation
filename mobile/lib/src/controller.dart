@@ -440,6 +440,7 @@ class WorkspaceController extends ChangeNotifier {
       // Before the agent can answer. Files that don't go change nothing.
       canvas.sentAs([picture, list]);
       if (await send(target)) {
+        canvas.went();
         earlier.saveTyped();
         return true;
       }

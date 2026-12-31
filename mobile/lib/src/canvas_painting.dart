@@ -56,7 +56,72 @@ double textWidth(String line, double size) {
 /// under them.
 typedef PlacedWords = ({Rect place, double width, bool ground});
 
+/// The things no finger changes, as one picture, so that with hundreds of them
+/// only the one under the finger is drawn anew.
+class FinishedThings {
+  FinishedThings(this._canvas);
+  final ChatCanvas _canvas;
+  ui.Image? _picture;
+  Object? _of;
+
+  /// Null of an empty canvas. [part] of the paper is as wide as [size].
+  ui.Image? picture(Size size, double pixels, {Rect? part}) {
+    final of = (_canvas.version, size, pixels, part);
+    if (of == _of) return _picture;
+    drop();
+    _of = of;
+    if (_canvas.isEmpty) return null;
+    final wide = part?.width ?? 1000, start = part?.topLeft ?? Offset.zero;
+    final recorder = ui.PictureRecorder();
+    final on = ui.Canvas(recorder)
+      ..scale(size.width * pixels / wide)
+      ..translate(-start.dx, -start.dy);
+    _canvas.paint(on, 1000, _canvas.shown.where(_canvas.isDone));
+    final things = recorder.endRecording();
+    _picture = things.toImageSync(
+      (size.width * pixels).ceil(),
+      (size.height * pixels).ceil(),
+    );
+    things.dispose();
+    return _picture;
+  }
+
+  void paint(ui.Canvas on, Size size, double pixels, {Rect? part}) {
+    final picture = this.picture(size, pixels, part: part);
+    if (picture == null) return;
+    on
+      ..save()
+      ..scale(1 / pixels)
+      ..drawImage(picture, Offset.zero, Paint())
+      ..restore();
+  }
+
+  void drop() {
+    _picture?.dispose();
+    _picture = null;
+    _of = null;
+  }
+}
+
 extension CanvasPainting on ChatCanvas {
+  /// The part of the paper that has something on it, 5 : 3 as a card shows it.
+  Rect get used {
+    Rect? all;
+    for (final thing in things) {
+      var place = rect(thing).inflate(stroke(thing) / 2);
+      if (placedWords(thing) case final words?) {
+        place = place.expandToInclude(words.place);
+      }
+      all = all?.expandToInclude(place) ?? place;
+    }
+    final Rect(:center, :width, :height) =
+        (all ?? Rect.fromLTWH(0, 0, 1000, this.height)).inflate(30 * k);
+    final wide = all == null
+        ? 1000.0
+        : math.max(555.0, math.max(width, height * 5 / 3));
+    return Rect.fromCenter(center: center, width: wide, height: wide * 3 / 5);
+  }
+
   /// Paints [things], or all of them, on a paper that is [width] wide.
   void paint(ui.Canvas on, double width, [Iterable<Thing>? things]) {
     on
@@ -240,7 +305,7 @@ extension CanvasPainting on ChatCanvas {
     final recorder = ui.PictureRecorder();
     final on = ui.Canvas(recorder)
       ..drawColor(const Color(0xFFFFFFFF), BlendMode.src);
-    paint(on, width);
+    paint(on, width, things);
     final drawing = recorder.endRecording();
     final image = await drawing.toImage(width.round(), (width * high).round());
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);

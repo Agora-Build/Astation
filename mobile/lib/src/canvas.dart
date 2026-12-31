@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show Color, Offset, Rect, Size;
@@ -251,9 +252,16 @@ class _Sheet {
   /// The paper's height as the agent was told it.
   double? told;
 
-  /// The agent's blocks that are drawn, with how many changes didn't fit.
-  final taken = <String, int>{};
+  /// The agent's blocks that are drawn, the newest one last.
+  final taken = <String, DrawnBlock>{};
+
+  /// The owner has changed something since the agent got it.
+  bool unseen = false;
 }
+
+/// How many things a block of the agent's drew or changed, and how many changes
+/// didn't fit.
+typedef DrawnBlock = ({int things, int out});
 
 /// What a step changed.
 typedef _Step = Map<String, ({Thing? was, Thing? now})>;
@@ -324,6 +332,10 @@ class ChatCanvas extends ChangeNotifier {
     var held = _held;
     for (final thing in things) {
       if (_erased.contains(thing.id)) continue;
+      if (_late.containsKey(thing.id)) {
+        if (_late[thing.id] case final was?) yield was;
+        continue;
+      }
       if (thing.id == held?.id) {
         yield held!;
         held = null;
@@ -373,7 +385,7 @@ class ChatCanvas extends ChangeNotifier {
   /// How high the paper has to be. What an arrow's bow needs doesn't count.
   double get lowest {
     var lowest = 0.0;
-    for (final thing in shown) {
+    for (final thing in [...things, ?_held]) {
       final low = switch (thing.kind) {
         ThingKind.line => _around(thing.points).bottom,
         ThingKind.arrow => [
@@ -674,6 +686,7 @@ class ChatCanvas extends ChangeNotifier {
 
   /// Shows [thing] as it is for now.
   void hold(Thing? thing) {
+    showAll();
     final there = things.any((one) => one.id == thing?.id);
     final was = things.any((one) => one.id == _held?.id);
     if (thing?.id != _held?.id && (there || was)) _version++;
@@ -700,6 +713,7 @@ class ChatCanvas extends ChangeNotifier {
 
   /// Of what the eraser touches nothing shows any more. [erase] ends its stroke.
   void touch(Thing thing) {
+    showAll();
     _erased.add(thing.id);
     _version++;
     live._tell();
@@ -720,6 +734,7 @@ class ChatCanvas extends ChangeNotifier {
   );
 
   void clear() {
+    showAll();
     _steps.add(_sheet);
     _undone.clear();
     _sheet = _Sheet();
@@ -736,6 +751,7 @@ class ChatCanvas extends ChangeNotifier {
   void goForward() => _go(_undone, _steps);
 
   void _go(List<Object> from, List<Object> to) {
+    showAll();
     switch (from.removeLast()) {
       case final _Sheet other:
         to.add(_sheet);
@@ -745,15 +761,18 @@ class ChatCanvas extends ChangeNotifier {
         _follow();
       case final _Step step:
         to.add(_changes(() => _putBack(step)));
+        _sheet.unseen = true;
         _change();
     }
   }
 
   void _step(VoidCallback change) {
+    showAll();
     final step = _changes(change);
     if (step.isNotEmpty) {
       _steps.add(step);
       _undone.clear();
+      _sheet.unseen = true;
     }
     _change();
   }
@@ -829,20 +848,40 @@ class ChatCanvas extends ChangeNotifier {
   Conversation? _chat;
   bool _working = false, _ready = false;
 
-  /// Its block for this canvas isn't finished yet.
-  bool get isAgentDrawing => _agentDraws;
-  bool _agentDraws = false;
+  /// What was kept is here.
+  bool get isReady => _ready;
+
+  /// Its block for this canvas that isn't finished yet.
+  String? _drawing;
+
+  /// Its things come, also those that show one after the other.
+  bool get isAgentDrawing => _drawing != null || _late.isNotEmpty;
+
+  /// The agent doesn't know what the owner did last.
+  bool get isUnseen => _sheet.unseen;
 
   int drawnBy(Author by) => things.where((thing) => thing.by == by).length;
 
-  /// The changes of a block that didn't fit. Null for one that isn't drawn here.
-  int? leftOut(String message, int block) => _sheet.taken['$message $block'];
+  /// Null for a block that isn't drawn here.
+  DrawnBlock? drawn(String message, int block) =>
+      _sheet.taken['$message $block'];
+
+  /// Whether the canvas itself stands in the chat for this block: for the newest
+  /// one that is drawn here.
+  bool hasCard(String message, int block) =>
+      '$message $block' == (_drawing ?? _sheet.taken.keys.lastOrNull);
 
   /// It goes to the agent as [files].
   void sentAs(List<ChatFile> files) {
     _sheet.told = height;
     if (_sheet.seen == null) _sheet.sent.addAll(_files(files));
     _changed?.call();
+  }
+
+  /// The agent gets it as it is now.
+  void went() {
+    _sheet.unseen = false;
+    _change();
   }
 
   static Iterable<String> _files(List<ChatFile> files) => files
@@ -852,15 +891,25 @@ class ChatCanvas extends ChangeNotifier {
   /// Draws what is new in the blocks that the agent wrote since the canvas was
   /// sent, once each.
   void follow(Conversation chat, {required bool working}) {
+    final before = _chat;
     _chat = chat;
     _working = working;
-    _follow();
+    _follow(
+      // Not what comes with a chat that is only now loaded.
+      play:
+          before != null &&
+          !before.loading &&
+          before.messages.isNotEmpty &&
+          watchers.any((isWatched) => isWatched()),
+    );
   }
 
-  void _follow() {
+  void _follow({bool play = false}) {
     final chat = _chat, sheet = _sheet;
     if (chat == null || !_ready) return;
-    var drew = false, draws = false;
+    final before = {for (final thing in things) thing.id: thing};
+    var drew = false;
+    String? draws;
     if (sheet.sent.isNotEmpty) {
       for (final message in chat.sending) {
         // The app gives a file another ID when the host still has the old one.
@@ -893,10 +942,18 @@ class ChatCanvas extends ChangeNotifier {
           for (final (index, block) in blocks.indexed) {
             final name = '${message.id} $index';
             if (!block.closed) {
-              draws = _working && identical(message, chat.messages.last);
+              final last = identical(message, chat.messages.last);
+              if (_working && last) draws = name;
             } else if (!sheet.taken.containsKey(name)) {
+              final old = things.toSet();
               if (take(block.text) case final result?) {
-                sheet.taken[name] = result.out;
+                sheet.taken[name] = (
+                  things: things
+                      .where((one) => one.by == Author.agent)
+                      .where((one) => !old.contains(one))
+                      .length,
+                  out: result.out,
+                );
                 drew = true;
               }
             }
@@ -904,13 +961,53 @@ class ChatCanvas extends ChangeNotifier {
         }
       }
     }
-    final told = draws != _agentDraws;
-    _agentDraws = draws;
+    final told = draws != _drawing;
+    _drawing = draws;
     if (drew) {
+      showAll();
+      if (play) _play(before);
       _change();
     } else if (told) {
       notifyListeners();
     }
+  }
+
+  /// Say whether the owner sees what comes now.
+  final watchers = <bool Function()>{};
+
+  /// What the agent has drawn but doesn't show yet, each as it was before.
+  final _late = <String, Thing?>{};
+  Timer? _player;
+
+  /// Shows the agent's things one after the other, as if it drew them now.
+  void _play(Map<String, Thing> before) {
+    for (final thing in things) {
+      if (thing.by == Author.agent && !identical(thing, before[thing.id])) {
+        _late[thing.id] = before[thing.id];
+      }
+    }
+    if (_late.isEmpty) return;
+    final time = Duration(milliseconds: math.min(150, 2000 ~/ _late.length));
+    _player = Timer.periodic(time, (_) {
+      _late.remove(_late.keys.first);
+      if (_late.isEmpty) _player?.cancel();
+      _version++;
+      notifyListeners();
+    });
+  }
+
+  /// Doesn't keep anything back any more.
+  void showAll() {
+    _player?.cancel();
+    if (_late.isEmpty) return;
+    _late.clear();
+    _version++;
+  }
+
+  @override
+  void dispose() {
+    _player?.cancel();
+    super.dispose();
   }
 
   /// Draws one block of [by]'s answer. Null when it is broken and nothing is
@@ -1181,7 +1278,12 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
     'sent': _sheet.sent.toList(),
     'seen': _sheet.seen?.millisecondsSinceEpoch,
     'told': _sheet.told,
-    'taken': _sheet.taken,
+    'taken': {
+      for (final MapEntry(:key, value: (:things, :out)) in _sheet.taken.entries)
+        key: [things, out],
+    },
+    'unseen': _sheet.unseen,
+    'height': height,
   };
 
   /// Takes what was kept, or null. The agent's blocks are drawn from now on.
@@ -1197,7 +1299,11 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
             _ => null,
           }
           ..told = (saved['told'] as num?)?.toDouble()
-          ..taken.addAll((saved['taken'] as Map).cast<String, int>());
+          ..unseen = saved['unseen'] == true;
+        for (final MapEntry(:key, :value) in (saved['taken'] as Map).entries) {
+          final [things as int, out as int] = value as List;
+          sheet.taken[key as String] = (things: things, out: out);
+        }
         for (final row in saved['things'] as List) {
           final thing = Thing.fromJson((row as Map).cast<String, Object?>());
           // Its last words were being changed.
@@ -1206,6 +1312,7 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
           sheet.things.add(thing);
         }
         _sheet = sheet;
+        height = (saved['height'] as num?)?.toDouble() ?? height;
         _version++;
         notifyListeners();
         // A file that isn't one of these counts as none.
@@ -1217,6 +1324,7 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
 
   /// Starts over, with nothing to go back to.
   void reset() {
+    showAll();
     _sheet = _Sheet();
     _steps.clear();
     _undone.clear();

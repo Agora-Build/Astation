@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/canvas.dart';
 import 'package:astation_mobile/src/canvas_blocks.dart';
+import 'package:astation_mobile/src/canvas_card.dart';
 import 'package:astation_mobile/src/canvas_painting.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/chat_files.dart';
@@ -15,6 +15,7 @@ import 'package:astation_mobile/src/earlier.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart' hide Ink;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
@@ -1124,6 +1125,104 @@ void main() {
     });
   });
 
+  group('Turn', () {
+    const up = 'DeviceOrientation.portraitUp';
+    const side = [
+      'DeviceOrientation.landscapeLeft',
+      'DeviceOrientation.landscapeRight',
+    ];
+    final asked = <List<Object?>>[];
+
+    /// The phone turns as it is asked to.
+    Future<_Phone> held(WidgetTester tester) async {
+      asked.clear();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'SystemChrome.setPreferredOrientations') {
+            asked.add(call.arguments as List);
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final gateway = await open(tester);
+      await board(tester);
+      expect(asked, isEmpty);
+      return gateway;
+    }
+
+    Future<void> press(WidgetTester tester, Size to) async {
+      await tap(tester, 'Turn the canvas');
+      size(tester, to);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('turns only the canvas, and back', (tester) async {
+      final gateway = await held(tester);
+      await draw(tester, across);
+      await press(tester, const Size(844, 390));
+      expect(asked, [side]);
+      expect(ids(tester), ['1']);
+      expect(tester.getCenter(find.byTooltip('Turn the canvas')).dx, 26);
+      await press(tester, const Size(390, 844));
+      expect(asked, [
+        side,
+        [up],
+      ]);
+      await tap(tester, 'Close');
+      // Then the phone turns as it likes.
+      expect(asked.skip(2), [
+        [up],
+        isEmpty,
+      ]);
+      await close(tester, gateway);
+    });
+
+    testWidgets('gives the phone back however the canvas is closed', (
+      tester,
+    ) async {
+      for (final leave in <Future<void> Function(_Phone)>[
+        (_) => tap(tester, 'Close'),
+        (_) => tester.binding.handlePopRoute(),
+        (_) async {
+          await draw(tester, const [Offset(.1, .1), Offset(.3, .1)]);
+          await send(tester);
+        },
+        (_) => controller(tester).signOut(),
+        (gateway) async => gateway
+          ..codexEnded = true
+          ..emit(),
+      ]) {
+        final gateway = await held(tester);
+        await press(tester, const Size(844, 390));
+        await leave(gateway);
+        await work(tester, () => paper.evaluate().isEmpty);
+        expect(paper, findsNothing);
+        expect(asked, [
+          side,
+          [up],
+          isEmpty,
+        ]);
+        await close(tester, gateway);
+      }
+    });
+
+    testWidgets('leaves a phone alone that turned by itself', (tester) async {
+      final gateway = await held(tester);
+      size(tester, const Size(844, 390));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Close');
+      expect(asked, isEmpty);
+      await close(tester, gateway);
+    });
+  });
+
   group('stays', () {
     late Directory folder;
     setUp(() => folder = Directory.systemTemp.createTempSync('canvas'));
@@ -1376,6 +1475,29 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('an empty paper goes with words', (tester) async {
+    final gateway = await open(tester);
+    await board(tester);
+    expect(canSend(tester), isFalse);
+    await tester.enterText(words, '  ');
+    await tester.pump();
+    expect(canSend(tester), isFalse);
+    await tester.enterText(words, 'Draw how the phone reaches the host');
+    await tester.pump();
+    expect(canSend(tester), isTrue);
+    await send(tester);
+    final message = gateway.sending.single;
+    expect(message.text, 'Draw how the phone reaches the host');
+    expect(message.files.map((file) => file.name), [canvasPicture, canvasList]);
+    final list = jsonDecode(utf8.decode(gateway.made.values.last)) as Map;
+    expect(list['things'], isEmpty);
+    final seen = (await tester.runAsync(
+      () => _Seen.png(gateway.made.values.first),
+    ))!;
+    expect(seen.at(.5, .5), _white);
+    await close(tester, gateway);
+  });
+
   testWidgets('goes without words, and as high as its lowest thing', (
     tester,
   ) async {
@@ -1426,6 +1548,7 @@ void main() {
       _Phone gateway,
       List<String> texts, {
       bool working = false,
+      bool settle = true,
     }) async {
       final asked = gateway.sending.firstOrNull;
       gateway.sent[_codex] = [
@@ -1449,9 +1572,12 @@ void main() {
         ..sending = []
         ..codexActivity = working ? AgentActivity.working : AgentActivity.ready
         ..emit();
+      if (!settle) return;
       // Something moves all the time while it works.
       await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
 
     Future<_Phone> sent(WidgetTester tester) async {
@@ -1497,10 +1623,186 @@ void main() {
       expect(tester.getSize(paper), whole);
       await tap(tester, 'One step back');
       expect(find.text('Codex drew 1 thing'), findsOneWidget);
-      // Its words were never part of the text.
       await tap(tester, 'Close');
       expect(find.textContaining('Like this:'), findsOneWidget);
       expect(find.textContaining('"do"'), findsNothing);
+      await close(tester, gateway);
+    });
+
+    testWidgets('has the canvas in its answer', (tester) async {
+      final gateway = await sent(tester);
+      final card = find.byType(CanvasCard), lines = find.byType(CanvasLine);
+      await answers(tester, gateway, [
+        block([box, '{"do":"add"'], whole: false),
+      ], working: true);
+      expect(card, findsOneWidget);
+      expect(find.text('Codex is drawing'), findsOneWidget);
+      final picture = find.descendant(
+        of: card,
+        matching: find.byType(AspectRatio),
+      );
+      final shape = tester.getSize(picture);
+      expect(shape.width / shape.height, closeTo(5 / 3, .001));
+
+      final first = block([box, arrow, box, '{"do":"remove","id":"1"}']);
+      await answers(tester, gateway, [first]);
+      expect(
+        find.text('Codex drew 2 things. 2 changes didn’t fit.'),
+        findsOneWidget,
+      );
+      expect(tester.getSize(picture), shape);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(ids(tester), ['1', 'c1', 'c2']);
+
+      // The card changes with the canvas.
+      await draw(tester, across);
+      await tap(tester, 'Close');
+      expect(find.text('Codex hasn’t seen your changes'), findsOneWidget);
+      await board(tester);
+      await tester.enterText(words, 'And now?');
+      await send(tester);
+      expect(find.textContaining('hasn’t seen'), findsNothing);
+
+      // One card only: the newest.
+      final second = block(['{"do":"change","id":"c1","ink":"red"}']);
+      await answers(tester, gateway, [first, second]);
+      expect(card, findsOneWidget);
+      expect(find.text('Codex drew 1 thing'), findsOneWidget);
+      expect(lines, findsOneWidget);
+      expect(find.text('Drew on the canvas'), findsOneWidget);
+      expect(find.text('Open'), findsNWidgets(2));
+      await tester.ensureVisible(lines);
+      await tester.pump();
+      await tester.tap(lines);
+      await tester.pumpAndSettle();
+      expect(paper, findsOneWidget);
+
+      // Another canvas is there now.
+      await tap(tester, 'Clear');
+      await tap(tester, 'Close');
+      expect(card, findsNothing);
+      expect(find.text('Codex drew on a canvas.'), findsNWidgets(2));
+      expect(find.text('Open'), findsNothing);
+      await close(tester, gateway);
+    });
+
+    testWidgets('says so when there is nothing to show', (tester) async {
+      final gateway = await open(tester);
+      gateway.sent[_codex] = [
+        for (final (i, text) in [
+          block([box]),
+          block([box, 'And a box.']),
+        ].indexed)
+          ChatMessage(
+            id: 'answer-$i',
+            role: MessageRole.assistant,
+            markdown: text,
+            createdAt: gateway.clock,
+          ),
+      ];
+      gateway.emit();
+      await tester.pumpAndSettle();
+      // Another device has that canvas.
+      expect(find.text('Codex drew on a canvas.'), findsOneWidget);
+      expect(find.text('Codex’s drawing couldn’t be read.'), findsOneWidget);
+      expect(find.text('Open'), findsNothing);
+      expect(find.byType(CanvasCard), findsNothing);
+      await close(tester, gateway);
+    });
+
+    String many(int count) => block([
+      for (var i = 0; i < count; i++)
+        '{"do":"add","kind":"box","id":"c$i","x":${i * 20},"y":300,'
+            '"w":100,"h":50}',
+    ]);
+    int shows(WidgetTester tester) =>
+        canvas(tester).shown.where((one) => one.by == Author.agent).length;
+
+    testWidgets('draws one thing after the other', (tester) async {
+      final gateway = await sent(tester);
+      final ends = tester.getBottomLeft(find.byType(ChatTimeline)).dy;
+      await answers(tester, gateway, [many(4)], settle: false);
+      await tester.pump();
+      expect(canvas(tester).things, hasLength(5));
+      expect(shows(tester), 0);
+      final card = find.byType(CanvasCard);
+      final place = tester.getRect(card);
+      expect(place.bottom, lessThan(ends));
+      for (final count in [1, 2, 3]) {
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(shows(tester), count);
+        expect(find.text('Codex is drawing'), findsOneWidget);
+        // The chat keeps its place.
+        expect(tester.getRect(card), place);
+      }
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(shows(tester), 4);
+      expect(find.text('Codex drew 4 things'), findsOneWidget);
+
+      // Many take two seconds, and the open canvas shows the same.
+      await tester.pumpAndSettle();
+      await board(tester);
+      await answers(tester, gateway, [
+        many(4),
+        many(44).replaceAll('"id":"c', '"id":"d'),
+      ], settle: false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(shows(tester), inInclusiveRange(20, 30));
+      expect(find.text('Codex is drawing'), findsOneWidget);
+      // The owner draws on: then all of it is there.
+      await draw(tester, across);
+      expect(shows(tester), 48);
+      await close(tester, gateway);
+    });
+
+    testWidgets('or all at once', (tester) async {
+      // Another chat is open, or the owner reads further up.
+      var gateway = await sent(tester);
+      await tap(tester, 'Back to chats');
+      await answers(tester, gateway, [many(4)], settle: false);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Astation mobile').last);
+      await tester.pumpAndSettle();
+      expect(shows(tester), 4);
+      expect(find.text('Codex drew 4 things'), findsOneWidget);
+      await close(tester, gateway);
+
+      // The phone moves nothing.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      gateway = await sent(tester);
+      await answers(tester, gateway, [many(4)], settle: false);
+      await tester.pump();
+      expect(shows(tester), 4);
+      await close(tester, gateway);
+    });
+
+    testWidgets('has a card that scrolls without being painted again', (
+      tester,
+    ) async {
+      final gateway = await sent(tester);
+      await answers(tester, gateway, [
+        for (var i = 0; i < 300; i++) 'Step $i\n\nis done.',
+        many(30),
+      ]);
+      final card = find.byType(CanvasCard);
+      final picture = tester.renderObject<RenderRepaintBoundary>(
+        find.descendant(of: card, matching: find.byType(RepaintBoundary)).last,
+      )..debugResetMetrics();
+      final list = find.byType(ChatTimeline);
+      final before = tester.getRect(card);
+      for (var i = 0; i < 10; i++) {
+        await tester.drag(list, const Offset(0, 30));
+        await tester.pump();
+      }
+      expect(tester.getRect(card).top, greaterThan(before.top));
+      expect(picture.debugSymmetricPaintCount, 0);
+      await tester.fling(list, const Offset(0, 6000), 9000);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       await close(tester, gateway);
     });
 

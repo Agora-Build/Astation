@@ -310,7 +310,7 @@ void main() {
       show([sent, answer], working: true);
       expect(ids(), ['c1', 'c2']);
       expect(it.isAgentDrawing, isFalse);
-      expect(it.leftOut('a', 0), 0);
+      expect(it.drawn('a', 0), (things: 2, out: 0));
 
       // The owner takes one away. It doesn't come back.
       it.erase('c1');
@@ -381,7 +381,7 @@ void main() {
         message('a', block([box('c1')])),
       ]);
       expect(ids(), isEmpty);
-      expect(it.leftOut('a', 0), isNull);
+      expect(it.drawn('a', 0), isNull);
 
       final sent = asked('two');
       send('two');
@@ -395,7 +395,7 @@ void main() {
       // One step back to that canvas, and it is drawn after all.
       it.goBack();
       expect(ids(), ['c1']);
-      expect(it.leftOut('b', 0), 0);
+      expect(it.drawn('b', 0), (things: 1, out: 0));
     });
 
     test('never for words of a person', () {
@@ -419,8 +419,8 @@ void main() {
         message('b', block([box('c2'), box('c3', 990), box('c4', 2000)])),
       ]);
       expect(ids(), ['c2']);
-      expect(it.leftOut('a', 0), isNull);
-      expect(it.leftOut('b', 0), 2);
+      expect(it.drawn('a', 0), isNull);
+      expect(it.drawn('b', 0), (things: 1, out: 2));
     });
 
     test('and the owner’s steps are only the owner’s', () {

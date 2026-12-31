@@ -10,6 +10,9 @@ import 'package:markdown/markdown.dart' as md;
 import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
+import 'canvas.dart';
+import 'canvas_blocks.dart';
+import 'canvas_card.dart';
 import 'canvas_page.dart';
 import 'chat_files.dart';
 import 'commands_page.dart';
@@ -430,6 +433,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                         )
                       : ChatTimeline(
                           key: const ValueKey(ChatTab.chat),
+                          canvas: widget.controller.earlier.canvas(
+                            agent.target,
+                          ),
                           children: [
                             if (loaded &&
                                 current.earlier != EarlierMessages.none)
@@ -1751,7 +1757,10 @@ class EmptyConversation extends StatelessWidget {
 }
 
 class ChatTimeline extends StatefulWidget {
-  const ChatTimeline({super.key, required this.children});
+  const ChatTimeline({super.key, this.canvas, required this.children});
+
+  /// It draws thing by thing when the end of the chat is in sight.
+  final ChatCanvas? canvas;
   final List<Widget> children;
 
   @override
@@ -1771,10 +1780,26 @@ class _ChatTimelineState extends State<ChatTimeline> {
         scroll.jumpTo(scroll.position.maxScrollExtent);
       }
     });
+    widget.canvas?.watchers.add(_seesEnd);
   }
 
   @override
+  void didUpdateWidget(ChatTimeline old) {
+    super.didUpdateWidget(old);
+    if (old.canvas == widget.canvas) return;
+    old.canvas?.watchers.remove(_seesEnd);
+    widget.canvas?.watchers.add(_seesEnd);
+  }
+
+  bool _seesEnd() =>
+      ModalRoute.isCurrentOf(context) == true &&
+      !MediaQuery.disableAnimationsOf(context) &&
+      scroll.hasClients &&
+      scroll.position.extentAfter < 1;
+
+  @override
   void dispose() {
+    widget.canvas?.watchers.remove(_seesEnd);
     scroll.dispose();
     super.dispose();
   }
@@ -1899,7 +1924,7 @@ class MessageView extends StatelessWidget {
                       ),
                     ),
             ),
-          if (words) chatMarkdown(context, controller, message.words),
+          if (words) ..._answer(context),
           if (message.tools.isNotEmpty)
             Padding(
               padding: EdgeInsets.only(top: words ? 10 : 0),
@@ -1927,6 +1952,37 @@ class MessageView extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// The agent's words, with a card or a line where it draws.
+  List<Widget> _answer(BuildContext context) {
+    final target = this.target;
+    final parts = message.role == MessageRole.assistant && target != null
+        ? canvasParts(message.markdown)
+        : const <MessagePart>[];
+    if (target == null || !parts.any((part) => part.isCanvas)) {
+      return [chatMarkdown(context, controller, message.words)];
+    }
+    final canvas = controller.earlier.canvas(target);
+    final agent = providerName(provider);
+    var block = 0;
+    return [
+      for (final (index, part) in parts.indexed) ...[
+        if (index > 0) const SizedBox(height: 8),
+        if (part.isCanvas)
+          CanvasAnswer(
+            canvas: canvas,
+            agent: agent,
+            message: message.id,
+            block: block++,
+            part: part,
+            writing: writing,
+            onOpen: () => showCanvas(context, controller, target, agent: agent),
+          )
+        else
+          chatMarkdown(context, controller, part.text, whole: message.words),
+      ],
+    ];
   }
 
   /// One that waits has its card at the end of the chat, where this phone may

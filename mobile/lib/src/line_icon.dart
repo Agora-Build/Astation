@@ -17,6 +17,22 @@ class LineIcon extends CustomPainter {
   final Color color;
   final double width;
 
+  static Path turn() => Path()
+    ..addRRect(RRect.fromLTRBR(4, 8.5, 12, 20.5, const Radius.circular(1.5)))
+    ..moveTo(12, 13.5)
+    ..relativeLineTo(6.5, 0)
+    ..arcToPoint(const Offset(20, 15), radius: const Radius.circular(1.5))
+    ..relativeLineTo(0, 4)
+    ..arcToPoint(const Offset(18.5, 20.5), radius: const Radius.circular(1.5))
+    ..lineTo(12, 20.5)
+    ..moveTo(11, 4.5)
+    ..relativeLineTo(4, 0)
+    ..relativeArcToPoint(const Offset(3, 3), radius: const Radius.circular(3))
+    ..lineTo(18, 10)
+    ..moveTo(15.7, 8)
+    ..relativeLineTo(2.3, 2.3)
+    ..lineTo(20.3, 8);
+
   static Path face() {
     const round = Radius.circular(2);
     return Path()

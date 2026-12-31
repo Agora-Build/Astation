@@ -497,7 +497,13 @@ Send makes two files and gives them to the native method `addFile`:
 The agent answers with code blocks of the language `canvas`, a change in JSON on
 each line. The canvas draws those that came after the message with its files,
 once each, and `ChatMessage.words` is the answer without them
-(`MobileChatText` on Android).
+(`MobileChatText` on Android). In the chat the newest block is a card
+(`canvas_card.dart`) with the canvas as it is now; an older one is a line.
+What the owner sees come is shown thing by thing: `ChatCanvas.watchers` say
+whether that is so.
+
+"Turn the canvas" asks the phone for the other orientation
+(`SystemChrome.setPreferredOrientations`), and gives it back when the page goes.
 
 ## Shell commands (CMD)
 
