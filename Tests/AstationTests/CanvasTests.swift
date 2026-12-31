@@ -555,7 +555,8 @@ final class CanvasTests: XCTestCase {
         return try all(XCTUnwrap(window.contentView))
     }
 
-    private func settle() { for _ in 0..<10 { CFRunLoopRunInMode(.defaultMode, 0, true) } }
+    /// On macOS 15 a new view takes the mouse only after the screen's next frame.
+    private func settle() { for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } }
 
     private func show(_ view: some View) {
         window.contentView = NSHostingView(rootView: view)

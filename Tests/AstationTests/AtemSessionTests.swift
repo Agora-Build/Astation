@@ -2708,8 +2708,9 @@ final class AtemR9PresentationTests: XCTestCase {
         for index in 1...40 { try add("m\(index)", "Message \(index) " + String(repeating: "with more to read ", count: index * 7 % 11)) }
         try add("ask", "Draw it", asked: "r1"); settle()
         let before = try height()
-        try add("a1", "Here it is.\n```canvas\n" + (1...6).map { box("c\($0)", $0 * 120) }.joined(separator: "\n") + "\n```"); settle()
+        try add("a1", "Here it is.\n```canvas\n" + (1...6).map { box("c\($0)", $0 * 120) }.joined(separator: "\n") + "\n```")
         XCTAssertTrue(canvas.isAgentDrawing)
+        settle()
         let with = try height()
         XCTAssertGreaterThan(with - before, 280)
         while canvas.isAgentDrawing {
