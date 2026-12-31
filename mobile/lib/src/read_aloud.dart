@@ -35,7 +35,7 @@ class ReadAloud extends ChangeNotifier {
   /// Reads [message] from its start, in place of any other one.
   void start(ChatMessage message, {ValueChanged<String>? onProblem}) {
     this.message = message.id;
-    _sentences = spoken(message.markdown);
+    _sentences = spoken(message.words);
     _at = 0;
     _onProblem = onProblem;
     unawaited(_read());

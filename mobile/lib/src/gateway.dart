@@ -119,8 +119,8 @@ class AiAsk {
 }
 
 /// Where the files for a message come from: one of the phone's own windows, the
-/// app's whiteboard, or what was copied.
-enum FileSource { photos, camera, files, whiteboard, paste }
+/// app's canvas, or what was copied.
+enum FileSource { photos, camera, files, canvas, paste }
 
 /// A file for a message, or why it can't be sent.
 typedef PickedFile = ({ChatFile? file, String? refusal});

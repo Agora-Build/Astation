@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'canvas_blocks.dart';
 import 'message_status.dart';
 
 enum ServerEnvironment {
@@ -900,6 +901,10 @@ class ChatMessage {
 
   /// A command of the agent's own, such as /compact.
   final bool command;
+
+  /// [markdown] as people read it: what the agent draws isn't text.
+  String get words =>
+      role == MessageRole.assistant ? withoutCanvas(markdown) : markdown;
 
   // What Claude Code adds to the agent's prompts in tags of its own, the size
   // of each picture, and the lines it puts around pasted text. The Mac's twin is

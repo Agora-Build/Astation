@@ -12,7 +12,7 @@ internal object MobileChatText {
             """([\s\S]*?)(?:</\1>|\z)""" +
             """|^\[Image: (?:original|source)[^\n]*]$|^</?pasted_content[^>\n]*>$""", RegexOption.MULTILINE)
 
-    fun written(byUser: Boolean, text: String) = (if (byUser) task(text) ?: withoutNotes(text) else text).trim()
+    fun written(byUser: Boolean, text: String) = (if (byUser) task(text) ?: withoutNotes(text) else withoutCanvas(text)).trim()
 
     /** The words of a task that Atem framed for the agent (host-work prompt framing v1). */
     private fun task(text: String): String? {
@@ -37,5 +37,29 @@ internal object MobileChatText {
         // What was run in the agent's terminal, and printed there.
         while (true) start = (terminal.matchAt(text, start) ?: break).range.last + 1
         return text.substring(start).replace(notes, "")
+    }
+
+    private val fence = Regex("""^\s*(`{3,}|~{3,})(.*)$""")
+
+    /** What the agent says besides its code blocks for the canvas. The twin of `withoutCanvas` in `canvas_blocks.dart`. */
+    private fun withoutCanvas(text: String): String {
+        if (!text.contains("canvas")) return text
+        val parts = mutableListOf(mutableListOf<String>())
+        var open: String? = null
+        var inCanvas = false
+        for (line in text.split("\n")) {
+            val (marks, after) = fence.find(line.trimEnd())?.destructured?.let { (marks, after) -> marks to after.trim() } ?: (null to "")
+            val opens = open == null && marks != null && '`' !in after
+            val closes = open != null && marks?.startsWith(open) == true && after.isEmpty()
+            if (opens) {
+                open = marks
+                inCanvas = after.split(Regex("\\s")).first() == "canvas"
+                if (inCanvas) parts += mutableListOf<String>()
+            }
+            if (!inCanvas) parts.last() += line
+            if (closes) { open = null; inCanvas = false }
+        }
+        if (parts.size == 1) return text
+        return parts.map { it.joinToString("\n").trim() }.filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { "Drew on the canvas" }
     }
 }

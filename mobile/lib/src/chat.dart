@@ -10,6 +10,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'account_widgets.dart';
 import 'activity.dart';
 import 'agent_auth.dart';
+import 'canvas_page.dart';
 import 'chat_files.dart';
 import 'commands_page.dart';
 import 'controller.dart';
@@ -28,7 +29,6 @@ import 'talk.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
-import 'whiteboard.dart';
 import 'workspace.dart';
 
 class ConversationPane extends StatefulWidget {
@@ -766,8 +766,8 @@ class _ConversationPaneState extends State<ConversationPane> {
   Future<void> _addFiles(AgentTarget target) async {
     final source = await showFileMenu(context, _composer);
     if (source == null || !mounted) return;
-    source == FileSource.whiteboard
-        ? await showWhiteboard(
+    source == FileSource.canvas
+        ? await showCanvas(
             context,
             widget.controller,
             target,
@@ -1899,7 +1899,7 @@ class MessageView extends StatelessWidget {
                       ),
                     ),
             ),
-          if (words) chatMarkdown(context, controller, message.markdown),
+          if (words) chatMarkdown(context, controller, message.words),
           if (message.tools.isNotEmpty)
             Padding(
               padding: EdgeInsets.only(top: words ? 10 : 0),
@@ -1971,13 +1971,13 @@ class MessageView extends StatelessWidget {
     final reply = writing ? null : onReplyWithAi;
     final target = this.target;
     return _MessageActions(
-      text: message.markdown,
+      text: message.words,
       drafting:
           target != null &&
           controller.draftingReply == (target: target, message: message.id),
       busy: controller.draftingReply != null,
       onShare: () => controller.gateway
-          .share(message.markdown)
+          .share(message.words)
           .catchError(
             (_) =>
                 onProblem?.call('Couldn’t open the share window. Try again.'),
@@ -2819,7 +2819,7 @@ class _ExplanationState extends State<_Explanation> {
                         ),
                       ),
                       child: Text(
-                        plainLine(widget.message.markdown),
+                        plainLine(widget.message.words),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -3893,7 +3893,7 @@ Future<void> _activity(
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Text(
-                          message.markdown,
+                          message.words,
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12, height: 1.6),

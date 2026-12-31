@@ -1102,6 +1102,7 @@ class PreviewGateway implements AstationGateway {
   ];
   String claudeModel = 'sonnet';
   AgentActivity claudeActivity = AgentActivity.waiting;
+  AgentActivity codexActivity = AgentActivity.ready;
 
   /// What the Codex chat offers for tasks, and the tasks it lists.
   bool canSendTask = false;
@@ -1294,7 +1295,7 @@ class PreviewGateway implements AstationGateway {
                 target: codex,
                 name: 'Astation mobile',
                 provider: 'Codex',
-                activity: AgentActivity.ready,
+                activity: codexActivity,
                 lifecycle: AgentLifecycle.running,
                 updatedAt: clock.subtract(const Duration(minutes: 2)),
                 preview: hostPreviews

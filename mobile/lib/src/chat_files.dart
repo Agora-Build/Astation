@@ -3,17 +3,28 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'canvas_blocks.dart';
 import 'gateway.dart';
+import 'line_icon.dart';
 import 'models.dart';
 import 'theme.dart';
-import 'whiteboard.dart' show LineIcon;
 
 /// Under a message that a real-time discussion sent.
 const fromDiscussion = 'From your discussion';
 
+/// The files as the owner sees them: a canvas goes as its picture and a list for
+/// the agent, which are one.
+List<ChatFile> shownFiles(List<ChatFile> files) =>
+    files.any((file) => file.name == canvasPicture)
+    ? [
+        for (final file in files)
+          if (file.name != canvasList) file,
+      ]
+    : files;
+
 /// "Files on Genie", for the files the host still has.
 String? filesPlace(List<ChatFile> files, String host) =>
-    switch (files.where((file) => !file.removed).length) {
+    switch (shownFiles(files).where((file) => !file.removed).length) {
       0 => null,
       1 => 'File on $host',
       _ => 'Files on $host',
@@ -161,7 +172,7 @@ class FilesToSend extends StatelessWidget {
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          for (final file in files)
+          for (final file in shownFiles(files))
             _FileCard(
               key: ValueKey(('file', file.id)),
               file,
@@ -210,7 +221,7 @@ class MessageFiles extends StatelessWidget {
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.end,
       children: [
-        for (final file in files)
+        for (final file in shownFiles(files))
           if (file.picture case final path?)
             _Picture(file, path, width: 190, height: 118, radius: 9)
           else
@@ -428,13 +439,13 @@ const _sources = [
   (FileSource.camera, 'Camera', Icon(Icons.photo_camera_outlined)),
   (FileSource.files, 'Files', Icon(Icons.description_outlined)),
   (
-    FileSource.whiteboard,
+    FileSource.canvas,
     'Canvas',
-    CustomPaint(size: Size.square(18), painter: LineIcon(LineIcon.whiteboard)),
+    CustomPaint(size: Size.square(18), painter: LineIcon(LineIcon.canvas)),
   ),
 ];
 
-/// Photos, Camera, Files and Whiteboard, above what [link] follows.
+/// Photos, Camera, Files and Canvas, above what [link] follows.
 Future<FileSource?> showFileMenu(BuildContext context, LayerLink link) =>
     showGeneralDialog<FileSource>(
       context: context,

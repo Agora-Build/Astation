@@ -6,7 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
-import 'drawing.dart';
+import 'canvas.dart';
 import 'gateway.dart';
 import 'models.dart';
 
@@ -196,10 +196,11 @@ class EarlierWalk {
   String get text => ChatCommand.asTyped(messages[at].text);
 }
 
-/// The owner's messages, the links, what is typed in the box and what is drawn
-/// for every chat, kept only on this phone.
+/// The owner's messages, the links, what is typed in the box and the canvas of
+/// every chat, kept only on this phone.
 class Earlier extends ChangeNotifier {
-  Earlier(this._folder);
+  Earlier(this._folder, {this.now = DateTime.now});
+  final DateTime Function() now;
 
   /// Where they are kept, out of backups. Null keeps them only in memory.
   final Future<String?> Function() _folder;
@@ -251,7 +252,8 @@ class Earlier extends ChangeNotifier {
       _hash('${target.host}\n${target.session}');
 
   _Chat _chat(AgentTarget target) => _at(_key(target));
-  _Chat _at(String key) => _chats.putIfAbsent(key, () => _Chat(key, _saveSoon));
+  _Chat _at(String key) =>
+      _chats.putIfAbsent(key, () => _Chat(key, _saveSoon, now));
 
   /// Another account's are deleted.
   void open(String owner) {
@@ -331,7 +333,7 @@ class Earlier extends ChangeNotifier {
   }
 
   static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
-  static const _shown = 'rewrites', _drawn = 'drawing';
+  static const _shown = 'rewrites', _drawn = 'canvas';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -378,16 +380,16 @@ class Earlier extends ChangeNotifier {
     _saveSoon();
   }
 
-  /// What the owner drew for the chat and didn't send. It is written with what
-  /// is typed.
-  Drawing drawing(AgentTarget target) => _chat(target).drawing;
+  /// The chat's canvas, once the chat is [read]. It is written with what is
+  /// typed.
+  ChatCanvas canvas(AgentTarget target) => _chat(target).canvas;
 
   /// The host no longer has the chat.
   void ended(AgentTarget target) {
     final chat = _chat(target);
-    if (_typed[chat.key] == '' && chat.drawing.isEmpty) return;
+    if (_typed[chat.key] == '' && chat.canvas.isBlank) return;
     type(target, '');
-    chat.drawing.reset();
+    chat.canvas.reset();
     _ready = _ready.then((_) => _delete(_file(chat, _drawn)));
   }
 
@@ -427,20 +429,20 @@ class Earlier extends ChangeNotifier {
         });
       } on Exception catch (_) {}
       for (final chat in _chats.values.toList()) {
-        await _saveDrawing(chat);
+        await _saveCanvas(chat);
       }
     });
   }
 
-  Future<void> _saveDrawing(_Chat chat) async {
+  Future<void> _saveCanvas(_Chat chat) async {
     if (!chat.drew) return;
     await _read(chat);
     final file = _file(chat, _drawn);
     if (file == null) return;
     chat.drew = false;
-    if (chat.drawing.isEmpty) return _delete(file);
+    if (chat.canvas.isBlank) return _delete(file);
     try {
-      await _write(file.path, chat.drawing.toSave());
+      await _write(file.path, chat.canvas.toSave());
     } on Exception catch (_) {
       chat.drew = true;
     }
@@ -462,6 +464,10 @@ class Earlier extends ChangeNotifier {
   void see(Conversation conversation, AgentSummary? agent) {
     final chat = _chat(conversation.target);
     final working = agent?.activity == AgentActivity.working;
+    chat.canvas.follow(
+      conversation,
+      working: working && agent?.connected == true,
+    );
     var changed = false;
     if (agent != null && agent.name != chat.name) {
       chat.name = agent.name;
@@ -487,7 +493,7 @@ class Earlier extends ChangeNotifier {
 
   static (String?, WrittenBy) _words(ChatMessage message) {
     if (message.role == MessageRole.assistant) {
-      return (message.markdown, WrittenBy.agent);
+      return (message.words, WrittenBy.agent);
     }
     if (message.role != MessageRole.user) return (null, WrittenBy.other);
     final framed = FramedPrompt.parse(message.markdown);
@@ -531,19 +537,21 @@ class Earlier extends ChangeNotifier {
   };
 
   Future<void> _read(_Chat chat) async {
-    if (chat.read || _file(chat) == null) return;
+    if (chat.read || _file(chat) == null) return chat.canvas.load(null);
     chat.read = true;
     for (final (kind, add) in [
       ('json', chat.addSaved),
-      (_drawn, chat.drawing.addSaved),
+      (_drawn, chat.canvas.load),
     ]) {
       final file = _file(chat, kind);
+      Object? saved;
       try {
         if (file != null && await file.exists()) {
-          add(jsonDecode(await file.readAsString()));
-          notifyListeners();
+          saved = jsonDecode(await file.readAsString());
         }
       } on Exception catch (_) {}
+      add(saved);
+      if (saved != null) notifyListeners();
     }
   }
 
@@ -590,8 +598,9 @@ class Earlier extends ChangeNotifier {
 }
 
 class _Chat {
-  _Chat(this.key, this._saveSoon);
+  _Chat(this.key, this._saveSoon, this._now);
   final VoidCallback _saveSoon;
+  final DateTime Function() _now;
 
   /// Its file's name.
   final String key;
@@ -603,12 +612,15 @@ class _Chat {
   final seen = <(String, int)>{};
   bool read = false, changed = false;
 
-  late final drawing = Drawing(() {
-    drew = true;
-    _saveSoon();
-  });
+  late final canvas = ChatCanvas(
+    now: _now,
+    changed: () {
+      drew = true;
+      _saveSoon();
+    },
+  );
 
-  /// [drawing] isn't as its file has it.
+  /// [canvas] isn't as its file has it.
   bool drew = false;
 
   /// Whether anything in it is new.
