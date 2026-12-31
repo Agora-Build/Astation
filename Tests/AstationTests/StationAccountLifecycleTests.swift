@@ -252,6 +252,9 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             _ = try await connected(fixture)
             let store = fixture.hub.earlierMessages, folder = fixture.directory.appendingPathComponent("Chats")
             store.send("a", to: chat, name: "Setup")
+            let controller = AgentTerminalController(hubManager: fixture.hub)
+            controller.whiteboard.open(chat)
+            controller.whiteboard.add(.init(ink: .red, at: [CGPoint(x: 0.1, y: 0.2)]))
             store.finishWriting()
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
             if let next {
@@ -264,6 +267,8 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             } else { try await fixture.hub.signOutAccount() }
             let isSame = next == "test-owner"
             XCTAssertEqual(store.chat(chat).messages.count, isSame ? 1 : 0, next ?? "signed out")
+            XCTAssertEqual(store.drawing(in: chat).isEmpty, !isSame, next ?? "signed out")
+            if !isSame { XCTAssertNil(controller.whiteboard.chat, "its window is closed") }
             XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.count ?? 0, isSame ? 1 : 0, next ?? "signed out")
         }
     }

@@ -165,11 +165,19 @@ extension ChatFileSource {
         let time = DateFormatter()
         time.locale = Locale(identifier: "en_US_POSIX")
         time.dateFormat = "yyyy-MM-dd 'at' h.mm.ss a"
-        let name = "Screenshot " + time.string(from: date)
+        let ending = type == .tiff ? "png" : type.preferredFilenameExtension ?? "png"
+        self.init(name: "Screenshot " + time.string(from: date) + "." + ending) {
+            type == .tiff ? NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) : data
+        }
+    }
+
+    /// A picture that isn't a file yet.
+    init(name: String, picture: @escaping () -> Data?) {
         self.init {
-            guard let picture = type == .tiff ? NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) : data,
-                  let url = try? Self.place(), (try? picture.write(to: url)) != nil else { throw ChatFileDraft.Refusal.unreadable("The picture") }
-            return File(url: url, name: name + "." + (type == .tiff ? "png" : type.preferredFilenameExtension ?? "png"), isCopy: true)
+            guard let picture = picture(), let url = try? Self.place(), (try? picture.write(to: url)) != nil else {
+                throw ChatFileDraft.Refusal.unreadable("The picture")
+            }
+            return File(url: url, name: name, isCopy: true)
         }
     }
 }

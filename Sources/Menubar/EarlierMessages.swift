@@ -65,6 +65,9 @@ final class EarlierMessages: ObservableObject {
     /// What the text boxes hold, nil until the file is read.
     private var unsent: [String: Unsent]?
     private var unsentWaits = false
+    private var drawings: [ChatID: Drawing] = [:]
+    /// Those the disk doesn't have yet.
+    private var newDrawings: Set<ChatID> = []
     /// The messages no host has yet, by chat.
     private var underway: [ChatID: String] = [:]
     private let disk = DispatchQueue(label: "build.agora.EarlierMessages", qos: .utility)
@@ -99,7 +102,7 @@ final class EarlierMessages: ObservableObject {
     private func forget() {
         objectWillChange.send()
         (chats, seen, hasAll, all) = ([:], [:], false, nil)
-        (unsent, unsentWaits, underway) = (nil, false, [:])
+        (unsent, unsentWaits, underway, drawings, newDrawings) = (nil, false, [:], [:], [])
     }
 
     private static func remove(_ url: URL) {
@@ -194,6 +197,22 @@ final class EarlierMessages: ObservableObject {
         writeUnsentSoon()
     }
 
+    /// The drawing on a chat's whiteboard, which has a file of its own.
+    func drawing(in id: ChatID) -> Drawing {
+        if let drawing = drawings[id] { return drawing }
+        let drawing = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.drawingFile(id))) }
+            .flatMap { try? JSONDecoder().decode(Drawing.self, from: $0) } ?? Drawing()
+        drawings[id] = drawing
+        return drawing
+    }
+
+    func keep(_ drawing: Drawing, in id: ChatID) {
+        guard account != nil, drawing != self.drawing(in: id) else { return }
+        drawings[id] = drawing
+        newDrawings.insert(id)
+        writeUnsentSoon()
+    }
+
     /// After a crash these are in the box again, before what was typed since.
     func keep(underway texts: [ChatID: String]) {
         guard account != nil, texts != underway else { return }
@@ -224,6 +243,12 @@ final class EarlierMessages: ObservableObject {
             texts[key] = Unsent(text: [text, texts[key]?.text].compactMap { $0 }.joined(separator: "\n"), at: Date())
         }
         write(Self.unsentFile) { Dictionary(uniqueKeysWithValues: texts.sorted { $0.value.at > $1.value.at }.prefix(Self.mostUnsent).map { ($0, $1) }) }
+        for id in newDrawings {
+            let drawing = drawing(in: id)
+            if !drawing.isEmpty { write(Self.drawingFile(id)) { drawing } }
+            else if let url = accountFolder?.appendingPathComponent(Self.drawingFile(id)) { disk.async { Self.remove(url) } }
+        }
+        newDrawings = []
     }
 
     private static func key(_ id: ChatID, _ box: Box) -> String { name(id.host + "\n" + id.session) + " " + box.rawValue }
@@ -233,6 +258,8 @@ final class EarlierMessages: ObservableObject {
     private var accountFolder: URL? { account.flatMap { folder?.appendingPathComponent(Self.name($0), isDirectory: true) } }
 
     private static func file(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".json" }
+
+    private static func drawingFile(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".drawing" }
 
     private static func name(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 

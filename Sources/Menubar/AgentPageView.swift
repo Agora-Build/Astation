@@ -185,7 +185,7 @@ private struct ChatComposer: View {
             ChatFileTray(box: files)
             if let walk = recall.walk { WalkLine(walk: walk, stop: recall.stopWalking) }
             HStack(alignment: .bottom, spacing: 8) {
-                ChatFileMenu(box: files) { [weak terminal] in terminal?.terminalView?.window }
+                ChatFileMenu(box: files, openWhiteboard: terminal.openWhiteboard) { [weak terminal] in terminal?.terminalView?.window }
                     .disabled(!terminal.composer.canSend)
                 MessageBox(placeholder: terminal.composer.placeholder, text: $terminal.prompt, send: terminal.send, pasteFiles: { board in
                     let pasted = ChatFileSource.read(board)

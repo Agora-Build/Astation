@@ -57,6 +57,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The files in the Chat tab's message box.
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
+    private(set) lazy var whiteboard = Whiteboard(store: hubManager.earlierMessages)
     /// Its microphone and the AI's voice, and its line to the Station.
     lazy var talkVoice: @MainActor () -> RemoteTalkVoice = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
     lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
@@ -66,6 +67,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
+            if chat.map(EarlierMessages.ChatID.init) != whiteboard.chat { whiteboard.close() }
             recall.show(chat)
             if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
         }
@@ -137,7 +139,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
             self?.help.closeExplanation()
             MainActor.assumeIsolated { self?.talk.hide() }
         }
-        accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in self?.closeTalk() }
+        accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.closeTalk()
+            self?.whiteboard.close()
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
         terminal.sessionClient = sessions
@@ -414,6 +419,32 @@ final class AgentTerminalController: NSObject, ObservableObject {
         guard files.reading == 0, composer.canSend, let target = promptTarget else { return }
         if let text = files.send(to: target, through: sessions) { recall.sent(text) }
         refresh()
+    }
+
+    func openWhiteboard() {
+        if composer.canSend, let chat { whiteboard.open(.init(chat)) }
+    }
+
+    var canSendDrawing: Bool { composer.canSend && files.reading == 0 && !whiteboard.drawing.isEmpty && !whiteboard.isSending }
+
+    /// Sends the message in the box with the drawing as its last file.
+    @MainActor func sendDrawing() async {
+        guard canSendDrawing, let chat = whiteboard.chat else { return }
+        let picture = whiteboard.picture
+        whiteboard.isSending = true
+        let made = await Task.detached(priority: .userInitiated) { () -> Result<ChatFileDraft, Error> in
+            do { return .success(try await picture.draft()) } catch { return .failure(error) }
+        }.value
+        whiteboard.isSending = false
+        switch made {
+        case .failure(let error): files.say(error.localizedDescription)
+        case .success(let drawing):
+            guard whiteboard.chat == chat, canSendDrawing, let target = promptTarget,
+                  let text = files.send(drawing, to: target, through: sessions) else { drawing.removeCopy(); return }
+            recall.sent(text)
+            whiteboard.sent()
+            refresh()
+        }
     }
 
     /// The sound wave beside Send, and the one in the page's header.
