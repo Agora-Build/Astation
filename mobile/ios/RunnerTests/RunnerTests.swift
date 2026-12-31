@@ -461,6 +461,41 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertEqual([back["requestId"], back["state"], back["detail"]] as? [String], [another, "back", "This message had files. Add them again."])
   }
 
+  func testFlutterGetsWhatClaudeAsks() throws {
+    let merge = AtemQuestion(header: "Pull requests", question: "Merge both?", multi_select: false,
+      options: [.init(label: "Yes", description: "Squash-merge."), .init(label: "Not yet", description: "")])
+    let card = AtemApprovalRequest(approval_id: "a", session_id: "s", process_gen: "p", tool: "AskUserQuestion", summary: "Merge both?",
+      created_at: 1, always_rules: [], questions: [merge])
+    let ask = try XCTUnwrap(card.ask)
+    let question = try XCTUnwrap((ask["questions"] as? [[String: Any]])?.first)
+    XCTAssertNil(ask["plan"])
+    XCTAssertEqual([question["header"], question["text"]] as? [String], ["Pull requests", "Merge both?"])
+    XCTAssertEqual(question["several"] as? Bool, false)
+    XCTAssertEqual(question["options"] as? [[String: String]],
+      [["label": "Yes", "description": "Squash-merge."], ["label": "Not yet", "description": ""]])
+    var plan = card
+    (plan.questions, plan.plan) = (nil, "## Move it")
+    XCTAssertEqual(plan.ask as? [String: String], ["plan": "## Move it"])
+    plan.plan = nil
+    XCTAssertNil(plan.ask, "an ordinary approval")
+
+    let part = AgentChatPart(id: "p", kind: "approval", approval_id: "a", state: "answered", questions: [merge],
+      answers: [AtemAnswer(options: [], text: "Only one")])
+    let answered = try XCTUnwrap(part.ask)
+    XCTAssertEqual([answered["id"], answered["state"]] as? [String], ["a", "answered"])
+    let answer = try XCTUnwrap((answered["answers"] as? [[String: Any]])?.first)
+    XCTAssertEqual(answer["options"] as? [Int], [])
+    XCTAssertEqual(answer["text"] as? String, "Only one")
+    // As the channel takes it: a value it doesn't know would end the app there.
+    XCTAssertNotNil(FlutterStandardMessageCodec.sharedInstance().encode(answered))
+    XCTAssertNil(AgentChatPart(id: "p", kind: "approval", approval_id: "a", state: "allowed").ask)
+
+    let codec = FlutterStandardMessageCodec.sharedInstance()
+    let sent = try XCTUnwrap(codec.decode(codec.encode([["options": [0, 2], "text": "And this"], ["options": [1]]])) as? [[String: Any]])
+    XCTAssertEqual(try sent.map(AtemAnswer.init(chosen:)), [AtemAnswer(options: [0, 2], text: "And this"), AtemAnswer(options: [1])])
+    XCTAssertThrowsError(try AtemAnswer(chosen: ["text": "And this"]))
+  }
+
   func testAMessageThatIsTooLongIsNotTaken() {
     let sender = ChatFileSender()
     let connection = workspace(sender)

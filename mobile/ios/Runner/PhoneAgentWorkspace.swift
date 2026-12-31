@@ -938,8 +938,12 @@ final class PhoneAgentWorkspace {
       var row: [String: Any] = ["target": presentationTarget(target), "id": item.approval_id, "reviewId": entry.id,
         "summary": item.tool, "command": item.summary, "rules": item.always_rules.map(present),
         "state": "pending", "canAnswer": entry.enabled]
+      row.merge(item.ask ?? [:]) { row, _ in row }
       if let record = client.journal.snapshot.requests.last(where: { $0.target == target && $0.approvalID == item.approval_id }) {
-        row["receipt"] = result(record.requestId)
+        var receipt = result(record.requestId)
+        // Flutter has its words by the code.
+        if item.isAsk, record.receipt == nil, let code = record.refusal?.code, code == "stale_target" { receipt["detail"] = code }
+        row["receipt"] = receipt
       }
       return row
     }
@@ -987,11 +991,14 @@ final class PhoneAgentWorkspace {
       case "allowOnce": decision = .allowOnce
       case "allowAlways": decision = .allowAlways
       case "deny": decision = .deny
+      case "answer": decision = .answer
       default: throw RemoteChannelError.invalidInput
       }
-      let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: args["ruleId"] as? String, message: args["message"] as? String)
+      let answers = try (args["answers"] as? [[String: Any]])?.map(AtemAnswer.init(chosen:))
+      let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: args["ruleId"] as? String,
+        message: args["message"] as? String, answers: answers)
       try AtemApprovalAnswer.validate(answer.payload)
-      requestID = client.answerApproval(approval, decision: decision, ruleID: answer.ruleID, message: answer.message)
+      requestID = client.answerApproval(approval, decision: decision, ruleID: answer.ruleID, message: answer.message, answers: answers)
     }
     guard let requestID else { throw RemoteChannelError.notReady }
     return await firstAnswer(requestID)
@@ -1022,12 +1029,13 @@ final class PhoneAgentWorkspace {
     let messages: [[String: Any]] = snapshot.messages.compactMap { message in
       guard let id = message.messageId, let role = message.role, let date = message.createdAt?.date else { return nil }
       let parts = message.parts ?? []
-      let tools = parts.filter { $0.kind == "tool" || $0.kind == "approval" }.prefix(64).map {
+      let asks = parts.compactMap(\.ask).prefix(64)
+      let tools = parts.filter { ($0.kind == "tool" || $0.kind == "approval") && $0.ask == nil }.prefix(64).map {
         ["title": String(decoding: ($0.name ?? $0.tool ?? "Approval").utf8.prefix(4096), as: UTF8.self),
          "detail": String(decoding: ($0.summary ?? "").utf8.prefix(4096), as: UTF8.self)]
       }
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
-        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools,
+        "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools, "asks": Array(asks),
         "files": (message.files ?? []).map(\.presentation), "discussed": files.isDiscussed(request: message.requestId), "command": message.command == true]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
@@ -1047,5 +1055,42 @@ final class PhoneAgentWorkspace {
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
     return (selected, result)
+  }
+}
+
+// What Claude asks, as Flutter shows and answers it. Nil for an ordinary approval.
+private func present(_ questions: [AtemQuestion]?, _ plan: String?) -> [String: Any]? {
+  if let plan { return ["plan": plan] }
+  guard let questions else { return nil }
+  return ["questions": questions.map { question in
+    ["header": question.header, "text": question.question, "several": question.multi_select,
+     "options": question.options.map { ["label": $0.label, "description": $0.description] }] as [String: Any]
+  }]
+}
+
+extension AtemApprovalRequest {
+  var ask: [String: Any]? { present(questions, plan) }
+}
+
+extension AgentChatPart {
+  /// With what became of it.
+  var ask: [String: Any]? {
+    guard var ask = present(questions, plan) else { return nil }
+    ask["id"] = approval_id
+    ask["state"] = state
+    ask["note"] = note
+    ask["answers"] = answers?.map { answer in
+      var row: [String: Any] = ["options": answer.options]
+      row["text"] = answer.text
+      return row
+    }
+    return ask
+  }
+}
+
+extension AtemAnswer {
+  init(chosen: [String: Any]) throws {
+    guard let options = chosen["options"] as? [Int] else { throw RemoteChannelError.invalidInput }
+    self.init(options: options, text: chosen["text"] as? String)
   }
 }
