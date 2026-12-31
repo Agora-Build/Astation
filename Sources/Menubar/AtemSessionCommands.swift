@@ -453,7 +453,7 @@ struct AtemCommandOutput: Equatable {
     mutating func add(_ text: String, from: UInt64, next: UInt64) {
         if from > self.next { leftOut += from - self.next }
         self.next = next
-        if leftOut == 0, head.utf8.count + text.utf8.count <= Self.part { head += text; return }
+        if leftOut == 0, tail.isEmpty, head.utf8.count + text.utf8.count <= Self.part { head += text; return }
         tail += text
         // Cut now and then, not at each part.
         guard tail.utf8.count > Self.part * 2 else { return }

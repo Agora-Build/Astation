@@ -5,12 +5,15 @@ import XCTest
 
 final class FakeCommandRequest: CommandRequestProtocol {
     let run: CommandRunStatement?
+    let keyID: String
     let refusesSignature: Bool
-    init(_ run: CommandRunStatement?, refusesSignature: Bool = false) { (self.run, self.refusesSignature) = (run, refusesSignature) }
+    init(_ run: CommandRunStatement?, keyID: String = "mac", refusesSignature: Bool = false) {
+        (self.run, self.keyID, self.refusesSignature) = (run, keyID, refusesSignature)
+    }
     func statement() -> CommandStatement { CommandStatement(account: "account", signer: "mac", hostId: "genie", channelId: "channel", run: run) }
     func statementBytes() -> Data { Data("statement:\(run?.text ?? "on")".utf8) }
     func signRequest() -> SignRequest {
-        SignRequest(keyId: "mac", purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
+        SignRequest(keyId: keyID, purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
     }
     func finish(signature: Data) throws -> CredSigned {
         if refusesSignature { throw AtemError.Invalid(code: "bad_signature", detail: "") }
@@ -24,19 +27,20 @@ final class FakeCommandLink: AtemSessionCommandLink {
     private(set) var sent: [RemoteAgentOperation] = []
     var refusal: Error?
     var refusesSignature = false
+    var keyID = "mac"
     private var built = 0
     private let name: String
     init(_ name: String = "a") { self.name = name }
 
     func commandsOnRequest() throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
-        return FakeCommandRequest(nil)
+        return FakeCommandRequest(nil, keyID: keyID)
     }
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
         built += 1
         return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", runId: "run-\(name)\(built)", text: text),
-                                  refusesSignature: refusesSignature)
+                                  keyID: keyID, refusesSignature: refusesSignature)
     }
     func perform(_ operation: RemoteAgentOperation) throws -> String {
         if let refusal { throw refusal }
@@ -405,6 +409,12 @@ final class AtemSessionCommandsTests: XCTestCase {
         for index in 0..<4 { whole.add(quarter, from: UInt64(index) * 65_536, next: UInt64(index + 1) * 65_536) }
         XCTAssertEqual(whole.text.utf8.count, 262_144, "what the host keeps fits")
         XCTAssertNil(whole.gap)
+
+        var almost = AtemCommandOutput()
+        for (text, from) in [(String(repeating: "a", count: 131_070), 0), ("bcd", 131_070), ("e", 131_073)] {
+            almost.add(text, from: UInt64(from), next: UInt64(from + text.utf8.count))
+        }
+        XCTAssertTrue(almost.text.hasSuffix("aabcde"), "in its order, also where the first part is almost full")
     }
 
     // MARK: The connection
