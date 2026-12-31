@@ -263,6 +263,15 @@ class MobileSessionCommandsTest {
             assertFalse(commands.canRun(s))
             assertEquals(why, commands.hint(s, "Genie"))
         }
+        val blank = "There is a space after the \\ at the end of a line. Take it out."
+        commands.type("make \\ \n all", s)
+        assertFalse(commands.canRun(s))
+        assertEquals(blank, commands.hint(s, "Genie"))
+        commands.type("make \\\u00A0\n all", s)
+        assertTrue(commands.canRun(s))
+        commands.askToRun(s)
+        assertNull(commands.question)
+        assertEquals("the other space became an ordinary one", blank, commands.hint(s, "Genie"))
         for (text in listOf("", " \n")) {
             commands.type(text, s)
             assertFalse(commands.canRun(s))

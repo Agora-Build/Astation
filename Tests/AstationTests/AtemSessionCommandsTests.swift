@@ -339,6 +339,15 @@ final class AtemSessionCommandsTests: XCTestCase {
             XCTAssertFalse(commands.canRun(s))
             XCTAssertEqual(commands.hint(s, host: "Genie"), why)
         }
+        let blank = "There is a space after the \\ at the end of a line. Take it out."
+        commands.type("make \\ \n all", s)
+        XCTAssertFalse(commands.canRun(s))
+        XCTAssertEqual(commands.hint(s, host: "Genie"), blank)
+        commands.type("make \\\u{A0}\n all", s)
+        XCTAssertTrue(commands.canRun(s))
+        commands.askToRun(s)
+        XCTAssertNil(commands.question)
+        XCTAssertEqual(commands.hint(s, host: "Genie"), blank, "the other space became an ordinary one")
         for text in ["", " \n"] {
             commands.type(text, s)
             XCTAssertFalse(commands.canRun(s))

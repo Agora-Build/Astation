@@ -38,7 +38,7 @@ public struct CommandRunStatement: Equatable, Hashable, Sendable {
     }
 }
 
-public enum CommandTextProblem: Equatable, Hashable, Sendable { case empty, tooLong, controlCharacter, hiddenCharacter, otherSpace }
+public enum CommandTextProblem: Equatable, Hashable, Sendable { case empty, tooLong, controlCharacter, hiddenCharacter, otherSpace, blankAfterBackslash }
 
 public enum CommandMessage: Equatable, Hashable, Sendable {
     case commands(re: String?, on: Bool)
@@ -78,7 +78,8 @@ public func commandTextProblem(text: String) -> CommandTextProblem? {
         let joins = [0x200C, 0x200D].contains(scalars[index].value) && index > 0 && index + 1 < scalars.count
         guard joins, isInWord(scalars[index - 1]), isInWord(scalars[index + 1]) else { return .hiddenCharacter }
     }
-    return zip(scalars, kinds).contains { $1 == .spaceSeparator && $0 != " " } ? .otherSpace : nil
+    if zip(scalars, kinds).contains(where: { $1 == .spaceSeparator && $0 != " " }) { return .otherSpace }
+    return text.contains(#/\\[ \t]+\n/#) ? .blankAfterBackslash : nil
 }
 
 private func isInWord(_ scalar: Unicode.Scalar) -> Bool {

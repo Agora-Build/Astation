@@ -330,7 +330,10 @@ internal class MobileSessionCommands(
         val page = pages[session]
         if (!canRun(session) || link == null || page == null) return
         // Other spaces, as a paste may bring them. In the box too, so what is read is what stands there.
-        if (commandTextProblem(page.draft) == CommandTextProblem.OTHER_SPACE) page.draft = page.draft.replace(OTHER_SPACES, " ")
+        if (commandTextProblem(page.draft) == CommandTextProblem.OTHER_SPACE) {
+            page.draft = page.draft.replace(OTHER_SPACES, " ")
+            if (!canRun(session)) return changed()
+        }
         try {
             question = Question(link.commandRunRequest(session, page.draft, now()).statement())
         } catch (error: Exception) { page.note = reason(error) }
@@ -489,6 +492,7 @@ internal class MobileSessionCommands(
             CommandTextProblem.TOO_LONG -> "This command is too long. It can have up to 16 KB."
             CommandTextProblem.CONTROL_CHARACTER -> "This text has hidden control characters, so it can’t run."
             CommandTextProblem.HIDDEN_CHARACTER -> "This text has hidden characters, so it can’t run."
+            CommandTextProblem.BLANK_AFTER_BACKSLASH -> "There is a space after the \\ at the end of a line. Take it out."
         }
 
         private fun reason(error: Exception) = when (error) {

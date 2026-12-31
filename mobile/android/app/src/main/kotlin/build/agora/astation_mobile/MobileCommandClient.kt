@@ -26,7 +26,7 @@ internal data class CommandStatement(val account: String, val signer: String, va
 
 internal data class CommandRunStatement(val sessionId: String, val processGen: String, val text: String)
 
-internal enum class CommandTextProblem { EMPTY, TOO_LONG, CONTROL_CHARACTER, HIDDEN_CHARACTER, OTHER_SPACE }
+internal enum class CommandTextProblem { EMPTY, TOO_LONG, CONTROL_CHARACTER, HIDDEN_CHARACTER, OTHER_SPACE, BLANK_AFTER_BACKSLASH }
 
 internal sealed class CommandMessage {
     data class Commands(val re: String?, val on: Boolean) : CommandMessage()
@@ -47,6 +47,7 @@ internal fun commandTextProblem(text: String): CommandTextProblem? = when {
     text.any { it.isISOControl() && it != '\n' && it != '\t' } -> CommandTextProblem.CONTROL_CHARACTER
     hasHidden(text.codePoints().toArray()) -> CommandTextProblem.HIDDEN_CHARACTER
     text.any { it != ' ' && Character.getType(it) == Character.SPACE_SEPARATOR.toInt() } -> CommandTextProblem.OTHER_SPACE
+    Regex("""\\[ \t]+\n""").containsMatchIn(text) -> CommandTextProblem.BLANK_AFTER_BACKSLASH
     else -> null
 }
 

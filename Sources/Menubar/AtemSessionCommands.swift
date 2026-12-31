@@ -299,6 +299,7 @@ final class AtemSessionCommands: ObservableObject {
         let draft = page(session).draft
         if commandTextProblem(text: draft) == .otherSpace {
             pages[session]?.draft = String(String.UnicodeScalarView(draft.unicodeScalars.map { $0.properties.generalCategory == .spaceSeparator ? " " : $0 }))
+            guard canRun(session) else { return }
         }
         do {
             let statement = try link.commandRunRequest(session: session, text: page(session).draft).statement()
@@ -433,6 +434,7 @@ final class AtemSessionCommands: ObservableObject {
         case .tooLong: return "This command is too long. It can have up to 16 KB."
         case .controlCharacter: return "This text has hidden control characters, so it can’t run."
         case .hiddenCharacter: return "This text has hidden characters, so it can’t run."
+        case .blankAfterBackslash: return "There is a space after the \\ at the end of a line. Take it out."
         }
     }
 
