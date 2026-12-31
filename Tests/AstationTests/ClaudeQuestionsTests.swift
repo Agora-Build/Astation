@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Menubar
 
@@ -268,5 +269,394 @@ final class ClaudeQuestionClientTests: XCTestCase {
             try message.validate() }(), "both")
         _ = try? f.approval(questions: [merge], plan: plan)
         XCTAssertTrue(f.client.approvals.isEmpty)
+    }
+}
+
+/// The card on the Mac: what is chosen, how long it stays, and what the lists show.
+@MainActor
+final class ClaudeQuestionCardTests: XCTestCase {
+    private func live(_ f: SessionFixture = SessionFixture()) throws -> (f: SessionFixture, inbox: ApprovalInbox) {
+        let inbox = ApprovalInbox()
+        f.client.onChange = { inbox.sync(sourceID: "host", client: f.client, host: "Genie") }
+        try f.ready()
+        return (f, inbox)
+    }
+
+    private func answer(_ entry: ApprovalInboxEntry, _ inbox: ApprovalInbox) throws -> String {
+        let answers = try XCTUnwrap(inbox.drafts[entry].answers(to: try XCTUnwrap(entry.request.questions)))
+        return try XCTUnwrap(inbox.answer(entry, decision: .answer, answers: answers))
+    }
+
+    func testSendWaitsUntilEveryQuestionHasAnAnswer() {
+        var draft = AskDraft([merge, tests])
+        XCTAssertNil(draft.answers(to: [merge, tests]))
+        draft.choose(0, of: 0, several: false)
+        XCTAssertNil(draft.answers(to: [merge, tests]), "the second has none")
+        draft.choose(2, of: 1, several: true); draft.choose(0, of: 1, several: true)
+        XCTAssertEqual(draft.answers(to: [merge, tests]), [AtemAnswer(options: [0]), AtemAnswer(options: [0, 2])])
+        draft.choose(1, of: 0, several: false)
+        XCTAssertEqual(draft.answers(to: [merge, tests])?.first, AtemAnswer(options: [1]), "one of them, not both")
+        draft.choose(2, of: 1, several: true); draft.choose(0, of: 1, several: true)
+        XCTAssertNil(draft.answers(to: [merge, tests]), "a second tap takes a choice away")
+    }
+
+    func testOnesOwnWordsStandAloneOrBesideSeveralChoices() {
+        var one = AskDraft([merge])
+        one.choose(0, of: 0, several: false)
+        one.toggleWords(of: 0, several: false)
+        XCTAssertNil(one.answers(to: [merge]), "nothing is written yet")
+        one.answers[0].words = " \n\t"
+        XCTAssertNil(one.answers(to: [merge]))
+        one.answers[0].words = "  Only the first one.\r\n\tIt has a test.\u{1b}\u{0}\r"
+        XCTAssertEqual(one.answers(to: [merge]), [AtemAnswer(options: [], text: "Only the first one.\n\tIt has a test.")])
+        one.choose(1, of: 0, several: false)
+        XCTAssertEqual(one.answers(to: [merge]), [AtemAnswer(options: [1])], "a choice takes the place of the words")
+
+        var several = AskDraft([tests])
+        several.choose(0, of: 0, several: true)
+        several.toggleWords(of: 0, several: true)
+        XCTAssertEqual(several.answers(to: [tests]), [AtemAnswer(options: [0])], "an open box may stay empty beside a choice")
+        several.answers[0].words = "and the Mac"
+        XCTAssertEqual(several.answers(to: [tests]), [AtemAnswer(options: [0], text: "and the Mac")])
+        several.answers[0].words = String(repeating: "é", count: 1024)
+        XCTAssertNotNil(several.answers(to: [tests]))
+        several.answers[0].words? += "."
+        XCTAssertNil(several.answers(to: [tests]), "more than 2 KiB")
+        several.toggleWords(of: 0, several: true)
+        XCTAssertEqual(several.answers(to: [tests]), [AtemAnswer(options: [0])])
+    }
+
+    func testWhatAPlanShouldChangeCantBeEmptyOrTooLong() {
+        var draft = AskDraft(nil)
+        XCTAssertNil(draft.wish)
+        draft.change = "  \n"
+        XCTAssertNil(draft.wish)
+        draft.change = "Leave src/legacy.\r\n\tIt is still used. "
+        XCTAssertEqual(draft.wish, "Leave src/legacy.\n\tIt is still used.")
+        draft.change = String(repeating: "a", count: 2049)
+        XCTAssertNil(draft.wish)
+    }
+
+    func testTheChoicesStayWhileTheCardIsOpenAndGoWithIt() throws {
+        let (f, inbox) = try live(), other = "99999999-9999-4999-8999-999999999998"
+        _ = try f.approval(questions: [merge, tests])
+        _ = try f.approval(id: other, questions: [merge])
+        let entry = try XCTUnwrap(inbox.entries.first { $0.request.approval_id == cardID }), second = try XCTUnwrap(inbox.entries.first { $0.request.approval_id == other })
+        inbox.drafts[entry].choose(0, of: 0, several: false)
+        inbox.drafts[second].choose(1, of: 0, several: false)
+        let draft = inbox.drafts[entry]
+        XCTAssertNotEqual(draft, AskDraft([merge, tests]))
+
+        // Atem sends its cards again, and the connection goes and comes back.
+        _ = try f.approval(questions: [merge, tests])
+        XCTAssertEqual(inbox.drafts[entry], draft)
+        let source = f.source
+        f.source = nil; f.client.tick()
+        XCTAssertEqual(inbox.entries.first { $0.id == entry.id }?.available, false)
+        XCTAssertEqual(inbox.drafts[entry], draft)
+        f.source = source.map { AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: "socket-2"), account: $0.account,
+            device: $0.device, pairingSession: $0.pairingSession) }
+        f.client.connectionChanged()
+        try f.handshake(); try f.snapshot()
+        _ = try f.approval(questions: [merge, tests]); _ = try f.approval(id: other, questions: [merge])
+        XCTAssertEqual(inbox.drafts[entry], draft)
+
+        // The terminal was first, with half of it chosen here.
+        try f.closeApproval(cardID, reason: "answered_terminal")
+        XCTAssertEqual(inbox.drafts[entry], AskDraft([merge, tests]))
+        XCTAssertNil(inbox.answer(entry, decision: .answer, answers: [AtemAnswer(options: [0]), AtemAnswer(options: [0])]))
+        XCTAssertFalse(f.sent.contains { $0.op == "submit" })
+        XCTAssertNotEqual(inbox.drafts[second], AskDraft([merge]), "the other card is still open")
+        try f.closeApproval(other, reason: "answered_remote")
+        XCTAssertEqual(inbox.drafts[second], AskDraft([merge]), "another device answered it")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(f.disk.state), as: UTF8.self).contains("Merge"))
+    }
+
+    func testARefusalSaysWhyAndLeavesTheChoicesForAnotherTry() throws {
+        let (f, inbox) = try live()
+        _ = try f.approval(questions: [merge])
+        var entry: ApprovalInboxEntry { inbox.entries[0] }
+        inbox.drafts[entry].toggleWords(of: 0, several: false)
+        inbox.drafts[entry].answers[0].words = "only the first one"
+        let draft = inbox.drafts[entry]
+        for (code, detail, words) in [
+            ("invalid_request", "own words need the prompt permission", "This device can’t send your own words. Choose one of the answers."),
+            ("busy", nil, "Claude couldn’t take this answer. Try again."),
+        ] as [(String, String?, String)] {
+            _ = try answer(entry, inbox)
+            XCTAssertFalse(entry.canAnswer)
+            XCTAssertNil(entry.refusal, "the earlier one is over")
+            try f.refuse(code, detail: detail)
+            XCTAssertTrue(entry.canAnswer)
+            XCTAssertEqual(entry.refusal, words)
+            XCTAssertEqual(inbox.drafts[entry], draft)
+        }
+        try f.answerReceipt(try answer(entry, inbox), state: .rejected, detail: "gone")
+        XCTAssertTrue(entry.canAnswer)
+        XCTAssertEqual(entry.refusal, "Claude couldn’t take this answer. Try again.")
+        try f.answerReceipt(try answer(entry, inbox), state: .accepted)
+        XCTAssertNil(entry.refusal)
+        XCTAssertEqual(entry.status, "Accepted by Atem; waiting for the agent.")
+        XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 4)
+    }
+
+    func testAnAnswerWhoseReceiptIsLostIsNotOfferedAgain() throws {
+        let (f, inbox) = try live()
+        _ = try f.approval(questions: [merge])
+        let entry = inbox.entries[0]
+        inbox.drafts[entry].choose(0, of: 0, several: false)
+        f.canSend = false
+        _ = try answer(entry, inbox)
+        XCTAssertFalse(inbox.entries[0].canAnswer)
+        XCTAssertNil(inbox.entries[0].refusal)
+        XCTAssertEqual(inbox.entries[0].status, "Checking the decision receipt; it will not be sent again.")
+    }
+
+    func testDontAnswerAndAPlansTwoAnswers() throws {
+        let (f, inbox) = try live(), ids = [cardID, "99999999-9999-4999-8999-999999999991", "99999999-9999-4999-8999-999999999992"]
+        _ = try f.approval(questions: [merge]); _ = try f.approval(id: ids[1], plan: plan); _ = try f.approval(id: ids[2], plan: plan)
+        func entry(_ id: String) throws -> ApprovalInboxEntry { try XCTUnwrap(inbox.entries.first { $0.request.approval_id == id }) }
+        XCTAssertNil(inbox.answer(try entry(ids[0]), decision: .allowOnce), "a yes doesn't answer a question")
+        XCTAssertNotNil(inbox.answer(try entry(ids[0]), decision: .deny))
+        XCTAssertEqual(f.sent.last?.payload, .object(["approval_id": .string(ids[0]), "decision": .string("deny")]))
+        XCTAssertNotNil(inbox.answer(try entry(ids[1]), decision: .allowOnce))
+        XCTAssertEqual(f.sent.last?.payload, .object(["approval_id": .string(ids[1]), "decision": .string("allow_once")]))
+        inbox.drafts[try entry(ids[2])].change = "Leave src/legacy as it is."
+        XCTAssertNotNil(inbox.answer(try entry(ids[2]), decision: .deny, message: inbox.drafts[try entry(ids[2])].wish))
+        XCTAssertEqual(f.sent.last?.payload,
+            .object(["approval_id": .string(ids[2]), "decision": .string("deny"), "message": .string("Leave src/legacy as it is.")]))
+    }
+
+    func testEveryOpenCardOfSeveralHostsStaysInTheList() throws {
+        let inbox = ApprovalInbox()
+        for host in 0..<3 {
+            let f = SessionFixture(); try f.ready()
+            for card in 0..<50 { _ = try f.approval(id: String(format: "88888888-8888-4888-8888-%06d%06d", host, card), questions: [merge]) }
+            inbox.sync(sourceID: "host-\(host)", client: f.client, host: "Host \(host)")
+            withExtendedLifetime(f) {}
+        }
+        XCTAssertEqual(inbox.entries.count, 150)
+    }
+
+    // MARK: Afterwards
+
+    private func part(_ state: String, questions: [AtemQuestion]? = nil, plan: String? = nil, answers: [AtemAnswer]? = nil, note: String? = nil) -> AgentChatPart {
+        AgentChatPart(id: "p1", kind: "approval", summary: "Q", approval_id: cardID, tool: "AskUserQuestion", always_rules: [], state: state, note: note,
+            questions: questions, plan: plan, answers: answers)
+    }
+
+    func testTheSmallCardSaysWhatWasAnswered() throws {
+        func shown(_ part: AgentChatPart) throws -> [String?] {
+            let outcome = try XCTUnwrap(AskOutcome(part, agent: "Claude"))
+            return [outcome.heading] + outcome.rows.flatMap { [$0.question, $0.answer] }
+        }
+        XCTAssertEqual(try shown(part("answered", questions: [merge, tests], answers: [AtemAnswer(options: [1]), AtemAnswer(options: [0, 2], text: "and the Mac")])),
+            ["You answered", merge.question, merge.options[1].label, tests.question, [tests.options[0].label, tests.options[2].label, "and the Mac"].joined(separator: ", ")])
+        XCTAssertEqual(try shown(part("denied", questions: [merge, tests])), ["You didn’t answer", merge.question, "No answer"])
+        XCTAssertEqual(try shown(part("answered_terminal", questions: [merge])), ["Answered in the terminal", merge.question, nil])
+        XCTAssertEqual(try shown(part("allowed", plan: plan)), ["You answered", "Move the sign-in code", "Go ahead"])
+        XCTAssertEqual(try shown(part("denied", plan: plan)), ["You answered", "Move the sign-in code", "Change it"])
+        XCTAssertEqual(try shown(part("denied", plan: plan, note: "Leave it.")), ["You answered", "Move the sign-in code", "Change it: Leave it."])
+        XCTAssertEqual(try shown(part("expired", plan: plan)).first, "This request expired")
+        XCTAssertEqual(try shown(part("closed", questions: [merge])).first, "This request is closed")
+        XCTAssertEqual(try shown(part("pending", questions: [merge, tests])).first, "Claude asks two things")
+        XCTAssertNil(AskOutcome(part("allowed"), agent: "Claude"), "an ordinary approval looks as before")
+    }
+
+    func testAPlanReadsAsMarkdownWithoutLoadingAPicture() {
+        let text = ChatText.plan("## Move the code\n\n1. Out of `src/auth.ts`.\n\t- Keep **all** tests.\n\n```\n# not a heading\n\t- not a list\n```\n![A picture](https://example.org/a.png) and [the ticket](https://example.org/1)")
+        XCTAssertEqual(String(text.characters), "Move the code\n1. Out of src/auth.ts.\n    •  Keep all tests.\n\n# not a heading\n    - not a list\nA picture and the ticket")
+        XCTAssertEqual(text.runs.compactMap(\.link), [URL(string: "https://example.org/1")!])
+        XCTAssertEqual(String(ChatText.plan("").characters), "")
+        XCTAssertEqual(AskText.title(nil, plan: "\n  \n### Use `b.md`\nmore"), "Use b.md")
+        XCTAssertEqual(AskText.title([merge, tests], plan: nil), merge.question)
+    }
+}
+
+/// The cards as the owner, VoiceOver and the keyboard meet them.
+@MainActor
+final class ClaudeQuestionViewTests: XCTestCase {
+    private struct Cards: View {
+        @ObservedObject var inbox: ApprovalInbox
+        var body: some View {
+            VStack {
+                ForEach(inbox.entries.filter { $0.resolution == nil }) { AskCard(entry: $0, inbox: inbox, drafts: inbox.drafts) { _ in } }
+            }
+            .frame(width: 600)
+        }
+    }
+
+    private static let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    private var f: SessionFixture!
+    private var inbox: ApprovalInbox!
+    private var window: KeyWindow!
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        // Only then a view tells what it shows.
+        NSApp.accessibilitySetValue(true, forAttribute: Self.enhanced)
+        let f = SessionFixture(), inbox = ApprovalInbox()
+        f.client.onChange = { inbox.sync(sourceID: "host", client: f.client, host: "Genie") }
+        try f.ready()
+        (self.f, self.inbox) = (f, inbox)
+        window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: Cards(inbox: inbox))
+        window.orderBack(nil)
+    }
+
+    override func tearDown() async throws {
+        window.close()
+        NSApp.accessibilitySetValue(false, forAttribute: Self.enhanced)
+        f.client.onChange = nil
+    }
+
+    private func settle() { for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } }
+
+    private struct Element { let label: String; let value: String?; let isOn: Bool; let node: NSObject }
+
+    /// SwiftUI's elements have the methods without the protocol.
+    private func elements(_ window: NSWindow) -> [Element] {
+        func ask(_ object: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func read(_ object: NSObject) -> [Element] {
+            let label = ask(object, "accessibilityLabel") as? String ?? "", value = ask(object, "accessibilityValue") as? String
+            let enabled = object.value(forKey: "accessibilityEnabled") as? Bool ?? true
+            return (label.isEmpty && value?.isEmpty != false ? [] : [Element(label: label, value: value, isOn: enabled, node: object)])
+                + (ask(object, "accessibilityChildren") as? [NSObject] ?? []).flatMap(read)
+        }
+        return window.contentView.map(read) ?? []
+    }
+    private func element(_ label: String) throws -> Element { try XCTUnwrap(elements(window).first { $0.label == label }, label) }
+
+    private func press(_ label: String) throws {
+        _ = try element(label).node.perform(NSSelectorFromString("accessibilityPerformPress"))
+        settle()
+    }
+
+    private func type(_ characters: String, _ code: UInt16) throws {
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        settle()
+    }
+
+    private func views<T: NSView>(_ type: T.Type) -> [T] {
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return window.contentView.map(all)?.compactMap { $0 as? T } ?? []
+    }
+
+    func testAQuestionIsReadChosenAndSent() throws {
+        _ = try f.approval(questions: [merge, tests]); settle()
+        let first = "Merge and deploy dev, Squash-merge both and remove the branches."
+        XCTAssertEqual(try element(first).value, "Not chosen")
+        XCTAssertFalse(try element("Send").isOn)
+        try press(first)
+        XCTAssertEqual(try element(first).value, "Chosen")
+        XCTAssertFalse(try element("Send").isOn, "the second question has no answer yet")
+        try press("iPhone"); try press("Station")
+        XCTAssertTrue(try element("Send").isOn)
+        try press("Send")
+        XCTAssertEqual(f.sent.last?.payload, AtemApprovalAnswer(approvalID: cardID, decision: .answer,
+            answers: [AtemAnswer(options: [0]), AtemAnswer(options: [1, 2])]).payload)
+        XCTAssertFalse(try element("Send").isOn, "it waits for the host")
+        XCTAssertFalse(try element("Don’t Answer").isOn)
+        XCTAssertEqual(try element(first).value, "Chosen")
+        try f.refuse("busy"); settle()
+        XCTAssertTrue(elements(window).contains { ($0.value ?? $0.label).hasPrefix("Claude couldn’t take this answer.") })
+        try press("Don’t Answer")
+        XCTAssertEqual(f.sent.last?.payload, AtemApprovalAnswer(approvalID: cardID, decision: .deny).payload)
+        XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, 2)
+    }
+
+    /// With this Mac's keyboard navigation off, Tab stops only at text boxes and at what asks for the keyboard.
+    func testTabAndSpaceReachEveryChoice() throws {
+        _ = try f.approval(questions: [tests]); settle()
+        var chosen: [Set<Int>] = []
+        for _ in 0..<12 where chosen.last != [0, 1, 2] {
+            window.selectNextKeyView(nil); settle()
+            guard !(window.firstResponder is NSTextView) else { continue }
+            try type(" ", 49)
+            chosen.append(inbox.drafts[inbox.entries[0]].answers[0].options)
+        }
+        XCTAssertEqual(chosen.last, [0, 1, 2], "\(chosen)")
+    }
+
+    func testOnesOwnWordsTakeTheKeyboardAndReturnSends() throws {
+        _ = try f.approval(questions: [merge]); settle()
+        XCTAssertTrue(views(MessageTextView.self).isEmpty)
+        try press("Something else…")
+        let box = try XCTUnwrap(views(MessageTextView.self).first)
+        XCTAssertTrue(window.firstResponder === box)
+        try type("\r", 36)
+        XCTAssertFalse(f.sent.contains { $0.op == "submit" }, "nothing to send yet")
+        box.insertText("only the first one", replacementRange: box.selectedRange()); settle()
+        try type("\r", 36)
+        XCTAssertEqual(f.sent.last?.payload, AtemApprovalAnswer(approvalID: cardID, decision: .answer,
+            answers: [AtemAnswer(options: [], text: "only the first one")]).payload)
+    }
+
+    func testAPlanTakesGoAheadOrWhatToChange() throws {
+        _ = try f.approval(plan: plan); settle()
+        XCTAssertFalse(elements(window).contains { $0.label == "Show all" }, "a short plan is all there")
+        try press("Change It…")
+        XCTAssertFalse(try element("Send").isOn)
+        let box = try XCTUnwrap(views(MessageTextView.self).first)
+        box.insertText("Leave src/legacy.", replacementRange: box.selectedRange()); settle()
+        try press("Cancel")
+        XCTAssertNoThrow(try element("Go Ahead"))
+        try press("Change It…")
+        XCTAssertEqual(views(MessageTextView.self).first?.string, "")
+        inbox.drafts[inbox.entries[0]].change = "Leave src/legacy."; settle()
+        try press("Send")
+        XCTAssertEqual(f.sent.last?.payload, AtemApprovalAnswer(approvalID: cardID, decision: .deny, message: "Leave src/legacy.").payload)
+        try f.answerReceipt(try XCTUnwrap(f.sent.last?.request_id), state: .completed); try f.closeApproval(cardID, reason: "answered_remote")
+
+        let id = "99999999-9999-4999-8999-999999999991"
+        _ = try f.approval(id: id, plan: String(repeating: plan + "\n", count: 20)); settle()
+        try press("Show all")
+        XCTAssertNoThrow(try element("Show less"))
+        try press("Go Ahead")
+        XCTAssertEqual(f.sent.last?.payload, AtemApprovalAnswer(approvalID: id, decision: .allowOnce).payload)
+    }
+
+    func testWithoutTheRightToSendMessagesTheresNoBoxForOnesOwnWords() throws {
+        var descriptor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SessionFixture.descriptor())) as! [String: Any]
+        descriptor["capabilities"] = ["terminal-v1"]
+        try f.snapshot(sequence: 2, descriptors: [JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: descriptor))])
+        _ = try f.approval(questions: [merge]); settle()
+        XCTAssertNoThrow(try element("Not yet, Leave both open."))
+        XCTAssertFalse(elements(window).contains { $0.label.hasPrefix("Something else") })
+    }
+
+    func testTheListsShowWhatIsAskedAndOpenTheChat() throws {
+        let ids = ["99999999-9999-4999-8999-999999999991", "99999999-9999-4999-8999-999999999992"]
+        _ = try f.approval(); _ = try f.approval(id: ids[0], questions: [merge]); _ = try f.approval(id: ids[1], plan: plan)
+        let suite = "questions-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifications = ApprovalNotifications(inbox: inbox, defaults: defaults, platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
+        inbox.onNew = nil
+        var opened: [String] = []
+        notifications.openChat = { opened.append($0.request.approval_id) }
+        window.contentView = NSHostingView(rootView: ApprovalNotificationsView(notifications: notifications, inbox: inbox)); settle()
+        var texts: [String] { elements(window).map { $0.value.flatMap { $0.isEmpty ? nil : $0 } ?? $0.label } }
+        XCTAssertTrue(texts.contains(merge.question))
+        XCTAssertTrue(texts.contains("Move the sign-in code"))
+        XCTAssertFalse(texts.contains { $0.contains(merge.options[0].label) }, "no choices here")
+        XCTAssertEqual(texts.filter { $0 == "Allow Once" }.count, 1, "the ordinary approval keeps its buttons")
+        for element in elements(window) where element.label == "Open Chat" { _ = element.node.perform(NSSelectorFromString("accessibilityPerformPress")) }
+        XCTAssertEqual(Set(opened), Set(ids))
+
+        func banner(_ id: String) throws -> [String] {
+            let entry = try XCTUnwrap(inbox.entries.first { $0.request.approval_id == id })
+            window.contentView = NSHostingView(rootView: ApprovalBannerView(entry: entry, review: {}, dismiss: {})); settle()
+            return texts
+        }
+        let question = try banner(ids[0]), ordinary = try banner(cardID)
+        for text in ["Claude asks", merge.question, "Open Chat"] { XCTAssertTrue(question.contains(text), "\(question)") }
+        for text in ["Approval requested", "npm test", "Review request"] { XCTAssertTrue(ordinary.contains(text), "\(ordinary)") }
     }
 }

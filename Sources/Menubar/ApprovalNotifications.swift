@@ -43,6 +43,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     var openManagerRequests: (() -> Void)?
     /// Opens a paused task on its agent's page.
     var openTask: ((ActivityEntry) -> Void)?
+    /// Opens an agent's chat at the card with its question or plan.
+    var openChat: (ApprovalInboxEntry) -> Void = { _ in }
     /// Agents' requests for a credential or a connection, listed with the approvals.
     var agentRequests: AgentRequests? {
         didSet { requestsChange = agentRequests?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
@@ -321,7 +323,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
                 if let hint = self.verifyPush(info, true) {
                     self.inbox.notificationHint = hint
                     self.open(hint)
-                    self.showPreferences()
+                    if let entry = self.inbox.entries.first(where: { $0.target.atem_device_id == hint.atemDeviceID && $0.request.approval_id == hint.approvalID }),
+                       entry.request.isAsk, entry.available, entry.resolution == nil { self.openChat(entry) } else { self.showPreferences() }
                 } else { self.otherPush(info) }
             }
             completionHandler()
@@ -372,7 +375,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = NSHostingView(rootView: ApprovalBannerView(entry: entry, review: { [weak self] in
             self?.banner?.orderOut(nil)
-            self?.showPreferences()
+            if entry.request.isAsk { self?.openChat(entry) } else { self?.showPreferences() }
         }, dismiss: { [weak self] in self?.banner?.orderOut(nil) }))
         if let frame = NSScreen.main?.visibleFrame {
             panel.setFrame(NSRect(x: frame.maxX - 384, y: frame.maxY - 176, width: 368, height: 160), display: true)
@@ -432,21 +435,22 @@ private struct PausedTaskBannerView: View {
     }
 }
 
-private struct ApprovalBannerView: View {
+struct ApprovalBannerView: View {
     let entry: ApprovalInboxEntry
     let review: () -> Void
     let dismiss: () -> Void
     var body: some View {
+        let isAsk = entry.request.isAsk
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "bell.badge.fill").foregroundStyle(.tint)
-                Text("Approval requested").font(.headline)
+                Image(systemName: isAsk ? AskText.symbol(isPlan: entry.request.plan != nil) : "bell.badge.fill").foregroundStyle(.tint)
+                Text(isAsk ? entry.heading : "Approval requested").font(.headline)
                 Spacer()
                 Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss alert")
             }
             Text("\(entry.provider.capitalized) on \(entry.host)").font(.subheadline)
-            Text(entry.request.summary.isEmpty ? entry.request.tool : entry.request.summary).lineLimit(2)
-            HStack { Spacer(); Button("Review request", action: review).buttonStyle(.borderedProminent) }
+            Text(isAsk ? entry.title : entry.request.summary.isEmpty ? entry.request.tool : entry.request.summary).lineLimit(2)
+            HStack { Spacer(); Button(isAsk ? "Open Chat" : "Review request", action: review).buttonStyle(.borderedProminent) }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }

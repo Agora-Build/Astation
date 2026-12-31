@@ -20,13 +20,15 @@ struct MessageBox: View {
     var focus = 0
     /// A shell command, which nothing may change.
     var isCommand = false
+    var leastLines = 1
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var window
     @State private var focused = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6)
-        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus, isCommand: isCommand)
+        MessageEditor(text: $text, focused: $focused, send: send, pasteFiles: pasteFiles, press: press, focus: focus, isCommand: isCommand,
+            leastLines: leastLines)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
@@ -61,6 +63,7 @@ private struct MessageEditor: NSViewRepresentable {
     let press: ((MessageBoxKey) -> Bool)?
     let focus: Int
     let isCommand: Bool
+    let leastLines: Int
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -123,10 +126,10 @@ private struct MessageEditor: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         let width = proposal.width ?? 200
-        return CGSize(width: width, height: Self.height(of: text, font: Self.font(isCommand), width: width))
+        return CGSize(width: width, height: Self.height(of: text, font: Self.font(isCommand), width: width, leastLines: leastLines))
     }
 
-    private static func height(of text: String, font: NSFont, width: CGFloat) -> CGFloat {
+    private static func height(of text: String, font: NSFont, width: CGFloat, leastLines: Int) -> CGFloat {
         let storage = NSTextStorage(string: text, attributes: [.font: font]), layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: max(width - inset.width * 2, 20), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -135,7 +138,7 @@ private struct MessageEditor: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         let line = layout.defaultLineHeight(for: font)
-        return ceil(max(line, layout.usedRect(for: container).maxY)) + inset.height * 2
+        return ceil(max(line * CGFloat(leastLines), layout.usedRect(for: container).maxY)) + inset.height * 2
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

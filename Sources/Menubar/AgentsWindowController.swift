@@ -47,6 +47,12 @@ class AgentsWindowController: NSWindowController {
         else { terminal?.close() }
     }
 
+    /// A question or a plan, at its card in the agent's chat.
+    @MainActor func show(_ entry: ApprovalInboxEntry) {
+        showAndFocus()
+        terminal?.show(entry)
+    }
+
     func showAndFocus() {
         MainActor.assumeIsolated { hubManager?.hostListVisible(true) }
         if let window, !window.isVisible, !window.isMiniaturized { screenFit.fit(window) }

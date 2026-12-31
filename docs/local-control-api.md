@@ -81,7 +81,7 @@ python3 scripts/astation-api.py post chat/read --file /private/path/read.json
 | POST /api/v1/chat/read | client_id and target. Opens/reuses the shared read-only view and returns a bounded snapshot, explicit loaded/closed/error state, sequence, messages and coverage. |
 | POST /api/v1/chat/history | client_id, target and exactly one before/next/turn_id/request_id selector. 202 returns page_id; no control acquisition. |
 | POST /api/v1/chat/page | client_id, target and page_id. Returns pending/error or the bounded completed page with ordered messages, sequence and retention coverage. |
-| POST /api/v1/approvals/answer | client_id, target, request_id UUID, exact approval, decision allow_once/allow_always/deny, exact offered rule for allow_always, optional denial message. Lease-free. |
+| POST /api/v1/approvals/answer | client_id, target, request_id UUID, exact approval, decision allow_once/allow_always/deny, exact offered rule for allow_always, optional denial message (up to 2,048 bytes). Lease-free. A request with `questions` can only be denied here: any other decision returns 409 `answer_in_astation`, because the owner answers it in the app. A `plan` takes allow_once or deny. |
 | POST /api/v1/approval-rules/revoke | client_id, target, request_id UUID and active rule_id. Requires control permission and the exact process, without acquisition or a lease transfer. |
 
 A full target contains account_id, atem_device_id, host_trust_gen, session_id

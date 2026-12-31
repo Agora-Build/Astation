@@ -74,7 +74,19 @@ struct AgentChatTimeline: View {
 
     /// The first page shows as a whole, not message by message.
     private func shown(_ snapshot: AtemSessionChat.Snapshot) -> [AgentChatWire] {
-        snapshot.loaded || snapshot.closed ? snapshot.messages.filter(\.isShown) : []
+        snapshot.loaded || snapshot.closed ? snapshot.messages.compactMap(withoutOpenCards).filter(\.isShown) : []
+    }
+
+    /// An open question or plan has its card over the message box, and stands here once it is answered.
+    private func withoutOpenCards(_ message: AgentChatWire) -> AgentChatWire? {
+        func isOpen(_ part: AgentChatPart) -> Bool {
+            guard part.state == "pending", part.questions != nil || part.plan != nil, let client, let id = part.approval_id else { return false }
+            return client.approvals[id] != nil || client.closedApprovals[id] != nil
+        }
+        guard let parts = message.parts, parts.contains(where: isOpen) else { return message }
+        var message = message
+        message.parts = parts.filter { !isOpen($0) }
+        return message.parts?.isEmpty == true ? nil : message
     }
 
     @ViewBuilder
@@ -274,7 +286,8 @@ private struct PlaceKeeper: NSViewRepresentable {
             guard let scroll = enclosingScrollView, let content = scroll.documentView else { return }
             let clip = scroll.contentView, before = height
             height = clip.bounds.height
-            guard content.frame.height > height, abs(content.frame.height - clip.bounds.minY - before) < 2 else { return }
+            // Messages that all fitted end above the lower edge.
+            guard content.frame.height > height, content.frame.height - clip.bounds.minY - before < 2 else { return }
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: content.frame.height - height))
             scroll.reflectScrolledClipView(clip)
         }
@@ -326,7 +339,9 @@ extension AgentChatWire {
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
         if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.map(\.name).joined(separator: "\n"), fromAgent: false) }
-        let tools = shown.parts.map { [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n") }
+        let tools = shown.parts.map {
+            AskOutcome($0, agent: "")?.text ?? [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n")
+        }
         return ChatWords(id: spot.message, text: tools.joined(separator: "\n"), fromAgent: false)
     }
 
@@ -360,6 +375,38 @@ enum ChatText {
         }
         for run in text.runs where run.link != nil { text[run.range].underlineStyle = .single }
         return text
+    }
+
+    /// A plan has headings, lists and code blocks, which a message's text shows with their signs.
+    static func plan(_ markdown: String) -> AttributedString {
+        var lines: [AttributedString] = [], words: [Substring] = [], isCode = false, afterTitle = false
+        func finish() {
+            guard !words.isEmpty else { return }
+            lines.append(styled(words.joined(separator: "\n").replacingOccurrences(of: "(?m)^( *)[-*+] ", with: "$1•  ", options: .regularExpression)))
+            words = []
+        }
+        // A tab far to the right would break its line.
+        for line in markdown.replacingOccurrences(of: "\t", with: "    ").split(separator: "\n", omittingEmptySubsequences: false) {
+            let start = line.drop { $0 == " " }
+            if start.hasPrefix("```") {
+                finish()
+                isCode.toggle()
+            } else if isCode {
+                var code = AttributedString(line)
+                code.inlinePresentationIntent = .code
+                lines.append(code)
+            } else if let signs = start.range(of: "^#{1,6} +", options: .regularExpression) {
+                finish()
+                var title = styled(String(start[signs.upperBound...]))
+                title.font = .body.weight(.semibold)
+                lines.append(title)
+                afterTitle = true
+                continue
+            } else if !afterTitle || !start.isEmpty { words.append(line) }
+            afterTitle = false
+        }
+        finish()
+        return lines.enumerated().reduce(into: AttributedString()) { $0 += AttributedString($1.offset == 0 ? "" : "\n") + $1.element }
     }
 
     /// An agent's link opens a web page and nothing else on this Mac.
@@ -427,6 +474,9 @@ private struct AgentActivityMessageView: View, Equatable {
             ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
                 note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
             }
+            let outcomes = parts.compactMap { AskOutcome($0, agent: agent) }
+            ForEach(Array(outcomes.enumerated()), id: \.offset) { AskOutcomeView(outcome: $1).spot(ChatSpot(message: message.rowID), in: spots) }
+            let parts = outcomes.isEmpty ? parts : parts.filter { AskOutcome($0, agent: "") == nil }
             let ran = own ? parts.filter { $0.kind == "tool" } : [], sent = own ? parts.filter { $0.kind != "tool" } : parts
             if !ran.isEmpty {
                 TerminalCard(lines: ran, join: join)

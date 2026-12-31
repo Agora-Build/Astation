@@ -63,6 +63,14 @@ agent offers a rule) and **Deny**. Answering needs no control of the terminal.
 Approval Notifications still lists every request, with the saved rules and a
 reason for a denial.
 
+A question of Claude shows there with its choices. Choose one, or several where
+the question allows it, or write your own words under **Something else…**; one
+**Send** answers all the questions of a card, and **Don't Answer** turns them
+down. A plan shows with **Go Ahead** and **Change It…**, which sends Claude what
+to change. What you chose stays while the card is open, on this Mac only and
+never on disk. Approval Notifications and alerts show the question or the plan's
+first line, and **Open Chat** goes to the card.
+
 Control expires after 15 seconds without renewal; Astation renews every five
 seconds. Local input on the host takes priority and revokes remote control.
 The Astation view then becomes read-only. Reconnecting always opens a fresh view

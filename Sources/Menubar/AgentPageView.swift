@@ -71,6 +71,7 @@ struct AgentPageView: View {
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
                                 files: terminal.files, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
+                                .frame(minHeight: approvals.isEmpty ? nil : 110)
                         } else {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 9) {
@@ -86,13 +87,7 @@ struct AgentPageView: View {
                         }
                         if tab == .chat {
                             let approvals = approvals
-                            if !approvals.isEmpty {
-                                VStack(spacing: 8) {
-                                    ForEach(approvals) { ApprovalRequestCard(entry: $0, inbox: inbox, inChat: true) }
-                                }
-                                .padding(.horizontal, 22)
-                                .padding(.bottom, 10)
-                            }
+                            if !approvals.isEmpty { ApprovalCards(entries: approvals, inbox: inbox).layoutPriority(1) }
                             Divider()
                             ChatComposer(terminal: terminal, help: help, files: terminal.files, recall: recall)
                         }
@@ -181,6 +176,39 @@ struct AgentPageView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
+    }
+}
+
+/// What the agent asks, over the message box. As tall as it needs to be while some of the chat stays in sight.
+private struct ApprovalCards: View {
+    let entries: [ApprovalInboxEntry]
+    @ObservedObject var inbox: ApprovalInbox
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(entries) { entry in
+                        if entry.request.isAsk {
+                            AskCard(entry: entry, inbox: inbox, drafts: inbox.drafts) { scroll.scrollTo($0) }.padding(.top, 6)
+                        } else { ApprovalRequestCard(entry: entry, inbox: inbox, inChat: true) }
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 10)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .modifier(NoScrollEdge())
+            .frame(maxHeight: height)
+            .onChange(of: inbox.shown, initial: true) { _, card in
+                guard let card, entries.contains(where: { $0.id == card }) else { return }
+                DispatchQueue.main.async {
+                    inbox.shown = nil
+                    scroll.scrollTo(card, anchor: .top)
+                }
+            }
+        }
     }
 }
 

@@ -232,6 +232,8 @@ final class LocalControlAPI {
                       let raw = operation.decision, let decision = AtemApprovalAnswer.Decision(rawValue: raw) else {
                     throw AtemSessionJSON.Invalid.json
                 }
+                // The owner answers a question in the app. Here it can only be denied.
+                if approval.questions != nil, decision != .deny { return .error("answer_in_astation", status: .conflict) }
                 if decision == .allowAlways {
                     guard let rule = operation.rule, approval.always_rules.contains(rule) else { throw AtemSessionJSON.Invalid.json }
                 } else if operation.rule != nil { throw AtemSessionJSON.Invalid.json }

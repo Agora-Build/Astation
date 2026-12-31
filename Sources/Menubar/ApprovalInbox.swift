@@ -13,10 +13,13 @@ struct ApprovalInboxEntry: Identifiable {
     var resolution: String?
 
     var canAnswer: Bool { available && resolution == nil && client.canAnswer(request) }
+    private var record: AtemSessionRequestRecord? {
+        client.journal.snapshot.requests.last { $0.target == target && $0.approvalID == request.approval_id }
+    }
+    /// Why the last answer to a question or a plan didn't arrive.
+    var refusal: String? { request.isAsk ? record.flatMap(AskText.refusal) : nil }
     var status: String {
-        if let receipt = client.journal.snapshot.requests.last(where: {
-            $0.target == target && $0.approvalID == request.approval_id
-        })?.receipt {
+        if let receipt = record?.receipt {
             switch receipt.state {
             case .accepted: return "Accepted by Atem; waiting for the agent."
             case .executing: return "Applying your decision."
@@ -95,6 +98,9 @@ final class ApprovalInbox: ObservableObject {
     @Published private(set) var rules: [ApprovalRuleEntry] = []
     @Published private(set) var activities: [ApprovalActivityEntry] = []
     @Published var notificationHint: ApprovalPushHint?
+    /// The card a chat was opened for.
+    @Published var shown: String?
+    let drafts = AskDrafts()
     var onNew: ((ApprovalInboxEntry) -> Void)?
     private var seen: [String] = []
 
@@ -134,9 +140,11 @@ final class ApprovalInbox: ObservableObject {
                 if !seen.contains(id) { seen.append(id); newEntries.append(entry) }
             }
         }
-        // Never evict a live pending request to make room for history.
-        entries = Array(next.filter { $0.available && $0.resolution == nil }.prefix(128))
+        // Never evict a live pending request to make room for history. Each host has at most 64.
+        entries = next.filter { $0.available && $0.resolution == nil }
             + Array(next.filter { !$0.available || $0.resolution != nil }.prefix(64))
+        // A host that is away can still have the card.
+        drafts.keep(only: Set(entries.filter { $0.resolution == nil }.map(\.id)))
         if seen.count > 1024 { seen.removeFirst(seen.count - 1024) }
         rules.removeAll { $0.sourceID == sourceID }
         activities.removeAll { $0.sourceID == sourceID }
@@ -157,10 +165,10 @@ final class ApprovalInbox: ObservableObject {
 
     @discardableResult
     func answer(_ entry: ApprovalInboxEntry, decision: AtemApprovalAnswer.Decision,
-                rule: AtemApprovalRule? = nil, message: String? = nil) -> String? {
+                rule: AtemApprovalRule? = nil, message: String? = nil, answers: [AtemAnswer]? = nil) -> String? {
         guard let current = entries.first(where: { $0.id == entry.id }), current.canAnswer,
               current.request == entry.request else { return nil }
-        return current.client.answerApproval(current.request, decision: decision, ruleID: rule?.rule_id, message: message)
+        return current.client.answerApproval(current.request, decision: decision, ruleID: rule?.rule_id, message: message, answers: answers)
     }
 }
 
@@ -221,7 +229,9 @@ struct ApprovalNotificationsView: View {
                         }
                         .padding(16).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    ForEach(inbox.entries) { entry in ApprovalRequestCard(entry: entry, inbox: inbox) }
+                    ForEach(inbox.entries) { entry in
+                        if entry.request.isAsk { AskRow(entry: entry, inbox: inbox, openChat: notifications.openChat) } else { ApprovalRequestCard(entry: entry, inbox: inbox) }
+                    }
                     if !inbox.rules.isEmpty {
                         Text("Session Rules").font(.headline).padding(.top, 12)
                         ForEach(inbox.rules) { rule in ApprovalRuleCard(entry: rule) }
@@ -297,7 +307,7 @@ struct ApprovalRequestCard: View {
     private var deny: some View {
         Button("Deny", role: .destructive) {
             _ = inbox.answer(entry, decision: .deny, message: denial.isEmpty ? nil : denial)
-        }.disabled(!AtemApprovalRequest.text(denial, minimum: 0, maximum: 512, newlines: true))
+        }.disabled(!AtemApprovalRequest.text(denial, minimum: 0, maximum: AtemApprovalAnswer.mostMessageBytes, newlines: true, tabs: true))
     }
 
     /// One offered rule is a button; several are a menu. Either way the rule is confirmed before it is saved.

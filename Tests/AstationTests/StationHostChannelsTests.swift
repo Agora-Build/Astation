@@ -891,6 +891,33 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.prompt, "")
     }
 
+    func testAListOpensTheChatAtTheQuestion() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), inbox = f.hub.approvalInbox
+        f.hub.approvalSessionDidChange = { inbox.sync(sourceID: $0, client: $1, host: $2) }
+        let (client, process) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        var request = AtemSessionMessage(op: "approval_request")
+        (request.approval_id, request.session_id, request.process_gen) = ("88888888-8888-4888-8888-888888888888", agents[0].id, process)
+        (request.tool, request.summary, request.created_at, request.always_rules) = ("AskUserQuestion", "Merge?", 1, [])
+        request.questions = [AtemQuestion(header: "", question: "Merge?", multi_select: false, options: [.init(label: "Yes", description: "")])]
+        client.receive(request, from: try XCTUnwrap(client.context).route)
+        let entry = try XCTUnwrap(inbox.entries.first)
+        controller.open(clientId: id, agent: agents[1])
+        defer { controller.close() }
+
+        controller.show(entry)
+        XCTAssertEqual(controller.opened?.agentID, agents[0].id)
+        XCTAssertEqual([controller.tab, controller.selectedClientId == id ? .chat : .terminal], [.chat, .chat])
+        XCTAssertEqual(inbox.shown, entry.id)
+        inbox.drafts[entry].choose(0, of: 0, several: false)
+        controller.prompt = "half a message"; controller.tab = .terminal
+        controller.show(entry)
+        XCTAssertEqual(controller.tab, .chat)
+        XCTAssertEqual(controller.prompt, "half a message")
+        controller.open(clientId: id, agent: agents[1]); controller.open(clientId: id, agent: agents[0])
+        XCTAssertEqual(inbox.drafts[entry].answers, [.init(options: [0])], "the choice is there after a look at another agent")
+        XCTAssertFalse(controller.prompt.contains("Yes"))
+    }
+
     func testOnlyTheChatInFrontKeepsControl() throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
         let (client, process) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])

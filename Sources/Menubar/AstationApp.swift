@@ -190,6 +190,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 notifications?.pausedTasksChanged(tasks, name: hubManager.activityName)
             }
         notifications.openTask = { [weak self] in self?.statusBarController.showTask($0) }
+        notifications.openChat = { [weak self] entry in MainActor.assumeIsolated { self?.statusBarController.showChat(entry) } }
         hubManager.controlReviewsDidChange = { [weak notifications, weak hubManager] notice in
             guard let hubManager else { return }
             notifications?.controlReviewsChanged(notice, hub: hubManager)

@@ -111,6 +111,16 @@ final class AgentTerminalController: NSObject, ObservableObject {
         selectedClientId = client
     }
 
+    /// An agent's chat at the card with its question or plan. What is typed in a chat that is already open stays.
+    @MainActor func show(_ entry: ApprovalInboxEntry) {
+        hubManager.approvalInbox.shown = entry.id
+        select(client: entry.sourceID)
+        if opened?.clientID == entry.sourceID, opened?.agentID == entry.target.session_id { tab = .chat }
+        else if let agent = hubManager.agentsByClientId[entry.sourceID]?.first(where: { $0.id == entry.target.session_id }) {
+            open(clientId: entry.sourceID, agent: agent)
+        } else { close() }
+    }
+
     private var promptTarget: AtemSessionTarget? {
         terminal.session.flatMap { sessions.target(sessionId: $0.terminalId, process: $0.generation) }
     }

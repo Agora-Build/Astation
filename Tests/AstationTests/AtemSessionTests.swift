@@ -266,6 +266,22 @@ final class LocalControlAPISessionTests: XCTestCase {
         }
     }
 
+    func testAQuestionCanOnlyBeDeniedThroughAPIAndAPlanTakesAYes() throws {
+        let question = AtemQuestion(header: "", question: "Merge?", multi_select: false, options: [.init(label: "Yes", description: "")])
+        for (questions, plan, decision, status) in [([question], nil, "answer", .conflict), ([question], nil, "allow_once", .conflict),
+            ([question], nil, "deny", .accepted), (nil, "1. Merge", "allow_once", .accepted), (nil, "1. Merge", "deny", .accepted),
+            (nil, "1. Merge", "answer", .badRequest), (nil, nil, "answer", .badRequest)] as [([AtemQuestion]?, String?, String, HTTPResponseStatus)] {
+            let f = SessionFixture(); try f.ready()
+            let api = try api(f)
+            let input: [String: Any] = ["client_id": "host", "target": try object(f.target), "request_id": UUID().uuidString.lowercased(),
+                "approval": try object(f.approval(questions: questions, plan: plan)), "decision": decision]
+            let reply = try post(api, "approvals/answer", input), why = "\(decision) \(questions != nil) \(plan ?? "-")"
+            XCTAssertEqual(reply.status, status, why)
+            XCTAssertEqual(f.sent.filter { $0.op == "submit" }.count, status == .accepted ? 1 : 0, why)
+            if questions != nil, decision != "deny" { XCTAssertTrue(String(decoding: reply.body, as: UTF8.self).contains("answer_in_astation")) }
+        }
+    }
+
     func testReceiptQueriesRequireFullTargetAndMalformedBodiesNeverAct() throws {
         let f = SessionFixture(); try f.ready(); try f.takeControl()
         let request = try XCTUnwrap(f.client.submit(f.target, kind: "prompt", text: "one prompt"))
@@ -2611,8 +2627,9 @@ final class AtemR9PresentationTests: XCTestCase {
             }
         }
         _ = NSApplication.shared
-        let lengths = [0, 7, 300, 10, 6, 2, 900, 5, 1, 8, 400]
-        for count in [12, 50] {
+        let lengths = [0, 7, 10, 6, 2, 300, 900, 5, 1, 8, 400]
+        // Four messages fit the window until a question's card takes most of it.
+        for count in [4, 12, 50] {
             let f = SessionFixture(); try f.ready()
             let hub = Hub()
             f.client.onChange = { hub.objectWillChange.send() }
@@ -2636,7 +2653,8 @@ final class AtemR9PresentationTests: XCTestCase {
             func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
             let scroll = try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first)
             let content = try XCTUnwrap(scroll.documentView), height = content.frame.height
-            for box in [40, 56, 72, 88, 104, 120, 136, 24, 40, 56] as [CGFloat] {
+            XCTAssertEqual(height < 500, count == 4); XCTAssertGreaterThan(height, 140)
+            for box in [40, 56, 72, 88, 104, 120, 136, 24, 40, 56, 430, 40, 450] as [CGFloat] {
                 hub.box = box; settle()
                 XCTAssertEqual(content.frame.height, height, "\(count) messages, box \(box)")
                 XCTAssertEqual(content.frame.height - scroll.contentView.bounds.maxY, 0, accuracy: 2, "the newest message shows with a box of \(box)")
