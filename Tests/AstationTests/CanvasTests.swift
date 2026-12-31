@@ -544,8 +544,11 @@ final class CanvasTests: XCTestCase {
     /// A press as the mouse does it: the window finds what lies there.
     private func click(_ name: String) throws {
         let at = try XCTUnwrap(named().first { $0.name == name }, name).at
+        let up = try event(.leftMouseUp, at)
+        // On macOS 15 a button with a border takes the next event itself, and waits for one.
+        NSApp.postEvent(up, atStart: true)
         window.sendEvent(try event(.leftMouseDown, at))
-        window.sendEvent(try event(.leftMouseUp, at))
+        if NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil { window.sendEvent(up) }
         settle()
     }
 
