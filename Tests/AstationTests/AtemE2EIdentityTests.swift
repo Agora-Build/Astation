@@ -10,8 +10,10 @@ final class TestAtemStorage: AtemIdentityStorage {
     var failRead = false
     var failWrite = false
     var writes = 0
+    var reads = 0
 
     func read() throws -> Data? {
+        reads += 1
         if failRead { throw AtemIdentityError.keychain(errSecInteractionNotAllowed) }
         return data
     }
@@ -183,6 +185,34 @@ final class AtemE2EIdentityTests: XCTestCase {
         let after = storage.data
         try id.revokeDevice(account: account, deviceId: deviceId)
         XCTAssertEqual(storage.data, after)
+    }
+
+    func testOneReadAnswersManyQuestionsAndAChangeCountsAtOnce() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = AtemE2EIdentity(storage: storage, crypto: crypto, remembers: 3_600)
+        let keys = try prepare(id)
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
+        _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
+        XCTAssertTrue(try id.isVerified(account: account, deviceId: deviceId), "a host paired just now")
+        let before = storage.reads
+        for _ in 0..<100 {
+            XCTAssertTrue(try id.isVerified(account: account, deviceId: deviceId))
+            XCTAssertFalse(try id.isVerified(account: "other", deviceId: deviceId))
+        }
+        XCTAssertEqual(storage.reads, before)
+        try id.revokeDevice(account: account, deviceId: deviceId)
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId), "a host removed just now")
+    }
+
+    func testAKeychainThatCannotBeReadIsAskedAgain() throws {
+        let storage = TestAtemStorage()
+        let id = AtemE2EIdentity(storage: storage, crypto: TestAtemCryptography(), remembers: 3_600)
+        _ = try prepare(id)
+        storage.failRead = true
+        XCTAssertThrowsError(try id.isVerified(account: account, deviceId: deviceId))
+        storage.failRead = false
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
     }
 
     func testAPinWithoutAListEntryIsKeptForAListedHostOnlyAndAMismatchedEntryIsRefused() throws {
