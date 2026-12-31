@@ -82,6 +82,10 @@ final class PhoneTalkVoice: NSObject, RemoteTalkVoice {
 
   func join(_ started: RemoteTalkReply.Started) {
     guard engine == nil else { return }
+    // Voice input leaves the phone's sound running, at a rate only it needs.
+    let session = AVAudioSession.sharedInstance()
+    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    try? session.setPreferredSampleRate(48_000)
     let config = AgoraRtcEngineConfig(), log = AgoraLogConfig(), options = AgoraRtcChannelMediaOptions()
     config.appId = started.appID
     config.channelProfile = .liveBroadcasting
