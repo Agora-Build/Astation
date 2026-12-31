@@ -19,14 +19,29 @@ final class AtemSessionCommands: ObservableObject {
     /// What the owner reads before Touch ID or Face ID. It has the text that is signed, not the one in the box.
     struct Question: Identifiable {
         let id = UUID()
+        fileprivate let statement: CommandStatement
         /// nil: turn commands on.
-        let run: CommandRunStatement?
-        fileprivate let request: any CommandRequestProtocol
+        var run: CommandRunStatement? { statement.run }
 
         /// The start of the command, for the system's own window.
         var start: String {
             let text = (run?.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return text.count > 60 ? text.prefix(60) + "…" : text
+        }
+
+        /// Under a command that doesn't fit. It counts the command's own lines, not the wrapped ones.
+        var length: String {
+            let text = run?.text ?? "", breaks = text.utf8.count { $0 == 10 }, lines = text.hasSuffix("\n") ? breaks : breaks + 1
+            return "\(lines) \(lines == 1 ? "line" : "lines"). Scroll to read all of it."
+        }
+
+        /// The same but for the run's ID. Byte by byte, since Swift takes two spellings of an accent for one.
+        fileprivate func fits(_ other: CommandStatement) -> Bool {
+            func parts(_ statement: CommandStatement) -> [Data?] {
+                [statement.account, statement.signer, statement.hostId, statement.channelId, statement.run?.sessionId,
+                 statement.run?.processGen, statement.run?.text].map { $0.map { Data($0.utf8) } }
+            }
+            return parts(statement) == parts(other)
         }
     }
 
@@ -36,14 +51,14 @@ final class AtemSessionCommands: ObservableObject {
         /// When `info` came, by this device's own clock.
         fileprivate var heardAt: TimeInterval
         fileprivate(set) var isStopping = false
-        /// The size at which the host had nothing more to read.
-        fileprivate var readTo: UInt64?
+        /// The host had nothing more to read. Its next word on this run may bring more.
+        fileprivate var isAtEnd = false
 
         var id: String { info.runId }
         var isRunning: Bool { info.state == .running }
         var isFailed: Bool { info.state == .exited && info.exitCode != 0 }
         /// All there is of it so far is here.
-        var isRead: Bool { output.next >= info.size || readTo == info.size }
+        var isRead: Bool { output.next >= info.size || isAtEnd }
 
         /// It counts on from what the host said, since the two clocks may differ.
         func state(at now: TimeInterval) -> String {
@@ -177,7 +192,8 @@ final class AtemSessionCommands: ObservableObject {
         case .commandText(let re, let id, let from, let text, let next):
             guard case .read(let session, id, let asked)? = pending.removeValue(forKey: re) else { return }
             change(id, session) { run in
-                if next > asked { run.output.add(text, from: from, next: next) } else { run.readTo = run.info.size }
+                if next > asked { run.output.add(text, from: from, next: next) }
+                run.isAtEnd = text.isEmpty || next <= asked
             }
             read(id, session)
         }
@@ -200,7 +216,7 @@ final class AtemSessionCommands: ObservableObject {
         case .stop(let session, let id):
             change(id, session) { $0.isStopping = false }
             pages[session]?.note = why
-        case .read(let session, let id, _): change(id, session) { $0.readTo = $0.info.size }
+        case .read(let session, let id, _): change(id, session) { $0.isAtEnd = true }
         }
         return true
     }
@@ -216,7 +232,7 @@ final class AtemSessionCommands: ObservableObject {
     func askToTurnOn() {
         guard isReady, on == false, manages, !isChanging, question == nil, let link else { return }
         switchNote = nil
-        do { question = Question(run: nil, request: try link.commandsOnRequest()) } catch { switchNote = Self.reason(error) }
+        do { question = Question(statement: try link.commandsOnRequest().statement()) } catch { switchNote = Self.reason(error) }
     }
 
     func turnOff() {
@@ -256,7 +272,13 @@ final class AtemSessionCommands: ObservableObject {
     func canRun(_ session: String) -> Bool {
         let page = page(session)
         return isReady && on == true && page.isListed && page.sent == nil && !page.isRunning && question == nil
-            && page.draft.contains { !$0.isWhitespace } && commandTextProblem(text: page.draft) == nil
+            && page.draft.contains { !$0.isWhitespace } && Self.problem(page.draft) == nil
+    }
+
+    /// Other spaces, as a paste may have them, are no problem: Run makes ordinary ones of them.
+    private static func problem(_ text: String) -> CommandTextProblem? {
+        let problem = commandTextProblem(text: text)
+        return problem == .otherSpace ? nil : problem
     }
 
     /// The line under the box: why Run is off, or why the last command didn't run.
@@ -265,34 +287,42 @@ final class AtemSessionCommands: ObservableObject {
         if !isReady { return "Not connected to \(host)." }
         if let why = page.refusal ?? page.note { return why }
         if page.isRunning { return "One command runs at a time." }
-        return page.draft.isEmpty ? nil : commandTextProblem(text: page.draft).flatMap(Self.reason)
+        return page.draft.isEmpty ? nil : Self.problem(page.draft).flatMap(Self.reason)
     }
 
     /// Asks the owner to confirm what is in the box.
     func askToRun(_ session: String) {
         guard canRun(session), let link else { return }
+        let draft = page(session).draft
+        if commandTextProblem(text: draft) == .otherSpace {
+            pages[session]?.draft = String(String.UnicodeScalarView(draft.unicodeScalars.map { $0.properties.generalCategory == .spaceSeparator ? " " : $0 }))
+        }
         do {
-            let request = try link.commandRunRequest(session: session, text: page(session).draft)
-            guard let run = request.statement().run else { throw RemoteChannelError.invalidInput }
-            question = Question(run: run, request: request)
+            let statement = try link.commandRunRequest(session: session, text: page(session).draft).statement()
+            guard statement.run != nil else { throw RemoteChannelError.invalidInput }
+            question = Question(statement: statement)
         } catch { pages[session]?.note = Self.reason(error) }
     }
 
     func cancelQuestion() { if !isConfirming { question = nil } }
 
-    /// Touch ID or Face ID, and then the signed statement goes to the host. A no sends nothing.
+    /// Touch ID or Face ID, and then the signed statement goes to the host. A no sends nothing. The host takes a statement
+    /// for five minutes, and the owner may have read for longer: a new one is signed, when it says what the owner read.
     func confirm(_ asked: Question) async {
         guard !isConfirming, question?.id == asked.id else { return }
-        let request = asked.request, note: String?
+        let note: String?
         isConfirming = true
         do {
+            guard let link else { throw RemoteChannelError.notReady }
+            let request = try asked.run.map { try link.commandRunRequest(session: $0.sessionId, text: $0.text) } ?? link.commandsOnRequest()
+            let statement = request.statement()
+            guard asked.fits(statement) else { throw AnotherSession() }
             let signature = try await sign(request.signRequest(), asked)
             isConfirming = false
             // Its statement fits the connection it was made for and no other.
             guard question?.id == asked.id else { return }
-            guard let link else { throw RemoteChannelError.notReady }
             let signed = try request.finish(signature: signature)
-            if let run = asked.run {
+            if let run = statement.run {
                 pending[try link.perform(.commandRun(signed))] = .run(run.sessionId, run.runId)
                 pages[run.sessionId]?.sent = Sent(id: run.runId, connection: connection, runtime: runtime)
             } else {
@@ -340,7 +370,7 @@ final class AtemSessionCommands: ObservableObject {
         page.isListed = true
         page.runs = list.map { info in
             var run = page.runs.first { $0.id == info.runId } ?? Run(info: info, heardAt: 0)
-            (run.info, run.heardAt, run.readTo) = (info, now(), nil)
+            (run.info, run.heardAt, run.isAtEnd) = (info, now(), false)
             return run
         }
         if let sent = page.sent {
@@ -359,7 +389,7 @@ final class AtemSessionCommands: ObservableObject {
     private func take(_ info: CommandRun, _ session: String) {
         guard var page = pages[session] else { return }
         if let index = page.runs.firstIndex(where: { $0.id == info.runId }) {
-            (page.runs[index].info, page.runs[index].heardAt) = (info, now())
+            (page.runs[index].info, page.runs[index].heardAt, page.runs[index].isAtEnd) = (info, now(), false)
             if !page.runs[index].isRunning { page.runs[index].isStopping = false }
         } else {
             page.runs.append(Run(info: info, heardAt: now()))
@@ -391,18 +421,21 @@ final class AtemSessionCommands: ObservableObject {
     private static let lost = "The connection was lost before this ran."
     private static let lostNow = "The connection was lost. Try again."
     private static let restarted = "Atem was restarted, so it isn’t known whether this ran."
+    private static let restartedSession = "The session was restarted. Try again."
+    private struct AnotherSession: Error {}
 
     static func reason(_ problem: CommandTextProblem) -> String? {
         switch problem {
-        case .empty: return nil
+        case .empty, .otherSpace: return nil
         case .tooLong: return "This command is too long. It can have up to 16 KB."
         case .controlCharacter: return "This text has hidden control characters, so it can’t run."
-        case .directionCharacter: return "This text has characters that change the reading direction, so it can’t run."
+        case .hiddenCharacter: return "This text has hidden characters, so it can’t run."
         }
     }
 
     private static func reason(_ error: Error) -> String {
         if case .Request(let detail)? = error as? AtemError { return reason("", detail) }
+        if error is AnotherSession { return restartedSession }
         return error is RemoteChannelError ? lostNow : reason("", nil)
     }
 
@@ -417,7 +450,8 @@ final class AtemSessionCommands: ObservableObject {
         case (_, "host feature not available"?): return "This host can’t run commands."
         case ("unknown_session", _), ("session_closed", _), (_, "unknown session"?): return "This session is closed."
         case ("busy", _): return "One command runs already."
-        case ("stale_target", _): return "The session was restarted. Try again."
+        case (_, "confirmed too long ago"?): return "That took too long. Run it again."
+        case ("stale_target", _): return restartedSession
         default: return "This didn’t work. Try again."
         }
     }

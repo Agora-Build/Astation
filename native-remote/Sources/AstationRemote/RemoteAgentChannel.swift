@@ -285,12 +285,12 @@ public final class RemoteAgentChannel {
         return outgoing.id
     }
 
-    /// What the owner confirms to turn commands on for this host. It fits this channel only.
-    public func commandsOnRequest() throws -> any CommandRequestProtocol { try commanding().commandsOnRequest() }
+    /// What the owner confirms to turn commands on for this host. It fits this channel only, and for five minutes.
+    public func commandsOnRequest() throws -> any CommandRequestProtocol { try commanding().commandsOnRequest(now: clock()) }
 
-    /// What the owner confirms to run `text` in the session's folder. It fits this channel only.
+    /// What the owner confirms to run `text` in the session's folder. It fits this channel only, and for five minutes.
     public func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
-        try commanding().commandRunRequest(session: session, text: text)
+        try commanding().commandRunRequest(session: session, text: text, now: clock())
     }
 
     private func commanding() throws -> RemoteChannelCore {
@@ -353,16 +353,16 @@ protocol RemoteChannelCore: AnyObject {
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent]
     func perform(_ operation: RemoteAgentOperation, now: UInt64) throws -> Outgoing
-    func commandsOnRequest() throws -> any CommandRequestProtocol
-    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol
     func disconnect()
 }
 
 extension RemoteChannelCore {
     var sessions: [SessionInfo] { [] }
     var welcomeFeatures: [String]? { nil }
-    func commandsOnRequest() throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
-    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
 }
 
 @MainActor
@@ -390,9 +390,9 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         try connection.onWelcome(frame: frame, log: log, nowMs: now)
     }
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent] { try connection.onFrame(frame: frame, nowMs: now) }
-    func commandsOnRequest() throws -> any CommandRequestProtocol { try connection.commandsOnRequest(log: log) }
-    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
-        try connection.commandRunRequest(log: log, sessionId: session, text: text)
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol { try connection.commandsOnRequest(log: log, nowMs: now) }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        try connection.commandRunRequest(log: log, sessionId: session, text: text, nowMs: now)
     }
     func disconnect() { connection.disconnect() }
 

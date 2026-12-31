@@ -44,9 +44,14 @@ private final class FakeCore: RemoteChannelCore {
         if let operationError { isClosed = closeOnOperationError; throw operationError }
         return Outgoing(id: "request-\(operations.count)", frame: Data("operation".utf8))
     }
-    func commandsOnRequest() throws -> any CommandRequestProtocol { FakeCommandRequest(nil) }
-    func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
-        FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", runId: "run", text: text))
+    private(set) var commandTimes: [UInt64] = []
+    func commandsOnRequest(now: UInt64) throws -> any CommandRequestProtocol {
+        commandTimes.append(now)
+        return FakeCommandRequest(nil)
+    }
+    func commandRunRequest(session: String, text: String, now: UInt64) throws -> any CommandRequestProtocol {
+        commandTimes.append(now)
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", runId: "run", text: text))
     }
     func disconnect() { disconnects += 1; isClosed = true }
 }
@@ -144,8 +149,7 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(h.core.operations, operations)
     }
 
-    /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
-    /// The statement comes from the open connection, and is asked for by nothing else.
+    /// The statement comes from the open connection, which also says when it was made.
     @MainActor
     func testACommandsStatementComesFromTheReadyChannel() async throws {
         let h = Harness()
@@ -153,7 +157,9 @@ final class RemoteAgentChannelTests: XCTestCase {
         try await h.welcome()
         let request = try h.channel.commandRunRequest(session: "s", text: "ls\n-la")
         XCTAssertEqual(request.statement().run?.text, "ls\n-la")
+        h.now = 900
         XCTAssertNil(try h.channel.commandsOnRequest().statement().run)
+        XCTAssertEqual(h.core.commandTimes, [100, 900], "by the clock the welcome was heard with")
         let signed = try request.finish(signature: Data("signature".utf8))
         XCTAssertEqual(try h.channel.perform(.commandRun(signed)), "request-1")
         XCTAssertEqual(h.core.operations, [.commandRun(CredSigned(statement: Data("ls\n-la".utf8), signature: Data("signature".utf8)))])
@@ -169,12 +175,18 @@ final class RemoteAgentChannelTests: XCTestCase {
         for text in ["ls\r", "ls\r\n", "a\u{1B}[2J", "a\u{0}", "a\u{7F}", "a\u{85}"] {
             XCTAssertEqual(commandTextProblem(text: text), .controlCharacter, text.debugDescription)
         }
-        for value in [0x202A, 0x202E, 0x2066, 0x2069] {
-            XCTAssertEqual(commandTextProblem(text: "ls " + String(UnicodeScalar(value)!)), .directionCharacter)
+        for value in [0xAD, 0x200B, 0x200C, 0x200D, 0x200E, 0x2028, 0x2029, 0x202A, 0x202E, 0x2060, 0x2066, 0x2069, 0xFEFF, 0xE0020] {
+            let character = String(UnicodeScalar(value)!)
+            for text in ["ls " + character, "echo done #\(character); rm x", character] { XCTAssertEqual(commandTextProblem(text: text), .hiddenCharacter, String(value, radix: 16)) }
         }
-        XCTAssertNil(commandTextProblem(text: "ls \u{200E}"), "only those that turn the text around")
+        for text in ["echo 👩‍💻 ❤️‍🔥 👩🏽‍🚀", "echo نامه‌ای", "echo क्‍ष"] { XCTAssertNil(commandTextProblem(text: text), "a joiner inside: \(text)") }
+        for value in [0xA0, 0x1680, 0x2003, 0x202F, 0x205F, 0x3000] {
+            XCTAssertEqual(commandTextProblem(text: "ls" + String(UnicodeScalar(value)!) + "-l"), .otherSpace, String(value, radix: 16))
+        }
+        XCTAssertEqual(commandTextProblem(text: "ls\u{A0}-l \u{200B}"), .hiddenCharacter, "the first that applies")
     }
 
+    /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
     @MainActor
     func testAChannelForAnUnlockCarriesOnlyTheUnlock() async throws {
         let h = Harness(), f = try ControlPublicationFixture()

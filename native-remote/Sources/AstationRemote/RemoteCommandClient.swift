@@ -36,7 +36,7 @@ public struct CommandRunStatement: Equatable, Hashable, Sendable {
     }
 }
 
-public enum CommandTextProblem: Equatable, Hashable, Sendable { case empty, tooLong, controlCharacter, directionCharacter }
+public enum CommandTextProblem: Equatable, Hashable, Sendable { case empty, tooLong, controlCharacter, hiddenCharacter, otherSpace }
 
 public enum CommandMessage: Equatable, Hashable, Sendable {
     case commands(re: String?, on: Bool)
@@ -69,11 +69,19 @@ public struct CommandRun: Equatable, Hashable, Sendable {
 public func commandTextProblem(text: String) -> CommandTextProblem? {
     if text.isEmpty { return .empty }
     if text.utf8.count > 16_384 { return .tooLong }
-    if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control && $0 != "\n" && $0 != "\t" }) { return .controlCharacter }
-    if text.unicodeScalars.contains(where: { (0x202A...0x202E).contains($0.value) || (0x2066...0x2069).contains($0.value) }) {
-        return .directionCharacter
+    let scalars = Array(text.unicodeScalars), kinds = scalars.map(\.properties.generalCategory)
+    if zip(scalars, kinds).contains(where: { $1 == .control && $0 != "\n" && $0 != "\t" }) { return .controlCharacter }
+    for (index, kind) in kinds.enumerated() where [.format, .lineSeparator, .paragraphSeparator].contains(kind) {
+        // An emoji and some scripts' words have a joiner inside.
+        let joins = [0x200C, 0x200D].contains(scalars[index].value) && index > 0 && index + 1 < scalars.count
+        guard joins, isInWord(scalars[index - 1]), isInWord(scalars[index + 1]) else { return .hiddenCharacter }
     }
-    return nil
+    return zip(scalars, kinds).contains { $1 == .spaceSeparator && $0 != " " } ? .otherSpace : nil
+}
+
+private func isInWord(_ scalar: Unicode.Scalar) -> Bool {
+    let properties = scalar.properties
+    return properties.isAlphabetic || [.nonspacingMark, .spacingMark].contains(properties.generalCategory) || properties.isEmoji && !scalar.isASCII
 }
 
 public func commandMessageRead(messageJson: String) throws -> CommandMessage { throw notInTheClientYet }
@@ -83,8 +91,8 @@ public extension SigningPurpose {
 }
 
 extension ClientConnection {
-    func commandsOnRequest(log: MembershipLog) throws -> any CommandRequestProtocol { throw notInTheClientYet }
-    func commandRunRequest(log: MembershipLog, sessionId: String, text: String) throws -> any CommandRequestProtocol { throw notInTheClientYet }
+    func commandsOnRequest(log: MembershipLog, nowMs: UInt64) throws -> any CommandRequestProtocol { throw notInTheClientYet }
+    func commandRunRequest(log: MembershipLog, sessionId: String, text: String, nowMs: UInt64) throws -> any CommandRequestProtocol { throw notInTheClientYet }
     func sendCommandsSet(on: CredSigned?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
     func sendCommandOpen(sessionId: String?, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }
     func sendCommandRun(command: CredSigned, nowMs: UInt64) throws -> Outgoing { throw notInTheClientYet }

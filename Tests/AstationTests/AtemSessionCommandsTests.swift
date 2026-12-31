@@ -6,11 +6,12 @@ import XCTest
 final class FakeCommandRequest: CommandRequestProtocol {
     let run: CommandRunStatement?
     let keyID: String
+    let channel: String
     let refusesSignature: Bool
-    init(_ run: CommandRunStatement?, keyID: String = "mac", refusesSignature: Bool = false) {
-        (self.run, self.keyID, self.refusesSignature) = (run, keyID, refusesSignature)
+    init(_ run: CommandRunStatement?, keyID: String = "mac", channel: String = "channel", refusesSignature: Bool = false) {
+        (self.run, self.keyID, self.channel, self.refusesSignature) = (run, keyID, channel, refusesSignature)
     }
-    func statement() -> CommandStatement { CommandStatement(account: "account", signer: "mac", hostId: "genie", channelId: "channel", run: run) }
+    func statement() -> CommandStatement { CommandStatement(account: "account", signer: "mac", hostId: "genie", channelId: channel, run: run) }
     func statementBytes() -> Data { Data("statement:\(run?.text ?? "on")".utf8) }
     func signRequest() -> SignRequest {
         SignRequest(keyId: keyID, purpose: .command, freshConfirmation: true, label: "atem-command-v1", input: statementBytes(), bodyJson: nil)
@@ -28,25 +29,33 @@ final class FakeCommandLink: AtemSessionCommandLink {
     var refusal: Error?
     var refusesSignature = false
     var keyID = "mac"
-    private var built = 0
+    var channel = "channel"
+    var process = "process"
+    /// Another text than the one asked for.
+    var text: String?
+    /// How many statements were built.
+    private(set) var built = 0
     private let name: String
     init(_ name: String = "a") { self.name = name }
 
     func commandsOnRequest() throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
-        return FakeCommandRequest(nil, keyID: keyID)
+        built += 1
+        return FakeCommandRequest(nil, keyID: keyID, channel: channel)
     }
     func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol {
         if let refusal { throw refusal }
         built += 1
-        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: "process", runId: "run-\(name)\(built)", text: text),
-                                  keyID: keyID, refusesSignature: refusesSignature)
+        return FakeCommandRequest(CommandRunStatement(sessionId: session, processGen: process, runId: id, text: self.text ?? text),
+                                  keyID: keyID, channel: channel, refusesSignature: refusesSignature)
     }
     func perform(_ operation: RemoteAgentOperation) throws -> String {
         if let refusal { throw refusal }
         sent.append(operation)
         return last
     }
+    /// The ID of the run that was built last.
+    var id: String { "run-\(name)\(built)" }
     /// The ID of the last request.
     var last: String { "\(name)-\(sent.count)" }
     var signed: [String] { sent.compactMap { if case .commandRun(let signed) = $0 { return String(decoding: signed.statement, as: UTF8.self) } else { return nil } } }
@@ -86,10 +95,10 @@ final class AtemSessionCommandsTests: XCTestCase {
     private func start(_ text: String, _ commands: AtemSessionCommands, size: UInt64 = 0) async -> String {
         commands.type(text, s)
         commands.askToRun(s)
-        guard let question = commands.question, let id = question.run?.runId else { XCTFail("no question"); return "" }
+        guard let question = commands.question else { XCTFail("no question"); return "" }
         await commands.confirm(question)
-        commands.receive(.command(re: link.last, sessionId: s, run: run(id, text, size: size)))
-        return id
+        commands.receive(.command(re: link.last, sessionId: s, run: run(link.id, text, size: size)))
+        return link.id
     }
 
     // MARK: The switch
@@ -191,12 +200,12 @@ final class AtemSessionCommandsTests: XCTestCase {
         XCTAssertFalse(commands.canRun(s))
         commands.type("other", s)
         XCTAssertEqual(commands.page(s).draft, text)
-        commands.receive(.command(re: link.last, sessionId: s, run: run("run-a1", text)))
+        commands.receive(.command(re: link.last, sessionId: s, run: run(link.id, text)))
         XCTAssertEqual(commands.page(s).draft, "")
         XCTAssertNil(commands.page(s).sent)
-        XCTAssertEqual(commands.page(s).runs.map(\.id), ["run-a1"])
+        XCTAssertEqual(commands.page(s).runs.map(\.id), [link.id])
 
-        commands.receive(.command(re: nil, sessionId: s, run: run("run-a1", text, .exited, code: 0)))
+        commands.receive(.command(re: nil, sessionId: s, run: run(link.id, text, .exited, code: 0)))
         commands.type("ls", s)
         commands.askToRun(s)
         await commands.confirm(try XCTUnwrap(commands.question))
@@ -209,12 +218,79 @@ final class AtemSessionCommandsTests: XCTestCase {
         commands.askToRun(s)
         await commands.confirm(try XCTUnwrap(commands.question))
         let answer = link.last
-        commands.receive(.command(re: nil, sessionId: s, run: run("run-a1")))
+        commands.receive(.command(re: nil, sessionId: s, run: run(link.id)))
         XCTAssertEqual(commands.page(s).draft, "")
         commands.type("next", s)
-        commands.receive(.command(re: answer, sessionId: s, run: run("run-a1")))
+        commands.receive(.command(re: answer, sessionId: s, run: run(link.id)))
         XCTAssertEqual(commands.page(s).runs.count, 1)
         XCTAssertEqual(commands.page(s).draft, "next", "what was typed since stays")
+    }
+
+    func testAStatementIsMadeAgainRightBeforeTheConfirmation() async throws {
+        let commands = commands()
+        commands.type("make", s)
+        commands.askToRun(s)
+        let question = try XCTUnwrap(commands.question), read = question.run?.runId
+        time += 360
+        await commands.confirm(question)
+        XCTAssertEqual(link.built, 2, "the host takes one for five minutes")
+        XCTAssertEqual(link.signed, ["statement:make"])
+        XCTAssertNotEqual(link.id, read)
+        XCTAssertEqual(commands.page(s).sent?.id, link.id, "the new one counts")
+        XCTAssertTrue(commands.refused(re: link.last, code: "stale_target", detail: "confirmed too long ago"))
+        XCTAssertEqual(commands.hint(s, host: "Genie"), "That took too long. Run it again.")
+        XCTAssertEqual(commands.page(s).draft, "make")
+    }
+
+    func testNothingIsSignedWhenTheStatementSaysSomethingElse() async throws {
+        let commands = commands(), count = link.sent.count, changes: [(FakeCommandLink) -> Void] =
+            [{ $0.process = "another" }, { $0.text = "cafe\u{301}" }, { $0.channel = "another" }]
+        for change in changes {
+            (link.process, link.text, link.channel) = ("process", nil, "channel")
+            commands.type("caf\u{E9}", s)
+            commands.askToRun(s)
+            change(link)
+            await commands.confirm(try XCTUnwrap(commands.question))
+            XCTAssertNil(commands.question)
+            XCTAssertFalse(commands.isConfirming)
+            XCTAssertEqual(commands.hint(s, host: "Genie"), "The session was restarted. Try again.")
+            XCTAssertEqual(commands.page(s).draft, "caf\u{E9}")
+            XCTAssertNil(commands.page(s).sent)
+        }
+        XCTAssertTrue(asked.isEmpty)
+        XCTAssertEqual(link.sent.count, count)
+
+        link.channel = "channel"
+        commands.receive(.commands(re: nil, on: false))
+        commands.askToTurnOn()
+        link.channel = "another"
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertTrue(asked.isEmpty)
+        XCTAssertEqual(commands.switchNote, "The session was restarted. Try again.")
+    }
+
+    func testOtherSpacesBecomeOrdinaryOnes() async throws {
+        let commands = commands()
+        commands.type("ls\u{A0}-l\u{3000}src", s)
+        XCTAssertTrue(commands.canRun(s))
+        XCTAssertNil(commands.hint(s, host: "Genie"))
+        XCTAssertEqual(commands.page(s).draft, "ls\u{A0}-l\u{3000}src", "not while it is typed")
+        commands.askToRun(s)
+        XCTAssertEqual(commands.page(s).draft, "ls -l src")
+        XCTAssertEqual(commands.question?.run?.text, "ls -l src")
+        await commands.confirm(try XCTUnwrap(commands.question))
+        XCTAssertEqual(link.signed, ["statement:ls -l src"])
+    }
+
+    func testTheLengthCountsTheCommandsOwnLines() {
+        let commands = commands()
+        for (text, length) in [(String(repeating: "a", count: 3000), "1 line. Scroll to read all of it."), ("a\nb\n", "2 lines. Scroll to read all of it."),
+                               ((1...40).map { "echo \($0)" }.joined(separator: "\n"), "40 lines. Scroll to read all of it.")] {
+            commands.type(text, s)
+            commands.askToRun(s)
+            XCTAssertEqual(commands.question?.length, length)
+            commands.cancelQuestion()
+        }
     }
 
     func testARefusedOrCancelledConfirmationSendsNothing() async throws {
@@ -250,7 +326,7 @@ final class AtemSessionCommandsTests: XCTestCase {
     func testATextThatCantRunSaysWhy() {
         let commands = commands()
         for (text, why) in [("a\u{1B}b", "This text has hidden control characters, so it can’t run."),
-                            ("a\u{202E}b", "This text has characters that change the reading direction, so it can’t run."),
+                            ("a\u{202E}b", "This text has hidden characters, so it can’t run."), ("a #\u{200B}; b", "This text has hidden characters, so it can’t run."),
                             (String(repeating: "a", count: 16_385), "This command is too long. It can have up to 16 KB.")] {
             commands.type(text, s)
             XCTAssertFalse(commands.canRun(s))
@@ -384,10 +460,16 @@ final class AtemSessionCommandsTests: XCTestCase {
         commands.appeared("1", s)
         commands.receive(.commandText(re: link.last, runId: "1", from: 0, text: "", next: 0))
         XCTAssertEqual(link.reads, [0])
+        XCTAssertEqual(commands.page(s).runs[0].isRead, true)
+        commands.receive(.command(re: nil, sessionId: s, run: run("1", size: 5)))
+        XCTAssertEqual(link.reads, [0, 0], "its next event, also of the same size")
+        commands.receive(.commandText(re: link.last, runId: "1", from: 3, text: "", next: 3))
+        XCTAssertEqual(link.reads, [0, 0], "an empty text ends it, wherever it stands")
+        XCTAssertEqual(commands.page(s).runs[0].output.next, 3)
         commands.receive(.command(re: nil, sessionId: s, run: run("1", size: 6)))
-        XCTAssertEqual(link.reads, [0, 0])
+        XCTAssertEqual(link.reads, [0, 0, 3])
         XCTAssertTrue(commands.refused(re: link.last, code: "stale_target", detail: nil))
-        XCTAssertEqual(link.reads, [0, 0])
+        XCTAssertEqual(link.reads, [0, 0, 3])
         XCTAssertEqual(commands.hint(s, host: "Genie"), "One command runs at a time.", "a read that fails says nothing under the box")
     }
 
@@ -434,10 +516,10 @@ final class AtemSessionCommandsTests: XCTestCase {
         commands.disconnected(link)
         XCTAssertTrue(commands.isReady, "the old connection ends late")
         XCTAssertEqual(next.sent, [.commandOpen(session: s)])
-        commands.receive(.commandRuns(re: next.last, sessionId: s, runs: [run("run-a1", "make", took: 3000, size: 9)]))
+        commands.receive(.commandRuns(re: next.last, sessionId: s, runs: [run(link.id, "make", took: 3000, size: 9)]))
         XCTAssertEqual(commands.page(s).draft, "")
         XCTAssertNil(commands.page(s).sent)
-        XCTAssertEqual(commands.page(s).runs.map(\.id), ["run-a1"])
+        XCTAssertEqual(commands.page(s).runs.map(\.id), [link.id])
         XCTAssertTrue(next.signed.isEmpty, "nothing is sent twice")
     }
 
@@ -543,7 +625,7 @@ final class AtemSessionCommandsTests: XCTestCase {
         XCTAssertNil(commands.on)
         XCTAssertTrue(commands.page(s).runs.isEmpty)
         XCTAssertEqual(commands.page(s).draft, "")
-        commands.receive(.command(re: nil, sessionId: s, run: run("run-a1", "secret")))
+        commands.receive(.command(re: nil, sessionId: s, run: run(link.id, "secret")))
         XCTAssertTrue(commands.page(s).runs.isEmpty)
     }
 
