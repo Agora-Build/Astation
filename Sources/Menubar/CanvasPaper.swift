@@ -167,7 +167,8 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
     }
 
     private func rub(_ place: CGPoint) {
-        guard let thing = shown.thing(at: place, 16) else { return }
+        let sheet = shown
+        guard let thing = sheet.thing(at: place, 16, where: { sheet.touches($0, place, 16) }) else { return }
         gone.insert(thing.id)
         needsDisplay = true
     }

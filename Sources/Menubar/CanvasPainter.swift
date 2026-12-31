@@ -133,9 +133,27 @@ extension CanvasSheet {
             }
         }
         context.strokePath()
-        guard let words = thing.words, thing.kind == .box || thing.kind == .circle else { return }
-        let room = thing.kind == .box ? rect.width - 12 * k : rect.width * 0.75
-        write(CanvasText.wrapped(words, text, width: max(room, 1)), around: middle, thing.color, in: context)
+        if thing.kind == .box || thing.kind == .circle { write(lines(in: thing), around: middle, thing.color, in: context) }
+    }
+
+    /// The words in a box or a circle, as they are painted.
+    private func lines(in thing: CanvasThing) -> [String] {
+        guard let words = thing.words else { return [] }
+        let width = rect(thing).width, room = thing.kind == .box ? width - 12 * k : width * 0.75
+        return CanvasText.wrapped(words, text, width: max(room, 1))
+    }
+
+    /// Whether the eraser touches a thing. It can be inside a box or a circle without touching it: only the edge and the words count.
+    func touches(_ thing: CanvasThing, _ place: CGPoint, _ far: CGFloat) -> Bool {
+        guard thing.kind == .box || thing.kind == .circle else { return isNear(thing, place, far) }
+        let rect = rect(thing)
+        func isIn(_ rect: CGRect) -> Bool {
+            guard thing.kind == .circle, !rect.isEmpty else { return rect.contains(place) }
+            return hypot((place.x - rect.midX) / rect.width, (place.y - rect.midY) / rect.height) < 0.5
+        }
+        if isIn(rect.insetBy(dx: -far, dy: -far)), !isIn(rect.insetBy(dx: far, dy: far)) { return true }
+        let lines = lines(in: thing), wide = lines.map { measure($0, text) }.max() ?? 0, high = CGFloat(lines.count) * lineHeight
+        return !lines.isEmpty && abs(place.x - rect.midX) < wide / 2 + far && abs(place.y - rect.midY) < high / 2 + far
     }
 
     static func path(_ points: [CGPoint]) -> CGPath {

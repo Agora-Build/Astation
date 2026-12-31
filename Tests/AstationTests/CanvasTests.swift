@@ -101,9 +101,9 @@ final class CanvasTests: XCTestCase {
         return points.map { ink(picture, Int($0.0 * scale), Int($0.1 * scale)) != "ffffff" }
     }
 
-    private func box(_ id: String, _ x: CGFloat, _ y: CGFloat, by: CanvasThing.Maker = .owner) -> CanvasThing {
+    private func box(_ id: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat = 180, _ h: CGFloat = 100, by: CanvasThing.Maker = .owner) -> CanvasThing {
         var box = CanvasThing(.box, id: id, by: by)
-        (box.x, box.y, box.w, box.h) = (x, y, 180, 100)
+        (box.x, box.y, box.w, box.h) = (x, y, w, h)
         return box
     }
 
@@ -196,6 +196,25 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(things, all)
         canvas.stepForward()
         XCTAssertEqual(things.map(\.id), ["3", "5"])
+    }
+
+    func testInsideABoxTheEraserTakesOnlyWhatItTouches() throws {
+        var circle = CanvasThing(.circle, id: "", by: .agent)
+        (circle.x, circle.y, circle.w, circle.h, circle.words) = (500, 100, 300, 300, "Auth")
+        canvas.add(box("", 100, 100, 300, 300))
+        canvas.add(circle)
+        try drag((150, 200), (350, 200))
+        canvas.use(.eraser)
+        try drag((200, 150), (200, 350))
+        XCTAssertEqual(things.map(\.id), ["1", "2"], "only the line in the box")
+        try drag((250, 250))
+        try drag((560, 250), (580, 180))
+        try drag((505, 105))
+        XCTAssertEqual(things.map(\.id), ["1", "2"], "beside the words, and at the corner of a circle")
+        try drag((630, 250))
+        XCTAssertEqual(things.map(\.id), ["1"], "its words")
+        try drag((250, 250), (250, 390))
+        XCTAssertEqual(things, [], "its edge")
     }
 
     // MARK: - Selecting

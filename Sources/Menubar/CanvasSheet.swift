@@ -199,7 +199,7 @@ struct CanvasSheet {
     /// The thing at a place: a line or an arrow before a box, a smaller one before a larger, a newer before an older.
     func thing(at place: CGPoint, _ far: CGFloat, where fits: (CanvasThing) -> Bool = { _ in true }) -> CanvasThing? {
         var found: (thing: CanvasThing, area: CGFloat)?
-        for thing in things.reversed() where fits(thing) && isNear(thing, place, far) {
+        for thing in things.reversed() where isNear(thing, place, far) && fits(thing) {
             let rect = [.line, .arrow].contains(thing.kind) ? .zero : rect(thing), area = rect.width * rect.height
             if found.map({ area < $0.area }) != false { found = (thing, area) }
         }
