@@ -162,7 +162,7 @@ void main() {
     await tester.pump();
     expect(tester.widget<IconButton>(send).onPressed, isNotNull);
     expect(focused(), isTrue);
-    final timeline = tester.getRect(find.byType(CustomScrollView));
+    final timeline = tester.getRect(find.bySubtype<CustomScrollView>());
     await tester.tapAt(timeline.centerLeft + const Offset(-8, 0));
     await tester.pump();
     expect(focused(), isFalse);

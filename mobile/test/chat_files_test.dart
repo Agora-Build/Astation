@@ -233,7 +233,12 @@ void main() {
   testWidgets('a message with files waits, arrives and never shows twice', (
     tester,
   ) async {
-    final gateway = await open(tester);
+    final gateway = await open(
+      tester,
+      // Without an open card, whose time is counted each second.
+      preview: PreviewGateway(signedIn: true)
+        ..answered.addAll(['approval-test', 'approval-docs']),
+    );
     await show(tester, gateway, [_message(SendingState.waiting)]);
     expect(find.text('See the log.'), findsOneWidget);
     expect(find.text('Waiting for Genie'), findsOneWidget);

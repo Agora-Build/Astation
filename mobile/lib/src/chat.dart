@@ -1799,7 +1799,7 @@ class _ChatTimelineState extends State<ChatTimeline> {
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-        child: CustomScrollView(
+        child: AnchoredScrollView(
           primary: false,
           controller: scroll,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,

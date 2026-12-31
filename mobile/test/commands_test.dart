@@ -824,7 +824,7 @@ void main() {
                 .descendant(
                   of: find.descendant(
                     of: thread,
-                    matching: find.byType(CustomScrollView),
+                    matching: find.bySubtype<CustomScrollView>(),
                   ),
                   matching: find.byType(Scrollable),
                 )
