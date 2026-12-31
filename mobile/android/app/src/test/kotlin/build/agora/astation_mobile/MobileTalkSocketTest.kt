@@ -9,7 +9,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
@@ -30,9 +30,9 @@ private const val STARTED = """{"op":"started","talk":"talk-1","app_id":"app","c
 private class TalkStation : AutoCloseable {
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
     val origin = "http://127.0.0.1:${server.localPort}"
-    val messages: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
-    val tokens: MutableList<String> = Collections.synchronizedList(mutableListOf())
-    private val lines: MutableList<Socket> = Collections.synchronizedList(mutableListOf())
+    val messages: MutableList<JSONObject> = CopyOnWriteArrayList()
+    val tokens: MutableList<String> = CopyOnWriteArrayList()
+    private val lines: MutableList<Socket> = CopyOnWriteArrayList()
     @Volatile var answer: (JSONObject) -> List<String?> = { emptyList() }
     /** Doesn't answer pings. */
     @Volatile var isDead = false
@@ -95,7 +95,7 @@ private class TalkStation : AutoCloseable {
 class MobileTalkSocketTest {
     private var station = TalkStation()
     private lateinit var socket: MobileTalkSocket
-    private val heard = Collections.synchronizedList(mutableListOf<MobileTalkReply>())
+    private val heard = CopyOnWriteArrayList<MobileTalkReply>()
     private var token: () -> String = { "account-token" }
 
     @After fun close() = station.close()
