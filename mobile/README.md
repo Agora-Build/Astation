@@ -474,7 +474,7 @@ Signing out, or in with another account, deletes them all. `earlier_box.dart`
 shows the messages and links, and asks the agent's host for older messages as
 the list nears its end.
 
-## Whiteboard
+## Canvas
 
 The last entry under the paperclip opens a white page to draw on with one
 finger. `drawing.dart` holds the lines, in parts of the paper's width so that

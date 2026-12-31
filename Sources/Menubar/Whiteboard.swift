@@ -160,7 +160,7 @@ final class Whiteboard: ObservableObject {
     /// The drawing as a file.
     var picture: ChatFileSource {
         let drawing = drawing, paper = paper
-        return ChatFileSource(name: "Whiteboard.png") { drawing.png(ratio: paper.height / max(paper.width, 1)) }
+        return ChatFileSource(name: "Canvas.png") { drawing.png(ratio: paper.height / max(paper.width, 1)) }
     }
 
     /// The host gets it, so it is done.

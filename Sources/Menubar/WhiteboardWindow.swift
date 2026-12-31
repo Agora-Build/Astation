@@ -10,7 +10,7 @@ final class WhiteboardWindowController: NSWindowController, NSWindowDelegate {
     init(terminal: AgentTerminalController, over agents: NSWindow) {
         (whiteboard, self.agents) = (terminal.whiteboard, agents)
         let window = NSWindow(contentViewController: NSHostingController(rootView: WhiteboardView(terminal)))
-        window.title = "Whiteboard"
+        window.title = "Canvas"
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.titlebarAppearsTransparent = true
         window.backgroundColor = WindowLook.page

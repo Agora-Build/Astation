@@ -352,8 +352,8 @@ final class PhoneChatFilesTests: XCTestCase {
 
   func testSomethingMadeInTheAppIsAFileToo() async throws {
     let picker = PhoneChatFilePicker(), drawn = try Data(contentsOf: picture("drawn.png", .png))
-    let file = try await picker.add(drawn, name: "Whiteboard.png").get()
-    XCTAssertEqual([file.name, file.mediaType], ["Whiteboard.png", "image/png"])
+    let file = try await picker.add(drawn, name: "Canvas.png").get()
+    XCTAssertEqual([file.name, file.mediaType], ["Canvas.png", "image/png"])
     XCTAssertTrue(file.isCopy)
     XCTAssertEqual(try Data(contentsOf: file.url), drawn)
     XCTAssertNotNil(ChatPictures.url(file.id), "the chat shows it")

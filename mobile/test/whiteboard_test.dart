@@ -85,7 +85,7 @@ void main() {
   Future<void> board(WidgetTester tester) async {
     await tester.tap(clip);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Whiteboard'));
+    await tester.tap(find.text('Canvas'));
     await tester.pumpAndSettle();
   }
 
@@ -172,10 +172,10 @@ void main() {
     await tester.tap(clip);
     await tester.pumpAndSettle();
     expect(
-      tester.getTopLeft(find.text('Whiteboard')).dy,
+      tester.getTopLeft(find.text('Canvas')).dy,
       greaterThan(tester.getTopLeft(find.text('Files')).dy),
     );
-    await tester.tap(find.text('Whiteboard'));
+    await tester.tap(find.text('Canvas'));
     await tester.pumpAndSettle();
     expect(hint, findsOneWidget);
     // The phone's own windows have nothing to do with it.
@@ -584,7 +584,7 @@ void main() {
 
     final message = gateway.sending.single;
     expect(message.text, 'Move this down');
-    expect(message.files.map((file) => file.name), ['a.log', 'Whiteboard.png']);
+    expect(message.files.map((file) => file.name), ['a.log', 'Canvas.png']);
     expect(paper, findsNothing);
     expect(tester.widget<TextField>(composer).controller!.text, '');
     expect(tester.widget<FilesToSend>(find.byType(FilesToSend)).files, isEmpty);
@@ -676,9 +676,9 @@ void main() {
     expect(box.files(_codex), hasLength(10));
 
     box.removeFile(_codex, box.files(_codex).first);
-    gateway.addRefusal = 'Whiteboard.png can’t be read.';
+    gateway.addRefusal = 'Canvas.png can’t be read.';
     await send(tester);
-    stays('Whiteboard.png can’t be read.');
+    stays('Canvas.png can’t be read.');
 
     gateway.addRefusal = null;
     gateway.sendBarrier = Completer()
@@ -693,7 +693,7 @@ void main() {
     gateway.sendBarrier = null;
     await send(tester);
     expect(gateway.sending.single.files, hasLength(10));
-    expect(gateway.sending.single.files.last.name, 'Whiteboard.png');
+    expect(gateway.sending.single.files.last.name, 'Canvas.png');
     await close(tester, gateway);
   });
 

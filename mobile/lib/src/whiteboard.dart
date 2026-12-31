@@ -200,7 +200,7 @@ class _WhiteboardState extends State<_Whiteboard> {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              'Whiteboard',
+              'Canvas',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
           ),

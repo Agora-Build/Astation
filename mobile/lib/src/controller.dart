@@ -429,7 +429,7 @@ class WorkspaceController extends ChangeNotifier {
     final drawing = earlier.drawing(target);
     final file = await addMadeFile(
       target,
-      'Whiteboard.png',
+      'Canvas.png',
       () => drawing.picture(paper),
     );
     if (file == null) return false;

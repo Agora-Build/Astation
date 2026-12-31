@@ -136,7 +136,7 @@ struct ChatFileMenu: View {
         Menu {
             Button("Photos…", systemImage: "photo") { box.choosePhotos(in: window()) }
             Button("Files…", systemImage: "doc.text") { box.chooseFiles(in: window()) }
-            Button("Whiteboard…", systemImage: "scribble", action: openWhiteboard)
+            Button("Canvas…", systemImage: "scribble", action: openWhiteboard)
         } label: {
             Image(systemName: "paperclip").font(.system(size: 15)).foregroundStyle(.secondary)
         }

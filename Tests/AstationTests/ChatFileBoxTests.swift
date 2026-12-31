@@ -200,8 +200,8 @@ final class ChatFileBoxTests: XCTestCase {
     }
 
     func testADrawingGoesAfterTheFilesAndNeedsRoom() async throws {
-        let drawing = try await ChatFileSource(name: "Whiteboard.png") { [data = try png()] in data }.draft()
-        XCTAssertEqual([drawing.name, drawing.mediaType], ["Whiteboard.png", "image/png"])
+        let drawing = try await ChatFileSource(name: "Canvas.png") { [data = try png()] in data }.draft()
+        XCTAssertEqual([drawing.name, drawing.mediaType], ["Canvas.png", "image/png"])
         box.add(try (1...10).map { try file("\($0).txt") })
         try await settle { box.reading == 0 }
         prompt.text = "Like this"
@@ -211,13 +211,13 @@ final class ChatFileBoxTests: XCTestCase {
         XCTAssertEqual(prompt.text, "Like this")
         box.remove(box.drafts[9].id)
         XCTAssertEqual(box.send(drawing, to: target, through: offline), "Like this")
-        XCTAssertEqual(box.sender.messages.first?.files.map(\.name), (1...9).map { "\($0).txt" } + ["Whiteboard.png"])
+        XCTAssertEqual(box.sender.messages.first?.files.map(\.name), (1...9).map { "\($0).txt" } + ["Canvas.png"])
         XCTAssertEqual(box.sender.messages.count, 1)
         XCTAssertEqual(box.drafts, [])
         XCTAssertEqual(prompt.text, "")
 
         XCTAssertEqual(box.send(drawing, to: target, through: offline), "", "it needs no words")
-        do { _ = try await ChatFileSource(name: "Whiteboard.png") { nil }.draft(); XCTFail("no picture") } catch {
+        do { _ = try await ChatFileSource(name: "Canvas.png") { nil }.draft(); XCTFail("no picture") } catch {
             XCTAssertEqual(error.localizedDescription, "The picture can’t be read.")
         }
     }

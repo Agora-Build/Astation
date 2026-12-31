@@ -555,7 +555,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         controller.prompt = "Move this"
         controller.openWhiteboard()
         XCTAssertTrue(isShown)
-        XCTAssertEqual(window.title, "Whiteboard")
+        XCTAssertEqual(window.title, "Canvas")
         XCTAssertFalse(controller.canSendDrawing, "the paper is empty")
         await controller.sendDrawing()
         XCTAssertEqual(f.hub.chatFiles.messages.count, 0)
@@ -602,7 +602,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let message = try XCTUnwrap(f.hub.chatFiles.messages.first), drawn = try XCTUnwrap(message.files.last)
         XCTAssertEqual(f.hub.chatFiles.messages.count, 1, "once")
         XCTAssertEqual(message.text, "Move this up")
-        XCTAssertEqual(message.files.map(\.name), ["1.txt", "2.txt", "Whiteboard.png"])
+        XCTAssertEqual(message.files.map(\.name), ["1.txt", "2.txt", "Canvas.png"])
         let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: drawn.url)))
         XCTAssertEqual([picture.pixelsWide, picture.pixelsHigh], [1600, 800])
         XCTAssertNotNil(ChatPictures.url(drawn.id), "the chat shows it")

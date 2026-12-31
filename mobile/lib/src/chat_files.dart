@@ -429,7 +429,7 @@ const _sources = [
   (FileSource.files, 'Files', Icon(Icons.description_outlined)),
   (
     FileSource.whiteboard,
-    'Whiteboard',
+    'Canvas',
     CustomPaint(size: Size.square(18), painter: LineIcon(LineIcon.whiteboard)),
   ),
 ];
