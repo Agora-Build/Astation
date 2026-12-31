@@ -6,7 +6,7 @@ import 'dart:ui' show Color, Offset, Rect, Size;
 import 'package:flutter/foundation.dart';
 
 import 'canvas_blocks.dart';
-import 'canvas_painting.dart' show textWidth;
+import 'canvas_painting.dart' show CanvasPainting, textWidth;
 import 'models.dart';
 
 enum ThingKind { line, box, circle, arrow, words }
@@ -580,6 +580,33 @@ class ChatCanvas extends ChangeNotifier {
       if (size <= least) (best, least) = (thing, size);
     }
     return best;
+  }
+
+  /// What an eraser touches there: of a box or circle its edge or its words.
+  Thing? rubbed(Offset at, double far) {
+    bool touches(Thing thing) {
+      if (thing.kind != ThingKind.box && thing.kind != ThingKind.circle) {
+        return true;
+      }
+      if (placedWords(thing)?.place.inflate(far).contains(at) == true) {
+        return true;
+      }
+      bool within(Rect place) {
+        if (place.width <= 0 || place.height <= 0) return false;
+        if (thing.kind == ThingKind.box) return place.contains(at);
+        final way = at - place.center;
+        return Offset(
+              way.dx * 2 / place.width,
+              way.dy * 2 / place.height,
+            ).distance <
+            1;
+      }
+
+      final place = rect(thing);
+      return within(place.inflate(far)) && !within(place.deflate(far));
+    }
+
+    return this.at(at, far, among: touches);
   }
 
   Thing moved(Thing thing, Offset by) {

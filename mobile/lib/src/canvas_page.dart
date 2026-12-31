@@ -331,7 +331,7 @@ class _CanvasPageState extends State<_CanvasPage> {
     final far = math.max(16.0, 10 * _unit), way = at - _from;
     final steps = math.max(1, (way.distance / far).ceil());
     for (var i = 1; i <= steps; i++) {
-      if (_canvas.at(_from + way * (i / steps), far) case final thing?) {
+      if (_canvas.rubbed(_from + way * (i / steps), far) case final thing?) {
         _canvas.touch(thing);
       }
     }
@@ -699,6 +699,11 @@ class _CanvasPageState extends State<_CanvasPage> {
         keyboard &&
         space.maxHeight < 200 + MediaQuery.textScalerOf(context).scale(100);
     final tool = Size(((space.maxWidth - 8) / 8).clamp(30, 44), 44);
+    // An arrow has 13 tools. Where they don't fit they are to be scrolled.
+    final narrow = space.maxWidth / 13;
+    final second = _selected?.kind == ThingKind.arrow && narrow >= 30
+        ? Size(math.min(44, narrow), 44)
+        : tool;
     return Column(
       children: [
         Expanded(
@@ -717,8 +722,8 @@ class _CanvasPageState extends State<_CanvasPage> {
           _row(_firstTools(tool)),
           Row(
             children: [
-              Expanded(child: _row(_secondTools(tool))),
-              ?_delete(tool),
+              Expanded(child: _row(_secondTools(second))),
+              ?_delete(second),
             ],
           ),
         ],
@@ -1152,7 +1157,12 @@ class _CanvasPageState extends State<_CanvasPage> {
       _selected != null && (_finger == null || _doing != _Doing.placing);
 
   Widget? _delete(Size size) => _choosing
-      ? _wordButton(size, 'Delete', _alone(() => _canvas.erase(_selected?.id)))
+      ? _toolButton(
+          size,
+          'Delete',
+          const Icon(Icons.delete_outline_rounded, size: 20),
+          _alone(() => _canvas.erase(_selected?.id)),
+        )
       : null;
 
   /// The shapes, or what can be done with the selected thing.
@@ -1195,9 +1205,10 @@ class _CanvasPageState extends State<_CanvasPage> {
     }
     return [
       if (selected.kind != ThingKind.line)
-        _wordButton(
+        _toolButton(
           size,
           selected.words.isEmpty ? 'Words' : 'Change Words',
+          const _Icon(CanvasIcons.text),
           _alone(() => _type(selected)),
         ),
       if (selected.kind == ThingKind.arrow)
@@ -1261,26 +1272,6 @@ class _CanvasPageState extends State<_CanvasPage> {
       child: icon,
     ),
   );
-
-  Widget _wordButton(Size size, String label, VoidCallback onPressed) =>
-      TextButton(
-        onPressed: _sending ? null : onPressed,
-        style: TextButton.styleFrom(
-          foregroundColor: AppColors.deep,
-          minimumSize: Size(0, size.height),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          textStyle: const TextStyle(
-            fontFamily: 'PlexSans',
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        child: MediaQuery.withClampedTextScaling(
-          maxScaleFactor: 1.3,
-          child: Text(label, textAlign: TextAlign.center),
-        ),
-      );
 
   Widget _linePanel() {
     final selected = _selected;

@@ -389,6 +389,44 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('a stroke inside a box doesn’t erase it', (tester) async {
+    final gateway = await open(tester);
+    await board(tester);
+    canvas(tester).put(
+      const Thing('1', ThingKind.box, place: Rect.fromLTWH(100, 200, 700, 600)),
+    );
+    await tap(tester, 'Eraser');
+    await drag(tester, const [Offset(300, 400), Offset(600, 600)]);
+    expect(ids(tester), ['1']);
+    await drag(tester, const [Offset(600, 600), Offset(950, 600)]);
+    expect(ids(tester), isEmpty);
+    await close(tester, gateway);
+  });
+
+  testWidgets('all of a thing’s choices fit on a phone', (tester) async {
+    final gateway = await open(tester);
+    await board(tester);
+    for (final (wide, all) in const [(402.0, true), (320.0, false)]) {
+      size(tester, Size(wide, 844));
+      await tester.pumpAndSettle();
+      for (final (kind, choices) in const [
+        ('Rectangle', ['Words', 'Thin', 'Thick', 'Solid Line', 'Dotted Line']),
+        ('Arrow', ['Words', 'Arrow', 'Circular Arrow', 'Thin', 'Dotted Line']),
+      ]) {
+        await tap(tester, kind);
+        final bin = tester.getRect(find.byTooltip('Delete').hitTestable());
+        expect(bin.right, lessThanOrEqualTo(wide));
+        for (final choice in choices) {
+          final at = tester.getRect(find.byTooltip(choice));
+          expect(at.left, greaterThanOrEqualTo(0));
+          if (all) expect(at.right, lessThanOrEqualTo(bin.left));
+        }
+        await tap(tester, 'Delete');
+      }
+    }
+    await close(tester, gateway);
+  });
+
   testWidgets('shapes come by a press, one beside the other', (tester) async {
     final gateway = await open(tester);
     await board(tester);
@@ -408,7 +446,7 @@ void main() {
     expect(box.place.height, moreOrLessEquals(100 * k, epsilon: 1));
     expect(box.place.contains(Offset(500, canvas(tester).height / 2)), isTrue);
     // It is selected, so its choices stand in place of the shapes.
-    expect(find.text('Delete'), findsOneWidget);
+    expect(find.byTooltip('Delete'), findsOneWidget);
     expect(find.byTooltip('Circle'), findsNothing);
 
     for (final (name, kind) in const [
@@ -453,7 +491,7 @@ void main() {
       (thing(tester, '1').place.center - const Offset(300, 300)).distance,
       lessThan(2),
     );
-    expect(find.text('Delete'), findsOneWidget);
+    expect(find.byTooltip('Delete'), findsOneWidget);
     await tap(tester, 'One step back');
     expect(canvas(tester).isEmpty, isTrue);
 
@@ -492,7 +530,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(canvas(tester).things.single.words, '✅');
     expect(find.text('✅'), findsNothing);
-    expect(find.text('Change Words'), findsOneWidget);
+    expect(find.byTooltip('Change Words'), findsOneWidget);
     expect(find.byTooltip('Thick'), findsNothing);
     await close(tester, gateway);
   });
@@ -541,12 +579,12 @@ void main() {
       expect(on(tester, 'One step back'), isTrue);
 
       // A press on empty paper selects nothing.
-      expect(find.text('Delete'), findsOneWidget);
+      expect(find.byTooltip('Delete'), findsOneWidget);
       await press(tester, const Offset(800, 900));
-      expect(find.text('Delete'), findsNothing);
+      expect(find.byTooltip('Delete'), findsNothing);
       expect(find.byTooltip('Rectangle'), findsOneWidget);
       await press(tester, const Offset(250, 400));
-      await tester.tap(find.text('Delete'));
+      await tester.tap(find.byTooltip('Delete'));
       await tester.pumpAndSettle();
       expect(canvas(tester).isEmpty, isTrue);
       expect(find.byTooltip('Rectangle'), findsOneWidget);
@@ -799,7 +837,7 @@ void main() {
       expect((words.color, words.size), (Ink.green, null));
       expect(words.place.left, 300);
       expect(words.place.top, lessThan(1500));
-      expect(find.text('Change Words'), findsOneWidget);
+      expect(find.byTooltip('Change Words'), findsOneWidget);
 
       expect(ids(tester), ['1']);
       await close(tester, gateway);
@@ -823,7 +861,7 @@ void main() {
       // A press on the paper is Done too.
       await press(tester, const Offset(800, 1200));
       expect(canvas(tester).things.single.words, 'Here');
-      await tester.tap(find.text('Change Words'));
+      await tester.tap(find.byTooltip('Change Words'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(typing).controller!.text, 'Here');
       await tester.enterText(typing, '');
@@ -876,7 +914,7 @@ void main() {
       // A pen line has none.
       await twice(tester, const Offset(400, 1200));
       expect(typing, findsNothing);
-      expect(find.text('Words'), findsNothing);
+      expect(find.byTooltip('Words'), findsNothing);
       // Two presses with time between them are two presses.
       await press(tester, const Offset(250, 400));
       await press(tester, const Offset(250, 400));
@@ -1076,7 +1114,7 @@ void main() {
       final place = thing(tester, '1').place;
       await turn(tester, side);
       expect(thing(tester, '1').place, place);
-      expect(find.text('Delete').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Delete').hitTestable(), findsOneWidget);
       expect(find.byTooltip('Rectangle'), findsNothing);
       // It can still be moved where it shows now.
       await drag(tester, [place.center, place.center - const Offset(0, 300)]);
@@ -1085,7 +1123,7 @@ void main() {
         moreOrLessEquals(place.top - 300, epsilon: .3),
       );
       await turn(tester, upright);
-      expect(find.text('Delete'), findsOneWidget);
+      expect(find.byTooltip('Delete'), findsOneWidget);
       await close(tester, gateway);
     });
 
@@ -1243,7 +1281,7 @@ void main() {
       final before = await look(tester);
       // Not closed, only left: a crash loses nothing either, and not what is
       // being typed.
-      await tester.tap(find.text('Words'));
+      await tester.tap(find.byTooltip('Words'));
       await tester.pumpAndSettle();
       await tester.enterText(typing, 'Phone');
       await tester.pump(const Duration(milliseconds: 500));

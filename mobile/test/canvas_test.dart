@@ -488,6 +488,39 @@ void main() {
     });
   });
 
+  test('the eraser touches the edge of a box or circle, or its words', () {
+    const place = Rect.fromLTWH(100, 100, 400, 300);
+    for (final kind in [ThingKind.box, ThingKind.circle]) {
+      final it = ChatCanvas()..put(Thing('1', kind, place: place));
+      String? at(double x, double y) => it.rubbed(Offset(x, y), 16)?.id;
+      expect(at(300, 250), isNull);
+      expect(at(130, 250), isNull);
+      for (final x in [90.0, 100.0, 110.0]) {
+        expect(at(x, 250), '1');
+      }
+      expect(at(80, 250), isNull);
+      // Outside of the circle, but at the edge of the box.
+      expect(at(100, 100), kind == ThingKind.box ? '1' : null);
+
+      it.put(it.get('1')!.copyWith(words: 'Phone'));
+      expect(at(300, 250), '1');
+      expect(at(300, 340), isNull);
+      // Selecting takes it anywhere.
+      expect(it.at(const Offset(300, 340), 16)?.id, '1');
+    }
+    // What is in it goes alone.
+    final it = ChatCanvas()
+      ..put(const Thing('1', ThingKind.box, place: place))
+      ..put(
+        const Thing(
+          '2',
+          ThingKind.line,
+          points: [Offset(200, 200), Offset(300, 200)],
+        ),
+      );
+    expect(it.rubbed(const Offset(250, 200), 16)?.id, '2');
+  });
+
   group('when a thing was drawn', () {
     var clock = DateTime.fromMillisecondsSinceEpoch(5000);
     ChatCanvas fresh([Object? saved]) => ChatCanvas(now: () => clock)
