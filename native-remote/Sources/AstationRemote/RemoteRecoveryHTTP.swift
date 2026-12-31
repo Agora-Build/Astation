@@ -145,7 +145,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     func pairingRoomSocket(_ endpoint: URL) -> IdentityRelaySocket {
-        let socket = session.webSocketTask(with: endpoint)
+        let socket = lines.webSocketTask(with: endpoint)
         socket.maximumMessageSize = 4096
         return socket
     }
@@ -158,7 +158,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             throw RemoteRecoveryTransportError.insecureURL
         }
         try check()
-        let socket = session.webSocketTask(with: endpoint)
+        let socket = lines.webSocketTask(with: endpoint)
         socket.maximumMessageSize = 262_144
         socket.resume()
         let deadline = Task {
@@ -247,19 +247,21 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
         let token = try await accessToken()
-        return { [session] host, observe in
+        return { [lines] host, observe in
             try RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host, accessToken: token,
-                session: session, observe: observe)
+                session: lines, observe: observe)
         }
     }
     private let session: URLSession
+    /// For sockets. `session` gives up each of its tasks after 30 seconds: such a socket goes on, but can't be closed.
+    private let lines: URLSession
     private let accessToken: @Sendable () async throws -> String
 
     public convenience init(relayURL: String, accessToken: @escaping @Sendable () async throws -> String) throws {
         try self.init(relayURL: relayURL, configuration: .ephemeral, accessToken: accessToken)
     }
 
-    init(relayURL: String, configuration: URLSessionConfiguration,
+    init(relayURL: String, configuration: URLSessionConfiguration, longestRequest: TimeInterval = 30,
         accessToken: @escaping @Sendable () async throws -> String) throws {
         var components = URLComponents(string: try RemoteRecoveryKit.checkedRelayURL(relayURL))!
         if components.scheme == "wss" { components.scheme = "https" }
@@ -276,11 +278,16 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
+        // A session copies its configuration.
+        lines = URLSession(configuration: config, delegate: RecoveryRedirectGuard(), delegateQueue: nil)
+        config.timeoutIntervalForResource = longestRequest
         session = URLSession(configuration: config, delegate: RecoveryRedirectGuard(), delegateQueue: nil)
     }
 
-    deinit { session.invalidateAndCancel() }
+    deinit {
+        session.invalidateAndCancel()
+        lines.invalidateAndCancel()
+    }
 
     public func submitVerifierChallenge(genesisHash: String, challengeJSON: String, expected: LogHead) async throws -> RemoteVerifierReportMailbox {
         try validateVerifierChallenge(genesisHash: genesisHash, challengeJSON: challengeJSON, expected: expected)
@@ -419,7 +426,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         parts.percentEncodedPath += "/api/remote/v1/talk"
         guard let url = parts.url else { throw RemoteRecoveryTransportError.insecureURL }
-        return session.webSocketTask(with: try await signed(URLRequest(url: url)))
+        return lines.webSocketTask(with: try await signed(URLRequest(url: url)))
     }
 
     public func offersTalk() async throws -> Bool { try await offers("talk") }

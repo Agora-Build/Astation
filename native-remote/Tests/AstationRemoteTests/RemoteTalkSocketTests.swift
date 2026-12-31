@@ -101,10 +101,12 @@ final class RemoteTalkSocketTests: XCTestCase {
         station?.stop()
     }
 
-    private func connect(ping: Duration = .seconds(10), lost: Duration = .seconds(30), token: @escaping @Sendable () async throws -> String = { "account-token" }) async throws {
+    private func connect(ping: Duration = .seconds(10), lost: Duration = .seconds(30), longestRequest: TimeInterval = 30,
+        token: @escaping @Sendable () async throws -> String = { "account-token" }) async throws {
         station = try TalkStation()
         station.answer = { $0["op"] as? String == "start" ? [.text(startedReply)] : $0["op"] as? String == "resume" ? [.text(#"{"op":"resumed"}"#)] : [] }
-        let http = try RemoteRecoveryHTTP(relayURL: "http://127.0.0.1:\(await station.start())", accessToken: token)
+        let http = try RemoteRecoveryHTTP(relayURL: "http://127.0.0.1:\(await station.start())", configuration: .ephemeral,
+            longestRequest: longestRequest, accessToken: token)
         socket = RemoteTalkSocket(connect: { try await http.talkSocket() }, timing: .init(ping: ping, lost: lost, retry: .milliseconds(50)))
         socket.heard = { [weak self] in self?.heard.append($0) }
     }
@@ -223,6 +225,16 @@ final class RemoteTalkSocketTests: XCTestCase {
         station.isDead = true
         try await until("resume") { station.ops.contains("resume") }
         station.isDead = false
+    }
+
+    func testAnOldDeadLineIsNoticedToo() async throws {
+        try await connect(ping: .milliseconds(80), longestRequest: 1)
+        start()
+        try await until("started") { heard.count == 1 }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(station.ops, ["start"], "it is the same line")
+        station.isDead = true
+        try await until("resume") { station.ops.contains("resume") }
     }
 
     func testNothingToResumeEndsIt() async throws {
