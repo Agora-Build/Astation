@@ -136,9 +136,10 @@ struct CanvasSheet {
             return Route(lines: [there, back], heads: [(there[0], there[1]), (back[0], back[1])], mid: mid)
         case .circular:
             let isTied = [arrow.from, arrow.to].contains { if case .on = $0 { true } else { false } }
-            let radius = (length == 0 ? 1 : length) / 2, start = atan2(a.y - mid.y, a.x - mid.x), turn = isTied ? CGFloat.pi : .pi * 5 / 3
+            let radius: CGFloat = (length == 0 ? 1 : length) / 2, start: CGFloat = atan2(a.y - mid.y, a.x - mid.x)
+            let turn: CGFloat = isTied ? .pi : .pi * 5 / 3
             let line = (0...40).map { step -> CGPoint in
-                let angle = start + turn * CGFloat(step) / 40
+                let angle: CGFloat = start + turn * CGFloat(step) / 40
                 return CGPoint(x: mid.x + radius * cos(angle), y: mid.y + radius * sin(angle))
             }
             return Route(lines: [line], heads: [(line[39], line[40])], mid: isTied ? line[20] : mid)

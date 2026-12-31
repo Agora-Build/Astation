@@ -87,13 +87,6 @@ void main() {
     await gateway.dispose();
   }
 
-  Future<void> board(WidgetTester tester) async {
-    await tester.tap(clip);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Canvas'));
-    await tester.pumpAndSettle();
-  }
-
   WorkspaceController controller(WidgetTester tester) => tester
       .widget<ConversationPane>(
         find.byType(ConversationPane, skipOffstage: false),
@@ -174,6 +167,17 @@ void main() {
     }
     // Long enough for a page to come or go, and a note stays longer.
     await tester.pump(const Duration(milliseconds: 600));
+  }
+
+  Future<void> board(WidgetTester tester) async {
+    await tester.tap(clip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Canvas'));
+    await tester.pumpAndSettle();
+    // It opens once what was kept is read, which needs real time.
+    if (paper.evaluate().isEmpty) {
+      await work(tester, () => paper.evaluate().isNotEmpty);
+    }
   }
 
   Future<void> send(WidgetTester tester) async {

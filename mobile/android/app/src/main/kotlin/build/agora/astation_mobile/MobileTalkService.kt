@@ -1,5 +1,6 @@
 package build.agora.astation_mobile
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,6 +49,7 @@ class MobileTalkService : Service() {
         }
 
         /** It goes on about another chat. Started again from behind another app, the service could lose the microphone. */
+        @SuppressLint("NotificationPermission") // Shown only where it may be, as from [start]: a discussion asks for nothing more.
         fun rename(context: Context, chat: String) {
             if (end != null) context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(context, chat))
         }
