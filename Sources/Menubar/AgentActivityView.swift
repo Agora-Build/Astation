@@ -338,7 +338,7 @@ extension AgentChatWire {
         }
         let written = written
         guard written.isEmpty else { return ChatWords(id: spot.message, text: written, fromAgent: role != "user") }
-        if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.map(\.name).joined(separator: "\n"), fromAgent: false) }
+        if let files, !files.isEmpty { return ChatWords(id: spot.message, text: files.withoutCanvasList(\.name).map(\.name).joined(separator: "\n"), fromAgent: false) }
         let tools = shown.parts.map {
             AskOutcome($0, agent: "")?.text ?? [role == "user" ? nil : $0.name ?? $0.tool, $0.summary].compactMap { $0 }.joined(separator: "\n")
         }
@@ -469,7 +469,7 @@ private struct AgentActivityMessageView: View, Equatable {
     @ViewBuilder
     private var content: some View {
         let framed = message.framed, own = message.role == "user"
-        let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).map { ChatFileItem($0) }
+        let (parts, notes) = framed == nil ? message.shown : ([], []), files = (message.files ?? []).withoutCanvasList(\.name).map { ChatFileItem($0) }
         VStack(spacing: 9) {
             ForEach(Array(notes.enumerated()), id: \.offset) { index, item in
                 note(item).spot(ChatSpot(message: message.rowID, note: index), in: spots)
@@ -496,7 +496,9 @@ private struct AgentActivityMessageView: View, Equatable {
                     Text(ChatText.styled(framed.prompt))
                 }
                 ForEach(parts, id: \.id) { part in
-                    if part.kind == "text", let markdown = part.markdown { Text(ChatText.styled(markdown)) } else { tool(part) }
+                    if part.kind == "text", let markdown = part.markdown {
+                        if own { Text(ChatText.styled(markdown)) } else { agentText(part) }
+                    } else { tool(part) }
                 }
                 if !files.isEmpty { ChatFileRow(files: files, host: host) }
             }
@@ -514,6 +516,16 @@ private struct AgentActivityMessageView: View, Equatable {
         .spot(ChatSpot(message: message.rowID), in: spots)
         .padding(own ? .leading : .trailing, narrow ? 40 : 90)
         .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
+    }
+
+    /// What the agent draws on the canvas is left out.
+    @ViewBuilder
+    private func agentText(_ part: AgentChatPart) -> some View {
+        let pieces = part.canvasPieces
+        ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+            if case .words(let words) = piece { Text(ChatText.styled(words)) }
+        }
+        if message.written == CanvasBlocks.only { Text(CanvasBlocks.only).foregroundStyle(.secondary) }
     }
 
     private func note(_ note: PromptNote) -> some View {

@@ -119,7 +119,7 @@ struct ChatFileTray: View {
     var body: some View {
         if !box.drafts.isEmpty || box.reading > 0 {
             FlowLayout(spacing: 6) {
-                ForEach(box.drafts) { file in ChatFileCard(file: ChatFileItem(file)) { box.remove(file.id) } }
+                ForEach(box.drafts.withoutCanvasList(\.name)) { file in ChatFileCard(file: ChatFileItem(file)) { box.remove(file.id) } }
                 if box.reading > 0 { ProgressView().controlSize(.small).padding(10).accessibilityLabel("Reading the files") }
             }
         }
@@ -129,14 +129,14 @@ struct ChatFileTray: View {
 
 struct ChatFileMenu: View {
     let box: ChatFileBox
-    let openWhiteboard: () -> Void
+    let openCanvas: () -> Void
     let window: () -> NSWindow?
 
     var body: some View {
         Menu {
             Button("Photos…", systemImage: "photo") { box.choosePhotos(in: window()) }
             Button("Files…", systemImage: "doc.text") { box.chooseFiles(in: window()) }
-            Button("Canvas…", systemImage: "scribble", action: openWhiteboard)
+            Button("Canvas…", systemImage: "scribble", action: openCanvas)
         } label: {
             Image(systemName: "paperclip").font(.system(size: 15)).foregroundStyle(.secondary)
         }
@@ -278,7 +278,7 @@ struct WaitingMessages: View {
         return kept.map { message in
             let here = own.first { $0.requestID == message.requestId }
             var row = WaitingRow(id: here?.id ?? message.requestId, text: message.text ?? "", discussed: false,
-                files: message.files.map { ChatFileItem($0) }, state: .sent, canCancel: controls && here?.isAskedBack != true, time: nil)
+                files: message.files.withoutCanvasList(\.name).map { ChatFileItem($0) }, state: .sent, canCancel: controls && here?.isAskedBack != true, time: nil)
             row.request = message.requestId
             row.why = waiting?.why(agent: agent)
             // It sends all that wait, so it stands under the last.
@@ -299,8 +299,8 @@ struct WaitingMessages: View {
         }.map { message in
             let time = message.state != .sent ? nil
                 : client?.journal.snapshot.requests.first { $0.requestId == message.requestID }?.receipt?.updated_at
-            return WaitingRow(id: message.id, text: message.text, discussed: message.discussed, files: message.files.map { ChatFileItem($0) }, state: message.state,
-                canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) }, request: message.isKept ? message.requestID : nil)
+            return WaitingRow(id: message.id, text: message.text, discussed: message.discussed,
+                files: message.files.withoutCanvasList(\.name).map { ChatFileItem($0) }, state: message.state, canCancel: message.canCancel, time: time.map { Date(timeIntervalSince1970: Double($0) / 1000) }, request: message.isKept ? message.requestID : nil)
         }
         WaitingRows(rows: rows, host: host, agent: agent, narrow: narrow, isAway: isAway, isEmpty: shown == nil, box: box, client: client,
             target: target, openTerminal: openTerminal).equatable()

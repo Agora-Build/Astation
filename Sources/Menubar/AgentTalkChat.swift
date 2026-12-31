@@ -92,7 +92,7 @@ private extension AgentChatWire {
     var discussed: RemoteTalkContext.Message? {
         let agent = role == "assistant", text = written
         let tools = agent ? (parts ?? []).filter { $0.kind == "tool" }.map { RemoteTalkContext.Message.Tool($0.name ?? "", $0.summary ?? "") } : []
-        let files = (files ?? []).map(\.name)
+        let files = (files ?? []).withoutCanvasList(\.name).map(\.name)
         guard !text.isEmpty || !tools.isEmpty || !files.isEmpty else { return nil }
         return .init(fromAgent: agent, at: createdAt?.date, text: text, tools: tools, files: files)
     }

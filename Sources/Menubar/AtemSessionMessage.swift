@@ -96,7 +96,10 @@ struct AtemSessionDescriptor: Codable, Equatable {
     let last_message: LastMessage?
 
     /// The newest message with text. The preview is one line, at most 160 characters.
-    struct LastMessage: Codable, Equatable { let preview: String }
+    struct LastMessage: Codable, Equatable {
+        var role: String?
+        let preview: String
+    }
 
     enum CodingKeys: String, CodingKey {
         case session_id, process_gen, provider, cwd_label, state, activity, activity_since, controller, capabilities, created_at

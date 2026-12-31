@@ -67,9 +67,9 @@ final class EarlierMessages: ObservableObject {
     /// What the text boxes hold, nil until the file is read.
     private var unsent: [String: Unsent]?
     private var unsentWaits = false
-    private var drawings: [ChatID: Drawing] = [:]
+    private var canvases: [ChatID: ChatCanvas] = [:]
     /// Those the disk doesn't have yet.
-    private var newDrawings: Set<ChatID> = []
+    private var newCanvases: Set<ChatID> = []
     /// The messages no host has yet, by chat.
     private var underway: [ChatID: String] = [:]
     private let disk = DispatchQueue(label: "build.agora.EarlierMessages", qos: .utility)
@@ -104,7 +104,7 @@ final class EarlierMessages: ObservableObject {
     private func forget() {
         objectWillChange.send()
         (chats, seen, hasAll, all) = ([:], [:], false, nil)
-        (unsent, unsentWaits, underway, drawings, newDrawings) = (nil, false, [:], [:], [])
+        (unsent, unsentWaits, underway, canvases, newCanvases) = (nil, false, [:], [:], [])
     }
 
     private static func remove(_ url: URL) {
@@ -199,19 +199,19 @@ final class EarlierMessages: ObservableObject {
         writeUnsentSoon()
     }
 
-    /// The drawing on a chat's whiteboard, which has a file of its own.
-    func drawing(in id: ChatID) -> Drawing {
-        if let drawing = drawings[id] { return drawing }
-        let drawing = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.drawingFile(id))) }
-            .flatMap { try? JSONDecoder().decode(Drawing.self, from: $0) } ?? Drawing()
-        drawings[id] = drawing
-        return drawing
+    /// A chat's canvas, which has a file of its own.
+    func canvas(in id: ChatID) -> ChatCanvas {
+        if let canvas = canvases[id] { return canvas }
+        let canvas = accountFolder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(Self.canvasFile(id))) }
+            .flatMap { try? JSONDecoder().decode(ChatCanvas.self, from: $0) } ?? ChatCanvas()
+        canvases[id] = canvas
+        return canvas
     }
 
-    func keep(_ drawing: Drawing, in id: ChatID) {
-        guard account != nil, drawing != self.drawing(in: id) else { return }
-        drawings[id] = drawing
-        newDrawings.insert(id)
+    func keep(_ canvas: ChatCanvas, in id: ChatID) {
+        guard account != nil, canvas != self.canvas(in: id) else { return }
+        canvases[id] = canvas
+        newCanvases.insert(id)
         writeUnsentSoon()
     }
 
@@ -245,12 +245,12 @@ final class EarlierMessages: ObservableObject {
             texts[key] = Unsent(text: [text, texts[key]?.text].compactMap { $0 }.joined(separator: "\n"), at: Date())
         }
         write(Self.unsentFile) { Dictionary(uniqueKeysWithValues: texts.sorted { $0.value.at > $1.value.at }.prefix(Self.mostUnsent).map { ($0, $1) }) }
-        for id in newDrawings {
-            let drawing = drawing(in: id)
-            if !drawing.isEmpty { write(Self.drawingFile(id)) { drawing } }
-            else if let url = accountFolder?.appendingPathComponent(Self.drawingFile(id)) { disk.async { Self.remove(url) } }
+        for id in newCanvases {
+            let canvas = canvas(in: id)
+            if canvas != ChatCanvas() { write(Self.canvasFile(id)) { canvas } }
+            else if let url = accountFolder?.appendingPathComponent(Self.canvasFile(id)) { disk.async { Self.remove(url) } }
         }
-        newDrawings = []
+        newCanvases = []
     }
 
     private static func key(_ id: ChatID, _ box: Box) -> String { name(id.host + "\n" + id.session) + " " + box.rawValue }
@@ -261,7 +261,7 @@ final class EarlierMessages: ObservableObject {
 
     private static func file(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".json" }
 
-    private static func drawingFile(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".drawing" }
+    private static func canvasFile(_ id: ChatID) -> String { name(id.host + "\n" + id.session) + ".canvas" }
 
     private static func name(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 

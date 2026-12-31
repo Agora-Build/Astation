@@ -57,7 +57,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The files in the Chat tab's message box.
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
-    private(set) lazy var whiteboard = Whiteboard(store: hubManager.earlierMessages)
+    private(set) lazy var canvas = OpenCanvas(store: hubManager.earlierMessages)
     /// Its microphone and the AI's voice, and its line to the Station.
     lazy var talkVoice: @MainActor () -> RemoteTalkVoice = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
     lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
@@ -68,7 +68,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
         didSet {
-            if chat.map(EarlierMessages.ChatID.init) != whiteboard.chat { whiteboard.close() }
+            canvas.show(chat.map(EarlierMessages.ChatID.init))
+            if chat != oldValue { canvasRead = nil }
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
@@ -105,6 +106,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private var displayedSessions: [RemoteTerminalSession] = []
     private var lastInputEpoch = ""
     private var lastInputEnabled = false
+    /// The state of the chat that was last looked at for what the agent draws.
+    private var canvasRead: (client: ObjectIdentifier, changes: UInt64)?
 
     func select(client: String?) {
         selectedGroup = nil
@@ -153,11 +156,12 @@ final class AgentTerminalController: NSObject, ObservableObject {
         }
         messagesBack = hubManager.chatFiles.$messages.receive(on: DispatchQueue.main).sink { [weak self] _ in
             guard let self, let chat else { return }
+            for message in hubManager.chatFiles.messages { canvas.follow(message.id, as: message.requestID) }
             files.takeBack(for: chat, through: sessions)
         }
         accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.closeTalk()
-            self?.whiteboard.close()
+            self?.canvas.show(nil)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
@@ -367,6 +371,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
             sessions.context.map { OpenSession(clientID: $0.route.clientId, target: target) }
         }
         publish(session: open, composer: composer, canStop: terminal.canInput)
+        readCanvas()
         MainActor.assumeIsolated { talk.refresh() }
         if renderer?.isReady == true && (lastInputEnabled != terminal.canInput || lastInputEpoch != inputEpoch) {
             lastInputEnabled = terminal.canInput
@@ -445,34 +450,54 @@ final class AgentTerminalController: NSObject, ObservableObject {
     func send() {
         if let command = ChatCommand.of(prompt) { recall.open(command); return }
         guard files.reading == 0, composer.canSend, let target = promptTarget else { return }
-        if let text = files.send(to: target, through: sessions) { recall.sent(text) }
+        if let text = files.send(to: target, through: sessions) { sent(text, to: target) }
         refresh()
     }
 
-    func openWhiteboard() {
-        if composer.canSend, let chat { whiteboard.open(.init(chat)) }
+    private func sent(_ text: String, to target: AtemSessionTarget) {
+        recall.sent(text)
+        // A canvas that came back to the message box goes this way too.
+        if let message = files.sender.messages(for: target).last, message.files.contains(where: { $0.name == ChatCanvas.list }) { canvas.sent(message.id, as: message.requestID) }
     }
 
-    var canSendDrawing: Bool { composer.canSend && files.reading == 0 && !whiteboard.drawing.isEmpty && !whiteboard.isSending }
+    func openCanvas() { canvas.open() }
 
-    /// Sends the message in the box with the drawing as its last file.
-    @MainActor func sendDrawing() async {
-        guard canSendDrawing, let chat = whiteboard.chat else { return }
-        let picture = whiteboard.picture
-        whiteboard.isSending = true
-        let made = await Task.detached(priority: .userInitiated) { () -> Result<ChatFileDraft, Error> in
-            do { return .success(try await picture.draft()) } catch { return .failure(error) }
+    var canSendCanvas: Bool { composer.canSend && files.reading == 0 && !canvas.canvas.things.isEmpty && !canvas.isSending }
+
+    /// Sends the message in the box with the canvas as its last files.
+    @MainActor func sendCanvas() async {
+        canvas.finish()
+        guard canSendCanvas, let chat = canvas.chat else { return }
+        let sources = canvas.files
+        canvas.isSending = true
+        let made = await Task.detached(priority: .userInitiated) { () -> Result<[ChatFileDraft], Error> in
+            var drafts: [ChatFileDraft] = []
+            do {
+                for source in sources { drafts.append(try await source.draft()) }
+                return .success(drafts)
+            } catch {
+                drafts.forEach { $0.removeCopy() }
+                return .failure(error)
+            }
         }.value
-        whiteboard.isSending = false
+        canvas.isSending = false
         switch made {
         case .failure(let error): files.say(error.localizedDescription)
-        case .success(let drawing):
-            guard whiteboard.chat == chat, canSendDrawing, let target = promptTarget,
-                  let text = files.send(drawing, to: target, through: sessions) else { drawing.removeCopy(); return }
-            recall.sent(text)
-            whiteboard.sent()
+        case .success(let drafts):
+            guard canvas.chat == chat, canvas.isOpen, canSendCanvas, let target = promptTarget,
+                  let text = files.send(drafts, to: target, through: sessions) else { drafts.forEach { $0.removeCopy() }; return }
+            sent(text, to: target)
             refresh()
         }
+    }
+
+    /// Draws what the open chat's agent has drawn by now.
+    private func readCanvas() {
+        let client = sessions, state = (client: ObjectIdentifier(client), changes: client.changes)
+        guard let chat, canvas.canvas.sent != nil, canvasRead.map({ $0 == state }) != true else { return }
+        canvasRead = state
+        guard let messages = client.activitySnapshot(chat), messages.loaded else { return }
+        canvas.read(messages.messages, writing: client.registry[chat.session_id]?.activity == "working")
     }
 
     /// The sound wave beside Send, and the one in the page's header.
