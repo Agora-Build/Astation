@@ -1,4 +1,4 @@
-//! Which socket each account's talk is on and what ends its voices, shared by the
+//! Which socket each account's talk is on and what ends its voice, shared by the
 //! replicas. Nothing said in the talk or its chat is in here, and nobody's name.
 use std::{collections::HashMap, sync::Mutex};
 
@@ -12,8 +12,8 @@ pub struct Talk {
     /// Also its channel at Agora while the user talks alone.
     pub id: String,
     pub socket: ConnRef,
-    /// `None` until a voice has joined.
-    pub place: Option<Place>,
+    /// `None` until it has joined, and in a room while nobody is heard.
+    pub voice: Option<Voice>,
     /// Unix seconds.
     pub until: i64,
 }
@@ -21,32 +21,37 @@ pub struct Talk {
 impl Talk {
     /// In a channel of the Station's own, not in a room.
     pub fn alone(&self) -> bool {
-        self.place.as_ref().is_some_and(|place| place.channel == self.id)
-    }
-
-    pub fn voices(&self) -> &[Voice] {
-        self.place.as_ref().map(|place| &place.voices[..]).unwrap_or_default()
+        self.voice.as_ref().is_some_and(|voice| voice.in_room().is_none())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Place {
-    pub app_id: String,
-    pub channel: String,
-    pub voices: Vec<Voice>,
-}
-
-/// One of Agora's voices. It hears one person.
+/// Agora's voice. It hears one person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Voice {
+    pub app_id: String,
+    pub channel: String,
     pub uid: u32,
     /// That person's uid.
     pub hears: u32,
+    /// Whether guests are in the call, too.
+    pub guests: bool,
     /// Agora's ID for it.
     pub id: String,
     /// Signs the requests about it. The Station makes its own only in its own
     /// project, where this is `None`: a room's certificate never comes here.
     pub token: Option<String>,
+}
+
+impl Voice {
+    /// Whom it hears there; `None` while the user talks alone.
+    pub fn in_room(&self) -> Option<u32> {
+        self.token.as_ref().map(|_| self.hears)
+    }
+
+    /// Whether it can go on as `other`. Agora changes none of this while a voice runs.
+    pub fn hears_like(&self, other: &Self) -> bool {
+        (&self.app_id, &self.channel, self.uid, self.hears) == (&other.app_id, &other.channel, other.uid, other.hears)
+    }
 }
 
 /// One talk per account. `who` is `Talks::who`, never the account itself.
