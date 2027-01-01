@@ -10,10 +10,11 @@ private let genie = RemoteWorkHost(account: "account", device: "genie", trust: 3
 
 /// A connection that never gets further than being there.
 @MainActor
-private func workspace(_ sender: ChatFileSender = ChatFileSender()) -> PhoneAgentWorkspace {
+private func workspace(_ sender: ChatFileSender = ChatFileSender(),
+  openLink: @escaping PhoneAgentWorkspace.OpenLink = { _, _, _ in throw CocoaError(.featureUnsupported) }) -> PhoneAgentWorkspace {
   PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), files: sender,
     commands: AtemSessionCommands { _, _ in throw CancellationError() }, membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
-    openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: { _, _ in throw CocoaError(.featureUnsupported) },
+    openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: openLink,
     current: { true }, changed: {})
 }
 
@@ -69,6 +70,73 @@ private final class Codex {
 
   /// What Flutter shows of the messages on their way.
   func rows() throws -> [[String: Any]] { client.sending(sender.messages, in: target, try XCTUnwrap(client.chatSnapshot(target))) }
+}
+
+@MainActor
+private final class IdleLink: PhoneAgentLink {
+  private(set) var ended = false
+  func perform(_ operation: RemoteAgentOperation) throws -> String { throw RemoteChannelError.notReady }
+  func disconnect() { ended = true }
+  func commandsOnRequest() throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+  func commandRunRequest(session: String, text: String) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+  func chatCommandRequest(session: String, text: String) throws -> any CommandRequestProtocol { throw RemoteChannelError.notReady }
+}
+
+/// A host takes one new channel a second, and the account's devices often open theirs together.
+@MainActor
+final class BusyHostTests: XCTestCase {
+  private var tries: [(quietly: Bool, link: IdleLink, observe: (RemoteAgentChannel.Event) -> Void)] = []
+  private let busy = AtemError.Channel(code: "busy", detail: "the peer said busy (advisory)")
+  private let pause = RemoteHostBusy.pause
+
+  override func setUp() async throws { RemoteHostBusy.pause = { 0 } }
+  override func tearDown() async throws { RemoteHostBusy.pause = pause }
+
+  private func opening() -> PhoneAgentWorkspace {
+    workspace(openLink: { [unowned self] quietly, _, observe in
+      let link = IdleLink()
+      tries.append((quietly, link, observe))
+      return link
+    })
+  }
+
+  private func settle(until done: () -> Bool = { false }) async throws {
+    for _ in 0..<20 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+  }
+
+  func testAPhoneTriesABusyHostAgainFiveTimesInAllAndAsksOnce() async throws {
+    let opening = opening()
+    opening.connect()
+    for count in 1...RemoteHostBusy.limit {
+      try await settle { tries.count == count }
+      XCTAssertEqual(tries.map(\.quietly), [false] + Array(repeating: true, count: count - 1))
+      XCTAssertTrue(opening.connecting && !opening.failed)
+      tries[count - 1].observe(.closed(busy))
+      XCTAssertTrue(tries[count - 1].link.ended)
+    }
+    XCTAssertTrue(opening.failed && !opening.connecting)
+    try await settle()
+    XCTAssertEqual(tries.count, RemoteHostBusy.limit)
+  }
+
+  func testAClosedPhoneConnectionAndAnotherRefusalArentTriedAgain() async throws {
+    RemoteHostBusy.pause = { 0.05 }
+    let left = opening()
+    left.connect()
+    try await settle { tries.count == 1 }
+    tries[0].observe(.closed(busy))
+    left.close()
+    try await settle()
+    XCTAssertEqual(tries.count, 1)
+
+    let refused = opening()
+    refused.connect()
+    try await settle { tries.count == 2 }
+    tries[1].observe(.closed(AtemError.Channel(code: "stale_target", detail: "")))
+    XCTAssertTrue(refused.failed)
+    try await settle()
+    XCTAssertEqual(tries.count, 2)
+  }
 }
 
 #if targetEnvironment(simulator) // It makes a device identity in the Keychain, for an account that isn't real.

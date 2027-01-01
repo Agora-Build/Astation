@@ -28,8 +28,9 @@ struct AtemSessionContext: Equatable {
 /// This adapter never opens a plaintext session or negotiates an older protocol.
 final class AtemSessionClient {
     enum Phase: Equatable { case offline, connecting, reconnecting, ready, failed }
-    /// Why a channel ended: the owner's confirmation never completing leaves the host as it was.
-    enum ChannelFailure: Equatable { case error, unsupported, confirmation }
+    /// Why a channel ended: the owner's confirmation never completing leaves the host as it was, and a host that was `busy`
+    /// is tried again.
+    enum ChannelFailure: Equatable { case error, unsupported, confirmation, busy }
     private enum WelcomeFailure: Error {
         enum Field: String {
             case account = "account_id", device = "atem_device_id", clientKind = "client_kind"
@@ -113,6 +114,10 @@ final class AtemSessionClient {
     private var connectingSince: TimeInterval = 0
     private var awaitingChannelAuthorization = false
     private var retriedAfterVerification = false
+    /// How often in a row the host answered `busy` in place of a welcome, and when it is tried again.
+    private var busy: (refusals: Int, retryAt: TimeInterval?) = (0, nil)
+    /// The channel that opens now follows one the host was too busy for, so the owner isn't asked again.
+    var retriesBusyHost: Bool { busy.refusals > 0 }
     private lazy var chat = AtemSessionChat(now: now, features: { [weak self] in self?.features ?? [] }) { [weak self] message in
         guard let self, let context = self.context, context == self.currentContext(),
               message.binding?.attachment_gen == self.welcome?.attachment_gen else { return false }
@@ -209,6 +214,7 @@ final class AtemSessionClient {
         guard welcome == nil, [.connecting, .failed].contains(phase),
               context == verified, verified == currentContext(), !journal.loadFailed, !retriedAfterVerification else { return }
         retriedAfterVerification = true
+        busy = (0, nil)
         closeChannel(verified)
         phase = .connecting
         connectingSince = now()
@@ -218,6 +224,10 @@ final class AtemSessionClient {
     func channelFailed(_ text: String, kind: ChannelFailure = .error) {
         guard context == currentContext() else { return }
         if kind == .unsupported { failUnsupportedVersion(); return }
+        if kind == .busy, phase == .connecting, busy.refusals + 1 < RemoteHostBusy.limit {
+            busy = (busy.refusals + 1, now() + RemoteHostBusy.pause())
+            return
+        }
         fail(text)
         confirmationFailed = kind == .confirmation
         changed()
@@ -281,6 +291,7 @@ final class AtemSessionClient {
         selectedChat = nil
         awaitingChannelAuthorization = false
         retriedAfterVerification = false
+        busy = (0, nil)
         chat.reset(sendClose: false)
         endAnyways()
         approvalRules = [:]
@@ -910,7 +921,12 @@ final class AtemSessionClient {
     func tick() {
         connectionChanged()
         guard phase == .ready else {
-            if phase == .connecting, !awaitingChannelAuthorization, now() - connectingSince >= 25 {
+            if let retryAt = busy.retryAt {
+                guard now() >= retryAt, let context else { return }
+                busy.retryAt = nil
+                connectingSince = now()
+                openChannel(context)
+            } else if phase == .connecting, !awaitingChannelAuthorization, now() - connectingSince >= 25 {
                 if let context { closeChannel(context) }
                 fail("Atem did not complete the encrypted r9 connection. Check its status or upgrade Atem, then reconnect.")
                 changed()
@@ -1216,6 +1232,7 @@ final class AtemSessionClient {
         onDiagnostic?("[Sessions] Session to \(context?.device ?? "Atem") failed: \(text)")
         confirmationFailed = false
         awaitingChannelAuthorization = false
+        busy = (0, nil)
         chat.reset()
         approvalRules = [:]
         features = []

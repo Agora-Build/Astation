@@ -1928,7 +1928,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         } catch (failure: Exception) { membership.close(); throw failure }
                     }
                 }
-                log.use { journal.use {
+                log.use { journal.use { MobileHostBusy.retrying({ workspace.welcomed }) {
                     check(current())
                     active.memberRelay(owner, log.genesisHash(), host).use { relay ->
                         workspace.serve(relay, log, device, journal, welcomed = { rememberHost(active, owner, host, it, ::current) }) { request ->
@@ -1944,7 +1944,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             }
                         }
                     }
-                } }
+                } } }
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 failure = "The host did not answer in time. Select the host to reconnect."
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

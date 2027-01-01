@@ -1410,6 +1410,76 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertEqual(f.opens.count, opens.count + 1)
     }
 
+    /// What the first `count` tries of a busy host do: each is refused, and tried again 1 to 3 seconds later.
+    private func refuse(_ f: SessionFixture, _ count: Int) {
+        for _ in 0..<count {
+            let opens = f.opens.count, refusedAt = f.time
+            f.client.channelFailed("The encrypted r9 channel closed.", kind: .busy)
+            XCTAssertEqual(f.client.phase, .connecting)
+            f.time = refusedAt + 0.99; f.client.tick()
+            XCTAssertEqual(f.opens.count, opens)
+            f.time = refusedAt + 3; f.client.tick(); f.client.tick()
+            XCTAssertEqual(f.opens.count, opens + 1)
+            XCTAssertTrue(f.client.retriesBusyHost)
+        }
+    }
+
+    func testABusyHostIsTriedAgainAndAWelcomeStartsTheCountAnew() throws {
+        let f = SessionFixture()
+        f.client.start()
+        XCTAssertFalse(f.client.retriesBusyHost)
+        let status = f.client.status
+        refuse(f, 1)
+        XCTAssertEqual(f.client.status, status)
+        try f.ready()
+        XCTAssertEqual(f.client.phase, .ready)
+
+        let opens = f.opens.count
+        f.client.channelFailed("The encrypted r9 channel closed.", kind: .busy)
+        XCTAssertEqual(f.client.phase, .failed, "only in place of a welcome")
+        f.time += 10; f.client.tick()
+        XCTAssertEqual(f.opens.count, opens)
+        f.client.retryFailedChannel()
+        XCTAssertFalse(f.client.retriesBusyHost)
+        refuse(f, RemoteHostBusy.limit - 1)
+        f.time += 24.9; f.client.tick()
+        XCTAssertEqual(f.client.phase, .connecting, "the last try has its own time to answer")
+        f.time += 0.1; f.client.tick()
+        XCTAssertEqual(f.client.phase, .failed)
+    }
+
+    func testFiveBusyAnswersInARowAreAFailure() throws {
+        let f = SessionFixture()
+        f.client.start()
+        refuse(f, 4)
+        f.client.channelFailed("The encrypted r9 channel closed.", kind: .busy)
+        XCTAssertEqual(f.client.phase, .failed)
+        XCTAssertEqual(f.client.status, "The encrypted r9 channel closed.")
+        XCTAssertTrue(f.client.connectionStatus.canReconnect)
+        f.time += 10; f.client.tick()
+        XCTAssertEqual(f.opens.count, 5)
+    }
+
+    func testSigningOutOrAnotherHostEndsTheWaitForABusyOne() throws {
+        let f = SessionFixture()
+        f.client.start()
+        let first = try XCTUnwrap(f.source)
+        f.client.channelFailed("The encrypted r9 channel closed.", kind: .busy)
+        f.source = nil
+        f.time = 10; f.client.tick()
+        XCTAssertEqual(f.client.phase, .offline)
+        XCTAssertEqual(f.opens, [first])
+
+        f.source = first; f.client.tick()
+        f.client.channelFailed("The encrypted r9 channel closed.", kind: .busy)
+        let other = AtemSessionContext(route: RemoteTerminalConnection(clientId: "other", connectionId: "socket-2"), account: "account-a",
+            device: "host-b", pairingSession: "pairing-2")
+        f.source = other
+        f.time = 20; f.client.tick(); f.client.tick()
+        XCTAssertEqual(f.opens, [first, first, other])
+        XCTAssertFalse(f.client.retriesBusyHost)
+    }
+
     func testAFailedConfirmationLeavesTheSessionClientAvailableAndAnyOtherFailureDoesNot() throws {
         let f = SessionFixture()
         try f.ready()

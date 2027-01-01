@@ -2313,8 +2313,9 @@ public final class RemotePhoneEnrollment {
         } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
     }
 
-    /// Open the phone's own Station socket after checking the selected host against the current signed list.
-    public func connect(to host: RemoteWorkHost, current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
+    /// Open the phone's own Station socket after checking the selected host against the current signed list. `quietly`: only
+    /// under a confirmation that is still live, and never asking.
+    public func connect(to host: RemoteWorkHost, current: @escaping () -> Bool, quietly: Bool = false, confirm: @escaping () async -> Bool,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
         let pinned = try localMembership()
@@ -2323,7 +2324,7 @@ public final class RemotePhoneEnrollment {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         let signer = agentSigner(current: current, confirm: confirm)
-        try await signer.prepare(isCurrent: current)
+        try await signer.prepare(isCurrent: current, quietly: quietly)
         let log = try await currentMembership(current: current)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
@@ -2334,14 +2335,14 @@ public final class RemotePhoneEnrollment {
         let id = identity.publicIdentity.deviceID
         try relay.connect(identity: ClientIdentity(kind: .native, deviceId: id, keyId: id, grantJson: nil), log: log,
             deviceCheck: deviceCheck(for: log)) { request in
-            try await signer.sign(request, isCurrent: current)
+            try await signer.sign(request, isCurrent: current, quietly: quietly)
         }
         return relay
     }
 
     /// The owner's Face ID for agent channels, before anything that waits for the network.
-    public func confirmAgents(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws {
-        try await agentSigner(current: current, confirm: confirm).prepare(isCurrent: current)
+    public func confirmAgents(current: @escaping () -> Bool, quietly: Bool = false, confirm: @escaping () async -> Bool) async throws {
+        try await agentSigner(current: current, confirm: confirm).prepare(isCurrent: current, quietly: quietly)
     }
 
     func agentSigner(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {

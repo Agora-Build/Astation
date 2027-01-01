@@ -97,7 +97,7 @@ final class StationHostChannels {
         let makeSocket = try await connector(log.genesisHash(), active)
         guard active(), leases > 0 else { throw AccountLoginError.changed }
         for host in plan.open where channels[host] == nil {
-            do { try start(host, log: log, socket: makeSocket(host), signer: signer, deviceCheck: deviceCheck, live: live) }
+            do { try start(host, log: log, socket: makeSocket, signer: signer, deviceCheck: deviceCheck, live: live) }
             catch { Log.warn("[R9] No Station channel to \(host): \(error.localizedDescription)") }
         }
         await settle(timeout: timeout, current: active) { plan.open.allSatisfy { self.channels[$0]?.welcomed != false } }
@@ -136,12 +136,13 @@ final class StationHostChannels {
         for host in channels.keys { close(host) }
     }
 
-    private func start(_ host: String, log: MembershipLog, socket: IdentityRelaySocket,
-                       signer: AstationChannelSigner, deviceCheck: RemoteDeviceCheck, live: @escaping () -> Bool) throws {
+    /// `refusals`: how often in a row the host answered `busy` so far.
+    private func start(_ host: String, log: MembershipLog, socket makeSocket: @escaping (_ host: String) throws -> IdentityRelaySocket,
+                       signer: AstationChannelSigner, deviceCheck: RemoteDeviceCheck, live: @escaping () -> Bool, refusals: Int = 0) throws {
         let generation = UUID()
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: StationHostSessions.clientID(host),
             connectionId: generation.uuidString), account: log.accountId(), device: host, pairingSession: "")
-        let transport = StationChannelSocket(socket, receive: { [weak self] bytes in
+        let transport = StationChannelSocket(try makeSocket(host), receive: { [weak self] bytes in
             guard let channel = self?.channels[host], channel.connection.generation == generation else { return }
             channel.connection.receive(bytes)
         }, closed: { [weak self] _ in
@@ -153,10 +154,24 @@ final class StationHostChannels {
             write: { bytes, completion in transport.send(bytes, completion: completion) },
             welcomed: { [weak self] _ in self?.welcomed(host, generation: generation) },
             receive: { _ in },
-            failed: { [weak self] message, _ in self?.failed(host, generation: generation, message: message) },
+            failed: { [weak self] message, kind in
+                guard let self, kind == .busy, channels[host]?.welcomed == false, refusals + 1 < RemoteHostBusy.limit else {
+                    self?.failed(host, generation: generation, message: message); return
+                }
+                // It stays in `channels`, so `open` still waits for it.
+                channels[host]?.socket.cancel()
+                Task {
+                    try? await Task.sleep(for: .seconds(RemoteHostBusy.pause()))
+                    guard self.channels[host]?.connection.generation == generation else { return }
+                    do {
+                        try self.start(host, log: log, socket: makeSocket, signer: signer, deviceCheck: deviceCheck, live: live,
+                            refusals: refusals + 1)
+                    } catch { self.failed(host, generation: generation, message: error.localizedDescription) }
+                }
+            },
             refreshMembership: { _ in }, generation: generation)
         channels[host] = Channel(connection: connection, socket: transport)
-        do { try connection.start(identity: identity(), log: log, signer: signer, deviceCheck: deviceCheck) }
+        do { try connection.start(identity: identity(), log: log, signer: signer, deviceCheck: deviceCheck, quietly: refusals > 0) }
         catch { close(host); throw error }
     }
 

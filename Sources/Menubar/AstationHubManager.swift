@@ -2989,10 +2989,12 @@ class AstationHubManager: ObservableObject {
                 }, commands: { [weak self] in self?.commands(clientID: context.route.clientId) },
                 generation: generation)
             r9Connections[context.route.clientId] = link
-            nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context)
+            let retriesBusyHost = nativeSessionClients[context.route.clientId]?.retriesBusyHost == true
+            if !retriesBusyHost { nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context) }
             try link.start(identity: ClientIdentity(kind: .native, deviceId: AstationIdentity.shared.id,
                 keyId: AstationIdentity.shared.id, grantJson: nil), log: log, signer: signer,
-                deviceCheck: accountRecovery.flatMap { $0.accountID == context.account ? $0.deviceCheck(for: log) : nil })
+                deviceCheck: accountRecovery.flatMap { $0.accountID == context.account ? $0.deviceCheck(for: log) : nil },
+                quietly: retriesBusyHost)
         } catch {
             nativeSessionClients[context.route.clientId]?.channelFailed(
                 "r9 account membership is unavailable. Complete recovery setup and verify this Atem with an r9 build.")

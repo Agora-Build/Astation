@@ -1714,11 +1714,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             return try sharedJournal(log, device)
           },
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
-          openLink: { [weak self] current, observe in
+          openLink: { [weak self] quietly, current, observe in
             let confirm = { [weak self] in await self?.confirmAgents(generation) == true }
-            try await applicant.confirmAgents(current: current, confirm: confirm)
+            try await applicant.confirmAgents(current: current, quietly: quietly, confirm: confirm)
             if manager { await self?.homeSettled(host.atem_device_id, current: current) }
-            return try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
+            return try await applicant.connect(to: host, current: current, quietly: quietly, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner

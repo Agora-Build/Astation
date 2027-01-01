@@ -6,9 +6,11 @@ import java.io.IOException
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
+import kotlin.random.Random
 import android.os.SystemClock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -36,6 +38,30 @@ internal object MobileHostRecoveryWait {
     fun message(effectiveAt: Long, format: DateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)) =
         "This host is waiting for the account's recovery. It can be used from ${format.format(Date(effectiveAt))}, " +
             "or sooner once a trusted manager approves the recovery."
+}
+
+/** A host that answered `busy` before its welcome, with nothing to wait for: it takes one new channel a second, and this
+ * account's devices often open theirs together. The app opens the channel again by itself. */
+internal object MobileHostBusy {
+    /** Refusals in a row, the last of which is a failure. */
+    const val LIMIT = 5
+
+    fun refused(error: Throwable) = when (error) {
+        is AtemException.Channel -> error.code == "busy"
+        is AtemException.Refused -> error.code == "busy" && error.next == NextStep.RetryLater
+        else -> false
+    }
+
+    /** Runs [open] until the host isn't busy. Once [welcomed], a failure is its own. The pause is random, so that the
+     * devices don't meet again. */
+    suspend fun retrying(welcomed: () -> Boolean, pause: suspend () -> Unit = { delay(Random.nextLong(1_000, 3_001)) },
+        open: suspend () -> Unit) {
+        repeat(LIMIT - 1) {
+            try { return open() } catch (error: AtemException) { if (welcomed() || !refused(error)) throw error }
+            pause()
+        }
+        open()
+    }
 }
 
 /**
@@ -106,14 +132,18 @@ internal class MobileMemberRelay(station: String, genesis: String, host: String,
         open()
         frame(client.start(log, now().toULong()))
         val accept = withTimeout((requireNotNull(client.acceptDeadlineMs()).toLong() - now()).coerceAtLeast(1)) { receive() }
-        check(current() && !ended)
-        val signature = withTimeout(10_000) { sign(client.onAcceptDeferred(accept, log, now().toULong())) }
+        check(current())
+        // Read first, here and below: a host that refuses says why, and closes the channel at once.
+        val request = client.onAcceptDeferred(accept, log, now().toULong())
+        check(!ended)
+        val signature = withTimeout(10_000) { sign(request) }
         check(current() && !ended)
         frame(client.finishWithSignature(signature, now().toULong()))
         val response = withTimeout(10_000) { receive() }
-        check(current() && !ended)
+        check(current())
         val receivedAt = now()
         val info = client.onWelcome(response, log, receivedAt.toULong())
+        check(!ended)
         require(info.clientKind == "native" && info.principal == "member:$device" && info.accountId == log.accountId() &&
             info.atemDeviceId == host && info.hostTrustGen == trust && info.head == log.head() &&
             info.authorizationMsLeft in 1uL..9_007_199_254_740_991uL)

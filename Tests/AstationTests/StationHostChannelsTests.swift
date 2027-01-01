@@ -82,8 +82,61 @@ final class ListedHostsFixture {
     }
 }
 
+extension TerminalHubSocket {
+    /// The host's answer to an `init` when it has just taken another one.
+    func refuseBusy() throws {
+        try emit(["type": "channel", "event": "frame", "channel": XCTUnwrap(sent.first?["channel"]),
+            "frame": ["ch": "atem-ch1", "op": "error", "code": "busy"]])
+    }
+}
+
 @MainActor
 final class StationHostChannelsTests: XCTestCase {
+    private let pause = RemoteHostBusy.pause
+    override func tearDown() async throws { RemoteHostBusy.pause = pause }
+
+    /// The host's socket once its `init` has gone.
+    private func opened(_ f: ListedHostsFixture, after last: TerminalHubSocket? = nil) async throws -> TerminalHubSocket {
+        for _ in 0..<200 where f.sockets["phone-a"] === last || f.envelopes("phone-a").count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        return try XCTUnwrap(f.sockets["phone-a"])
+    }
+
+    func testABusyHostIsTriedAgainFiveTimesInAllWhileTheChangeWaits() async throws {
+        RemoteHostBusy.pause = { 0 }
+        let f = try ListedHostsFixture(hosts: ["phone-a"]), channels = try f.channels()
+        channels.retain()
+        var waits = true
+        let opening = Task { try await f.open(channels, timeout: .seconds(20)); waits = false }
+        var socket: TerminalHubSocket?
+        for _ in 0..<RemoteHostBusy.limit {
+            XCTAssertTrue(waits)
+            let next = try await opened(f, after: socket)
+            XCTAssertFalse(next === socket)
+            try next.refuseBusy()
+            socket = next
+        }
+        try await opening.value
+        XCTAssertEqual(channels.hosts, [])
+        XCTAssertEqual([f.confirmations, f.connects], [1, 1])
+        XCTAssertEqual(socket?.cancelCount, 1)
+    }
+
+    func testAClosedChannelIsntTriedAgain() async throws {
+        RemoteHostBusy.pause = { 0.05 }
+        let f = try ListedHostsFixture(hosts: ["phone-a"]), channels = try f.channels()
+        channels.retain()
+        let opening = Task { try await f.open(channels, timeout: .seconds(20)) }
+        let socket = try await opened(f)
+        try socket.refuseBusy()
+        for _ in 0..<100 where socket.cancelCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(channels.hosts, ["phone-a"], "the change still waits")
+        channels.release()
+        try await opening.value
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(f.sockets["phone-a"] === socket)
+        XCTAssertEqual(channels.hosts, [])
+    }
+
     private let head = LogHead(seq: 7, hash: String(repeating: "a", count: 64))
     private let older = LogHead(seq: 6, hash: String(repeating: "b", count: 64))
 
@@ -476,6 +529,36 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let renewed = try XCTUnwrap(f.hub.sessionContext(for: id))
         XCTAssertNotEqual(renewed.route.connectionId, context.route.connectionId, "A retry opens a fresh route")
         XCTAssertEqual(client.context, renewed)
+    }
+
+    /// Two devices that open their channels in the same second: the host answers one of them `busy`.
+    func testABusyHostIsTriedAgainOverANewSocketWithoutAskingTheOwnerAgain() async throws {
+        let pause = RemoteHostBusy.pause
+        RemoteHostBusy.pause = { 0 }
+        defer { RemoteHostBusy.pause = pause }
+        let (f, box, _) = try hub()
+        f.hub.openStationHost(host)
+        let client = try XCTUnwrap(f.hub.sessionClient(for: id)), context = client.context
+        try await waitForOpen(box, sockets: 1)
+        let status = client.status
+        try box.made[0].refuseBusy()
+        for _ in 0..<300 where !client.retriesBusyHost { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(client.phase, .connecting)
+        XCTAssertEqual(client.status, status)
+        XCTAssertEqual(box.made[0].cancelCount, 1)
+        client.tick()
+        try await waitForOpen(box, sockets: 2)
+        XCTAssertEqual((box.made[1].sent.dropFirst().first?["frame"] as? [String: Any])?["op"] as? String, "init")
+        XCTAssertEqual(client.phase, .connecting)
+        XCTAssertEqual(client.context, context)
+        XCTAssertEqual(box.confirmations, 1)
+
+        // Another app came in front meanwhile, which ends the owner's confirmation: it fails as before, and doesn't ask.
+        try box.made[1].refuseBusy()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        for _ in 0..<300 where client.phase != .failed { client.tick(); try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(client.status, AstationR9Connection.connectionFailureMessage(RemoteOwnerAuthenticationError.expired))
+        XCTAssertEqual([box.confirmations, box.made.count], [1, 2])
     }
 
     /// A message with files goes out later, maybe when the owner is elsewhere. It mustn't leave this Mac in control then.
