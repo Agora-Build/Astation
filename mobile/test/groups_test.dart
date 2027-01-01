@@ -1670,6 +1670,71 @@ void main() {
     },
   );
 
+  testWidgets('a new group’s page opens without the keyboard', (tester) async {
+    final gateway = _HeldGateway();
+    await launch(
+      tester,
+      _gateway(gateway: gateway),
+      'agents',
+      size: const Size(390, 1600),
+    );
+    int hides() => tester.testTextInput.log
+        .where((call) => call.method == 'TextInput.hide')
+        .length;
+    Future<void> faceID() async {
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+    }
+
+    await _tap(tester, _key('add-group'));
+    await tester.enterText(_key('group-name'), 'Portal release');
+    await _tap(tester, _key('group-messaging-tick'));
+    expect(tester.testTextInput.isVisible, isTrue);
+    final hold = gateway.hold = Completer();
+    await tester.tap(_saveButton);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isFalse, reason: 'before Face ID');
+
+    // iOS may put it back as Face ID goes.
+    final before = hides();
+    await faceID();
+    expect(hides(), before + 1);
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(_key('groups-back'), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isFalse);
+
+    // A field that is typed in keeps it over Face ID.
+    await _tap(tester, _key('groups-back'));
+    final search = find.byType(TextField);
+    await tester.enterText(search, 'p');
+    await tester.pumpAndSettle();
+    await faceID();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    // A tap beside it, or a drag of the page, closes it.
+    await tester.tapAt(tester.getBottomLeft(search) + const Offset(4, 8));
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isFalse);
+    tester.view.physicalSize = const Size(390, 400);
+    await tester.pumpAndSettle();
+    await tester.tap(search);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.dragFrom(
+      tester.getBottomLeft(search) + const Offset(4, 8),
+      const Offset(0, -60),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    await gateway.dispose();
+  });
+
   testWidgets('nothing closes a sheet while its save runs', (tester) async {
     final gateway = _HeldGateway();
     await _open(tester, _gateway(groups: [_group()], gateway: gateway));
