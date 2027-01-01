@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'keyboard.dart';
+
 /// Content that lands over a few frames is revealed in one glide, not a
 /// glide restarted each frame.
 const revealSettle = Duration(milliseconds: 50);
@@ -26,7 +28,8 @@ Future<void> glide(ScrollPosition position, double target) {
 /// Wraps one vertical scroll view. When a tap inside it makes the content
 /// longer, it scrolls just far enough to show what was added at the bottom,
 /// never moving the tapped spot off the top. A result that lands below the
-/// fold is otherwise never seen.
+/// fold is otherwise never seen. A tap that nothing in it takes closes the
+/// keyboard.
 class RevealNewContent extends StatefulWidget {
   const RevealNewContent({super.key, required this.child});
 
@@ -150,7 +153,12 @@ class _RevealNewContentState extends State<RevealNewContent> {
       },
       child: NotificationListener<ScrollMetricsNotification>(
         onNotification: _metrics,
-        child: widget.child,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          excludeFromSemantics: true,
+          onTap: closeKeyboard,
+          child: widget.child,
+        ),
       ),
     );
   }

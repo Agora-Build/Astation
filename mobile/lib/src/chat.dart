@@ -22,6 +22,7 @@ import 'controller.dart';
 import 'earlier.dart';
 import 'earlier_box.dart';
 import 'gateway.dart';
+import 'keyboard.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'note.dart';
@@ -1033,36 +1034,12 @@ class _HostAway extends StatefulWidget {
   State<_HostAway> createState() => _HostAwayState();
 }
 
-class _HostAwayState extends State<_HostAway> with WidgetsBindingObserver {
+class _HostAwayState extends State<_HostAway> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _hideKeyboard());
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  // Once a keyboard stayed after its box had gone. Flutter hides it once, but
-  // iOS can put it back when the app becomes active again.
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _hideKeyboard();
-  }
-
-  void _hideKeyboard() {
-    // Another field, as in a sheet over the chat, keeps it.
-    final focused = FocusManager.instance.primaryFocus?.context;
-    if (!mounted ||
-        focused?.mounted == true &&
-            focused!.findAncestorWidgetOfExactType<EditableText>() != null) {
-      return;
-    }
-    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    // The box it stands for had the keyboard, maybe.
+    WidgetsBinding.instance.addPostFrameCallback((_) => closeStrayKeyboard());
   }
 
   @override

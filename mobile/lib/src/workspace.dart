@@ -1077,6 +1077,7 @@ class _AgentsHomeState extends State<AgentsHome> {
           },
           child: RevealNewContent(
             child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.symmetric(vertical: 22),
               children: [
                 for (final child in host == null ? _list() : _host(host))

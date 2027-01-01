@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'controller.dart';
+import 'keyboard.dart';
 import 'models.dart';
 import 'reveal.dart';
 import 'theme.dart';
@@ -586,6 +587,8 @@ mixin SheetSaving<T extends StatefulWidget> on State<T> {
 
   /// [change] gives null once saved, else why not.
   Future<void> run(Future<String?> Function() change) async {
+    // Before Face ID comes over it.
+    closeKeyboard();
     setState(() => saving = true);
     // A drag closes a sheet past its PopScope, so no touch gets through
     // until the save ends.

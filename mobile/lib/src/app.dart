@@ -6,6 +6,7 @@ import 'adaptive.dart';
 import 'chat.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'keyboard.dart';
 import 'theme.dart';
 import 'welcome.dart';
 import 'workspace.dart';
@@ -34,6 +35,10 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // By then the field that had the keyboard before has it again.
+      WidgetsBinding.instance.addPostFrameCallback((_) => closeStrayKeyboard());
+    }
     // A system prompt over the app, such as the device credential or Face ID,
     // only makes it inactive. That isn't leaving, so coming back from it
     // doesn't reconnect a host, which would ask again after a cancel.
