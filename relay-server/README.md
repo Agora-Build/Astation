@@ -441,7 +441,7 @@ talks to a host: what the voice wants shown, sent or asked goes to the app as a
 
 | The app sends | |
 |---|---|
-| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US","names":["Atem"],"canvas":true}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell`: which agent, chat and host it is, the chat, and, outside a room, the lines of the chats the user can switch to. `names` are those chats' names, up to 100, for the voice to understand them. With `canvas` the voice may see the canvas; missing means no |
+| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US","names":["Atem"],"canvas":true}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell`: which agent, chat and host it is, the chat, and, outside a room, the lines of the chats the user can switch to. `names` are those chats' names, up to 100, for the owner's voice to understand them. With `canvas` the voice may see the canvas; missing means no |
 | `{"op":"start",…,"room":{"app_id","channel","people"}}` | First: the same, in a room from the beginning |
 | `{"op":"resume","talk":"…"}` | First, within 30 seconds after losing the socket. A `room` that had no answer yet is sent again |
 | `{"op":"room","app_id","channel","people":[{"uid","hears","name","owner","token"}]}` | Everybody to hear, each time the whole list, at most 8. For each, Agora's voice `uid` joins `channel` with `token` and hears the uid `hears`. Every uid is from 1 to 2147483647 and in the list only once. Who is new gets a voice, who is missing loses it, and another channel moves them all. The first one ends the voice of the talk alone |

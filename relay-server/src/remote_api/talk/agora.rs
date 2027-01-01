@@ -109,9 +109,9 @@ impl Agora {
 
     /// Returns the ID of `voice`, which has none yet. It asks `address` for its
     /// answers, with `key`.
-    pub(super) async fn join(&self, talk: &Talk, place: &Place, voice: &Voice, topic: &Topic, address: &str, key: &str) -> Result<String, VoiceError> {
+    pub(super) async fn join(&self, talk: &Talk, place: &Place, voice: &Voice, topic: &Topic, names: &[String], address: &str, key: &str) -> Result<String, VoiceError> {
         let mut keywords = vec!["Astation", "Atem", "Claude", "Codex"];
-        for name in topic.names.iter().map(String::as_str) {
+        for name in names.iter().map(String::as_str) {
             if !name.is_empty() && !keywords.contains(&name) {
                 keywords.push(name);
             }

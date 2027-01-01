@@ -71,7 +71,7 @@ impl Room {
 /// What the talk is about. Whoever has the socket knows it, for the voices that come later.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Topic {
-    /// For the voices to understand them: the agent's, the chat's, and those of the user's other chats.
+    /// For the owner's voice to understand them: the agent's, the chat's, and those of the user's other chats.
     pub names: Vec<String>,
     pub language: String,
     /// As Agora keeps it.
@@ -140,6 +140,8 @@ pub(super) enum Asker {
 /// For the turn that comes next.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Floor {
+    /// It may have changed while the turn waited. Empty when the chair doesn't know it.
+    pub context: String,
     pub messages: Vec<Value>,
     pub asker: Asker,
     pub asked_by: String,
@@ -265,7 +267,7 @@ impl Minutes {
             (true, true) => Asker::Owner,
             (true, false) => Asker::Guest,
         };
-        answers.extend(answer(turn.back, &Floor { messages: self.messages(), asker, asked_by }));
+        answers.extend(answer(turn.back, &Floor { context: self.topic.context.clone(), messages: self.messages(), asker, asked_by }));
         answers
     }
 

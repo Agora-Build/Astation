@@ -198,6 +198,11 @@ fn marked(context: String, canvas: bool) -> String {
     context + if canvas { canvas::MAY_SEE } else { "" }
 }
 
+/// The context, and whether the canvas may be seen.
+fn unmarked(context: &str) -> (&str, bool) {
+    context.strip_suffix(canvas::MAY_SEE).map_or((context, false), |context| (context, true))
+}
+
 fn error(code: &str) -> String {
     json!({"op": "error", "code": code}).to_string()
 }
@@ -442,7 +447,9 @@ impl Talks {
             talk: talk.id.clone(), who: who.to_owned(), until: talk.until, language: topic.language.clone(),
             person: person.token.as_ref().map(|_| (person.uid, person.name.clone())),
         });
-        voice.id = self.agora.join(talk, place, &voice, topic, &self.address, &key).await.ok()?;
+        // The names of the owner's other chats are for nobody else in the room.
+        let names = if person.owner { &topic.names[..] } else { &[] };
+        voice.id = self.agora.join(talk, place, &voice, topic, names, &self.address, &key).await.ok()?;
         Some(voice)
     }
 
@@ -698,9 +705,8 @@ async fn listen(hub: &RelayHub, talks: &Talks, who: &str, talk: &mut Talk, chair
                     }
                     Ok(Said::Context { about, canvas }) if about.len() <= LONGEST => {
                         let context = marked(context(&about), canvas);
-                        let told = talks.update(talk, &context).await;
-                        chair.set_context(context);
-                        told
+                        chair.set_context(context.clone());
+                        talks.update(talk, &context).await
                     }
                     Ok(Said::Tell { text }) if text.len() <= LONGEST => talks.think(talk, chair.owner(), text).await,
                     Ok(Said::Result { call, result }) => {
@@ -843,9 +849,9 @@ impl Answer {
             let (role, content) = (message["role"].as_str().unwrap_or_default(), &message["content"]);
             match (role, content.as_str()) {
                 ("system", Some(text)) => {
-                    let unmarked = text.strip_suffix(canvas::MAY_SEE);
-                    may_see |= unmarked.is_some();
-                    context.push(unmarked.unwrap_or(text).to_owned());
+                    let (text, seen) = unmarked(text);
+                    may_see |= seen;
+                    context.push(text.to_owned());
                 }
                 ("user" | "assistant", words) if !content.is_null() => {
                     messages.push(json!({"role": role, "content": content}));
@@ -951,6 +957,10 @@ impl Answer {
         // This person has left the room, or their question has waited too long.
         let Some(floor) = floor else { return true };
         (self.messages, self.asker, self.asked_by) = (floor.messages, floor.asker, Some(floor.asked_by));
+        if !floor.context.is_empty() {
+            let (context, may_see) = unmarked(&floor.context);
+            (self.context, self.may_see) = (context.to_owned(), may_see);
+        }
         let answered = async {
             self.look().await;
             match self.ask(true).await {

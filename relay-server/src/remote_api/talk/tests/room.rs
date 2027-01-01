@@ -109,6 +109,7 @@ async fn a_talk_moves_into_a_room_where_people_come_and_go() {
     }
 
     assert_eq!(enter(&mut app, room("room-1", &[(LEE, "Lee"), (TOM, "Tom")])).await, json!([LEE, TOM]));
+    assert_eq!(cloud.join(TOM)["properties"]["asr"]["keywords"], json!(["Astation", "Atem", "Claude", "Codex"]), "the chats' names are Lee's");
     assert_eq!(cloud.whats(), ["join 1303"]);
     assert_eq!(enter(&mut app, room("room-1", &[(LEE, "Lee"), (TOM, "Tommy")])).await, json!([LEE, TOM]));
     assert!(cloud.whats().is_empty(), "a name needs no other voice");
@@ -454,12 +455,16 @@ async fn the_owner_goes_to_another_chat_by_hand_and_hangs_up_while_others_are_th
     whats.sort();
     assert_eq!(whats, ["join 1403", "update voice2", "update voice3"]);
 
+    // Agora's request is still from before.
     let asked = ask(&station.ws, lee, "挂了吧");
+    shows(&mut app, "Lee", json!({"canvas": "1000 x 600", "things": []})).await;
     let call = next(&mut app).await;
     assert_eq!((&call["tool"], &call["asked_by"]), (&json!("hang_up"), &json!("Lee")));
     give(&mut app, &call, json!({})).await;
     assert_eq!(asked.await.unwrap().0, "Bye!");
     assert_eq!(cloud.seen().ai.len(), 1, "the AI isn't asked again");
+    let (told, ..) = cloud.last_ai();
+    assert!(told.contains("Agent: Codex") && !told.contains("Two tests fail."), "{told}");
     stop(&mut app).await;
 }
 
