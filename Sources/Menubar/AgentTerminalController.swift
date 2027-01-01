@@ -80,6 +80,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
     lazy var talkVoice: @MainActor () -> RemoteRoomVoice & TalkPictures = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
     lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
     lazy var talkRooms: @MainActor () throws -> RemoteRoomHTTP = { [hubManager] in try hubManager.talkRooms() }
+    /// Whose windows can be shared.
+    var talkMac = TalkScreen.Mac.real
     lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
     @MainActor private(set) lazy var talk = makeTalk()
     private var accountChange: AnyCancellable?
@@ -593,7 +595,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
                 self.talk.chats = chats
                 return (talk, voice)
             },
-            mac: .real,
+            mac: talkMac,
             earlier: { [weak self, hubManager] in
                 guard let opened = self?.opened else { return ("", EarlierRounds([])) }
                 return (opened.name, EarlierRounds(hubManager.earlierMessages.talks(in: TalkChats.about(opened, hubManager).chat)))

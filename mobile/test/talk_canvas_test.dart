@@ -32,7 +32,7 @@ void main() {
 
   const claude = PreviewGateway.claude;
   final title = find.text('Real-time discussion');
-  final openCanvas = find.byTooltip('Canvas');
+  final openCanvas = roundButton('Canvas');
   final paper = find.byKey(const ValueKey('paper'));
   final bar = find.byType(TalkBar);
   final picture = find.byType(CanvasCard);
@@ -141,7 +141,7 @@ void main() {
     tester,
   ) async {
     final gateway = await open(tester);
-    double left(String name) => tester.getRect(find.byTooltip(name)).left;
+    double left(String name) => tester.getRect(roundButton(name)).left;
     expect(left('Canvas'), lessThan(left('Mute')));
     expect(left('Mute'), lessThan(left('End')));
     await tap(tester, openCanvas);
@@ -164,7 +164,7 @@ void main() {
 
   testWidgets('the canvas has no bar without a discussion', (tester) async {
     final gateway = await open(tester);
-    await tap(tester, find.byTooltip('End'));
+    await tap(tester, roundButton('End'));
     await tap(tester, find.byTooltip('Add photos or files'));
     await tap(tester, find.text('Canvas'));
     expect(paper, findsOneWidget);
@@ -219,7 +219,7 @@ void main() {
       expect(tester.getSize(paper), size);
     }
     gateway.talkCalls.clear();
-    await tap(tester, find.byTooltip('Unmute'));
+    await tap(tester, roundButton('Unmute'));
     expect(gateway.talkCalls, contains('mute false'));
 
     // Of many words the last ones are in sight.
@@ -241,7 +241,7 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // The canvas stays open, and the panel under it is gone.
-    await tap(tester, find.byTooltip('End'));
+    await tap(tester, roundButton('End'));
     expect(gateway.talkCalls.last, 'end');
     expect(paper, findsOneWidget);
     expect(bar, findsNothing);

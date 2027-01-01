@@ -121,6 +121,7 @@ final class MadeUpTalk {
         controller.talkLink = { [link] in link }
         controller.talkVoice = { [voice] in voice }
         controller.talkRooms = { [self] in try rooms() }
+        controller.talkMac = mac
         controller.offersTalk = { true }
         controller.canvasWire = { [signaling] in signaling.wire() }
     }

@@ -130,8 +130,6 @@ Future<void> _end(BuildContext context, OpenSession session) async {
 // The sizes of what stands around the canvas.
 const _headHeight = 56.0, _peopleHeight = 48.0, _toolsHeight = 90.0;
 const _leftWidth = 54.0;
-double _buttonsHeight(BuildContext context) =>
-    62 + _scaler(context).scale(12) * 1.5;
 TextScaler _scaler(BuildContext context) =>
     MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5);
 
@@ -143,7 +141,7 @@ double _paperHeight(BuildContext context) {
       (screen.width > screen.height
           ? (room.height - _peopleHeight - 1) /
                 (room.width - _leftWidth - SessionCanvas.toolsWidth - 2)
-          : (room.height - around - _buttonsHeight(context)) / room.width);
+          : (room.height - around - NamedButtons.height(context)) / room.width);
 }
 
 class _SessionPage extends StatefulWidget {
@@ -629,21 +627,7 @@ class _LiveSessionState extends State<_LiveSession> {
           ?line,
           if (line == null) ...[
             if (!keyboard) _stripsIn(space),
-            SizedBox(
-              height: _buttonsHeight(context),
-              child: MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.5,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    children: [
-                      for (final button in _buttons(named: true))
-                        Expanded(child: button),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            NamedButtons(_buttons(named: true)),
           ],
         ],
       );

@@ -372,7 +372,7 @@ void main() {
     await pump(tester);
     expect(title, findsOneWidget);
     expect(find.text('Listening'), findsOneWidget);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await pump(tester);
     expect(title, findsNothing);
     expect(gateway.talkCalls, ['end']);
@@ -570,7 +570,7 @@ void main() {
         '[{"do":"add","kind":"box","id":"a","x":100,"y":100,"w":200,"h":100}]',
       )
       ..finish();
-    await tester.tap(find.byTooltip('Canvas'));
+    await tester.tap(roundButton('Canvas'));
     await pump(tester);
     expect(find.byKey(const ValueKey('paper')), findsOneWidget);
     // Its bar says so too when the panel behind it asks.

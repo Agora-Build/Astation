@@ -242,7 +242,7 @@ void main() {
       await tap(tester, find.text('Allow and start'));
       gateway.tell();
       await pump(tester);
-      await tap(tester, find.byTooltip('Canvas'));
+      await tap(tester, roundButton('Canvas'));
       tester.view.physicalSize = size;
       tester.platformDispatcher.textScaleFactorTestValue = text;
       await pump(tester);
