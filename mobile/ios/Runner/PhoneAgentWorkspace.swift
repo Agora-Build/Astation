@@ -919,7 +919,7 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(id)
   }
 
-  func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
+  private func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
     let target = try checkedTarget(input)
     guard AtemSessionWire.uuid(requestID), let item = record(requestID), item.target == target else {
       throw RemoteChannelError.invalidInput
@@ -1074,9 +1074,6 @@ final class PhoneAgentWorkspace {
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
-    result["requests"] = client.activityRequests(selected).prefix(16).map { item in
-      self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }
-    }
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
     return (selected, result)

@@ -749,11 +749,6 @@ abstract class AstationGateway {
     AgentTarget target,
     String model,
   );
-  Future<CommandResult> lookupReceipt(
-    String context,
-    AgentTarget target,
-    String requestId,
-  );
 }
 
 /// Only presentation data and typed intents cross this boundary. Native code
@@ -2120,13 +2115,4 @@ class NativeGateway implements AstationGateway {
   ) async => LaunchReceipt.fromJson(
     Map<String, Object?>.from((await _invoke<Map>(method, args))!),
   );
-  @override
-  Future<CommandResult> lookupReceipt(
-    String context,
-    AgentTarget target,
-    String requestId,
-  ) => _command('lookupReceipt', {
-    ..._target(context, target),
-    'requestId': requestId,
-  });
 }

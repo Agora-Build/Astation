@@ -2398,17 +2398,6 @@ class PreviewGateway implements AstationGateway {
       status: 'completed',
     );
   }
-
-  @override
-  Future<CommandResult> lookupReceipt(
-    String context,
-    AgentTarget target,
-    String requestId,
-  ) async => CommandResult(
-    requestId: requestId,
-    status: 'completed',
-    detail: 'Sample receipt. No live request.',
-  );
 }
 
 typedef _SignInLaunch = ({

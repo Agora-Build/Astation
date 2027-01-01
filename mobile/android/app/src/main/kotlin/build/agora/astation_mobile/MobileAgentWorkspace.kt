@@ -724,11 +724,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return requireNotNull(prompts).stopAgent(row, lease)
     }
 
-    suspend fun lookup(input: Map<*, *>, id: String): Map<String, Any?> {
-        val row = checkTarget(input)
-        require(MobileHostPairing.uuid(id))
-        return requireNotNull(prompts).lookup(row.sessionId, row.processGen, id)
-    }
     fun approvals() = if (online) reviews?.approvals { target(sessions.getValue(it)) }.orEmpty() else emptyList()
     fun rules() = if (online) reviews?.rules { target(sessions.getValue(it)) }.orEmpty() else emptyList()
     fun markApprovalSeen(input: Map<*, *>, args: Map<*, *>) {
@@ -762,7 +757,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +
-            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()) +
             ("tasks" to items?.rows(row.sessionId).orEmpty()) + ("canSendTask" to canSendTask) +
             ("taskNotice" to if (access == "control") null else "Tasks need control access on this phone."))
     }

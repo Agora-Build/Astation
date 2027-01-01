@@ -1064,7 +1064,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
-            "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
+            "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "answerApproval", "revokeRule",
             "setModel", "sendAnyway" -> accountScope.launch {
                 try {
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
@@ -1089,8 +1089,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             workspace.releaseControl(target, lease)
                             null
                         }
-                    } else if (call.method == "lookupReceipt") {
-                        workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
                     } else if (call.method == "sendAnyway") {
                         workspace.sendAnyway(target)
                     } else if (call.method == "setModel") {
@@ -1102,9 +1100,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     check(isKept(workspace) && call.argument<String>("context") == contextId && foreground)
                     result.success(answer)
                 } catch (error: Exception) {
-                    val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
-                        else (error as? AgentRequestRefused)?.message ?: (error as? MobileChatFileRefusal)?.message
-                            ?: "Could not confirm this request. Check the connection and the agent's activity."
+                    val message = (error as? AgentRequestRefused)?.message ?: (error as? MobileChatFileRefusal)?.message
+                        ?: "Could not confirm this request. Check the connection and the agent's activity."
                     result.error("request_unavailable", message, null)
                 }
             }

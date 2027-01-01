@@ -138,8 +138,6 @@ flowchart LR
 - Keep **Show all agents** pinned at the bottom of the pop-up. It closes the
   conversation and opens the **Agents** tab. Dismiss outside or with Escape to
   return to the original view; on two displays, keep the pop-up off the hinge.
-- **Conversation → Activity & request status** contains receipt details, with
-  meaningful outcomes first. Raw IDs do not occupy the conversation composer.
 - Image/audio/PDF attachment actions will appear only after the typed transport,
   host/provider capability and upload flow are ready; this design does not
   promise attachments from text-only APIs.

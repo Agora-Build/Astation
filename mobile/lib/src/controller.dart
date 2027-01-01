@@ -2641,11 +2641,6 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<CommandResult?> lookup(AgentTarget target, String requestId) =>
-      _result(
-        () =>
-            gateway.lookupReceipt(snapshot!.context, target, requestId.trim()),
-      );
   Future<void> openExternal(Uri uri) =>
       _open(uri, gateway.openExternal, schemes: const ['https', 'http']);
 

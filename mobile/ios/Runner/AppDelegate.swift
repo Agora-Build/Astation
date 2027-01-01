@@ -1848,7 +1848,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try? agents.markApprovalSeen(args)
       }
       reply(nil)
-    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
+    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "answerApproval", "revokeRule",
          "setModel", "sendTask", "removeTask", "sendAnyway":
       guard args["context"] as? String == contextID, let target = args["target"] as? [String: Any],
             let agents = connection(target["host"]),
@@ -1876,8 +1876,6 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(nil)
           } else if call.method == "stopAgent", let lease = args["lease"] as? String {
             reply(try await agents.stopAgent(target, lease: lease))
-          } else if call.method == "lookupReceipt", let id = args["requestId"] as? String {
-            reply(try await agents.lookup(target, requestID: id))
           } else if call.method == "answerApproval" || call.method == "revokeRule" {
             reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
           } else if call.method == "setModel", let model = args["model"] as? String {
@@ -1890,8 +1888,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(nil)
           } else { throw RemoteChannelError.invalidInput }
         } catch {
-          let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
-            : (error as? PhoneAgentRequestError)?.errorDescription
+          let message = (error as? PhoneAgentRequestError)?.errorDescription
             ?? "Could not confirm this request. Check the connection and the agent's activity."
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
