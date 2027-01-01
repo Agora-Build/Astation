@@ -60,16 +60,27 @@ final class ChatFileBox: NSObject, ObservableObject {
 
     /// Another chat, or none.
     func reset() {
+        sender.fetcher.stop()
         drafts.forEach { $0.discard() }
         (drafts, notes, reading, last, chat, refusal) = ([], [], 0, nil, UUID(), nil)
     }
 
     var openFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// The open chat, and the connection its files come on.
+    var source: () -> (target: AtemSessionTarget, client: AtemSessionClient)? = { nil }
 
-    /// Opens a file of the chat in its default app.
-    func open(_ id: String) {
+    /// Opens a file of the chat in its default app, once it is here. A click while it is on its way stops it.
+    func open(_ file: ChatFileItem) {
         notes = []
-        guard let file = ChatPictures.original(id) else { say("This file isn’t on this Mac."); return }
+        let fetcher = sender.fetcher
+        if fetcher.isGetting(file.id) { fetcher.stop(); return }
+        fetcher.stop()
+        guard let sent = file.sent, let source = source() else { show(file.id); return }
+        fetcher.get(sent, from: source.target, through: source.client) { [weak self] in if $0 == .here { self?.show(file.id) } }
+    }
+
+    private func show(_ id: String) {
+        guard let file = ChatPictures.original(id) else { say(ChatFileItem.notFound); return }
         if !openFile(file) { say("No app on this Mac can open this file.") }
     }
 

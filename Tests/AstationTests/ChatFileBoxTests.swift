@@ -75,7 +75,7 @@ final class ChatFileBoxTests: XCTestCase {
         box.openFile = { opened.append($0); return hasApp }
         box.add([try file("notes.txt"), try file("IMG_0412.HEIC", heic)])
         try await settle { box.reading == 0 }
-        let (notes, photo) = (box.drafts[0].id, box.drafts[1].id)
+        let (notes, photo) = (ChatFileItem(box.drafts[0]), ChatFileItem(box.drafts[1]))
         box.open(notes); box.open(photo)
         XCTAssertEqual(opened.map(\.lastPathComponent), ["notes.txt", "IMG_0412.jpg"])
         XCTAssertEqual(try Data(contentsOf: opened[0]), Data("text".utf8))
@@ -85,11 +85,11 @@ final class ChatFileBoxTests: XCTestCase {
         hasApp = false
         box.open(notes)
         XCTAssertEqual(box.notes, ["No app on this Mac can open this file."])
-        box.remove(notes); box.reset()
+        box.remove(notes.id); box.reset()
         XCTAssertEqual(box.notes, [])
-        for id in [notes, photo] {
-            box.open(id)
-            XCTAssertEqual(box.notes, ["This file isn’t on this Mac."], "it wasn't sent")
+        for file in [notes, photo] {
+            box.open(file)
+            XCTAssertEqual(box.notes, ["Original file not found"], "it wasn't sent")
         }
         XCTAssertEqual(opened.count, 3)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.txt").path), "the owner's file stays")

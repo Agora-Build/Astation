@@ -132,18 +132,20 @@ struct AgentChatKept: Codable, Equatable {
     var files: [AgentChatFile] = []
 }
 
-/// A file that came with a user's message. Its content stays on the host; `removed` once it is gone there too.
+/// A file that came with a user's message. Its content is on the host; `removed` once it is gone there too.
 struct AgentChatFile: Codable, Equatable {
     let file_id: String
     let name: String
     let size: UInt64
     let media_type: String
     var removed: Bool?
+    /// Of its whole content. Without it the host can't give the file back.
+    var digest: String?
 
     var isPicture: Bool { media_type.hasPrefix("image/") }
     var isValid: Bool {
         AtemSessionWire.uuid(file_id) && (1...255).contains(name.utf8.count) && size <= AtemSessionWire.maximumCounter
-            && (1...127).contains(media_type.utf8.count)
+            && (1...127).contains(media_type.utf8.count) && digest.map(AtemSessionWire.digest) != false
     }
 }
 

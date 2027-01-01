@@ -3602,11 +3602,13 @@ final class AtemSessionModelTests: XCTestCase {
     }
 }
 
-/// A host that takes files: it answers the client's file operations and keeps the bytes.
+/// A host that takes files and gives them back: it answers the client's file operations and keeps the bytes.
 private final class FileHost {
     let fixture = SessionFixture()
     let sender: ChatFileSender
     var stored: [String: Data] = [:]
+    /// What it gives back.
+    var kept: [String: Data] = [:]
     var announced: [String: AtemSessionFile] = [:]
     var mostWaiting = 0
     private(set) var read = 0
@@ -3614,7 +3616,8 @@ private final class FileHost {
     init() throws {
         sender = ChatFileSender(now: { [unowned fixture] in fixture.time })
         fixture.files = sender
-        try fixture.ready()
+        try fixture.handshake(remaining: 3_600_000)
+        try fixture.snapshot()
     }
 
     var asked: [AtemSessionMessage] { fixture.sent.filter { $0.op.hasPrefix("file_") } }
@@ -3628,7 +3631,7 @@ private final class FileHost {
     func answer(_ limit: Int = .max, refusing code: String? = nil) throws {
         var left = limit
         while left > 0, read < fixture.sent.count {
-            let waiting = fixture.sent[read...].filter { $0.op == "file_put" }.count
+            let waiting = fixture.sent[read...].filter { ["file_put", "file_get"].contains($0.op) }.count
             mostWaiting = max(mostWaiting, waiting)
             let message = fixture.sent[read]
             read += 1
@@ -3637,6 +3640,7 @@ private final class FileHost {
             var reply = AtemSessionMessage(op: code == nil ? "file_state" : "error")
             reply.re = message.id
             if let code { reply.code = code; try fixture.receive(reply); continue }
+            if message.op == "file_get" { try fixture.receive(piece(message)); continue }
             let id = try XCTUnwrap(message.file_id ?? message.file?.file_id)
             if let file = message.file { announced[id] = file; stored[id] = stored[id] ?? Data() }
             if message.op == "file_put" {
@@ -3653,16 +3657,30 @@ private final class FileHost {
         }
     }
 
-    /// The host's connection goes and comes back.
-    func reconnect() throws {
-        let source = try XCTUnwrap(fixture.source)
+    /// The bytes that a `file_get` asked for.
+    func piece(_ asked: AtemSessionMessage) throws -> AtemSessionMessage {
+        let whole = try XCTUnwrap(kept[asked.file_id ?? ""]), offset = Int(try XCTUnwrap(asked.offset))
+        XCTAssertLessThan(offset, whole.count)
+        var reply = AtemSessionMessage(op: "file_data")
+        (reply.re, reply.file_id, reply.offset) = (asked.id, asked.file_id, asked.offset)
+        reply.data = whole.dropFirst(offset).prefix(98_304).base64EncodedString()
+        return reply
+    }
+
+    func disconnect() {
         fixture.source = nil
         fixture.client.connectionChanged()
         read = fixture.sent.count
+    }
+
+    /// The host's connection goes and comes back.
+    func reconnect() throws {
+        let source = fixture.source ?? SessionFixture().source!
+        disconnect()
         fixture.source = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: "socket-2"),
             account: source.account, device: source.device, pairingSession: source.pairingSession)
         fixture.client.connectionChanged()
-        try fixture.handshake(attachment: "33333333-3333-4333-8333-333333333334")
+        try fixture.handshake(attachment: "33333333-3333-4333-8333-333333333334", remaining: 3_600_000)
         try fixture.snapshot(sequence: 2)
         fixture.client.tick()
     }
@@ -4235,6 +4253,394 @@ final class ChatFileSenderTests: XCTestCase {
     }
 }
 
+/// A file of a message that isn't on this device comes from the agent's host.
+final class ChatFileFetcherTests: XCTestCase {
+    private var folder: URL!
+    private var pictures: URL!
+    private var host: FileHost!
+    private var outcomes: [ChatFileFetcher.Outcome] = []
+    private var fetcher: ChatFileFetcher { host.sender.fetcher }
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        pictures = ChatPictures.folder
+        ChatPictures.folder = folder.appendingPathComponent("pictures")
+        host = try FileHost()
+    }
+
+    override func tearDownWithError() throws {
+        ChatPictures.folder = pictures
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    /// As another device sent it, and the host has it.
+    private func sent(_ name: String, _ bytes: Data, digest: String? = nil) -> AgentChatFile {
+        let file = AgentChatFile(file_id: UUID().uuidString.lowercased(), name: name, size: UInt64(bytes.count),
+            media_type: name.hasSuffix(".png") ? "image/png" : "text/plain", digest: digest ?? ChatFileDraft.digest(hash(bytes)))
+        host.kept[file.file_id] = bytes
+        return file
+    }
+
+    private func hash(_ bytes: Data) -> SHA256 {
+        var hash = SHA256()
+        hash.update(data: bytes)
+        return hash
+    }
+
+    private func bytes(_ count: Int) -> Data { Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) }) }
+
+    private func get(_ file: AgentChatFile) {
+        fetcher.get(file, from: host.fixture.target, through: host.fixture.client) { [weak self] in self?.outcomes.append($0) }
+    }
+
+    private var offsets: [UInt64] { host.asked.compactMap(\.offset) }
+    private var parts: [String] { (try? FileManager.default.contentsOfDirectory(atPath: ChatPictures.parts.path)) ?? [] }
+
+    private func content(_ file: AgentChatFile) throws -> Data? { try ChatPictures.original(file.file_id).map { try Data(contentsOf: $0) } }
+
+    func testAFileComesInPiecesAndStaysHere() throws {
+        let whole = bytes(300_000), file = sent("notes.txt", whole)
+        get(file)
+        XCTAssertEqual(offsets, [0, 98_304], "two at a time")
+        XCTAssertEqual(fetcher.shown, .init(id: file.file_id, percent: 0))
+        try host.answer(1)
+        XCTAssertEqual(fetcher.shown, .init(id: file.file_id, percent: 32))
+        XCTAssertEqual(outcomes, [])
+        XCTAssertNil(ChatPictures.original(file.file_id), "half a file isn't one")
+        try host.answer()
+        XCTAssertEqual(offsets, [0, 98_304, 196_608, 294_912])
+        XCTAssertEqual(host.mostWaiting, 2)
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertNil(fetcher.shown)
+        XCTAssertEqual(try content(file), whole)
+        XCTAssertEqual(ChatPictures.original(file.file_id)?.lastPathComponent, "notes.txt")
+        XCTAssertEqual(parts, [])
+
+        get(file)
+        XCTAssertEqual(outcomes, [.here, .here])
+        XCTAssertEqual(offsets.count, 4, "it is here now")
+    }
+
+    func testAnEmptyFileNeedsNoRequest() throws {
+        let file = sent("empty.txt", Data())
+        host.disconnect()
+        get(file)
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), Data())
+        XCTAssertEqual(host.asked.count, 0)
+        get(sent("wrong.txt", Data(), digest: file.digest!.reversed().map(String.init).joined()))
+        XCTAssertEqual(outcomes, [.here, .damaged])
+        XCTAssertEqual(parts, [])
+    }
+
+    func testWhatIsHereUnderAnotherIDIsNotFetched() throws {
+        let whole = bytes(20), url = folder.appendingPathComponent("mine.txt")
+        try whole.write(to: url)
+        let mine = try ChatFileDraft(url)
+        ChatPictures.keep(mine)
+        let file = sent("theirs.txt", whole), unnamed = AgentChatFile(file_id: mine.id, name: "mine.txt", size: 20, media_type: "text/plain")
+        for file in [file, unnamed] { get(file) }
+        XCTAssertEqual(outcomes, [.here, .here], "a message of this device needs no digest")
+        XCTAssertEqual(host.asked.count, 0)
+        XCTAssertEqual(ChatPictures.original(file.file_id)?.lastPathComponent, "theirs.txt")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("chat-originals").path), [mine.digest])
+    }
+
+    func testABusyHostIsAskedAgain() throws {
+        let whole = bytes(150_000), file = sent("notes.txt", whole)
+        get(file)
+        // It still has another request, so only the first of these finds room.
+        let first = host.asked[0]
+        try refuse(host.asked[1], "busy")
+        XCTAssertEqual(offsets, [0, 98_304], "the piece before it is due")
+        try host.fixture.receive(host.piece(first))
+        XCTAssertEqual(offsets, [0, 98_304, 98_304])
+        try refuse(host.asked[2], "busy")
+        host.fixture.client.tick()
+        XCTAssertEqual(offsets.count, 3, "none is due, so it waits a second")
+        host.fixture.time += 1
+        host.fixture.client.tick()
+        XCTAssertEqual(offsets.count, 4)
+        try host.fixture.receive(host.piece(host.asked[3]))
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), whole)
+    }
+
+    func testAPieceAheadOfABusyOneComesAgain() throws {
+        let whole = bytes(150_000), file = sent("notes.txt", whole)
+        get(file)
+        let asked = host.asked
+        try refuse(asked[0], "busy")
+        try host.fixture.receive(host.piece(asked[1]))
+        XCTAssertEqual(offsets, [0, 98_304, 0, 98_304])
+        for message in host.asked[2...] { try host.fixture.receive(host.piece(message)) }
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), whole)
+    }
+
+    private func refuse(_ asked: AtemSessionMessage, _ code: String) throws {
+        var refusal = AtemSessionMessage(op: "error")
+        (refusal.re, refusal.code) = (asked.id, code)
+        try host.fixture.receive(refusal)
+    }
+
+    func testItGoesOnWhenTheHostIsBack() throws {
+        let whole = bytes(300_000), file = sent("notes.txt", whole)
+        get(file)
+        try host.answer(1)
+        host.disconnect()
+        host.fixture.time += 300
+        host.fixture.client.tick()
+        XCTAssertEqual(fetcher.shown, .init(id: file.file_id, percent: 32), "its card stands still")
+        XCTAssertEqual(outcomes, [])
+        let before = offsets.count
+        try host.reconnect()
+        XCTAssertEqual(Array(offsets[before...]), [98_304, 196_608], "from the bytes that are here")
+        try host.answer()
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), whole)
+    }
+
+    func testAHostThatSaysNothingIsAskedAgain() throws {
+        let whole = bytes(300_000), file = sent("notes.txt", whole)
+        get(file)
+        try host.answer(1)
+        let late = host.asked[1]
+        host.fixture.time += 19
+        host.fixture.client.tick()
+        XCTAssertEqual(offsets, [0, 98_304, 196_608])
+        host.fixture.time += 1
+        host.fixture.client.tick()
+        XCTAssertEqual(offsets, [0, 98_304, 196_608, 98_304, 196_608])
+        try host.fixture.receive(host.piece(late))
+        XCTAssertEqual(fetcher.shown?.percent, 32, "it was asked for again")
+        for index in 3... {
+            guard index < host.asked.count else { break }
+            try host.fixture.receive(host.piece(host.asked[index]))
+        }
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), whole)
+    }
+
+    func testAFileTheHostHasNoMoreIsNotFound() throws {
+        for code in ["file_gone", "file_changed", "unknown_session", "stale_target", "forbidden"] {
+            let file = sent("notes.txt", bytes(300_000))
+            get(file)
+            try host.answer(code == "file_gone" ? 0 : 1)
+            XCTAssertEqual(parts.count, code == "file_gone" ? 0 : 1)
+            let asked = host.asked.count
+            try host.answer(1, refusing: code)
+            XCTAssertEqual(outcomes.last, .notFound, code)
+            XCTAssertEqual(fetcher.shown, .init(id: file.file_id, failure: .notFound))
+            XCTAssertEqual(parts, [], "nothing of half a file stays")
+            host.fixture.time += 30
+            host.fixture.client.tick()
+            XCTAssertEqual(host.asked.count, asked, "no other try")
+            XCTAssertEqual(host.fixture.client.phase, .ready)
+            try host.answer(.max, refusing: code)
+        }
+        XCTAssertEqual(outcomes.count, 5)
+    }
+
+    func testWhatCanNotBeAskedForSaysSo() throws {
+        let whole = bytes(20), file = sent("notes.txt", whole)
+        var bare = file, removed = file
+        bare.digest = nil
+        (removed.digest, removed.removed) = (nil, true)
+        for file in [bare, removed] { get(file) }
+        XCTAssertEqual(outcomes, [.notFound, .notFound])
+
+        host.disconnect()
+        get(file)
+        fetcher.get(file, from: host.fixture.target, through: nil) { self.outcomes.append($0) }
+        XCTAssertEqual(outcomes.suffix(2), [.away, .away])
+        XCTAssertEqual(fetcher.shown, .init(id: file.file_id, failure: .away))
+        fetcher.stop()
+        XCTAssertNil(fetcher.shown)
+        XCTAssertEqual(outcomes.count, 4)
+
+        try host.reconnect()
+        XCTAssertEqual(host.asked.count, 0, "it was answered")
+        try host.fixture.snapshot(sequence: 3, descriptors: [SessionFixture.descriptor(state: "exited")])
+        get(file)
+        XCTAssertEqual(outcomes.last, .notFound, "the chat has ended there")
+        XCTAssertEqual(host.asked.count, 0)
+    }
+
+    func testAChatThatEndsWhileTheHostIsAwayIsNotFound() throws {
+        let file = sent("notes.txt", bytes(300_000))
+        get(file)
+        try host.answer(1)
+        try host.fixture.snapshot(sequence: 2, descriptors: [])
+        host.fixture.client.tick()
+        XCTAssertEqual(outcomes, [.notFound])
+        XCTAssertEqual(parts, [])
+    }
+
+    func testAWrongFileComesOnceMore() throws {
+        let whole = bytes(150_000), wrong = Data(whole.reversed()), file = sent("notes.txt", whole)
+        host.kept[file.file_id] = wrong
+        get(file)
+        try host.answer(2)
+        XCTAssertEqual(outcomes, [])
+        XCTAssertEqual(offsets, [0, 98_304, 0, 98_304])
+        XCTAssertEqual(fetcher.shown, .init(id: file.file_id, percent: 0))
+        XCTAssertNil(ChatPictures.content(try XCTUnwrap(file.digest)))
+        host.kept[file.file_id] = whole
+        try host.answer()
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(try content(file), whole)
+
+        let other = sent("other.txt", bytes(150_001))
+        host.kept[other.file_id] = Data(wrong + [0])
+        get(other)
+        try host.answer()
+        XCTAssertEqual(offsets.count, 8)
+        XCTAssertEqual(outcomes.last, .damaged)
+        XCTAssertEqual(fetcher.shown, .init(id: other.file_id, failure: .damaged))
+        XCTAssertNil(ChatPictures.original(other.file_id))
+        XCTAssertEqual(parts, [])
+        host.fixture.time += 30
+        host.fixture.client.tick()
+        XCTAssertEqual(offsets.count, 8)
+    }
+
+    func testAPieceThatIsNotDueIsAWrongFile() throws {
+        let file = sent("notes.txt", bytes(150_000))
+        for spoil: (inout AtemSessionMessage) -> Void in [{ $0.data = "not base64" }, { $0.data = "" }, { $0.data = Data(count: 10).base64EncodedString() },
+            { $0.offset = 7 }, { $0.file_id = UUID().uuidString.lowercased() }, { $0.op = "file_state"; $0.received = 1; $0.ready = true }] {
+            get(file)
+            var piece = try host.piece(try XCTUnwrap(host.asked.last { $0.offset == 0 }))
+            spoil(&piece)
+            try host.fixture.receive(piece)
+            XCTAssertNotEqual(outcomes.last, .here)
+            XCTAssertEqual(parts, [])
+            XCTAssertEqual(host.fixture.client.phase, .ready)
+            fetcher.stop()
+        }
+    }
+
+    func testWhatHasComeStaysForTheNextTry() throws {
+        let whole = bytes(300_000), file = sent("notes.txt", whole), twin = sent("copy.txt", whole)
+        get(file)
+        try host.answer(1)
+        fetcher.stop()
+        XCTAssertEqual(outcomes, [.stopped])
+        XCTAssertNil(fetcher.shown)
+        try host.answer()
+        XCTAssertEqual(offsets.count, 3, "nothing more is asked for")
+        XCTAssertEqual(outcomes, [.stopped])
+
+        get(twin)
+        XCTAssertEqual(Array(offsets[3...]), [98_304, 196_608], "the same content")
+        XCTAssertEqual(fetcher.shown, .init(id: twin.file_id, percent: 32))
+        try host.answer()
+        XCTAssertEqual(outcomes, [.stopped, .here])
+        XCTAssertEqual(try content(twin), whole)
+        XCTAssertNil(ChatPictures.original(file.file_id), "only what was asked for opens")
+        get(file)
+        XCTAssertEqual(outcomes.last, .here)
+        XCTAssertEqual(offsets.count, 6)
+    }
+
+    func testAnotherFileTakesItsPlace() throws {
+        let one = sent("one.txt", bytes(300_000)), two = sent("two.txt", bytes(10))
+        get(one)
+        try host.answer(1)
+        get(two)
+        XCTAssertEqual(outcomes, [.stopped])
+        XCTAssertFalse(fetcher.isGetting(one.file_id))
+        XCTAssertEqual(fetcher.shown, .init(id: two.file_id, percent: 0))
+        try host.answer()
+        XCTAssertEqual(outcomes, [.stopped, .here])
+        XCTAssertEqual(try content(two), bytes(10))
+        XCTAssertNil(ChatPictures.original(one.file_id))
+    }
+
+    func testNothingStaysOfItAfterSigningOut() throws {
+        let file = sent("notes.txt", bytes(300_000))
+        get(file)
+        try host.answer(1)
+        host.sender.clear()
+        XCTAssertEqual(outcomes, [.stopped])
+        XCTAssertEqual(parts, [])
+        try host.answer()
+        XCTAssertEqual(parts, [])
+        XCTAssertNil(ChatPictures.original(file.file_id))
+        let before = offsets.count
+        get(file)
+        XCTAssertEqual(Array(offsets[before...]), [0, 98_304], "from the start")
+        try host.answer(1)
+        XCTAssertEqual(parts.count, 1)
+        ChatPictures.removeOld()
+        XCTAssertEqual(parts, [], "as the app starts")
+        try host.answer()
+        XCTAssertEqual(outcomes, [.stopped, .here], "what it lost comes again")
+        XCTAssertEqual(try content(file), bytes(300_000))
+    }
+
+    func testAFileComesWhileOthersGoAndWithoutControl() throws {
+        let url = folder.appendingPathComponent("up.bin"), file = sent("notes.txt", bytes(300_000))
+        try bytes(300_000).write(to: url)
+        host.sender.send("Look", files: [try ChatFileDraft(url)], to: host.fixture.target, through: host.fixture.client)
+        get(file)
+        try host.answer()
+        XCTAssertEqual(outcomes, [.here])
+        XCTAssertEqual(host.stored.values.map(\.count), [300_000])
+        XCTAssertEqual(host.prompts.count, 1)
+
+        host = try FileHost()
+        let fixture = host.fixture
+        fixture.source = fixture.source.map { AtemSessionContext(route: .init(clientId: "host", connectionId: "socket-2"), account: $0.account,
+            device: $0.device, pairingSession: $0.pairingSession) }
+        fixture.client.connectionChanged()
+        try fixture.handshake(attachment: "33333333-3333-4333-8333-333333333334", permissions: ["view"])
+        try fixture.snapshot(sequence: 2)
+        let other = sent("other.txt", bytes(10))
+        get(other)
+        try host.answer()
+        XCTAssertEqual(outcomes, [.here, .here], "to look is enough")
+    }
+
+    func testAFetchedPictureShowsSmall() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 800, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let file = sent("shot.png", try XCTUnwrap(bitmap.representation(using: .png, properties: [:])))
+        let item = ChatFileItem(file), made = expectation(description: "its small copy")
+        XCTAssertNil(ChatPictures.image(item))
+        fetcher.pictured = { ChatPictures.forget($0); made.fulfill() }
+        get(file)
+        try host.answer()
+        XCTAssertEqual(outcomes, [.here])
+        wait(for: [made], timeout: 5)
+        XCTAssertNotNil(ChatPictures.image(item))
+    }
+
+    /// Atem's own examples of the messages, and of the files that break a rule.
+    func testTheWireIsAsAtemHasIt() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures/files-v1", withExtension: "json"))
+        let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let messages = try XCTUnwrap(vectors["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.count, 41)
+        for vector in messages {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let packet = try JSONSerialization.data(withJSONObject: ["type": "session", "data": try XCTUnwrap(vector["data"])])
+            let isRead = (try? AtemSessionPacket.read(String(decoding: packet, as: UTF8.self)).validate()) != nil
+            XCTAssertEqual(isRead, vector["decodes"] as? Bool, name)
+        }
+        let files = try XCTUnwrap(vectors["files"] as? [[String: Any]])
+        for vector in files {
+            var file = try XCTUnwrap(vector["file"] as? [String: Any])
+            guard ["digest", nil].contains(vector["breaks"] as? String) else { continue }
+            let isValid = try JSONDecoder().decode(AgentChatFile.self, from: JSONSerialization.data(withJSONObject: file)).isValid
+            XCTAssertEqual(isValid, vector["breaks"] is NSNull, vector["name"] as? String ?? "")
+            file["digest"] = nil
+            XCTAssertTrue(try JSONDecoder().decode(AgentChatFile.self, from: JSONSerialization.data(withJSONObject: file)).isValid)
+        }
+    }
+}
+
 /// Files in the chat, as the view shows them.
 @MainActor
 final class ChatFilesViewTests: XCTestCase {
@@ -4314,9 +4720,10 @@ final class ChatFilesViewTests: XCTestCase {
         return fields
     }
 
-    private func wire(_ file: ChatFileDraft, removed: Bool? = nil) -> [String: Any] {
+    private func wire(_ file: ChatFileDraft, removed: Bool? = nil, digest: Bool = false) -> [String: Any] {
         var fields: [String: Any] = ["file_id": file.id, "name": file.name, "size": file.size, "media_type": file.mediaType]
         fields["removed"] = removed
+        if digest { fields["digest"] = file.digest }
         return fields
     }
 
@@ -4695,7 +5102,7 @@ final class ChatFilesViewTests: XCTestCase {
         try endPage()
         let time = ActivityListView.when(Date(timeIntervalSince1970: 1_760_500_000))
         XCTAssertEqual(texts, ["Open shot.png", "Open sign-in.log", "File on Genie · " + time])
-        XCTAssertEqual(elements.prefix(2).map(\.value), ["1.2 MB", "No longer on Genie"])
+        XCTAssertEqual(elements.prefix(2).map(\.value), ["1.2 MB", "Original file not found"])
 
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let area = try XCTUnwrap(window.contentView.map(views)?.compactMap { $0 as? ChatMenuView }.first)
@@ -4728,11 +5135,63 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertNotNil(ChatPictures.image(ChatFileItem(picture)))
     }
 
-    func testAFileOfAnotherDeviceSaysWhyItDoesNotOpen() throws {
-        box.openFile = { _ in XCTFail("nothing to open"); return true }
-        try event("message", own("m1", text: nil, files: [wire(try file("notes.txt", 10))], history: true)); try endPage()
+    func testAFileOfAnotherDeviceComesFromTheHost() throws {
+        var opened: [URL] = []
+        box.openFile = { opened.append($0); return true }
+        box.source = { [host] in host.map { ($0.fixture.target, $0.fixture.client) } }
+        let notes = try file("notes.txt", 300_000), other = try file("other.txt", 10)
+        host.kept = [notes.id: Data(count: 300_000), other.id: Data(count: 10)]
+        try event("message", own("m1", text: nil, files: [wire(notes, digest: true), wire(other, digest: true), wire(try file("old.txt", 10))],
+            history: true))
+        try endPage()
+        let cards = { [self] in Array(elements.prefix(3)) }
+        XCTAssertEqual(cards().map(\.value), ["300 KB", "10 bytes", "10 bytes"])
+        let changes = host.fixture.client.changes
         try press("Open notes.txt")
-        XCTAssertEqual(box.notes, ["This file isn’t on this Mac."])
+        XCTAssertEqual(cards().map(\.text), ["notes.txt, 0 %, Stop", "Open other.txt", "Open old.txt"])
+        try host.answer(1); settle()
+        XCTAssertEqual(cards()[0].text, "notes.txt, 32 %, Stop")
+        XCTAssertNil(cards()[0].value)
+        XCTAssertEqual(host.fixture.client.changes, changes, "progress doesn't draw the list")
+        try press("notes.txt, 32 %, Stop")
+        XCTAssertEqual(cards().map(\.value), ["300 KB", "10 bytes", "10 bytes"])
+        try press("Open notes.txt")
+        try host.answer(); settle()
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["notes.txt"])
+        XCTAssertEqual(cards()[0].text, "Open notes.txt")
+
+        try press("Open old.txt")
+        XCTAssertEqual(cards().map(\.value), ["300 KB", "10 bytes", "Original file not found"])
+        let source = box.source
+        box.source = { [host] in host.map { ($0.fixture.target, AtemSessionClient(context: { nil }, send: { _, _ in false }, openChannel: { _ in })) } }
+        try press("Open other.txt")
+        XCTAssertEqual(cards().map(\.value), ["300 KB", "Original file not found and Genie isn’t connected.", "10 bytes"])
+        box.source = source
+        host.kept[other.id] = Data(repeating: 1, count: 10)
+        try press("Open other.txt")
+        try host.answer(); settle()
+        XCTAssertEqual(cards()[1].value, "This file didn’t arrive whole. Try again.")
+        try press("Open notes.txt")
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(cards().map(\.value), ["300 KB", "10 bytes", "10 bytes"])
+
+        host.kept[other.id] = Data(count: 10)
+        try press("Open other.txt")
+        box.reset()
+        try host.answer(); settle()
+        XCTAssertEqual(opened.count, 2, "the chat was left")
+        XCTAssertEqual(box.notes, [])
+    }
+
+    func testARemovedFileThatIsHereStillOpens() throws {
+        let notes = try file("notes.txt", 10)
+        ChatPictures.keep(notes)
+        try event("message", own("m1", text: nil, files: [wire(notes, removed: true)], history: true)); try endPage()
+        XCTAssertEqual(elements.first?.value, "10 bytes")
+        var opened = 0
+        box.openFile = { _ in opened += 1; return true }
+        try press("Open notes.txt")
+        XCTAssertEqual(opened, 1)
     }
 
     private func ran(_ id: String, _ text: String, output: String?, code: Int? = nil, history: Bool = true) -> [String: Any] {

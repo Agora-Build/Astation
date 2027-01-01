@@ -1605,6 +1605,7 @@ class AstationHubManager: ObservableObject {
             earlierMessages.keep(underway: Dictionary(grouping: waiting) { .init($0.target) }
                 .mapValues { $0.map { ChatCommand.typed($0.text) }.joined(separator: "\n") })
         }
+        chatFiles.fetcher.pictured = ChatPictures.forget
         injectedPresenceRead = stationPresenceRead
         self.prepareR9Channel = prepareR9Channel
         injectedStationHostChannels = stationHostChannels

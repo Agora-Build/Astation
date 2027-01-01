@@ -435,10 +435,11 @@ final class AtemSessionClient {
         return model.map(models.contains) != false
     }
 
-    /// One of a message's file operations, sent without control: its ID, or nil when it can't go now.
+    /// One of a message's file operations, sent without the lease: its ID, or nil when it can't go now.
     @discardableResult
     func sendFile(_ op: String, to target: AtemSessionTarget, _ fill: (inout AtemSessionMessage) -> Void) -> String? {
-        guard welcome?.permissions?.contains("control") == true, let binding = binding(for: target, mutation: false) else { return nil }
+        guard op == "file_get" || welcome?.permissions?.contains("control") == true,
+              let binding = binding(for: target, mutation: false) else { return nil }
         var message = AtemSessionMessage(op: op)
         message.binding = binding
         fill(&message)
@@ -784,7 +785,7 @@ final class AtemSessionClient {
             guard phase == .ready, now() < authorizationDeadline else { return }
             switch message.op {
             case "sessions", "session_changed": try acceptRegistry(message)
-            case "file_state":
+            case "file_state", "file_data":
                 guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
                 files?.answered(operation.message, by: message, through: self)
                 return

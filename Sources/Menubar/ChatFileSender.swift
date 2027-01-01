@@ -51,10 +51,12 @@ struct ChatFileDraft: Identifiable, Equatable {
         self.name = shown
         self.size = UInt64(size)
         self.isCopy = isCopy
-        digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        digest = Self.digest(hash)
         mediaType = (UTType(filenameExtension: (shown as NSString).pathExtension) ?? values.contentType)?
             .preferredMIMEType ?? "application/octet-stream"
     }
+
+    static func digest(_ hash: SHA256) -> String { hash.finalize().map { String(format: "%02x", $0) }.joined() }
 
     /// What opens it later stays in `ChatPictures`.
     func removeCopy() { if isCopy { try? FileManager.default.removeItem(at: url) } }
@@ -157,8 +159,10 @@ final class ChatFileSender: ObservableObject {
     private var uploads: [String: Upload] = [:]
     private var reading: (file: String, handle: FileHandle)?
     private let now: () -> TimeInterval
+    /// Files go the other way too, without waiting for these.
+    let fetcher: ChatFileFetcher
 
-    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.now = now }
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { (self.now, fetcher) = (now, ChatFileFetcher(now: now)) }
 
     func messages(for target: AtemSessionTarget) -> [Message] {
         messages.filter { $0.target.account_id == target.account_id && $0.target.atem_device_id == target.atem_device_id
@@ -242,6 +246,7 @@ final class ChatFileSender: ObservableObject {
     func clear() {
         messages.flatMap(\.files).forEach { $0.removeCopy() }
         (messages, uploads, reading, discussed) = ([], [:], nil, [:])
+        fetcher.clear()
     }
 
     /// Takes back a message that waits on the host, whoever sent it. It is `back` once the host says so: the agent may
@@ -338,6 +343,7 @@ final class ChatFileSender: ObservableObject {
     /// Takes the messages to `client`'s host one step further.
     func advance(_ client: AtemSessionClient) {
         guard let context = client.context, client.hasRegistrySnapshot else { return }
+        fetcher.advance(client)
         follow(client, context)
         for index in messages.indices where messages[index].isAskedBack && messages[index].target.atem_device_id == context.device
             && messages[index].target.account_id == context.account {
@@ -398,8 +404,9 @@ final class ChatFileSender: ObservableObject {
         }
     }
 
-    /// The host's answer to a `file_open` or `file_put`.
+    /// The host's answer to one of a file's messages.
     func answered(_ asked: AtemSessionMessage, by reply: AtemSessionMessage, through client: AtemSessionClient) {
+        guard asked.op != "file_get" else { fetcher.answered(asked, by: reply, through: client); return }
         guard asked.op != "file_drop", let host = client.context?.device, let upload = uploads[host],
               let sentTo = uploads[host]?.waiting.removeValue(forKey: asked.id),
               let index = messages.firstIndex(where: { $0.id == upload.message }), messages[index].state == .sending,

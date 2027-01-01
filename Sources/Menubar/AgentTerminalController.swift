@@ -35,7 +35,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @Published var tab = AgentPageTab.chat {
         didSet {
             terminal.isShown = tab == .terminal
-            if tab != .chat { help.reader.stop() }
+            if tab != .chat {
+                help.reader.stop()
+                // Nothing opens once the chat is out of sight.
+                hubManager.chatFiles.fetcher.stop()
+            }
         }
     }
     @Published private(set) var composer = Composer()
@@ -56,8 +60,15 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) lazy var recall = ChatRecall(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         store: hubManager.earlierMessages)
     /// The files in the Chat tab's message box.
-    private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
-        sender: hubManager.chatFiles)
+    private(set) lazy var files = {
+        let box = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
+            sender: hubManager.chatFiles)
+        box.source = { [weak self] in
+            guard let self, let chat else { return nil }
+            return (chat, sessions)
+        }
+        return box
+    }()
     private(set) lazy var canvas = OpenCanvas(store: hubManager.earlierMessages)
     let place = ChatPlace()
     /// The canvas of the discussion's chat while another page is open.
