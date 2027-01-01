@@ -1050,7 +1050,7 @@ impl Answer {
             return failed_call("there is no such tool");
         }
         // A guest may have come in since this answer began. The app refuses it then, too.
-        if call.name == "send_message" && matches!(self.talk().await, Ok(Some(Talk { voice: Some(Voice { guests: true, .. }), .. }))) {
+        if call.name == "send_message" && !matches!(self.talk().await, Ok(Some(Talk { voice: Some(Voice { guests: false, .. }), .. }))) {
             return failed_call("other people are here now");
         }
         self.at_app(&mut self.pending(), &call.name, arguments, wait).await
