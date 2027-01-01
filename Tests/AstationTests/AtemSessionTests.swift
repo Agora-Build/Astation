@@ -2576,6 +2576,39 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
     }
 
+    @MainActor
+    func testTheChatSaysThatTheAgentWorks() throws {
+        final class Hub: ObservableObject {}
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            let client: AtemSessionClient, target: AtemSessionTarget, help = noHelp
+            var body: some View { AgentChatTimeline(client: client, target: target, help: help) }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let hub = Hub()
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func height() throws -> CGFloat {
+            for _ in 0..<15 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return try XCTUnwrap(views(hosting).compactMap { ($0 as? NSScrollView)?.documentView }.first).frame.height
+        }
+        _ = try height()
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        for index in 1...20 { try event(f, "message", UInt64(index), fields: message("m\(index)", text: "Message \(index)", history: true)) }
+        try event(f, "history_end", 21, fields: ["page": page(20)])
+        let ready = try height()
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(activity: "working")])
+        XCTAssertEqual(try height(), ready + 9 + 24, accuracy: 1)
+        try f.snapshot(sequence: 3, descriptors: [SessionFixture.descriptor()])
+        XCTAssertEqual(try height(), ready, accuracy: 1)
+    }
+
     /// New messages leave whoever reads further up where they are, and a button leads to them.
     @MainActor
     func testTheChatStaysWhereOneReadsAndSaysWhatIsNew() throws {
@@ -4308,7 +4341,8 @@ final class ChatFilesViewTests: XCTestCase {
         }
         return window.contentView.map(read) ?? []
     }
-    private var texts: [String] { elements.map(\.text) }
+    /// Without the line that stands below them as long as the agent works.
+    private var texts: [String] { elements.map(\.text).filter { $0 != "Working…" } }
 
     private func press(_ name: String) throws {
         let button = try XCTUnwrap(elements.first { $0.text == name }, name).node
