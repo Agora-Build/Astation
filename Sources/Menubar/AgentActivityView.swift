@@ -307,18 +307,19 @@ struct PlaceKeeper: NSViewRepresentable {
             }
         }
 
-        /// From far up, it shows only the last stretch of the way.
+        /// From far up, it shows only the last stretch of the way. With less motion it is there at once, and only then
+        /// waits as long, for a second click on the button.
         func goToEnd(_ done: @escaping () -> Void) {
             Task { @MainActor [weak self] in
                 defer { done() }
                 guard let self, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
                 window?.layoutIfNeeded()
                 let clip = scroll.contentView
-                var left = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0
-                    : min(content.frame.height - clip.bounds.maxY, clip.bounds.height)
+                let isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                var left = isCalm ? clip.bounds.height : min(content.frame.height - clip.bounds.maxY, clip.bounds.height)
                 while true {
                     left = left < 1 ? 0 : left * 0.75
-                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, content.frame.height - clip.bounds.height - left)))
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, content.frame.height - clip.bounds.height - (isCalm ? 0 : left))))
                     scroll.reflectScrolledClipView(clip)
                     guard left > 0, (try? await Task.sleep(for: .milliseconds(16))) != nil else { return }
                 }
