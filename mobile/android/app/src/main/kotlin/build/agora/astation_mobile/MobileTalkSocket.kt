@@ -33,12 +33,17 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
     /** The Station listens: it has answered `started` or `resumed`. */
     private var open = false
     private val waiting = mutableListOf<MobileTalkRequest>()
+    /** The newest room the Station hasn't answered. It is said again after a drop. */
+    private var room: MobileTalkRequest.Room? = null
 
-    override fun start(about: String, agent: String, chat: String, language: String, names: List<String>) {
+    /** Again after `ended`, into a room. */
+    override fun start(about: String, agent: String, chat: String, language: String, names: List<String>, canvas: Boolean,
+        room: MobileTalkRequest.Room?) {
+        talk = null
         waitForStation()
         // Known before it runs: on the main thread that is right away, and it may be over at once.
         val run = scope.launch(start = CoroutineStart.LAZY) {
-            var first: MobileTalkRequest = MobileTalkRequest.Start(about, agent, chat, language, names)
+            var first: MobileTalkRequest = MobileTalkRequest.Start(about, agent, chat, language, names, canvas, room)
             while (true) {
                 try { listen(first) }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -54,8 +59,9 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
 
     override fun send(request: MobileTalkRequest) {
         if (run == null) return
+        if (request is MobileTalkRequest.Room) room = request
         val socket = socket
-        if (open && socket != null) write(request, socket) else waiting += request
+        if (open && socket != null) write(request, socket) else if (request !is MobileTalkRequest.Room) waiting += request
     }
 
     override fun stop() {
@@ -84,12 +90,21 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
                 is MobileTalkReply.Started -> {
                     talk = reply.talk
                     listening(socket)
+                    if (room == null) room = (first as? MobileTalkRequest.Start)?.room
                     heard(reply)
                 }
                 MobileTalkReply.Resumed -> listening(socket)
                 is MobileTalkReply.Ended -> finish(reply)
                 // It closes the socket after this one. A refused `resume` is tried again.
-                is MobileTalkReply.Error -> if (open) heard(reply) else if (talk == null) finish(reply)
+                is MobileTalkReply.Error -> if (open) {
+                    if (reply.code == "agora_refused") room = null
+                    heard(reply)
+                } else if (talk == null) finish(reply)
+                is MobileTalkReply.Room -> {
+                    // It may be the answer to the one before.
+                    if (reply.channel == room?.channel && reply.hears == room?.hears) room = null
+                    heard(reply)
+                }
                 is MobileTalkReply.Call, is MobileTalkReply.Draw -> heard(reply)
             }
             currentCoroutineContext().ensureActive()
@@ -101,7 +116,8 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
         deadline?.cancel()
         deadline = null
         open = true
-        waiting.forEach { write(it, socket) }
+        // The voice AI starts in the room with the newest context.
+        (waiting + listOfNotNull(room)).forEach { write(it, socket) }
         waiting.clear()
     }
 
@@ -135,6 +151,7 @@ internal class MobileTalkSocket(private val scope: CoroutineScope, private val l
         deadline = null
         open = false
         waiting.clear()
+        room = null
     }
 
     // Its receiving says when the line is gone.

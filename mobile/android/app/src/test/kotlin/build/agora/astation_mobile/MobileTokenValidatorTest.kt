@@ -58,11 +58,11 @@ class MobileTokenValidatorTest {
     @Test fun aPortalTokenCarriesExactlyTheIntegrationAndAgoraPermissions() {
         fun portal(scope: String) = jwt(claims().put("aud", config.portal).put("scope", scope))
         fun verifyPortal(token: String) = MobileTokenValidator.verify(token, keys(), config, false, now, portal = true) { it }
-        val granted = "integrations:read integrations:approve agora:projects agora:certificates"
+        val granted = "integrations:read integrations:approve agora:projects agora:certificates stoa:rooms"
         assertEquals(granted, MobileOAuthConfig.PORTAL_SCOPES)
         assertEquals(config.portal, verifyPortal(portal("openid profile offline_access $granted")).getString("aud"))
         for (scope in listOf("integrations:read integrations:approve", "agora:projects agora:certificates",
-            "integrations:read integrations:approve agora:projects", "$granted astation.remote")) {
+            "integrations:read integrations:approve agora:projects agora:certificates", "$granted astation.remote")) {
             rejected { verifyPortal(portal(scope)) }
         }
         rejected { verify(portal(granted)) }

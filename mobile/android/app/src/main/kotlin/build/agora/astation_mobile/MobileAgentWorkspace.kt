@@ -220,6 +220,9 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 }
             } finally {
                 if (ready) needs.keep(sessions.keys)
+                // What follows publishes: a closing connection mustn't show as connecting, or nothing brings it back.
+                finished = true
+                failed = current()
                 ready = false
                 // A waiting exchange may resume in place and take itself out of the map.
                 val waiting = hostExchanges.values.toList()

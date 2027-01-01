@@ -32,12 +32,23 @@ typedef struct {
     void (*on_token_expiring)(void* ctx);
     // `data` is gone once this returns.
     void (*on_stream_message)(uint32_t uid, int stream_id, const char* data, size_t length, void* ctx);
+    // Of the others, everybody who speaks now, a few times a second. Only after astation_rtc_report_speaking.
+    void (*on_speaking)(const uint32_t* uids, int count, void* ctx);
+    // This user's picture has come on (1), or has gone (0).
+    void (*on_user_picture)(uint32_t uid, int is_on, void* ctx);
 } AStationRtcCallbacks;
 
 AStationRtcEngine* astation_rtc_create(struct AStationRtcConfig config, AStationRtcCallbacks cb, void* ctx);
 void astation_rtc_destroy(AStationRtcEngine* engine);
 int astation_rtc_join(AStationRtcEngine* engine);
 int astation_rtc_leave(AStationRtcEngine* engine);
+// Before joining: this engine subscribes to nobody by itself. Then and later: it hears only these.
+int astation_rtc_hear_only(AStationRtcEngine* engine, const uint32_t* uids, int count);
+int astation_rtc_report_speaking(AStationRtcEngine* engine);
+// The same as hear_only, for pictures.
+int astation_rtc_see_only(AStationRtcEngine* engine, const uint32_t* uids, int count);
+// On the main thread. `view` is an NSView*, or null for no picture. A user who leaves the channel loses it.
+int astation_rtc_show_user(AStationRtcEngine* engine, uint32_t uid, void* view);
 int astation_rtc_mute_mic(AStationRtcEngine* engine, int mute);
 int astation_rtc_push_microphone_audio(AStationRtcEngine* engine, const int16_t* samples, int count);
 int astation_rtc_set_noise_reduction(AStationRtcEngine* engine, int mode);

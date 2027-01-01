@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import build.agora.astation_mobile.MobileTalkReply.Tool
+import build.agora.astation_mobile.MobileTalkRequest.Room
 import build.agora.astation_mobile.MobileTalkRequest.Outcome
 import java.io.DataInputStream
 import java.io.IOException
@@ -214,6 +215,62 @@ class MobileTalkSocketTest {
         until("told") { station.ops.last() == "tell" }
         assertEquals(listOf("start", "resume", "resume", "resume", "tell"), station.ops)
         assertEquals(1, heard.size)
+    }
+
+    @Test fun aRoomIsSaidAgainAfterADropUntilItIsAnswered() = test {
+        started()
+        fun room(hears: Long) = MobileTalkRequest.Room("room-app", "r-1", Room.Voice(1203, "007v"), hears,
+            listOf(Room.Person(1201, "Lee", true), Room.Person(1301, "Tom", false)))
+        socket.send(room(1201))
+        until("said") { station.ops == listOf("start", "room") }
+        assertEquals(mapOf("op" to "room", "app_id" to "room-app", "channel" to "r-1",
+            "voice" to mapOf("uid" to 1203L, "token" to "007v"), "hears" to 1201L, "people" to listOf(
+                mapOf("uid" to 1201L, "name" to "Lee", "owner" to true), mapOf("uid" to 1301L, "name" to "Tom", "owner" to false))), plain(station.messages[1]))
+        station.hangUp()
+        until("again") { station.ops == listOf("start", "room", "resume", "room") }
+        station.send("""{"op":"room","channel":"r-1","hears":1201}""")
+        station.send("""{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"},"asked_by":"Tom"}""")
+        until("answered") { heard.size == 3 }
+        assertEquals(listOf(MobileTalkReply.Room("r-1", 1201), MobileTalkReply.Call("r1_a", Tool.ShowMessage("Run the tests"), "Tom")),
+            heard.drop(1))
+        station.hangUp()
+        until("resumed") { station.ops.size == 5 }
+        delay(100)
+        assertEquals(listOf("start", "room", "resume", "room", "resume"), station.ops)
+
+        // The answer to the one before is none to this one.
+        until("listening") { socket.send(room(1301)); "room" in station.ops.drop(5) }
+        station.send("""{"op":"room","channel":"r-1","hears":null}""")
+        until("heard") { heard.size == 4 }
+        assertEquals(MobileTalkReply.Room("r-1", null), heard.last())
+        station.hangUp()
+        until("once more") { station.ops.takeLast(2) == listOf("resume", "room") }
+    }
+
+    @Test fun aRoomComesAfterTheContextThatWaitedWithIt() = test {
+        start()
+        socket.send(MobileTalkRequest.Context("Agent: Claude"))
+        socket.send(MobileTalkRequest.Room("room-app", "r-1", Room.Voice(1203, "007v"), 1201, emptyList()))
+        until("said") { station.ops == listOf("start", "context", "room") }
+    }
+
+    @Test fun itStartsAgainIntoARoom() = test {
+        started()
+        station.send("""{"op":"ended","reason":"time_limit"}""")
+        until("ended") { heard.size == 2 }
+        // The app has its own channel, uid and token from the Portal.
+        station.answer = {
+            if (it.getString("op") != "start") emptyList()
+            else listOf("""{"op":"started","talk":"talk-2","minutes":30}""", """{"op":"room","channel":"r-1","hears":1201}""")
+        }
+        socket.start("Agent: Claude", "Claude", "Portal", "en", listOf("Atem"), canvas = true,
+            room = MobileTalkRequest.Room("room-app", "r-1", Room.Voice(1203, "007v"), 1201, emptyList()))
+        until("back") { heard.size == 4 }
+        assertEquals(listOf(MobileTalkReply.Started("talk-2", "", "", 0, ""), MobileTalkReply.Room("r-1", 1201)), heard.drop(2))
+        val first = station.messages.last()
+        assertEquals("start", first.getString("op"))
+        assertEquals(listOf(listOf("Atem"), true), listOf(plain(first["names"]), first["canvas"]))
+        assertEquals(mapOf("app_id" to "room-app", "channel" to "r-1", "voice" to mapOf("uid" to 1203L, "token" to "007v"), "hears" to 1201L, "people" to emptyList<Any>()), plain(first["room"]))
     }
 
     @Test fun aDeadLineIsNoticed() = test(ping = 80) {

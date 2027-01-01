@@ -8,6 +8,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,6 +60,16 @@ internal open class MobileLoginFailure(val code: String) : Exception(when (code)
 /** A Station's non-2xx reply. Still `unavailable` to callers that only read the code. */
 internal class MobileStationRefusal(val status: Int, val reason: String) : MobileLoginFailure("unavailable")
 
+/** Runs [restore] again every few seconds until the account service answers: the saved sign-in may still hold. False when it isn't [wanted] any more. */
+internal suspend fun onceReached(wanted: () -> Boolean, free: () -> Boolean, restore: suspend () -> Unit, pause: Long = 3_000): Boolean {
+    while (true) {
+        delay(pause)
+        if (!wanted()) return false
+        if (!free()) continue
+        try { restore(); return true } catch (error: MobileLoginFailure) { if (error.code != "unavailable") throw error }
+    }
+}
+
 internal data class MobileOAuthConfig(val development: Boolean, val station: String = builtInStation(development)) {
     companion object {
         fun builtInStation(development: Boolean) =
@@ -75,8 +86,9 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
             return value == "https://" + host + if (port == -1) "" else ":$port"
         }
 
-        /** The Portal's part of the one sign-in: its integrations, and Agora projects and certificates as the Mac reads them. */
-        const val PORTAL_SCOPES = "integrations:read integrations:approve agora:projects agora:certificates"
+        /** The Portal's part of the one sign-in: its integrations, Agora projects and certificates as the Mac reads them, and the rooms
+         * of a discussion. */
+        const val PORTAL_SCOPES = "integrations:read integrations:approve agora:projects agora:certificates stoa:rooms"
     }
 
     val issuer = if (development) "https://auth.dev.agora.build" else "https://auth.agora.build"
@@ -233,7 +245,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
         jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536,
-        backupEntry: String? = null, spending: Boolean = false, readTimeout: Int = 20_000,
+        backupEntry: String? = null, guest: String? = null, spending: Boolean = false, readTimeout: Int = 20_000,
         checkResponse: (Int) -> Unit = {}): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
@@ -244,6 +256,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                 connection.useCaches = false
                 token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                 backupEntry?.let { connection.setRequestProperty("X-Astation-Backup-Entry", it) }
+                guest?.let { connection.setRequestProperty("X-Stoa-Guest", it) }
                 method?.let { connection.requestMethod = it }
                 if (jsonBody != null) {
                     connection.doOutput = true
@@ -670,6 +683,24 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
 
     /** Agora Console through the Portal for [owner], read with this sign-in's Portal grant. */
     fun agoraPortal(owner: String, current: () -> Boolean) = MobileAgoraPortal { path, body, status ->
+        portalJSON(owner, current, if (body == null) "GET" else "POST", path, body, status)
+    }
+
+    /** The Portal's rooms, for a discussion with other people. */
+    fun talkRooms(owner: String, voice: MobileRoomVoice, current: () -> Boolean) =
+        MobileTalk.Rooms(voice, sessions(owner, current))
+
+    /** The same for the account's sessions. */
+    fun sessions(owner: String, current: () -> Boolean) =
+        MobileRoomHTTP { method, path, body, _, status -> portalJSON(owner, current, method, path, body, status) }
+
+    /** For somebody else's sessions, without an account. */
+    fun guestSessions() = MobileRoomHTTP(MobileRoomHTTP.Pass.Nobody) { method, path, body, pass, status ->
+        http(config.portal + path, guest = (pass as? MobileRoomHTTP.Pass.Guest)?.token, jsonBody = body, method = method, checkResponse = status).second
+    }
+
+    private suspend fun portalJSON(owner: String, current: () -> Boolean, method: String, path: String, body: JSONObject?,
+        status: (Int) -> Unit): JSONObject {
         val epoch = generation
         fun check() {
             checked(epoch)
@@ -678,10 +709,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         check()
         val access = accessToken(portal = true)
         check()
-        val reply = http(config.portal + path, token = access, jsonBody = body,
-            method = if (body == null) "GET" else "POST", checkResponse = status).second
+        val reply = http(config.portal + path, token = access, jsonBody = body, method = method, checkResponse = status).second
         check()
-        reply
+        return reply
     }
 
     suspend fun provisionIntegration(owner: String, choice: MobileServiceAccess, body: JSONObject,

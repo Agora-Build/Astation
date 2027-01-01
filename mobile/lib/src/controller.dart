@@ -17,6 +17,7 @@ import 'models.dart';
 import 'questions.dart';
 import 'read_aloud.dart';
 import 'rewrite.dart';
+import 'session.dart';
 import 'voice_input.dart';
 
 enum WorkspaceTab { chats, agents, account }
@@ -108,8 +109,15 @@ class WorkspaceController extends ChangeNotifier {
   late final voice = VoiceInput(this);
   late final rewriter = Rewriter(this);
   late final talk = Discussion(this);
+  late final session = OpenSession(this);
   late final commands = Commands(this);
   late final earlier = Earlier(gateway.earlierFolder, now: now);
+
+  /// The microphone and the speaker are in use.
+  bool get isTalking => talk.running.value || session.running.value;
+
+  /// The small bar of either one shows.
+  bool get hasSmallBar => talk.small.value || session.small.value;
 
   String? selectedHost;
 
@@ -875,6 +883,7 @@ class WorkspaceController extends ChangeNotifier {
       _generation++;
       voice.cancel();
       talk.close();
+      session.accountLeaves();
       rewriter.clear();
       _walks.clear();
       _askDrafts.clear();
@@ -1088,6 +1097,7 @@ class WorkspaceController extends ChangeNotifier {
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     voice.cancel();
     talk.close();
+    session.accountLeaves();
     rewriter.clear();
     _walks.clear();
     _clearFiles();
@@ -2961,6 +2971,7 @@ class WorkspaceController extends ChangeNotifier {
     voice.dispose();
     rewriter.dispose();
     talk.dispose();
+    session.dispose();
     commands.dispose();
     earlier.dispose();
     super.dispose();

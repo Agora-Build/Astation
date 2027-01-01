@@ -19,7 +19,7 @@ struct TalkPanel: View {
             case .earlier(_, let rounds):
                 TalkScroll(earlier: rounds) { if rounds.shown.isEmpty { Text("No discussions yet.").foregroundStyle(.secondary) } }
                     .id(ObjectIdentifier(rounds))
-            case .talk(let live): if let chats = talk.chats { LiveTalk(talk: live, chats: chats, end: talk.close) }
+            case .talk(let live): if let chats = talk.chats, let screen = talk.screen { LiveTalk(talk: live, chats: chats, screen: screen, end: talk.close) }
             case .ask: start
             case .refused(let why): Text(why).foregroundStyle(.secondary).modifier(TalkText()); Spacer(minLength: 0)
             case .checking, nil: Spacer(minLength: 0)
@@ -34,7 +34,7 @@ struct TalkPanel: View {
                 Text("Talk about the work in any language. When you decide something, the voice AI gives it to \(agent).")
                 Text("From this repo, Atem will share:").bold()
                 Text("•  This chat")
-                Text("Credentials, vaults and memory are never shared. The voice AI runs in the cloud and uses minutes of your Agora project. You are asked once per repo.")
+                Text("Credentials, vaults and memory are never shared. The voice AI runs in the cloud. You are asked once per repo.")
                     .foregroundStyle(.secondary)
                 Button("Allow and start", action: talk.allow)
                     .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle).controlSize(.large)
@@ -52,7 +52,7 @@ private struct TalkText: ViewModifier {
     }
 }
 
-private struct TalkLine: View {
+struct TalkLine: View {
     var body: some View { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
 }
 
@@ -74,22 +74,28 @@ private struct TalkNote: View {
 /// What is said, below the loaded rounds of earlier discussions. It follows new words, except while one reads further up.
 private struct TalkScroll<Content: View>: View {
     @ObservedObject var earlier: EarlierRounds
+    /// It comes into sight wherever one reads.
+    var asked: AnyHashable?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         GeometryReader { room in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 11) {
-                    rounds
-                    content()
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 11) {
+                        rounds
+                        content()
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    // A few words stand at the top, although it opens at its end.
+                    .frame(maxWidth: .infinity, minHeight: room.size.height, alignment: .topLeading)
+                    .background(PlaceKeeper(first: earlier.shown.first?.id ?? ""))
+                    .id("all")
                 }
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                // A few words stand at the top, although it opens at its end.
-                .frame(maxWidth: .infinity, minHeight: room.size.height, alignment: .topLeading)
-                .background(PlaceKeeper(first: earlier.shown.first?.id ?? ""))
+                .defaultScrollAnchor(.bottom)
+                .modifier(NoScrollEdge())
+                .onChange(of: asked) { if $1 != nil { scroll.scrollTo("all", anchor: .bottom) } }
             }
-            .defaultScrollAnchor(.bottom)
-            .modifier(NoScrollEdge())
         }
     }
 
@@ -130,6 +136,7 @@ private struct EarlierLine: View {
         switch line {
         case .user(let words): OwnWords(words)
         case .voice(let words): Text(words).textSelection(.enabled)
+        case .guest(let name, let words): GuestWords(name, words)
         case .sent(let text, let agent, let hasCanvas):
             VStack(alignment: .leading, spacing: 7) {
                 TalkCardTitle("checkmark", "Sent to \(agent)")
@@ -148,11 +155,23 @@ private struct EarlierLine: View {
 private struct LiveTalk: View {
     @ObservedObject var talk: RemoteTalk
     @ObservedObject var chats: TalkChats
+    @ObservedObject var screen: TalkScreen
     let end: () -> Void
 
     private var canvas: OpenCanvas { chats.canvas(of: chats.about.chat) }
     /// The newest entry of its kind.
     private func newest(_ isIt: (RemoteTalk.Entry.Item) -> Bool) -> Int? { talk.entries.last { isIt($0.item) }?.id }
+    /// What the owner's hand opened at the end, and why nothing is shared any more.
+    private var asked: AnyHashable? {
+        let invite = newest { if case .invite = $0 { true } else { false } }
+        return screen.list.map(AnyHashable.init) ?? invite.map(AnyHashable.init) ?? screen.trouble.map(AnyHashable.init)
+    }
+    /// There is a choice only while somebody else is in.
+    private var heard: String? {
+        guard talk.voiceAI == .here, !talk.guests.isEmpty else { return nil }
+        let name = talk.hears.map { uid in talk.guests.first { $0.id == uid }?.name ?? "them" } ?? "you"
+        return talk.isChanging ? "The voice AI is changing to \(name)…" : "The voice AI hears \(name)."
+    }
     private var asks: Bool { newest { if case .allow = $0 { true } else { false } } != nil }
 
     var body: some View {
@@ -160,7 +179,15 @@ private struct LiveTalk: View {
         let switched = newest { if case .switched = $0 { true } else { false } } ?? -1
         TalkChatRow(talk: talk, chats: chats, hub: chats.hub)
         TalkLine()
-        TalkScroll(earlier: chats.earlier) {
+        if talk.isInRoom, !talk.isOver {
+            TalkPeople(talk: talk) { screen.closeList(); talk.addPeople() }
+            TalkLine()
+            if let heard {
+                HearsLine(text: heard, action: talk.hears == nil || talk.isChanging ? nil : "Talk to It Myself") { talk.letHear(nil) }
+                TalkLine()
+            }
+        }
+        TalkScroll(earlier: chats.earlier, asked: asked) {
             if chats.earlier.shown.isEmpty, chats.earlier.hasMore, !talk.isOver {
                 Button("Load earlier discussion", action: chats.earlier.more).disabled(talk.state != .on).frame(maxWidth: .infinity)
             }
@@ -172,11 +199,15 @@ private struct LiveTalk: View {
             ForEach(talk.entries) { entry in
                 row(entry.item, isNewest: entry.id == drawing, isEarlier: entry.id < switched).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let list = screen.list { TalkWindows(list: list, share: screen.share) }
+            if let trouble = screen.trouble { TalkNote("exclamationmark.circle", trouble) }
         }
         TalkLine()
         if case .over(let why) = talk.state {
             Text(why).foregroundStyle(.secondary).modifier(TalkText())
         } else {
+            voiceAI
+            if let shared = screen.shared { SharingStrip(seen: shared.seen, stop: screen.stop) }
             live
         }
     }
@@ -185,12 +216,17 @@ private struct LiveTalk: View {
     private func row(_ item: RemoteTalk.Entry.Item, isNewest: Bool, isEarlier: Bool) -> some View {
         switch item {
         case .user(let words): OwnWords(words)
-        case .voice(let words): Text(words).textSelection(.enabled)
+        case .voice(let words): if talk.isInRoom { Said(by: "Voice AI", words) } else { Text(words).textSelection(.enabled) }
+        case .guest(let name, let words): GuestWords(name, words)
+        case .invite(let link):
+            TalkInvite(link: link, about: "Anyone with the link can join until this discussion ends. They hear you and the voice AI, which answers from what it knows of this chat. It hears one person at a time, and you choose whom. They can’t send anything to \(talk.agent).",
+                turnOff: talk.turnLinkOff)
         case .asked(let text): TalkNote("paperplane", text)
         case .news(let text): TalkNote("checkmark", text)
         case .trouble(let text): TalkNote("exclamationmark.circle", text)
         case .card(let card): TalkCard(talk: talk, canvas: canvas, card: card)
         case .allow(let chat): AllowCard(talk: talk, chat: chat)
+        case .wish(let guest): WishCard(talk: talk, guest: guest)
         case .switched(let chat, let agent, let upTo):
             TalkNote("checkmark", "Switched to \(chat)." + (upTo.map { " Knows \(agent)’s latest: its chat up to \(ActivityListView.when($0))" } ?? ""))
         // The canvas of a chat it was about before.
@@ -202,14 +238,32 @@ private struct LiveTalk: View {
         }
     }
 
+    /// It can be gone while the people go on.
+    @ViewBuilder private var voiceAI: some View {
+        switch talk.voiceAI {
+        case .here: EmptyView()
+        case .coming: TalkStrip(text: "The voice AI is coming back…")
+        case .gone(let why): TalkStrip(text: why, action: "Bring it back", perform: talk.bringVoiceAIBack)
+        }
+    }
+
     private var live: some View {
         HStack(spacing: 11) {
-            TalkBars(isStill: talk.isMuted || talk.state == .starting || asks).accessibilityHidden(true)
+            TalkBars(isStill: talk.isStill || asks, count: talk.isInRoom ? 5 : 7).id(talk.isInRoom).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(doing).fontWeight(.semibold)
                 TalkTime(talk: talk)
             }
             Spacer(minLength: 0)
+            if talk.isInRoom {
+                RoundButton(symbol: "dock.arrow.up.rectangle", name: "Share your screen") {
+                    talk.closeInvite()
+                    Task { await screen.choose() }
+                }
+                .disabled(screen.shared != nil)
+            } else {
+                RoundButton(symbol: "person.badge.plus", name: "Add people", action: talk.addPeople).disabled(!talk.canAddPeople)
+            }
             RoundButton(symbol: "scribble", name: "Canvas", action: canvas.open)
             MuteButton(talk: talk)
             RoundButton(symbol: "xmark", name: "End", isRed: true, action: end)
@@ -227,8 +281,231 @@ private struct LiveTalk: View {
         case .asking: "Asking \(talk.agent)"
         case .confirming: "Say “send it”"
         case .muted: "Muted"
+        case .talking: "Talking"
         case .ending: "Ending…"
         }
+    }
+}
+
+extension RemoteTalk {
+    var isStill: Bool { isMuted || state != .on }
+}
+
+/// Words with their speaker's name.
+struct Said: View {
+    let name: String
+    let words: String
+
+    init(by name: String, _ words: String) { (self.name, self.words) = (name, words) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(name).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+            Text(words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct GuestWords: View {
+    let name: String
+    let words: String
+
+    init(_ name: String, _ words: String) { (self.name, self.words) = (name, words) }
+
+    var body: some View { Said(by: name, words).padding(.horizontal, 11).padding(.vertical, 6).card(radius: 12).padding(.trailing, 32) }
+}
+
+/// Above the row with End.
+struct TalkStrip: View {
+    let text: String
+    var action: String?
+    var perform: () -> Void = {}
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            if let action { Button(action, action: perform).buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(Color(WindowLook.chosenItem)) }
+        }
+        .font(.system(size: 12.5))
+        .padding(.horizontal, 18).padding(.vertical, 7)
+        .background(Color(WindowLook.chip))
+    }
+}
+
+/// What the others see of this Mac.
+struct SharingStrip: View {
+    let seen: String
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(.red).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text("The others see \(seen)").lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Button("Stop", action: stop).buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(.red)
+        }
+        .font(.system(size: 12.5))
+        .padding(.horizontal, 18).padding(.vertical, 7)
+        .background(.red.opacity(0.12))
+    }
+}
+
+/// "Share your screen", with the windows to choose from.
+struct TalkWindows: View {
+    let list: [TalkScreen.Source]
+    let share: (TalkScreen.Source) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Share your screen").font(.system(size: 14, weight: .semibold)).padding(.bottom, 5)
+            ForEach(list) { source in
+                Button { share(source) } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(source.title).fontWeight(.medium).lineLimit(2)
+                        Text(source.detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if source != list.last { TalkLine() }
+            }
+        }
+        .padding(.horizontal, 14).padding(.top, 13).padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(radius: 12)
+    }
+}
+
+/// Who is there.
+private struct TalkPeople: View {
+    @ObservedObject var talk: RemoteTalk
+    let add: () -> Void
+
+    var body: some View {
+        PeopleRow(others: talk.guests.map { guest in
+            let isHeard = talk.voiceAI == .here && talk.hears == guest.id
+            return .init(id: guest.id, name: guest.name, isHeard: isHeard, hear: talk.voiceAI == .here ? { talk.letHear(isHeard ? nil : guest.id) } : nil, takeOut: { talk.takeOut(guest) })
+        }, add: add, canAdd: talk.canAddPeople)
+    }
+}
+
+/// Whom the one voice AI hears, and what one can do about it.
+struct HearsLine: View {
+    let text: String
+    var action: String?
+    var perform: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Color(WindowLook.chosenItem)).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            if let action { Button(action, action: perform).buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(Color(WindowLook.chosenItem)).fixedSize() }
+        }
+        .font(.system(size: 12.5))
+        .padding(.horizontal, 18).padding(.vertical, 8)
+    }
+}
+
+/// The names of those who are there, and "Add people". The owner has a menu behind a guest's name.
+struct PeopleRow<Dot: View>: View {
+    struct Person: Identifiable {
+        let id: UInt32, name: String
+        /// By the voice AI, whom `hear` gives to them or back to the owner.
+        var isHeard = false
+        var hear: (() -> Void)?
+        var takeOut: (() -> Void)?
+    }
+
+    let others: [Person]
+    /// Before a name.
+    @ViewBuilder let dot: (Person) -> Dot
+    var add: (() -> Void)?
+    var canAdd = true
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            Text("You").foregroundStyle(.white).padding(.horizontal, 11).padding(.vertical, 3)
+                .background(Color(WindowLook.chosenItem), in: Capsule())
+            ForEach(others) { person in
+                Group {
+                    if let takeOut = person.takeOut {
+                        Menu { GuestMenu(name: person.name, isHeard: person.isHeard, hear: person.hear, takeOut: takeOut) } label: { name(person) }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).labelStyle(.titleAndIcon)
+                    } else { name(person) }
+                }
+                .background(person.isHeard ? Color(WindowLook.chosenItem).opacity(0.17) : Color(WindowLook.chip), in: Capsule())
+            }
+            if let add {
+                Button(action: add) {
+                    Label("Add people", systemImage: "person.badge.plus").labelStyle(.titleAndIcon).fontWeight(.semibold)
+                        .padding(.horizontal, 4).padding(.vertical, 3).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(Color(WindowLook.chosenItem)).disabled(!canAdd)
+            }
+        }
+        .font(.system(size: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.vertical, 9)
+    }
+
+    private func name(_ person: Person) -> some View {
+        HStack(spacing: 6) {
+            dot(person)
+            if person.isHeard { Image(systemName: "waveform").font(.system(size: 10, weight: .medium)).accessibilityLabel("The voice AI hears") }
+            Text(person.name).lineLimit(1)
+        }
+        .padding(.horizontal, 11).padding(.vertical, 3)
+        .contentShape(Capsule())
+    }
+}
+
+extension PeopleRow where Dot == EmptyView {
+    init(others: [Person], add: @escaping () -> Void, canAdd: Bool) { self.init(others: others, dot: { _ in EmptyView() }, add: add, canAdd: canAdd) }
+}
+
+struct GuestMenu: View {
+    let name: String
+    let isHeard: Bool
+    let hear: (() -> Void)?
+    let takeOut: () -> Void
+
+    var body: some View {
+        if let hear { Button(action: hear) { Label(isHeard ? "Talk to It Myself" : "Let the Voice AI Hear \(name)", systemImage: "waveform") } }
+        Button(action: takeOut) { Label("Take \(name) Out", systemImage: "xmark") }
+    }
+}
+
+/// "Add people", with the link that lets them in.
+struct TalkInvite: View {
+    let link: String?
+    /// What they get with it.
+    let about: String
+    let turnOff: () -> Void
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Add people").font(.system(size: 14, weight: .semibold))
+            Text(link ?? "Making a link…").font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(WindowLook.chip), in: RoundedRectangle(cornerRadius: 8))
+            HStack(spacing: 7) {
+                Button(copied == link && link != nil ? "Copied" : "Copy Link") {
+                    if let link { ChatMenuView.copy(link) }
+                    copied = link
+                }
+                .buttonStyle(.borderedProminent)
+                if let url = link.flatMap(URL.init(string:)) { ShareLink(item: url) { Text("Share…") } } else { Button("Share…") {} }
+                Spacer(minLength: 0)
+                Button("Turn link off", action: turnOff).buttonStyle(.plain).foregroundStyle(.red)
+            }
+            .disabled(link == nil)
+            Text(about)
+                .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(radius: 12)
     }
 }
 
@@ -237,14 +514,24 @@ struct RoundButton: View {
     let symbol: String
     let name: String
     var isRed = false
+    /// Blue.
+    var isOn = false
+    /// Its name stands under it.
+    var isNamed = false
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(isRed ? Color.white : .primary)
-                .frame(width: 31, height: 31).background(Color(isRed ? WindowLook.rgb(0xD0302A) : WindowLook.chip), in: Circle()).contentShape(Circle())
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(isRed || isOn ? Color.white : .primary)
+                    .frame(width: 31, height: 31)
+                    .background(Color(isRed ? WindowLook.rgb(0xD0302A) : isOn ? WindowLook.chosenItem : WindowLook.chip), in: Circle())
+                if isNamed { Text(name).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize().frame(minWidth: 62) }
+            }
+            .contentShape(isNamed ? AnyShape(Rectangle()) : AnyShape(Circle()))
         }
-        .buttonStyle(.plain).help(name).accessibilityLabel(name)
+        .buttonStyle(.plain).opacity(isEnabled ? 1 : 0.45).help(name).accessibilityLabel(name)
     }
 }
 
@@ -322,6 +609,27 @@ private struct AllowCard: View {
     }
 }
 
+/// The voice AI hears one person, and only the owner says whom.
+private struct WishCard: View {
+    @ObservedObject var talk: RemoteTalk
+    let guest: RemoteTalk.Guest
+
+    var body: some View {
+        let heard = talk.hears.flatMap { uid in talk.guests.first { $0.id == uid }?.name } ?? "you"
+        VStack(alignment: .leading, spacing: 7) {
+            TalkCardTitle("waveform", "\(guest.name) wants to talk to the voice AI")
+            Text("It then hears \(guest.name) and not \(heard), until \(guest.name) is done or you talk to it yourself. Only you can send something to \(talk.agent).")
+            HStack(spacing: 7) {
+                Button("Allow") { talk.letHear(guest.id) }.buttonStyle(.borderedProminent)
+                Button("Not Now") { talk.notNow(guest.id) }
+            }
+            .padding(.top, 2)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .talkCard()
+    }
+}
+
 private extension View {
     func talkCard() -> some View {
         padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).card(radius: 12)
@@ -369,6 +677,7 @@ private struct TalkCard: View {
             } else if card.hasCanvas { note(Self.withCanvas) }
             switch card.state {
             case .open:
+                if let asked = card.note { note(asked) }
                 let problem = RemoteTalk.problem(with: card.text)
                 if let problem { note(problem) }
                 HStack(spacing: 7) {

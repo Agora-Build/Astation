@@ -1,5 +1,6 @@
 import AstationRemote
 import Combine
+import CoreGraphics
 import Foundation
 
 /// The repos the voice AI may hear of, as the owner allowed on this Mac, per account. A chat whose repo isn't known is allowed by itself.
@@ -36,7 +37,8 @@ final class ChatTalk: ObservableObject {
         var isAllowed: () -> Bool
         var allow: () -> Void
         var isSetUp: () async throws -> Bool
-        var make: () throws -> RemoteTalk
+        var make: () throws -> (RemoteTalk, TalkPictures)
+        var mac: TalkScreen.Mac
         /// The open chat's.
         var earlier: () -> (chat: String, rounds: EarlierRounds)
     }
@@ -50,6 +52,10 @@ final class ChatTalk: ObservableObject {
     private var isHidden = false { didSet { shrinkOrGrow() } }
     /// Another panel took its place, only until another page opens.
     private var comesBack = false
+    /// The screen that the discussion on the page shares.
+    private(set) var screen: TalkScreen?
+    /// The screen the owner looks at, without the small bar.
+    var wholeScreen: () -> TalkScreen.Place = { .display(CGMainDisplayID(), bar: nil) }
     /// Something else may stand where it opens.
     var willOpen: () -> Void = {}
     /// Those the running one can be about.
@@ -104,7 +110,8 @@ final class ChatTalk: ObservableObject {
     private func start() {
         if let refusal = environment.refusal() { return page = .refused(refusal) }
         do {
-            let talk = try environment.make()
+            let (talk, pictures) = try environment.make()
+            screen = TalkScreen(talk: talk, pictures: pictures, mac: environment.mac, wholeScreen: wholeScreen)
             page = .talk(talk)
             isRunning = true
             watch = talk.$state.sink { [weak self] state in
@@ -131,6 +138,12 @@ final class ChatTalk: ObservableObject {
         leave()
     }
 
+    /// Before quit or sign-out: ends it while others can still be told.
+    func finish(within limit: Duration) async {
+        guard case .talk(let talk) = page, isRunning else { return close() }
+        await wait(limit) { await talk.finish() }
+    }
+
     /// "Make it small", or its window goes. Nothing to keep before it runs.
     func shrink() {
         comesBack = false
@@ -138,9 +151,9 @@ final class ChatTalk: ObservableObject {
         if isRunning { isShown = false } else { leave() }
     }
 
-    /// The small bar's dash.
+    /// The small bar's dash. A shared screen has its sign, always.
     func hide() {
-        guard isRunning else { return }
+        guard isRunning, screen?.shared == nil else { return }
         (comesBack, isHidden, isShown) = (false, true, false)
     }
 
@@ -180,16 +193,24 @@ final class ChatTalk: ObservableObject {
     private func leave() {
         check?.cancel()
         (watch, cards, chats, comesBack) = (nil, nil, nil, false)
-        (page, isShown, isRunning) = (nil, false, false)
+        (page, screen, isShown, isRunning) = (nil, nil, false, false)
         isHidden = false
     }
 }
 
+/// Waits for the work, but not longer than this.
+@MainActor func wait(_ limit: Duration, for work: @escaping @MainActor () async -> Void) async {
+    let (done, end) = AsyncStream<Void>.makeStream()
+    Task { await work(); end.finish() }
+    Task { try? await Task.sleep(for: limit); end.finish() }
+    for await _ in done {}
+}
+
 extension RemoteTalk.Entry {
-    /// It needs the owner: a message to send, or a chat to allow.
+    /// It needs the owner: a message to send, a chat to allow, or a guest who wants the voice AI to hear them.
     var waits: Bool {
         switch item {
-        case .allow: true
+        case .allow, .wish: true
         case .card(let card): card.state == .open
         default: false
         }

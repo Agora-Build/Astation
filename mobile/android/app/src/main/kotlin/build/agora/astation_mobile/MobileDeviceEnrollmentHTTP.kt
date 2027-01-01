@@ -16,6 +16,10 @@ internal class MobileEnrollmentTransportFailure(val reason: String) : Exception(
             else -> "unavailable"
         })
 
+        /** The Station didn't answer, which says nothing about the list. */
+        fun stationAway(failure: Throwable) = (failure as? MobileLoginFailure)?.code == "unavailable" ||
+            (failure as? MobileEnrollmentTransportFailure)?.reason == "unavailable"
+
         /**
          * Sends a new list's first entry. On those two refusals the Station stored nothing and never will: [discard]
          * drops the setup that made the entry. Anything else, a lost reply too, keeps it, to be sent again as it is.

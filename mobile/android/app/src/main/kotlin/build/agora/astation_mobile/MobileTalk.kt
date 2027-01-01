@@ -3,14 +3,15 @@ package build.agora.astation_mobile
 import kotlin.properties.Delegates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** What carries both voices: Agora's channel, with the microphone. */
 internal interface MobileTalkVoice {
-    /** The channel's data stream. */
-    var received: (ByteArray) -> Unit
+    /** The channel's data stream, and whose uid sent it. */
+    var received: (Long, ByteArray) -> Unit
     /** It can't go on, and why. */
     var failed: (String) -> Unit
     fun join(started: MobileTalkReply.Started)
@@ -54,16 +55,20 @@ internal sealed interface MobileTalkDelivery {
 
 internal interface MobileTalkLink {
     var heard: (MobileTalkReply) -> Unit
-    fun start(about: String, agent: String, chat: String, language: String, names: List<String>)
+    fun start(about: String, agent: String, chat: String, language: String, names: List<String>, canvas: Boolean = false,
+        room: MobileTalkRequest.Room? = null)
     fun send(request: MobileTalkRequest)
     fun stop()
 }
 
-/** A real-time discussion about one agent's work. The voice AI talks only with the user. What it wants to tell the
- * agent goes through here, and the user's yes is checked here. The twin of the Mac's and the iPhone's `RemoteTalk`. */
+/** A real-time discussion about one agent's work. The voice AI talks with the user, and with the people who come with the
+ * link. What it wants to tell the agent goes through here, and the user's yes is checked here. The twin of the Mac's and
+ * the iPhone's `RemoteTalk`. */
 internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: MobileTalkCanvas, private val chats: MobileTalkChats,
     private val voice: MobileTalkVoice, private val link: MobileTalkLink,
     private val scope: CoroutineScope, private val now: () -> Long = System::currentTimeMillis,
+    /** Without them nobody can be added. */
+    private val rooms: Rooms? = null,
     /** Something that shows did. */
     private val changed: () -> Unit = {}) {
     sealed interface State {
@@ -71,13 +76,39 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         data object On : State
         data class Over(val why: String) : State
     }
-    enum class Activity { STARTING, LISTENING, SPEAKING, DRAWING, ASKING, CONFIRMING, MUTED, ENDING }
+    /** `TALKING`: people without the voice AI. */
+    enum class Activity { STARTING, LISTENING, SPEAKING, DRAWING, ASKING, CONFIRMING, MUTED, TALKING, ENDING }
+    /** In a room it can go, and the people stay. */
+    sealed interface VoiceAI {
+        data object Here : VoiceAI
+        data object Coming : VoiceAI
+        data class Gone(val why: String) : VoiceAI
+    }
+
+    /** Who draws on its canvas. [Alone.why]: why the others can't. */
+    sealed interface Sharing {
+        data class Alone(val why: String? = null) : Sharing
+        data object Starting : Sharing
+        data class Together(val place: MobileRoomLive) : Sharing
+    }
+
+    /** What it needs for a room with other people. */
+    class Rooms(val voice: MobileRoomVoice, val portal: MobileRoomHTTP)
+    data class Person(val id: Long, val name: String)
 
     sealed interface Item
     data class User(val text: String) : Item
     data class Voice(val text: String) : Item
-    /** [hasCanvas]: the canvas goes along. [agent]: who it was for, once the discussion is about another chat. */
-    data class Card(val text: String, val state: CardState, val hasCanvas: Boolean = false, val agent: String? = null) : Item
+    data class Guest(val name: String, val text: String) : Item
+    /** [hasCanvas]: the canvas goes along. [isQuestion]: a question to the agent, not a message. [note]: it came while other
+     * people were there, and says who asked for it. Only a tap sends it. [agent]: who it was for, once the discussion is
+     * about another chat. */
+    data class Card(val text: String, val state: CardState, val hasCanvas: Boolean = false, val isQuestion: Boolean = false,
+        val note: String? = null, val agent: String? = null) : Item
+    /** "Add people" with the link, null while it is made. */
+    data class Invite(val link: String?) : Item
+    /** A guest wants the voice AI to hear them, which only the owner can allow. */
+    data class Wish(val guest: Person) : Item
     /** Something the voice AI draws on the canvas. */
     data class Drawing(val isDone: Boolean = false, val drawn: Int = 0, val leftOut: Int = 0) : Item
     /** Lines. */
@@ -119,6 +150,21 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     /** What it knows of earlier discussions, oldest first. */
     var remembered: List<MobileTalkRound> by shown(emptyList())
         private set
+    /** The other people in the room. */
+    var guests: List<Person> by shown(emptyList())
+        private set
+    var isInRoom by shown(false)
+        private set
+    var voiceAI: VoiceAI by shown(VoiceAI.Here)
+        private set
+    /** The guest whom the voice AI hears. Null is the user. */
+    var hears: Long? by shown(null)
+        private set
+    /** It is on its way to them, and nobody is heard so long. */
+    var isChanging by shown(false)
+        private set
+    var sharing: Sharing by shown(Sharing.Alone())
+        private set
     private var isSpeaking by shown(false)
     private var sent: List<Sent> by shown(emptyList())
 
@@ -128,14 +174,30 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     var chatName by shown(chat.context.chat)
         private set
     private val firstAgent = agent
-    private val words = MobileTalkWords()
+    private var room: MobileRoom? = null
+    /** From the making of the room to the end of the discussion. The voice AI gets no names of hosts, repos or other chats
+     * then. */
+    private var guestsMayHear = false
+    private var inviting: Job? = null
+    private var ending: Job? = null
+    private var language = "en"
+    private var words = MobileTalkWords()
     private val turns = mutableMapOf<Int, Int>()
     private val answers = mutableMapOf<Int, Int>()
     private var next = 0
+    /** The user's newest turn in this channel, and how many there were in all. */
     private var newestTurn = -1
+    private var spoken = 0
     /** The user's turns up to here were before the card's words, so they aren't a yes to them. */
-    private var beforeCard = -1
+    private var beforeCard = 0
     private var lastWords = 0L
+    /** The newest word between the voice AI and the person it hears. */
+    private var lastExchange = 0L
+    /** Who speaks now, as far as the voice AI doesn't hear them: the guests, and the user. */
+    private var sounds = emptySet<Long>()
+    private var hasOwnSound = false
+    /** Whom the voice AI heard before. Null is the user. */
+    private var heardLast: Long? = null
     /** The voice has asked whether the user is still there. */
     private var wasAsked = false
     private var known = ""
@@ -163,9 +225,10 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         state == State.Starting -> Activity.STARTING
         leaving != null -> Activity.ENDING
         isMuted -> Activity.MUTED
+        voiceAI != VoiceAI.Here -> Activity.TALKING
         isDrawing -> Activity.DRAWING
         isSpeaking -> Activity.SPEAKING
-        openCard != null -> Activity.CONFIRMING
+        openCard?.let { !needsTap(it) } == true -> Activity.CONFIRMING
         isAsking -> Activity.ASKING
         else -> Activity.LISTENING
     }
@@ -177,11 +240,15 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         known = context.about()
         knownUpTo = context.latest
         approvals = chat.approvals
+        this.language = language
         link.heard = ::heard
         voice.received = ::received
         voice.failed = ::end
-        link.start(known, agent, context.chat, language, chats.others.map { it.chat })
+        begin(null)
     }
+
+    private fun begin(room: MobileTalkRequest.Room?) =
+        link.start(known, agent, chatName, language, if (guestsMayHear) emptyList() else chats.others.map { it.chat }, sees, room)
 
     /** [why] is for an end the user didn't ask for. */
     fun end(why: String = "") {
@@ -189,9 +256,20 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         endDrawing()
         state = State.Over(why)
         isSpeaking = false
+        sharing = Sharing.Alone()
         clock?.cancel()
         link.stop()
         voice.leave()
+        removeInvite()
+        // For everybody.
+        room?.let { ending = scope.launch { it.end() } }
+    }
+
+    /** Ends it, and waits until the Portal knows. */
+    suspend fun finish() {
+        end()
+        inviting?.join()
+        ending?.join()
     }
 
     fun mute(muted: Boolean) {
@@ -214,6 +292,8 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         if (isOver) return
         when (reply) {
             is MobileTalkReply.Started -> {
+                // Back in the room, where the app's voice is already.
+                if (voiceAI == VoiceAI.Coming) return isBack()
                 state = State.On
                 startedAt = now()
                 lastWords = now()
@@ -222,31 +302,44 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                 voice.join(reply)
             }
             MobileTalkReply.Resumed -> Unit
-            is MobileTalkReply.Call -> carryOut(reply.tool, reply.id)
+            is MobileTalkReply.Call -> carryOut(reply.tool, reply.id, reply.askedBy)
+            is MobileTalkReply.Room -> room?.listens(reply.channel, reply.hears)
             is MobileTalkReply.Draw -> draw(reply.changes, reply.call)
-            is MobileTalkReply.Ended -> end(ending(reply.reason))
+            is MobileTalkReply.Ended -> voiceAILeft(reply.reason)
             is MobileTalkReply.Error ->
                 if (state == State.Starting) end(problem(reply.code))
+                else if (voiceAI == VoiceAI.Coming) {
+                    voiceAI = VoiceAI.Gone(problem(reply.code))
+                    room?.voiceLeft()
+                }
                 else if (reply.code == "ai_unavailable") add(Trouble("The voice AI couldn’t answer."))
+                else room?.refused(reply.code)
         }
     }
 
     fun tick() {
         if (state != State.On) return
-        leaving?.let { if (now() - it >= if (isSpeaking) GOODBYE else GOODBYE_START) return end() }
+        room?.tick()
+        leaving?.let { if (now() - it >= if (isSpeaking) GOODBYE else GOODBYE_START) return sendAway("stopped") }
         for (item in sent) {
             val (call, until) = item.call ?: continue
             if (until > now()) continue
             replace(item.copy(call = null))
-            answer(call, MobileTalkRequest.Outcome.Error("${name(item)}’s host hasn’t taken it yet. You’ll get news when it has."))
+            answer(call, MobileTalkRequest.Outcome.Error("${named(name(item), "The agent")}’s host hasn’t taken it yet. You’ll get news when it has."))
         }
-        opening?.let { (_, chat, until) -> if (until <= now()) settle("$chat isn’t open yet. You’ll get news when it is.") }
+        opening?.let { (_, chat, until) -> if (until <= now()) settle("${named(chat, "The chat")} isn’t open yet. You’ll get news when it is.") }
         drawing?.let { (_, _, last) -> if (now() - last >= DRAWING_TIME) endDrawing() }
         refresh()
         share()
+        if (isAnybodyLoud) isHere()
         val silence = now() - lastWords
-        if (wasAsked) {
-            if (silence >= QUIET_AFTER_ASKING) end(ending("quiet"))
+        if (voiceAI != VoiceAI.Here) {
+            // Nobody is left to hear the user.
+            if (guests.isEmpty() && voiceAI != VoiceAI.Coming && silence >= QUIET) end(ending("quiet"))
+        } else if (hears != null || isChanging) {
+            if (!isChanging && now() - lastExchange >= QUIET) room?.letHear(null)
+        } else if (wasAsked) {
+            if (silence >= QUIET_AFTER_ASKING) sendAway("quiet")
         } else if (silence >= QUIET) {
             wasAsked = true
             lastWords = now()
@@ -260,25 +353,47 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         lastWords = now()
     }
 
+    /** The voice AI hears only one of those who talk. Alone with it, the user's words say enough. */
+    private val isAnybodyLoud get() = guests.isNotEmpty() && (hasOwnSound && !isMuted || guests.any { it.id in sounds })
+
     // Words
 
-    private fun received(data: ByteArray) {
+    private fun received(uid: Long, data: ByteArray) {
         if (state != State.On) return
+        // In a room anybody could send something.
+        if (isInRoom && room?.isVoice(uid) != true) return
         when (val event = words.add(data)) {
             is MobileTalkWords.Speaking -> {
-                // It has said goodbye.
-                if (leaving != null && isSpeaking && !event.speaking) return end()
+                val spoke = isSpeaking
                 isSpeaking = event.speaking
+                // It has said goodbye.
+                if (leaving != null && spoke && !event.speaking) sendAway("stopped")
             }
-            is MobileTalkWords.Words ->
-                if (event.byUser) {
-                    newestTurn = maxOf(newestTurn, event.turn)
-                    // "Yes, I'm here" isn't a yes to the card.
-                    if (wasAsked) { wasAsked = false; beforeCard = newestTurn }
-                    say(User(event.text), event.turn, turns)
-                } else say(Voice(event.text), event.turn, answers)
+            is MobileTalkWords.Words -> {
+                if (!event.byUser) return say(Voice(event.text), event.turn, answers)
+                val room = room.takeIf { isInRoom }
+                if (room != null && room.wordsOf?.uid != room.me?.uid) {
+                    wasAsked = false
+                    // Of somebody it can't name it writes nothing.
+                    room.wordsOf?.let { say(Guest(it.name, event.text), event.turn, turns) }
+                    return
+                }
+                if (event.turn > newestTurn) { newestTurn = event.turn; spoken++ }
+                // "Yes, I'm here" isn't a yes to the card.
+                if (wasAsked) { wasAsked = false; beforeCard = spoken }
+                say(User(event.text), event.turn, turns)
+            }
             null -> Unit
         }
+    }
+
+    /** The voice AI counts its turns anew, in another channel or for somebody else. */
+    private fun forgetTurns() {
+        words = MobileTalkWords()
+        turns.clear()
+        answers.clear()
+        isSpeaking = false
+        newestTurn = -1
     }
 
     private fun say(item: Item, turn: Int, said: MutableMap<Int, Int>) {
@@ -288,6 +403,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         else if (entries.none { it.id == there && it.item != item }) return
         else put(there, item)
         lastWords = now()
+        lastExchange = now()
     }
 
     private fun add(item: Item): Int {
@@ -308,7 +424,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     fun edit(text: String? = null) {
         val entry = openEntry ?: return
         isHere()
-        beforeCard = newestTurn
+        beforeCard = spoken
         if (text != null) put(entry.id, (entry.item as Card).copy(text = text))
     }
 
@@ -316,7 +432,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     fun leaveOutCanvas() {
         val entry = openEntry ?: return
         isHere()
-        beforeCard = newestTurn
+        beforeCard = spoken
         put(entry.id, (entry.item as Card).copy(hasCanvas = false))
     }
 
@@ -328,10 +444,13 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     }
 
     fun dropCard() {
-        remove((openEntry ?: return).id)
+        val entry = openEntry ?: return
+        remove(entry.id)
         isHere()
-        tell("[The user pressed Not now. The message isn’t sent.]")
+        tell("[The user pressed Not now. The ${what(entry)} isn’t sent.]")
     }
+
+    private fun what(entry: Entry) = if ((entry.item as? Card)?.isQuestion == true) "question" else "message"
 
     /** Why it wasn't sent. */
     private fun send(entry: Entry, call: String?): String? {
@@ -342,7 +461,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         val chat = chat
         val agent = "$agent in $chatName"
         fun went(message: String, call: Pair<String, Long>?) {
-            sent = sent + Sent(chat, agent, message, entry.id, isQuestion = false, call = call, byHand = call == null)
+            sent = sent + Sent(chat, agent, message, entry.id, card.isQuestion, call, byHand = call == null)
             refresh()
         }
         fun refused(error: Exception) = reason(error).also { add(Trouble(it)) }
@@ -376,22 +495,30 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     private val isAsking get() = sent.any { it.isQuestion && it.chat === chat &&
         (it.delivery == MobileTalkDelivery.Sending || it.delivery == MobileTalkDelivery.Delivered) }
 
-    private fun carryOut(tool: MobileTalkReply.Tool, call: String) {
+    private fun carryOut(tool: MobileTalkReply.Tool, call: String, askedBy: String?) {
+        val other = askedBy?.takeIf { it != room?.me?.name }
+        val note = if (guests.isEmpty() && other == null) null else other?.let { "$it asked for it. " }.orEmpty() + "Only you can send it."
         when (tool) {
             is MobileTalkReply.Tool.ShowMessage -> {
                 problemWith(tool.text)?.let { return fail(call, it) }
-                show(tool.text.trim(), tool.canvas)
+                show(Card(tool.text.trim(), CardState.Open, tool.canvas, note = note))
                 answer(call, MobileTalkRequest.Outcome.Shown)
             }
             MobileTalkReply.Tool.SendMessage -> {
                 val entry = openEntry ?: return fail(call, "no card")
-                if (newestTurn <= beforeCard) return fail(call, "not confirmed")
+                // It can be anybody's yes.
+                if (needsTap(entry.item as Card)) return fail(call, "only the user’s tap on the card sends it")
+                if (spoken <= beforeCard) return fail(call, "not confirmed")
                 send(entry, call)?.let { fail(call, it) }
             }
             is MobileTalkReply.Tool.AskAgent -> {
                 val question = tool.question.trim()
                 if (isAsking) return fail(call, "still waiting for the first answer")
                 problemWith(question)?.let { return fail(call, it) }
+                if (note != null) {
+                    show(Card(question, CardState.Open, isQuestion = true, note = note))
+                    return answer(call, MobileTalkRequest.Outcome.Shown)
+                }
                 val message = try { chat.send(question) } catch (error: Exception) { return fail(call, reason(error)) }
                 sent = sent + Sent(chat, "$agent in $chatName", message, add(Asked("Asked $agent: “$question”")), isQuestion = true, call = waiting(call))
                 refresh()
@@ -406,6 +533,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                 if (drawing?.first == call) endDrawing { if (!isOver) answer(call, MobileTalkRequest.Outcome.Drew(it.drawn, it.leftOut)) }
                 else answer(call, MobileTalkRequest.Outcome.Drew(0, 0))
             is MobileTalkReply.Tool.SwitchChat -> {
+                if (guestsMayHear) return fail(call, "with other people here, only the user’s hand switches")
                 val others = chats.others
                 val fitting = others.named(tool.chat)
                 when (fitting.size) {
@@ -415,6 +543,8 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                 }
             }
             MobileTalkReply.Tool.HangUp -> {
+                // Nobody else decides that.
+                if (other != null) return fail(call, "only the user can ask for that")
                 answer(call, MobileTalkRequest.Outcome.Leaving)
                 if (leaving == null) leaving = now()
             }
@@ -422,13 +552,16 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         }
     }
 
-    private fun show(text: String, hasCanvas: Boolean) {
+    private fun show(card: Card) {
         // The same words again are still what the user said yes to.
-        if (openCard?.text == text && openCard?.hasCanvas == hasCanvas) return
+        if (openCard == card) return
         openEntry?.let { remove(it.id) }
-        beforeCard = newestTurn
-        add(Card(text, CardState.Open, hasCanvas))
+        beforeCard = spoken
+        add(card)
     }
+
+    /** Only the user's hand sends it, not a word. */
+    private fun needsTap(card: Card) = guests.isNotEmpty() || card.note != null
 
     // Another chat
 
@@ -466,14 +599,16 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                 if (state != State.On || switches != switch) return@launch
                 val reason = (error as? AgentRequestRefused)?.message ?: "${other.chat} couldn’t be opened. Try again."
                 add(Trouble(reason))
-                if (!settle(reason) && byVoice) tell("[${other.chat} couldn’t be opened. This is still about $chatName.] $reason")
+                if (guestsMayHear) {
+                    if (!settle("The chat couldn’t be opened.") && byVoice) tell("[The chat couldn’t be opened. This is still about $chatName.]")
+                } else if (!settle(reason) && byVoice) tell("[${other.chat} couldn’t be opened. This is still about $chatName.] $reason")
                 return@launch
             }
             if (state != State.On || switches != switch) return@launch
             if (opened != null) return@launch use(opened.chat, opened.canvas, byVoice)
             asksFor = other to byVoice
             add(Allow(other.chat))
-            settle("The user has to press Allow for ${other.chat} first. News tells you when they did.")
+            settle("The user has to press Allow for ${named(other.chat, "it")} first. News tells you when they did.")
         }
     }
 
@@ -488,17 +623,19 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     private fun use(chat: MobileTalkChat, canvas: MobileTalkCanvas, byVoice: Boolean) {
         openEntry?.let {
             remove(it.id)
-            add(Trouble("The message for $agent wasn’t sent."))
+            add(Trouble("The ${what(it)} for $agent wasn’t sent."))
         }
         entries = entries.map { (id, item) -> Entry(id, if (item is Card) item.copy(agent = item.agent ?: agent) else item) }
         endDrawing()
+        // The others have the other chat's canvas, and don't get this one's by themselves.
+        drawAlone()
         this.chat = chat
         this.canvas = canvas
         cutOff = drawing?.first
         // Its canvas isn't open yet.
         sees = false
         approvals = chat.approvals
-        beforeCard = newestTurn
+        beforeCard = spoken
         val context = context
         agent = context.agent
         chatName = context.chat
@@ -514,6 +651,9 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
 
     /** Of an agent the discussion may have left. */
     private fun name(item: Sent) = if (item.chat === chat) agent else item.agent
+
+    /** For the voice AI. */
+    private fun named(name: String, other: String) = if (guestsMayHear) other else name
 
     // The canvas
 
@@ -567,15 +707,236 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
 
     private fun tell(text: String) = link.send(MobileTalkRequest.Tell(text))
 
+    /** Guests don't hear of an agent the discussion has left. The panel shows it. */
+    private fun tell(text: String, of: MobileTalkChat) { if (!guestsMayHear || of === chat) tell(text) }
+
     private val failure get() = "[The message couldn’t be sent to $agent.]"
+
+    // People
+
+    /** "Add people": the link, at the end of the panel. The first time it makes the room. */
+    fun addPeople() {
+        if (state != State.On || rooms == null || inviting != null) return
+        isHere()
+        removeInvite()
+        val invite = add(Invite(room?.link))
+        if (room?.link != null) return
+        // Known before it runs: on the main thread that is right away, and it may be over at once.
+        val inviting = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val room = room
+                if (room != null) room.makeLink() else enter(rooms)
+                if (!isOver) showLink()
+            } catch (error: Exception) {
+                remove(invite)
+                if (!isOver) add(Trouble(MobileRoomFailure.words(error)))
+            } finally { inviting = null }
+        }
+        this.inviting = inviting
+        inviting.start()
+    }
+
+    private suspend fun enter(rooms: Rooms) {
+        val room = MobileRoom(rooms.portal, rooms.voice, scope, now, ::send)
+        room.heard = ::happened
+        rooms.voice.spoke = { sounds = it }
+        // The microphone may hear the voice AI too, and its question would then answer itself.
+        rooms.voice.ownSpoke = { hasOwnSound = it && !isSpeaking && sounds.none(room::isVoice) }
+        this.room = room
+        try { room.open() } catch (error: Exception) {
+            this.room = null
+            if (guestsMayHear && !isOver) {
+                guestsMayHear = false
+                share(anyway = true)
+            }
+            throw error
+        }
+    }
+
+    /** The voice AI comes into the room with what it knows by then. */
+    private fun send(room: MobileTalkRequest.Room) {
+        if (!guestsMayHear) {
+            guestsMayHear = true
+            share(anyway = true)
+        }
+        link.send(room)
+    }
+
+    private fun happened(event: MobileRoom.Event) {
+        if (isOver) return
+        when (event) {
+            MobileRoom.Event.Moved -> {
+                isInRoom = true
+                sounds = emptySet()
+                hasOwnSound = false
+                forgetTurns()
+            }
+            MobileRoom.Event.VoiceCame -> forgetTurns()
+            MobileRoom.Event.Hears -> room?.let(::changed)
+            is MobileRoom.Event.Joined -> add(News("${list(event.names)} joined"))
+            is MobileRoom.Event.Left -> add(News("${list(event.names)} left"))
+            is MobileRoom.Event.Trouble -> add(Trouble(event.text))
+            MobileRoom.Event.Canvas ->
+                room?.live?.let { sharing = Sharing.Together(it) } ?: run { if (sharing is Sharing.Together) sharing = Sharing.Alone() }
+            is MobileRoom.Event.Over -> return end(MobileRoomFailure.words(event.why))
+            MobileRoom.Event.People, MobileRoom.Event.NotNow -> Unit
+        }
+        room?.let(::showGuests)
+    }
+
+    private fun showGuests(room: MobileRoom) {
+        val wishes = room.wishes.map { Wish(Person(it.uid, it.name)) }
+        entries = entries.filter { it.item !is Wish || it.item in wishes }
+        for (wish in wishes) if (entries.none { it.item == wish }) add(wish)
+        val there = room.guests.map { Person(it.uid, it.name) }
+        if (there == guests) return
+        guests = there
+        // Alone from now on, or not any more.
+        lastWords = now()
+    }
+
+    // Whom the voice AI hears
+
+    /** A guest, or null for the user. The change takes a few seconds. */
+    fun letHear(guest: Long?) {
+        if (state != State.On || voiceAI != VoiceAI.Here) return
+        isHere()
+        room?.letHear(guest)
+    }
+
+    /** The answer to a guest who asks for it. They may ask again. */
+    fun notNow(guest: Long) = change { room ->
+        room.refuse(guest)
+        null
+    }
+
+    private fun changed(room: MobileRoom) {
+        hears = room.hears.takeIf { it != room.me?.uid }
+        isChanging = room.isChanging
+        if (isChanging || !room.isHere || hears == heardLast) return
+        heardLast = hears
+        // A minute of their own.
+        lastWords = now()
+        lastExchange = now()
+        wasAsked = false
+        // Alone again, that is no news.
+        if (room.guests.isNotEmpty()) add(News("The voice AI hears ${room.guests.find { it.uid == hears }?.name ?: "you"} now"))
+    }
+
+    fun takeOut(id: Long) = change { room ->
+        room.guests.find { it.uid == id }?.let {
+            room.takeOut(it)
+            "You took ${it.name} out"
+        }
+    }
+
+    fun turnLinkOff() = change { room ->
+        room.turnLinkOff()
+        "The link is off. Nobody new can join."
+    }
+
+    private fun change(change: suspend (MobileRoom) -> String?) {
+        val room = room
+        if (room == null || state != State.On) return
+        isHere()
+        scope.launch {
+            val line = try { change(room)?.let(::News) } catch (error: Exception) { Trouble(MobileRoomFailure.words(error)) }
+            if (isOver) return@launch
+            showGuests(room)
+            showLink()
+            if (line != null) add(line)
+        }
+    }
+
+    private val invite get() = entries.find { it.item is Invite }
+    private fun removeInvite() { invite?.let { remove(it.id) } }
+
+    /** The card has the link that works now, if it is there. */
+    private fun showLink() {
+        val entry = invite ?: return
+        val link = room?.link
+        if (link != null) put(entry.id, Invite(link)) else remove(entry.id)
+    }
+
+    private fun list(names: List<String>) =
+        if (names.size < 2) names.firstOrNull().orEmpty() else names.dropLast(1).joinToString(", ") + " and " + names.last()
+
+    // The canvas for everybody
+
+    /** The others see the canvas and draw on it. What is sent to the agent stays the owner's to decide. */
+    fun drawTogether() {
+        val room = room ?: return
+        if (state != State.On || sharing !is Sharing.Alone) return
+        isHere()
+        sharing = Sharing.Starting
+        scope.launch {
+            try { room.drawTogether() } catch (error: Exception) {
+                if (sharing == Sharing.Starting) sharing = Sharing.Alone(if (isOver) null else MobileRoomFailure.words(error))
+            }
+        }
+    }
+
+    /** Takes it back, with everything that is on it. */
+    fun drawAlone() {
+        val room = room ?: return
+        if (state != State.On || sharing != Sharing.Starting && room.live == null) return
+        isHere()
+        sharing = Sharing.Alone()
+        room.drawAlone()
+    }
+
+    // The voice AI goes and comes
+
+    /** Alone, that ends the discussion. With others there, they go on without it. */
+    private fun voiceAILeft(reason: String) {
+        if (!isInRoom || guests.isEmpty()) return end(ending(reason))
+        voiceAI = VoiceAI.Gone(leaving(reason))
+        endDrawing()
+        wasAsked = false
+        lastWords = now()
+        isSpeaking = false
+        leaving = null
+        opening = null
+        heardLast = null
+        room?.voiceLeft()
+        sent = sent.map { it.copy(call = null) }
+    }
+
+    private fun sendAway(reason: String) {
+        voiceAILeft(reason)
+        if (!isOver) link.stop()
+    }
+
+    fun bringVoiceAIBack() {
+        val room = room
+        if (state != State.On || voiceAI !is VoiceAI.Gone || room == null) return
+        voiceAI = VoiceAI.Coming
+        isHere()
+        scope.launch {
+            try {
+                val place = room.voiceComes()
+                if (isOver) return@launch
+                val context = context
+                known = context.about()
+                knows(context.latest)
+                begin(place)
+            } catch (error: Exception) { if (!isOver) voiceAI = VoiceAI.Gone(MobileRoomFailure.words(error)) }
+        }
+    }
+
+    private fun isBack() {
+        voiceAI = VoiceAI.Here
+        forgetTurns()
+        lastWords = now()
+    }
 
     // News from the chat
 
     /** The app calls it when something of the chat has changed, so that the voice AI doesn't wait for the next second. */
     fun refresh() {
         if (state != State.On) return
-        // By the agent's name: from the chat it is about, whether a question was answered, and the last message.
-        val ended = linkedMapOf<String, Triple<Boolean, Boolean, String>>()
+        // By the agent's name: its chat, whether a question was answered, and the last message.
+        val ended = linkedMapOf<String, Triple<MobileTalkChat, Boolean, String>>()
         for (item in sent) {
             val delivery = item.chat.delivery(item.message)
             val agent = name(item)
@@ -585,24 +946,24 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                 MobileTalkDelivery.Sending -> mark(item, CardState.Sending)
                 is MobileTalkDelivery.Failed -> {
                     mark(item, CardState.Failed(delivery.reason))
-                    if (call != null) fail(call.first, delivery.reason) else tell("[The message couldn’t be sent to $agent.] ${delivery.reason}")
+                    if (call != null) fail(call.first, delivery.reason) else tell("[The message couldn’t be sent to $agent.] ${delivery.reason}", item.chat)
                     call = null
                 }
                 MobileTalkDelivery.Withdrawn -> {
                     remove(item.entry)
-                    if (call != null) fail(call.first, "The user cancelled it.") else tell("[The user cancelled the message to $agent.]")
+                    if (call != null) fail(call.first, "The user cancelled it.") else tell("[The user cancelled the message to $agent.]", item.chat)
                 }
                 MobileTalkDelivery.Delivered, is MobileTalkDelivery.Done -> {
                     if (item.delivery != MobileTalkDelivery.Delivered) {
                         mark(item, CardState.Sent)
                         if (call != null) answer(call.first, if (item.isQuestion) MobileTalkRequest.Outcome.Asked else MobileTalkRequest.Outcome.Sent)
                         else tell(if (item.byHand && item.delivery == MobileTalkDelivery.Sending) "[The user pressed Send. $agent has the message.]"
-                            else "[$agent has the message now.]")
+                            else "[$agent has the message now.]", item.chat)
                         call = null
                     }
                     if (delivery is MobileTalkDelivery.Done) {
                         val earlier = ended.remove(agent)
-                        ended[agent] = Triple(item.chat === chat, item.isQuestion || earlier?.second == true, delivery.last)
+                        ended[agent] = Triple(item.chat, item.isQuestion || earlier?.second == true, delivery.last)
                         val line = MobileTalkContext.line(delivery.last, 160)
                         add(News(when {
                             !item.isQuestion -> "$agent finished"
@@ -616,9 +977,9 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
             else replace(item.copy(call = call, delivery = delivery))
         }
         for ((agent, end) in ended) {
-            val (isCurrent, question, last) = end
-            if (isCurrent) share()
-            tell("[$agent ${if (question) "answered" else "finished"}] ${last.first(MOST_TOLD)}")
+            val (of, question, last) = end
+            if (of === chat) share()
+            tell("[$agent ${if (question) "answered" else "finished"}] ${last.first(MOST_TOLD)}", of)
         }
         val waiting = chat.approvals
         if (!approvals.containsAll(waiting)) tell("[$agent waits for an approval on the card.]")
@@ -634,19 +995,25 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
     }
 
     /** What the voice AI knows, again, once the chat has something new and no turn runs. */
-    private fun share() {
-        if (!chat.hasNews) return
+    private fun share(anyway: Boolean = false) {
+        if (!anyway && !chat.hasNews) return
         val context = context
         val about = context.about()
         if (about == known) return
         known = about
-        val switched = entries.lastOrNull { it.item is Switched }
-        if (switched != null) put(switched.id, Switched(chatName, agent, context.latest)) else knownUpTo = context.latest
+        knows(context.latest)
         link.send(MobileTalkRequest.Context(about, sees))
     }
 
-    /** The chat as it is now, with those the user can switch to. */
-    private val context get() = chat.context.copy(others = chats.others.lines, earlier = remembered)
+    private fun knows(upTo: Long?) {
+        val switched = entries.lastOrNull { it.item is Switched }
+        if (switched != null) put(switched.id, Switched(chatName, agent, upTo)) else knownUpTo = upTo
+    }
+
+    /** The chat as it is now, with those the user can switch to. In a room without the names that are only for the user. */
+    private val context get() = chat.context.copy(earlier = remembered).let {
+        if (guestsMayHear) it.copy(repo = null, host = null) else it.copy(others = chats.others.lines)
+    }
 
     /** What the panel shows of it, as `talk-state.json`, `talk-canvas.json` and `talk-switch.json` in the shared tests
      * have it. */
@@ -660,10 +1027,24 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
         startedAt?.let { put("startedAt", it) }
         knownUpTo?.let { put("knownUpTo", it) }
         if (remembered.isNotEmpty()) put("remembers", remembered.size)
+        put("people", guests.map { mapOf("id" to it.id, "name" to it.name) })
+        put("inRoom", isInRoom)
+        hears?.let { put("hears", it) }
+        if (isChanging) put("changing", true)
+        put("voiceAI", when (voiceAI) { VoiceAI.Here -> "here"; VoiceAI.Coming -> "coming"; is VoiceAI.Gone -> "gone" })
+        (voiceAI as? VoiceAI.Gone)?.let { put("voiceAIWhy", it.why) }
+        when (val sharing = sharing) {
+            is Sharing.Alone -> sharing.why?.let { put("canvas", mapOf("state" to "alone", "why" to it)) }
+            Sharing.Starting -> put("canvas", mapOf("state" to "starting"))
+            is Sharing.Together -> put("canvas", mapOf("state" to "together", "place" to sharing.place.presentation))
+        }
         put("entries", this@MobileTalk.entries.map { (id, item) ->
             when (item) {
                 is User -> mapOf("id" to id, "kind" to "user", "text" to item.text)
                 is Voice -> mapOf("id" to id, "kind" to "voice", "text" to item.text)
+                is Guest -> mapOf("id" to id, "kind" to "guest", "name" to item.name, "text" to item.text)
+                is Invite -> mapOf("id" to id, "kind" to "invite") + (item.link?.let { mapOf("link" to it) } ?: emptyMap())
+                is Wish -> mapOf("id" to id, "kind" to "wish", "person" to item.guest.id, "name" to item.guest.name)
                 is Asked -> mapOf("id" to id, "kind" to "asked", "text" to item.text)
                 is News -> mapOf("id" to id, "kind" to "news", "text" to item.text)
                 is Trouble -> mapOf("id" to id, "kind" to "trouble", "text" to item.text)
@@ -679,7 +1060,7 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
                     CardState.Sending -> mapOf("state" to "sending")
                     CardState.Sent -> mapOf("state" to "sent")
                     is CardState.Failed -> mapOf("state" to "failed", "problem" to state.problem)
-                }
+                } + (item.note?.let { mapOf("note" to it) } ?: emptyMap())
             }
         })
     }
@@ -718,6 +1099,15 @@ internal class MobileTalk(private var chat: MobileTalkChat, private var canvas: 
             "replaced" -> "Another discussion started on your account, so this one ended."
             "lost" -> "The connection to your Station was lost."
             else -> "The voice AI left the discussion."
+        }
+
+        /** The same for the voice AI alone. */
+        private fun leaving(reason: String) = when (reason) {
+            "quiet" -> "The voice AI left because it was quiet."
+            "time_limit" -> "The voice AI left after 30 minutes."
+            "replaced" -> "The voice AI left: another discussion started on your account."
+            "lost" -> "The voice AI left: the connection to your Station was lost."
+            else -> "The voice AI left."
         }
 
         fun problem(code: String) = when (code) {

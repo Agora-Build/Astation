@@ -190,8 +190,9 @@ class ListeningRow extends StatelessWidget {
 
 /// Minutes and seconds since then.
 class RunningClock extends StatefulWidget {
-  const RunningClock(this.since, {super.key});
+  const RunningClock(this.since, {super.key, this.before = ''});
   final DateTime since;
+  final String before;
   @override
   State<RunningClock> createState() => _ClockState();
 }
@@ -218,7 +219,7 @@ class _ClockState extends State<RunningClock> {
   Widget build(BuildContext context) {
     final seconds = DateTime.now().difference(widget.since).inSeconds;
     return Text(
-      '${seconds ~/ 60}:${'${seconds % 60}'.padLeft(2, '0')}',
+      '${widget.before}${seconds ~/ 60}:${'${seconds % 60}'.padLeft(2, '0')}',
       style: const TextStyle(
         fontSize: 12.5,
         color: AppColors.muted,

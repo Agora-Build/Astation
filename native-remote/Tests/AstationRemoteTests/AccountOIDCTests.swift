@@ -186,7 +186,7 @@ final class AccountOIDCTests: XCTestCase {
 
     private func portalFixture(_ origin: String = "https://portal.example") throws -> AccountFixture {
         try AccountFixture(resource: origin, requiredScope: "integrations:read",
-            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"])
+            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates", "stoa:rooms"])
     }
 
     private func station(_ f: AccountFixture, origin: String = "https://station.example:8443") throws -> AccountOIDCConfiguration {
@@ -216,7 +216,7 @@ final class AccountOIDCTests: XCTestCase {
                 let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
                 func values(_ key: String) -> [String] { items.filter { $0.name == key }.compactMap(\.value) }
                 XCTAssertEqual(values("resource"), [portalOrigin, stationOrigin])
-                XCTAssertEqual(values("scope"), ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates astation.remote"])
+                XCTAssertEqual(values("scope"), ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates stoa:rooms astation.remote"])
                 XCTAssertEqual(values("prompt"), [prompt])
                 XCTAssertEqual(values("state"), [f.attempt.state])
                 XCTAssertEqual(values("nonce"), [f.attempt.nonce])
@@ -412,7 +412,7 @@ final class AccountOIDCTests: XCTestCase {
 
     private func phoneFixture() throws -> AccountFixture {
         let f = try AccountFixture(resource: "https://portal.example", requiredScope: "integrations:read",
-            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"], clientID: "astation-ios")
+            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates", "stoa:rooms"], clientID: "astation-ios")
         XCTAssertEqual(f.config, try .portal(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource))
         return f
     }
@@ -424,7 +424,7 @@ final class AccountOIDCTests: XCTestCase {
         let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertEqual(items.filter { $0.name == "resource" }.map(\.value), [f.config.resource, selected.resource])
         XCTAssertEqual(items.filter { $0.name == "scope" }.map(\.value),
-            ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates astation.remote"])
+            ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates stoa:rooms astation.remote"])
 
         try await groupedResponse(f, selected)
         let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: redirect, station: selected)
@@ -438,7 +438,8 @@ final class AccountOIDCTests: XCTestCase {
 
         // Part of the permissions is not the grant: the sign-in is refused, not saved with less.
         for scope in ["integrations:read integrations:approve", "agora:projects agora:certificates",
-                      "integrations:read integrations:approve agora:projects agora:certificates astation.remote"] {
+                      "integrations:read integrations:approve agora:projects agora:certificates",
+                      "integrations:read integrations:approve agora:projects agora:certificates stoa:rooms astation.remote"] {
             try await groupedResponse(f, selected, portalClaims: ["scope": scope])
             do {
                 _ = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: redirect, station: selected)
@@ -984,5 +985,25 @@ final class AccountOIDCTests: XCTestCase {
         do { _ = try await restarted.validToken(); XCTFail("Consumed refresh credential replayed") }
         catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
         let requests = await f.http.count("/token"); XCTAssertEqual(requests, 2)
+    }
+
+    @MainActor
+    func testASavedSignInComesBackOnceTheAccountServiceAnswers() async throws {
+        var tries = 0
+        let back = try await onceReached(every: .milliseconds(1), wanted: { true }, free: { true }) {
+            tries += 1
+            if tries < 3 { throw AccountLoginError.unavailable }
+        }
+        XCTAssertTrue(back)
+        XCTAssertEqual(tries, 3)
+        do {
+            _ = try await onceReached(every: .milliseconds(1), wanted: { true }, free: { true }) { tries += 1; throw AccountLoginError.signInRequired }
+            XCTFail("a refused sign-in was tried again")
+        } catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
+        XCTAssertEqual(tries, 4)
+        var looks = 0
+        let wanted = try await onceReached(every: .milliseconds(1), wanted: { looks += 1; return looks < 4 }, free: { false }) { tries += 1 }
+        XCTAssertFalse(wanted, "somebody signed in")
+        XCTAssertEqual(tries, 4, "and nothing was tried while they did")
     }
 }

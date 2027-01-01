@@ -87,6 +87,27 @@ final class CanvasSheetTests: XCTestCase {
         check(try JSONSerialization.jsonObject(with: Data(sheet.list(for: .voice).utf8)), voice["listForTheVoice"], "the voice's list")
     }
 
+    func testEverybodyInASession() throws {
+        let people = try list("people")
+        XCTAssertEqual(people.count, 8)
+        for one in people {
+            var sheet = try sheet(one["start"])
+            let by = CanvasThing.Maker(rawValue: try XCTUnwrap(one["by"] as? String)), name = try XCTUnwrap(one["about"] as? String)
+            let taken = sheet.draw(try XCTUnwrap(one["changes"] as? [Any]), by: by, at: 5)
+            XCTAssertEqual(taken.compactMap { $0["id"] as? String }, one["taken"] as? [String], name)
+            for index in sheet.things.indices { sheet.things[index].at = nil }
+            check(try sheet.things.map(json), one["after"], name)
+        }
+    }
+
+    func testAGuestsThings() throws {
+        var sheet = try sheet([])
+        XCTAssertEqual(sheet.draw([["do": "add", "id": "1301-a", "kind": "words", "x": 1, "y": 1, "words": "Hi"], "no change"], by: .guest(1301), at: 5).count, 1)
+        XCTAssertEqual(sheet["1301-a"]?.shownInk, .black)
+        XCTAssertTrue(sheet.list.contains(#""by":"a guest"}"#), sheet.list)
+        XCTAssertTrue(sheet.draw([["do": "add", "id": "1301-b", "kind": "words", "x": 1, "y": 1, "words": "Hi"]], by: .voice, at: 5).isEmpty)
+    }
+
     func testMovingResizingFindingAndRemoving() throws {
         let sheet = try sheet(Self.cases["things"])
         for move in try list("moves") {

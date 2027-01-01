@@ -12,6 +12,8 @@ import 'controller.dart';
 import 'line_icon.dart';
 import 'models.dart';
 import 'note.dart';
+import 'session.dart';
+import 'shared_canvas.dart';
 import 'talk.dart';
 import 'theme.dart';
 
@@ -40,10 +42,15 @@ Future<void> showCanvas(
   }
 }
 
+/// Without what the phone covers, also where that is kept clear of already.
+Size roomOnScreen(BuildContext context) =>
+    MediaQueryData.fromView(View.of(context)).viewPadding
+        .deflateSize(MediaQuery.sizeOf(context));
+
 /// The paper's height when a canvas is opened in a discussion, in its units.
 double paperHeight(BuildContext context) {
   final screen = MediaQuery.sizeOf(context);
-  final room = MediaQuery.paddingOf(context).deflateSize(screen);
+  final room = roomOnScreen(context);
   final words = MediaQuery.textScalerOf(context).scale(15) * _wordsLine + 20;
   final bottom = 17 + math.max(40, words), bar = TalkBar.height(context) + 1;
   return 1000 *
@@ -73,6 +80,7 @@ final _emojis =
             '📦 📁 ⚙️ 🔧 🔔 ✉️ 💬 👤 👥 🤖 ⏰ 📅 💰 🎯')
         .split(' ');
 
+const _pens = [Ink.black, Ink.red, Ink.blue, Ink.green];
 const _widths = [
   (LineWidth.thin, 'Thin', 1.2),
   (LineWidth.medium, 'Medium', 2.6),
@@ -91,30 +99,31 @@ const _forms = [
   (ArrowForm.circular, 'Circular Arrow', CanvasIcons.circular),
 ];
 
-class _CanvasPage extends StatefulWidget {
-  const _CanvasPage(this.controller, this.target, this.agent);
-  final WorkspaceController controller;
-  final AgentTarget target;
-  final String agent;
+/// A canvas with its tools: a chat's page, or a part of a session's.
+abstract class _CanvasState<W extends StatefulWidget> extends State<W> {
+  ChatCanvas get _canvas;
 
-  @override
-  State<_CanvasPage> createState() => _CanvasPageState();
-}
+  /// What everybody draws with, and the others who do.
+  SharedCanvas get _shared;
+  List<CanvasPerson> get _people;
 
-class _CanvasPageState extends State<_CanvasPage> {
-  // Notes drop in under this row.
-  final _title = GlobalKey();
-  final _sheet = GlobalKey(), _bottom = GlobalKey();
-  final _words = TextEditingController(), _text = TextEditingController();
+  /// Nothing can be drawn now.
+  bool get _rests => _canvas.isWaiting;
+
+  /// What comes first is drawn in it.
+  Ink get _own => Ink.black;
+
+  final _sheet = GlobalKey();
+  final _text = TextEditingController();
   final _typingFocus = FocusNode();
-  late final ChatCanvas _canvas;
-  late final FinishedThings _finished;
+  late final _finished = FinishedThings(_canvas);
   late final AppLifecycleListener _app;
   Size _paper = Size.zero, _room = Size.zero;
 
   // What the next thing gets.
   var _tool = _Tool.pen;
-  var _ink = Ink.black, _wide = LineWidth.medium, _dash = LineStyle.solid;
+  late var _ink = _own;
+  var _wide = LineWidth.medium, _dash = LineStyle.solid;
 
   String? _selectedId;
   _Popup? _popup;
@@ -141,19 +150,11 @@ class _CanvasPageState extends State<_CanvasPage> {
   /// Where a finger is down on a tool that can be dragged onto the paper.
   ({int finger, Offset at})? _lift;
 
-  /// Whether the discussion, its small bar when it isn't about this chat, and
-  /// the line about an AI's things show. They don't come or go under a finger:
-  /// the paper would move.
-  bool _talkLine = false, _talkPill = false, _artistLine = false;
-
   /// Android took the last finger, which it does for its back swipe.
   bool _taken = false;
-  bool _sending = false;
 
   /// How the phone was held before the button turned the canvas.
   Orientation? _turnedFrom;
-
-  WorkspaceController get _controller => widget.controller;
 
   /// A point of the screen in the paper's units.
   double get _unit => 1000 / _paper.width;
@@ -164,11 +165,7 @@ class _CanvasPageState extends State<_CanvasPage> {
   @override
   void initState() {
     super.initState();
-    _canvas = _controller.earlier.canvas(widget.target);
-    _finished = FinishedThings(_canvas);
     _canvas.watchers.add(_watches);
-    _controller.addListener(_closeWithChat);
-    _controller.talk.usesCanvas(widget.target);
     // The system may have thrown the picture away meanwhile.
     _app = AppLifecycleListener(
       onResume: () => setState(() => _finished.drop()),
@@ -178,10 +175,8 @@ class _CanvasPageState extends State<_CanvasPage> {
   @override
   void dispose() {
     _canvas.watchers.remove(_watches);
-    _controller.removeListener(_closeWithChat);
     _app.dispose();
     if (_turnedFrom != null) unawaited(_turnBack());
-    _words.dispose();
     _text.dispose();
     _typingFocus.dispose();
     _finished.drop();
@@ -213,20 +208,19 @@ class _CanvasPageState extends State<_CanvasPage> {
     await SystemChrome.setPreferredOrientations(const []);
   }
 
-  void _closeWithChat() {
-    if (_controller.selected != widget.target) _close();
-  }
-
-  void _close() {
-    _finish();
-    _typed();
-    if (ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
+  /// The phone's way back: what stands over the paper goes first.
+  void _back(VoidCallback leave) {
+    if (_finger != null) return;
+    if (_typing != null) return _typed();
+    if (_popup != null) return setState(() => _popup = null);
+    if (!_taken) return leave();
+    _taken = false;
   }
 
   // A finger on the paper.
 
   void _start(PointerDownEvent event) {
-    if (_finger != null || _sending) return;
+    if (_finger != null || _rests) return;
     _canvas.showAll();
     FocusManager.instance.primaryFocus?.unfocus();
     // The paper moves when the keyboard goes.
@@ -301,6 +295,12 @@ class _CanvasPageState extends State<_CanvasPage> {
     if (_doing == _Doing.moving && twice && was != null) _type(was);
   }
 
+  /// What is drawn and typed so far is on the canvas.
+  void _putDown() {
+    _finish();
+    _typed();
+  }
+
   /// What the finger did so far stays.
   void _finish({bool keep = true}) {
     if (_finger == null) return;
@@ -344,7 +344,7 @@ class _CanvasPageState extends State<_CanvasPage> {
     _grip = selected == null ? null : _gripAt(selected, at);
     final hit = _grip != null
         ? selected
-        : _canvas.at(at, math.max(16, 14 * _unit));
+        : _canvas.at(at, math.max(16, 14 * _unit), among: _canvas.mayChange);
     _was = hit;
     _twice =
         hit != null &&
@@ -498,7 +498,7 @@ class _CanvasPageState extends State<_CanvasPage> {
   /// A tool that can be dragged onto the paper.
   Widget _source(Object what, Widget button) => Listener(
     onPointerDown: (event) {
-      if (_finger == null && !_sending) {
+      if (_finger == null && !_rests) {
         _lift = (finger: event.pointer, at: event.position);
       }
     },
@@ -628,202 +628,10 @@ class _CanvasPageState extends State<_CanvasPage> {
     );
   }
 
-  Future<void> _send() async {
-    setState(() {
-      _sending = true;
-      _popup = null;
-    });
-    final sent = await _controller.sendCanvas(widget.target);
-    if (!mounted) return;
-    setState(() => _sending = false);
-    if (sent) return _close();
-    final why =
-        _controller.error ?? _controller.fileNotes(widget.target).firstOrNull;
-    if (why == null) return;
-    showNote(context, why, problem: true, below: _title);
-    _controller.clearError();
-  }
+  // Its parts.
 
-  // The page.
-
-  @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
-    final turned = screen.width > screen.height;
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (closed, _) {
-        if (closed || _finger != null) return;
-        if (_typing != null) return _typed();
-        if (_popup != null) return setState(() => _popup = null);
-        if (!_taken) return _close();
-        _taken = false;
-      },
-      child: Scaffold(
-        backgroundColor: AppColors.surface,
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, space) => ListenableBuilder(
-              listenable: Listenable.merge([
-                _controller,
-                _controller.talk.running,
-                _controller.talk.small,
-                _canvas,
-              ]),
-              builder: (context, _) {
-                if (_finger == null) {
-                  _talkLine =
-                      _controller.talk.isAbout(widget.target) &&
-                      !_controller.talk.hidden;
-                  _talkPill = !_talkLine && _controller.talk.small.value;
-                  _artistLine =
-                      _canvas.isAgentDrawing ||
-                      _canvas.isVoiceDrawing ||
-                      _canvas.artist != null;
-                }
-                return Listener(
-                  // The owner is there, also when it is quiet.
-                  onPointerDown: (_) =>
-                      _controller.talk.usesCanvas(widget.target),
-                  child: turned
-                      ? _turned(space, keyboard)
-                      : _upright(space, keyboard),
-                );
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _upright(BoxConstraints space, bool keyboard) {
-    // The keyboard then leaves room only for the words.
-    final small =
-        keyboard &&
-        space.maxHeight < 200 + MediaQuery.textScalerOf(context).scale(100);
-    final tool = Size(((space.maxWidth - 8) / 8).clamp(30, 44), 44);
-    // An arrow has 13 tools. Where they don't fit they are to be scrolled.
-    final narrow = space.maxWidth / 13;
-    final second = _selected?.kind == ThingKind.arrow && narrow >= 30
-        ? Size(math.min(44, narrow), 44)
-        : tool;
-    return Column(
-      children: [
-        Expanded(
-          child: _withPopup(
-            Column(
-              children: [
-                if (!small) ...[_bar(), const Divider(height: 1), ..._lines()],
-                Expanded(child: _board(keyboard)),
-              ],
-            ),
-          ),
-        ),
-        if (!small && _typing == null) ...[
-          const Divider(height: 1),
-          const SizedBox(height: 2),
-          _row(_firstTools(tool)),
-          Row(
-            children: [
-              Expanded(child: _row(_secondTools(second))),
-              ?_delete(second),
-            ],
-          ),
-        ],
-        _bottomLine(space.maxWidth / 2),
-      ],
-    );
-  }
-
-  /// In the middle, or to be scrolled when there are too many.
-  Widget _row(List<Widget> tools) => Center(
-    heightFactor: 1,
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(children: tools),
-    ),
-  );
-
-  /// On its side the phone is wide and low: the tools stand beside the paper.
-  Widget _turned(BoxConstraints space, bool keyboard) {
-    // Over the keyboard there may be room only for the words.
-    final small =
-        keyboard &&
-        space.maxHeight < 100 + MediaQuery.textScalerOf(context).scale(60);
-    return Column(
-      children: [
-        Expanded(
-          child: _withPopup(
-            right: _turnedTools,
-            Row(
-              children: [
-                SizedBox(
-                  width: 52,
-                  child: Column(
-                    key: _title,
-                    children: [
-                      if (!small) _closeButton(),
-                      const Spacer(),
-                      if (!keyboard) ..._steps(),
-                    ],
-                  ),
-                ),
-                const VerticalDivider(width: 1),
-                Expanded(
-                  child: Column(
-                    children: [
-                      if (!keyboard) ..._lines(),
-                      Expanded(child: _board(keyboard)),
-                    ],
-                  ),
-                ),
-                const VerticalDivider(width: 1),
-                SizedBox(
-                  width: _turnedTools,
-                  child: _typing != null || small
-                      ? null
-                      : LayoutBuilder(
-                          builder: (context, space) {
-                            // All seven rows show where there is room. Of more
-                            // a part shows, so that one scrolls.
-                            final rows = _choosing ? 7.6 : 7;
-                            final tool = Size(
-                              _turnedTools / 2 - 2,
-                              (space.maxHeight / rows).clamp(33, 44),
-                            );
-                            return Column(
-                              children: [
-                                Expanded(
-                                  child: Center(
-                                    child: SingleChildScrollView(
-                                      child: Wrap(
-                                        alignment: WrapAlignment.center,
-                                        children: [
-                                          ..._firstTools(tool),
-                                          ..._secondTools(tool),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                ?_delete(tool),
-                              ],
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const Divider(height: 1),
-        _bottomLine(space.maxWidth / 2),
-      ],
-    );
-  }
-
+  /// The [page] with what stands over it. Its tools are [right] of it, or under
+  /// it.
   Widget _withPopup(Widget page, {double right = 0}) => Stack(
     children: [
       page,
@@ -859,16 +667,13 @@ class _CanvasPageState extends State<_CanvasPage> {
     ],
   );
 
-  Widget _closeButton() =>
-      _button('Close', const Icon(Icons.close_rounded, size: 20), _close);
-
   /// Not under a finger that does something. A button looks the same meanwhile.
   VoidCallback _alone(VoidCallback act) => () {
     if (_finger == null) act();
   };
 
   List<Widget> _steps() {
-    final free = !_sending && _typing == null;
+    final free = !_rests && _typing == null;
     return [
       _button('Turn the canvas', _icon(LineIcon.turn), _alone(_turn)),
       _button(
@@ -884,26 +689,6 @@ class _CanvasPageState extends State<_CanvasPage> {
     ];
   }
 
-  Widget _bar() => Padding(
-    key: _title,
-    padding: const EdgeInsets.symmetric(horizontal: 4),
-    child: Row(
-      children: [
-        _closeButton(),
-        const Expanded(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              'Canvas',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-        ..._steps(),
-      ],
-    ),
-  );
-
   static Widget _icon(Path Function() path) =>
       CustomPaint(size: const Size.square(20), painter: LineIcon(path));
 
@@ -915,76 +700,6 @@ class _CanvasPageState extends State<_CanvasPage> {
         disabledColor: AppColors.ink.withValues(alpha: .3),
         icon: icon,
       );
-
-  /// Over the paper.
-  List<Widget> _lines() => [
-    if (_talkLine) ...[TalkBar(_controller.talk), const Divider(height: 1)],
-    if (_talkPill)
-      SizedBox(height: TalkPill.height(context), child: TalkPill(_controller)),
-    if (_artistLine) ...[_artistsLine(), const Divider(height: 1)],
-  ];
-
-  /// What the AI drew that drew last, and that it can be taken back.
-  Widget _artistsLine() {
-    final drawing = _canvas.isVoiceDrawing || _canvas.isAgentDrawing;
-    final artist = _canvas.isVoiceDrawing
-        ? Author.voice
-        : _canvas.isAgentDrawing
-        ? Author.agent
-        : _canvas.artist;
-    final who = artist == Author.voice ? voiceAI : widget.agent;
-    return SizedBox(
-      height: 40,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.sage,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  BeatingDot(beating: drawing),
-                  const SizedBox(width: 6),
-                  Text(
-                    drawing
-                        ? '$who is drawing'
-                        : drew(who, (
-                            things: artist == null
-                                ? 0
-                                : _canvas.drawnBy(artist),
-                            out: 0,
-                          )),
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-            if (!drawing)
-              TextButton(
-                onPressed: _sending || artist == null
-                    ? null
-                    : _alone(() => _canvas.takeBack(artist)),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontFamily: 'PlexSans',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                child: const Text('Take Back'),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 
   Widget _board(bool keyboard) => LayoutBuilder(
     builder: (context, space) {
@@ -1018,6 +733,16 @@ class _CanvasPageState extends State<_CanvasPage> {
   void _fit(Size room, bool keyboard) {
     if (_finger != null && room == _room) return;
     _room = room;
+    if (_canvas.isShared) {
+      // For all others it has the same height, whatever room there is here.
+      final height = _canvas.height / 1000;
+      final wide = math.min(room.width, room.height / height);
+      // The keyboard covers it only for a while.
+      if (!keyboard || _paper.width > room.width) {
+        _paper = Size(wide, wide * height);
+      }
+      return;
+    }
     // The keyboard covers it only for a while.
     if (keyboard && !_paper.isEmpty) {
       if (_paper.width > room.width) _paper *= room.width / _paper.width;
@@ -1054,7 +779,7 @@ class _CanvasPageState extends State<_CanvasPage> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (_canvas.isEmpty && _canvas.held == null)
+            if (_canvas.isEmpty && _canvas.held == null && !_canvas.isWaiting)
               const Center(
                 child: Text(
                   'Draw here',
@@ -1073,6 +798,8 @@ class _CanvasPageState extends State<_CanvasPage> {
                 ),
               ),
             ),
+            if (_shared.canvas == _canvas)
+              CanvasNames(_people, _shared, _canvas),
           ],
         ),
       ),
@@ -1080,6 +807,69 @@ class _CanvasPageState extends State<_CanvasPage> {
   );
 
   // The tools.
+
+  /// How many there are in the first row, and rows of two beside the paper.
+  int get _across => 8;
+  int get _down => 7;
+
+  /// Under the paper, which is [wide].
+  Widget _toolRows(double wide) {
+    final tool = Size(((wide - 8) / 8).clamp(30, 44), 44);
+    // An arrow has 13 tools. Where they don't fit they are to be scrolled.
+    final narrow = wide / 13;
+    final second = _selected?.kind == ThingKind.arrow && narrow >= 30
+        ? Size(math.min(44, narrow), 44)
+        : tool;
+    return Column(
+      children: [
+        const SizedBox(height: 2),
+        _row(_firstTools(Size(((wide - 8) / _across).clamp(30, 44), 44))),
+        Row(
+          children: [
+            Expanded(child: _row(_secondTools(second))),
+            ?_delete(second),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// In the middle, or to be scrolled when there are too many.
+  Widget _row(List<Widget> tools) => Center(
+    heightFactor: 1,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(children: tools),
+    ),
+  );
+
+  /// Beside the paper, [_turnedTools] wide.
+  Widget _toolColumn() => LayoutBuilder(
+    builder: (context, space) {
+      // All rows show where there is room. Of more a part shows, so that one
+      // scrolls.
+      final rows = _choosing ? _down + .6 : _down;
+      final tool = Size(
+        _turnedTools / 2 - 2,
+        (space.maxHeight / rows).clamp(33, 44),
+      );
+      return Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [..._firstTools(tool), ..._secondTools(tool)],
+                ),
+              ),
+            ),
+          ),
+          ?_delete(tool),
+        ],
+      );
+    },
+  );
 
   List<Widget> _firstTools(Size size) {
     final selected = _selected;
@@ -1096,15 +886,10 @@ class _CanvasPageState extends State<_CanvasPage> {
         () => choose(_Tool.select),
         selected: _tool == _Tool.select,
       ),
-      for (final (pen, label) in const [
-        (Ink.black, 'Black pen'),
-        (Ink.red, 'Red pen'),
-        (Ink.blue, 'Blue pen'),
-        (Ink.green, 'Green pen'),
-      ])
+      for (final pen in [if (!_pens.contains(_own)) _own, ..._pens])
         _toolButton(
           size,
-          label,
+          '${pen.name[0].toUpperCase()}${pen.name.substring(1)} pen',
           Container(
             width: 20,
             height: 20,
@@ -1135,12 +920,13 @@ class _CanvasPageState extends State<_CanvasPage> {
         () => choose(_Tool.eraser),
         selected: _tool == _Tool.eraser,
       ),
-      _toolButton(
-        size,
-        'Clear',
-        const Icon(Icons.delete_outline_rounded, size: 20),
-        _canvas.isEmpty || _sending ? null : _alone(_canvas.clear),
-      ),
+      if (_canvas.me == Author.owner)
+        _toolButton(
+          size,
+          'Clear',
+          const Icon(Icons.delete_outline_rounded, size: 20),
+          _canvas.isEmpty ? null : _alone(_canvas.clear),
+        ),
     ];
   }
 
@@ -1257,7 +1043,7 @@ class _CanvasPageState extends State<_CanvasPage> {
   }) => IconButton(
     tooltip: label,
     isSelected: selected,
-    onPressed: _sending ? null : onPressed,
+    onPressed: _rests ? null : onPressed,
     style: IconButton.styleFrom(
       foregroundColor: AppColors.ink,
       disabledForegroundColor: AppColors.ink.withValues(alpha: .3),
@@ -1375,15 +1161,6 @@ class _CanvasPageState extends State<_CanvasPage> {
     ),
   );
 
-  // The line at the bottom.
-
-  /// The words for the agent, or those of the thing that is typed into. It stays
-  /// the same when the phone is turned.
-  Widget _bottomLine(double half) => KeyedSubtree(
-    key: _bottom,
-    child: _typing == null ? _wordsAndSend(half) : _typingLine(half),
-  );
-
   Widget _typingLine(double half) => _field(
     key: const ValueKey('typing'),
     field: TextField(
@@ -1402,6 +1179,377 @@ class _CanvasPageState extends State<_CanvasPage> {
     button: 'Done',
     half: half,
     onPressed: _typed,
+  );
+
+  InputDecoration _decoration(String hint) {
+    OutlineInputBorder border(Color color) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(20),
+      borderSide: BorderSide(color: color),
+    );
+    return InputDecoration(
+      hintText: hint,
+      hintMaxLines: 1,
+      counterText: '',
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      enabledBorder: border(AppColors.line),
+      focusedBorder: border(AppColors.deep),
+    );
+  }
+
+  Widget _field({
+    required Key key,
+    required Widget field,
+    required String button,
+    required double half,
+    required VoidCallback? onPressed,
+  }) => Padding(
+    key: key,
+    padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+    child: Row(
+      children: [
+        Expanded(child: field),
+        const SizedBox(width: 8),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: half),
+          child: FilledButton(
+            onPressed: onPressed,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: const StadiumBorder(),
+              textStyle: const TextStyle(fontFamily: 'PlexSans', fontSize: 15),
+            ),
+            child: FittedBox(fit: BoxFit.scaleDown, child: Text(button)),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _CanvasPage extends StatefulWidget {
+  const _CanvasPage(this.controller, this.target, this.agent);
+  final WorkspaceController controller;
+  final AgentTarget target;
+  final String agent;
+
+  @override
+  State<_CanvasPage> createState() => _CanvasPageState();
+}
+
+class _CanvasPageState extends _CanvasState<_CanvasPage> {
+  // Notes drop in under this row.
+  final _title = GlobalKey(), _bottom = GlobalKey();
+  final _words = TextEditingController();
+
+  /// Whether the discussion, its small bar when it isn't about this chat, its
+  /// people, and the line about an AI's things show. They don't come or go under
+  /// a finger: the paper would move.
+  bool _talkLine = false, _talkPill = false, _peopleLine = false;
+  bool _artistLine = false;
+  bool _sending = false;
+
+  WorkspaceController get _controller => widget.controller;
+  @override
+  late final _canvas = _controller.earlier.canvas(widget.target);
+  @override
+  SharedCanvas get _shared => _controller.talk.shared;
+  @override
+  bool get _rests => _sending || super._rests;
+  @override
+  List<CanvasPerson> get _people => [
+    for (final (:id, :name)
+        in _controller.talk.state?.people ?? const <TalkGuest>[])
+      (name: name, by: Author.guest(id)),
+    (name: 'Voice AI', by: Author.voice),
+    (name: widget.agent, by: Author.agent),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_closeWithChat);
+    _controller.talk.usesCanvas(widget.target);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_closeWithChat);
+    _words.dispose();
+    super.dispose();
+  }
+
+  void _closeWithChat() {
+    if (_controller.selected != widget.target) _close();
+  }
+
+  void _close() {
+    _putDown();
+    if (ModalRoute.isCurrentOf(context) == true) Navigator.pop(context);
+  }
+
+  Future<void> _send() async {
+    setState(() {
+      _sending = true;
+      _popup = null;
+    });
+    final sent = await _controller.sendCanvas(widget.target);
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (sent) return _close();
+    final why =
+        _controller.error ?? _controller.fileNotes(widget.target).firstOrNull;
+    if (why == null) return;
+    showNote(context, why, problem: true, below: _title);
+    _controller.clearError();
+  }
+
+  // The page.
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final turned = screen.width > screen.height;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (closed, _) => closed ? null : _back(_close),
+      child: Scaffold(
+        backgroundColor: AppColors.surface,
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, space) => ListenableBuilder(
+              listenable: Listenable.merge([
+                _controller,
+                _controller.talk.running,
+                _controller.talk.small,
+                _controller.session.small,
+                _controller.talk.shared,
+                _canvas,
+              ]),
+              builder: (context, _) {
+                if (_finger == null) {
+                  _talkLine =
+                      _controller.talk.isAbout(widget.target) &&
+                      !_controller.talk.hidden;
+                  _talkPill = !_talkLine && _controller.hasSmallBar;
+                  _peopleLine =
+                      _controller.talk.isAbout(widget.target) &&
+                      _controller.talk.state?.inRoom == true;
+                  _artistLine =
+                      _canvas.isAgentDrawing ||
+                      _canvas.isVoiceDrawing ||
+                      _canvas.artist != null;
+                }
+                return Listener(
+                  // The owner is there, also when it is quiet.
+                  onPointerDown: (_) =>
+                      _controller.talk.usesCanvas(widget.target),
+                  child: turned
+                      ? _turned(space, keyboard)
+                      : _upright(space, keyboard),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _upright(BoxConstraints space, bool keyboard) {
+    // The keyboard then leaves room only for the words.
+    final small =
+        keyboard &&
+        space.maxHeight < 200 + MediaQuery.textScalerOf(context).scale(100);
+    return Column(
+      children: [
+        Expanded(
+          child: _withPopup(
+            Column(
+              children: [
+                if (!small) ...[_bar(), const Divider(height: 1), ..._lines()],
+                Expanded(child: _board(keyboard)),
+              ],
+            ),
+          ),
+        ),
+        if (!small && _typing == null) ...[
+          const Divider(height: 1),
+          _toolRows(space.maxWidth),
+        ],
+        _bottomLine(space.maxWidth / 2),
+      ],
+    );
+  }
+
+  /// On its side the phone is wide and low: the tools stand beside the paper.
+  Widget _turned(BoxConstraints space, bool keyboard) {
+    // Over the keyboard there may be room only for the words.
+    final small =
+        keyboard &&
+        space.maxHeight < 100 + MediaQuery.textScalerOf(context).scale(60);
+    return Column(
+      children: [
+        Expanded(
+          child: _withPopup(
+            right: _turnedTools,
+            Row(
+              children: [
+                SizedBox(
+                  width: 52,
+                  child: Column(
+                    key: _title,
+                    children: [
+                      if (!small) _closeButton(),
+                      const Spacer(),
+                      if (!keyboard) ..._steps(),
+                    ],
+                  ),
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(
+                  child: Column(
+                    children: [
+                      if (!keyboard) ..._lines(wide: space.maxWidth >= 700),
+                      Expanded(child: _board(keyboard)),
+                    ],
+                  ),
+                ),
+                const VerticalDivider(width: 1),
+                SizedBox(
+                  width: _turnedTools,
+                  child: _typing != null || small ? null : _toolColumn(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        _bottomLine(space.maxWidth / 2),
+      ],
+    );
+  }
+
+  Widget _closeButton() =>
+      _button('Close', const Icon(Icons.close_rounded, size: 20), _close);
+
+  Widget _bar() => Padding(
+    key: _title,
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    child: Row(
+      children: [
+        _closeButton(),
+        const Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              'Canvas',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+        ..._steps(),
+      ],
+    ),
+  );
+
+  /// Over the paper.
+  List<Widget> _lines({bool wide = false}) => [
+    // A turned phone is low.
+    if (wide && _talkLine && _peopleLine) ...[
+      Row(
+        children: [
+          Expanded(child: TalkBar(_controller.talk)),
+          Expanded(child: TalkDrawers(_controller.talk, _canvas)),
+        ],
+      ),
+      const Divider(height: 1),
+    ] else ...[
+      if (_talkLine) ...[TalkBar(_controller.talk), const Divider(height: 1)],
+      if (_talkPill)
+        SizedBox(
+          height: TalkPill.height(context),
+          child: TalkPill(_controller),
+        ),
+      if (_peopleLine) ...[
+        TalkDrawers(_controller.talk, _canvas),
+        const Divider(height: 1),
+      ],
+    ],
+    if (_artistLine) ...[_artistsLine(), const Divider(height: 1)],
+  ];
+
+  /// What the AI drew that drew last, and that it can be taken back.
+  Widget _artistsLine() {
+    final drawing = _canvas.isVoiceDrawing || _canvas.isAgentDrawing;
+    final artist = _canvas.isVoiceDrawing
+        ? Author.voice
+        : _canvas.isAgentDrawing
+        ? Author.agent
+        : _canvas.artist;
+    final who = artist == Author.voice ? voiceAI : widget.agent;
+    return SizedBox(
+      height: 40,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.sage,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  BeatingDot(beating: drawing),
+                  const SizedBox(width: 6),
+                  Text(
+                    drawing
+                        ? '$who is drawing'
+                        : drew(who, (
+                            things: artist == null
+                                ? 0
+                                : _canvas.drawnBy(artist),
+                            out: 0,
+                          )),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            if (!drawing)
+              TextButton(
+                onPressed: _sending || artist == null
+                    ? null
+                    : _alone(() => _canvas.takeBack(artist)),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontFamily: 'PlexSans',
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('Take Back'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // The line at the bottom.
+
+  /// The words for the agent, or those of the thing that is typed into. It stays
+  /// the same when the phone is turned.
+  Widget _bottomLine(double half) => KeyedSubtree(
+    key: _bottom,
+    child: _typing == null ? _wordsAndSend(half) : _typingLine(half),
   );
 
   Widget _wordsAndSend(double half) {
@@ -1437,50 +1585,156 @@ class _CanvasPageState extends State<_CanvasPage> {
           : null,
     );
   }
+}
 
-  static InputDecoration _decoration(String hint) {
-    OutlineInputBorder border(Color color) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(20),
-      borderSide: BorderSide(color: color),
-    );
-    return InputDecoration(
-      hintText: hint,
-      hintMaxLines: 1,
-      counterText: '',
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      enabledBorder: border(AppColors.line),
-      focusedBorder: border(AppColors.deep),
-    );
+/// A session's canvas as its page needs it.
+typedef CanvasParts = ({
+  Widget paper,
+
+  /// Under the paper, or beside it when the phone is turned. Null while words
+  /// are typed, which have a [line] at the bottom then.
+  Widget? tools,
+  Widget? line,
+
+  /// Puts what stands over the paper for a moment over the page, whose tools are
+  /// [right] of it, or under it.
+  Widget Function(Widget page, {double right}) covered,
+  VoidCallback onTurn,
+
+  /// A finger draws: nothing may come or go that moves the paper.
+  bool isDrawing,
+});
+
+/// The [canvas] everybody in a session draws on. [page] puts it into the
+/// session's.
+class SessionCanvas extends StatefulWidget {
+  const SessionCanvas(
+    this.session,
+    this.canvas, {
+    super.key,
+    required this.onSave,
+    required this.onBack,
+    required this.page,
+  });
+  final OpenSession session;
+  final ChatCanvas canvas;
+  final VoidCallback onSave, onBack;
+  final Widget Function(BuildContext context, CanvasParts parts) page;
+
+  /// How wide the tools are when the phone is turned.
+  static const toolsWidth = _turnedTools;
+
+  @override
+  State<SessionCanvas> createState() => _SessionCanvasState();
+}
+
+class _SessionCanvasState extends _CanvasState<SessionCanvas> {
+  final _line = GlobalKey();
+
+  OpenSession get _session => widget.session;
+  @override
+  ChatCanvas get _canvas => widget.canvas;
+  @override
+  SharedCanvas get _shared => _session.shared;
+
+  /// The owner's devices draw under one name.
+  @override
+  List<CanvasPerson> get _people {
+    final state = _session.state;
+    final people = state?.people ?? const <SessionPerson>[];
+    final owner = people.where((person) => person.isOwner).firstOrNull;
+    return [
+      if (owner != null) (name: owner.name, by: Author.owner),
+      for (final person in people)
+        if (!person.isOwner) (name: person.name, by: Author.guest(person.id)),
+      if (state?.hasVoiceAI == true) ...const [
+        (name: 'Voice AI', by: Author.voice),
+        (name: 'Agent', by: Author.agent),
+      ],
+    ];
   }
 
-  static Widget _field({
-    required Key key,
-    required Widget field,
-    required String button,
-    required double half,
-    required VoidCallback? onPressed,
-  }) => Padding(
-    key: key,
-    padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-    child: Row(
-      children: [
-        Expanded(child: field),
-        const SizedBox(width: 8),
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: half),
-          child: FilledButton(
-            onPressed: onPressed,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              shape: const StadiumBorder(),
-              textStyle: const TextStyle(fontFamily: 'PlexSans', fontSize: 15),
-            ),
-            child: FittedBox(fit: BoxFit.scaleDown, child: Text(button)),
-          ),
-        ),
-      ],
+  @override
+  Ink get _own => switch (_session.state?.place) {
+    final place? => Ink.own(place),
+    null => Ink.black,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _session.finishDrawing = _putDown;
+  }
+
+  @override
+  void dispose() {
+    if (_session.finishDrawing == _putDown) _session.finishDrawing = null;
+    super.dispose();
+  }
+
+  @override
+  int get _across => 10;
+  @override
+  int get _down => 8;
+
+  @override
+  List<Widget> _firstTools(Size size) => [
+    _toolButton(
+      size,
+      'One step back',
+      const Icon(Icons.undo_rounded, size: 20),
+      _canvas.canGoBack ? _alone(_canvas.goBack) : null,
+    ),
+    _toolButton(
+      size,
+      'One step forward',
+      const Icon(Icons.redo_rounded, size: 20),
+      _canvas.canGoForward ? _alone(_canvas.goForward) : null,
+    ),
+    ...super._firstTools(size),
+  ];
+
+  @override
+  List<Widget> _secondTools(Size size) => [
+    ...super._secondTools(size),
+    if (!_choosing)
+      _toolButton(
+        size,
+        'Save as a picture',
+        const Icon(Icons.save_alt_rounded, size: 20),
+        _canvas.isEmpty ? null : _alone(widget.onSave),
+      ),
+  ];
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (closed, _) => closed ? null : _back(widget.onBack),
+    child: LayoutBuilder(
+      builder: (context, space) => ListenableBuilder(
+        listenable: Listenable.merge([_canvas, _shared]),
+        builder: (context, _) {
+          final screen = MediaQuery.sizeOf(context);
+          final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+          return widget.page(context, (
+            paper: _board(keyboard),
+            tools: _typing != null
+                ? null
+                : screen.width > screen.height
+                ? _toolColumn()
+                : _toolRows(space.maxWidth),
+            line: _typing == null
+                ? null
+                : KeyedSubtree(
+                    key: _line,
+                    child: _typingLine(space.maxWidth / 2),
+                  ),
+            covered: _withPopup,
+            onTurn: _alone(_turn),
+            isDrawing: _finger != null,
+          ));
+        },
+      ),
     ),
   );
 }

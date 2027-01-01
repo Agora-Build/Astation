@@ -32,6 +32,7 @@ import 'reveal.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
+import 'session_page.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
@@ -204,12 +205,7 @@ class _ChatsHomeState extends State<ChatsHome> {
                   'Chats',
                   style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
                 ),
-                IconButton(
-                  key: const ValueKey('chats-new'),
-                  tooltip: 'Find or create an agent',
-                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                  icon: const Icon(Icons.add),
-                ),
+                _NewMenu(controller),
               ],
             ),
             if (state.canPairFirstHost) ...[
@@ -355,6 +351,65 @@ class _ChatsHomeState extends State<ChatsHome> {
       ),
     );
   }
+}
+
+/// What the plus beside "Chats" begins.
+class _NewMenu extends StatelessWidget {
+  const _NewMenu(this.controller);
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<VoidCallback>(
+    key: const ValueKey('chats-new'),
+    tooltip: 'New',
+    position: PopupMenuPosition.under,
+    constraints: const BoxConstraints(minWidth: 232),
+    color: AppColors.paper,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    icon: const Icon(Icons.add),
+    onSelected: (begin) => begin(),
+    itemBuilder: (_) => [
+      _item(
+        Icons.auto_awesome_outlined,
+        'New Agent',
+        () => controller.selectTab(WorkspaceTab.agents),
+      ),
+      _item(
+        Icons.person_add_alt_1_outlined,
+        'New Session',
+        () => unawaited(newSession(context, controller)),
+      ),
+      _item(
+        Icons.link_rounded,
+        'Join Session…',
+        () => unawaited(joinSession(context, controller)),
+      ),
+    ],
+  );
+
+  static PopupMenuItem<VoidCallback> _item(
+    IconData icon,
+    String label,
+    VoidCallback begin,
+  ) => PopupMenuItem(
+    value: begin,
+    child: Row(
+      spacing: 12,
+      children: [
+        Icon(icon, size: 20, color: AppColors.ink),
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w400,
+              color: AppColors.ink,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _EnrollmentCard extends StatelessWidget {

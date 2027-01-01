@@ -16,6 +16,17 @@
     <string>0.0.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>build.agora.astation.session</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>astation</string>
+            </array>
+        </dict>
+    </array>
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>

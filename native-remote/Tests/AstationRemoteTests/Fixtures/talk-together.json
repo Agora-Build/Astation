@@ -1,0 +1,11 @@
+[
+  {"state": "alone", "why": "Agora.Build can’t be reached. Try again."},
+  {"state": "starting"},
+  {
+    "state": "together",
+    "place": {
+      "appId": "room-app", "uid": 1201, "channel": "c-1", "key": "key-1", "token": "007c2",
+      "keeper": 1201, "owners": [1201]
+    }
+  }
+]

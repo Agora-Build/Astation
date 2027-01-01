@@ -3,12 +3,16 @@ import ImageIO
 import UniformTypeIdentifiers
 
 extension CanvasThing {
-    var color: NSColor { (ink ?? (by == .owner ? .black : .purple)).color }
+    var shownInk: Ink { ink ?? (by.isAI ? .purple : .black) }
+    var color: NSColor { shownInk.color }
 }
 
 extension CanvasThing.Ink {
     /// The owner's.
     static let pens: [Self] = [.black, .red, .blue, .green]
+    /// The guests' of a session, in the order they came.
+    private static let people: [Self] = [.green, .orange, .blue, .pink, .brown, .red, .gray]
+    static func own(_ place: Int) -> Self { people[place % people.count] }
 
     var color: NSColor {
         switch self {

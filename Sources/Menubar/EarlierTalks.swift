@@ -4,12 +4,12 @@ import Foundation
 /// A real-time discussion as this Mac keeps it.
 struct EarlierTalk: Codable, Equatable {
     enum Line: Codable, Equatable {
-        case user(String), voice(String)
+        case user(String), voice(String), guest(String, String)
         /// What the agent got, and whether with the canvas.
         case sent(String, to: String, canvas: Bool)
         case asked(String), news(String), drew, switched(String)
     }
-    /// What the user said, and everything until they spoke again after an answer.
+    /// What the user or a guest said, and everything until one of them spoke again after an answer.
     struct Round: Identifiable {
         let id: String
         let talk: EarlierTalk
@@ -28,15 +28,17 @@ struct EarlierTalk: Codable, Equatable {
     var rounds: [Round] {
         var rounds: [Round] = [], before: [Line] = []
         for line in lines {
-            if case .user(let words) = line, rounds.last?.said.voice != "" {
-                rounds.append(Round(id: "\(at.timeIntervalSince1970) \(rounds.count)", talk: self, said: .init(user: words, voice: ""), lines: before + [line]))
+            let asked: String? = switch line {
+            case .user(let words): words
+            case .guest(let name, let words): "\(name): \(words)"
+            default: nil
+            }
+            if let asked, rounds.last?.said.voice != "" {
+                rounds.append(Round(id: "\(at.timeIntervalSince1970) \(rounds.count)", talk: self, said: .init(user: asked, voice: ""), lines: before + [line]))
                 before = []
             } else if var last = rounds.popLast() {
-                switch line {
-                case .user(let words): last.said.user += " " + words
-                case .voice(let words): last.said.voice += (last.said.voice.isEmpty ? "" : " ") + words
-                default: break
-                }
+                if let asked { last.said.user += " " + asked }
+                if case .voice(let words) = line { last.said.voice += (last.said.voice.isEmpty ? "" : " ") + words }
                 last.lines.append(line)
                 rounds.append(last)
             } else { before.append(line) }
@@ -52,12 +54,13 @@ extension EarlierTalk {
             switch entry.item {
             case .user(let words): .user(words)
             case .voice(let words): .voice(words)
+            case .guest(let name, let words): .guest(name, words)
             case .card(let card): card.state == .sent ? .sent(card.text, to: card.agent ?? talk.agent, canvas: card.hasCanvas) : nil
             case .asked(let text): .asked(text)
             case .news(let text): .news(text)
             case .drawing(let drawing): drawing.drawn > 0 ? .drew : nil
             case .switched(let chat, _, _): .switched(chat)
-            case .trouble, .allow: nil
+            case .trouble, .allow, .wish, .invite: nil
             }
         }
         guard let at = talk.startedAt, lines.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }

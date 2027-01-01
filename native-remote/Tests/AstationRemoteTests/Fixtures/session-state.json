@@ -1,0 +1,53 @@
+[
+  {
+    "state": "starting", "guest": true, "voiceAI": false, "muted": true, "answering": false,
+    "people": [], "speaking": [], "words": []
+  },
+  {
+    "state": "on", "guest": true, "voiceAI": true, "muted": true, "answering": true,
+    "session": "d1", "me": 1302, "owner": "Lee", "place": 1, "screen": 1201, "hears": 1302,
+    "people": [
+      {"id": 1201, "name": "Lee", "owner": true, "place": 0},
+      {"id": 1301, "name": "Tom", "owner": false, "place": 0}
+    ],
+    "speaking": [1201],
+    "words": [
+      {"id": 1, "by": "person", "name": "Lee", "text": "Where does it go?"},
+      {"id": 2, "by": "me", "text": "Under the button."},
+      {"id": 3, "by": "voiceAI", "text": "I wrote it down."}
+    ]
+  },
+  {
+    "state": "on", "guest": false, "voiceAI": false, "muted": true, "answering": false,
+    "session": "d1", "me": 1201, "link": "https://agora.build/stoa/j/1", "trouble": "No microphone.",
+    "people": [], "speaking": [], "words": [],
+    "canvas": {
+      "appId": "room-app", "uid": 1201, "channel": "c-1", "key": "key-1", "token": "007c1",
+      "keeper": 1201, "owners": [1201]
+    }
+  },
+  {
+    "state": "over", "why": "The connection to the session was lost.", "lost": true,
+    "guest": false, "voiceAI": false, "muted": false, "answering": false,
+    "session": "d1", "me": 1201, "link": "https://agora.build/stoa/j/1",
+    "people": [], "speaking": [], "words": []
+  },
+  {
+    "state": "on", "guest": true, "voiceAI": true, "muted": true, "answering": false,
+    "session": "d1", "me": 1302, "owner": "Lee", "place": 1, "screen": 1201, "hears": 1201, "asks": true,
+    "people": [
+      {"id": 1201, "name": "Lee", "owner": true, "place": 0},
+      {"id": 1301, "name": "Tom", "owner": false, "place": 0}
+    ],
+    "speaking": [], "words": []
+  },
+  {
+    "state": "on", "guest": true, "voiceAI": true, "muted": true, "answering": false,
+    "session": "d1", "me": 1302, "owner": "Lee", "place": 1, "screen": 1201, "hears": 1201, "notNow": true,
+    "people": [
+      {"id": 1201, "name": "Lee", "owner": true, "place": 0},
+      {"id": 1301, "name": "Tom", "owner": false, "place": 0}
+    ],
+    "speaking": [], "words": []
+  }
+]

@@ -11,6 +11,10 @@
     <!-- It goes on when Astation is left. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- A session without the microphone. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- The owner shares the screen in it. Android asks them each time. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
@@ -48,7 +52,7 @@
         <service
             android:name=".MobileTalkService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|mediaPlayback|mediaProjection" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
@@ -66,12 +70,23 @@
         </provider>
         <activity android:name="net.openid.appauth.RedirectUriReceiverActivity" tools:node="remove" />
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove" />
+        <!-- Agora's own question for the screen and its own service: a discussion has both itself. -->
+        <activity android:name="io.agora.rtc2.extensions.MediaProjectionMgr$LocalScreenCaptureAssistantActivity" tools:node="remove" />
+        <service android:name="io.agora.rtc2.extensions.MediaProjectionMgr$LocalScreenSharingService" tools:node="remove" />
         <activity android:name=".MobileRedirectActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="build.agora.astation.android" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".MobileLinkActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="astation" android:host="stoa" android:pathPrefix="/j/" />
             </intent-filter>
         </activity>
     </application>

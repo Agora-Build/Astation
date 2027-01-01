@@ -73,9 +73,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
     let place = ChatPlace()
     /// The canvas of the discussion's chat while another page is open.
     private lazy var otherCanvas = OpenCanvas(store: hubManager.earlierMessages)
+    /// While everybody in the discussion draws on its canvas.
+    @MainActor private(set) lazy var sharedCanvas = SharedCanvas(canvas: { [unowned self] in canvas(of: $0) }, wire: { [unowned self] in canvasWire() })
+    lazy var canvasWire: () -> CanvasWire = { SignalingWire() }
     /// Its microphone and the AI's voice, and its line to the Station.
-    lazy var talkVoice: @MainActor () -> RemoteTalkVoice = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
+    lazy var talkVoice: @MainActor () -> RemoteRoomVoice & TalkPictures = { [hubManager] in TalkVoice(channel: hubManager.rtcManager) }
     lazy var talkLink: @MainActor () throws -> RemoteTalkLink = { [hubManager] in try hubManager.talkLink() }
+    lazy var talkRooms: @MainActor () throws -> RemoteRoomHTTP = { [hubManager] in try hubManager.talkRooms() }
     lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
     @MainActor private(set) lazy var talk = makeTalk()
     private var accountChange: AnyCancellable?
@@ -569,24 +573,31 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @MainActor private func makeTalk() -> ChatTalk {
         let repo = { [weak self, hubManager] in self?.opened.map { hubManager.talkRepo(of: $0) } ?? "" }
         let talk = ChatTalk(.init(
-            refusal: { [hubManager] in TalkVoice.refusal(hubManager.rtcManager) },
+            refusal: { [hubManager] in hubManager.session?.isRunning == true ? "End your session first." : TalkVoice.refusal(hubManager.rtcManager) },
             isAllowed: { [hubManager] in hubManager.talkRepos?.contains(repo()) == true },
             allow: { [hubManager] in hubManager.talkRepos?.add(repo()) },
             isSetUp: { [weak self] in try await self?.offersTalk() == true },
             make: { [weak self] in
                 guard let self, let opened else { throw AgentTalkChat.Refused() }
                 let chats = TalkChats(opened, page: self, hub: hubManager)
-                let talk = RemoteTalk(chat: chats.chat(of: opened), canvas: chats.remoteCanvas, chats: chats, voice: talkVoice(), link: try talkLink())
+                let voice = talkVoice(), rooms = RemoteTalk.Rooms(voice: voice, portal: talkRooms)
+                let talk = RemoteTalk(chat: chats.chat(of: opened), canvas: chats.remoteCanvas, chats: chats, voice: voice, link: try talkLink(), rooms: rooms)
                 chats.follow(talk)
+                sharedCanvas.follow(talk) { chats.about.chat }
                 self.talk.chats = chats
-                return talk
+                return (talk, voice)
             },
+            mac: .real,
             earlier: { [weak self, hubManager] in
                 guard let opened = self?.opened else { return ("", EarlierRounds([])) }
                 return (opened.name, EarlierRounds(hubManager.earlierMessages.talks(in: TalkChats.about(opened, hubManager).chat)))
             }))
+        hubManager.discussion = talk
         canvas.used = { [weak self, weak talk] in
             MainActor.assumeIsolated { if let chats = talk?.chats, self?.canvas.chat == chats.about.chat { talk?.usesCanvas() } }
+        }
+        for one in [canvas, otherCanvas] {
+            one.changed = { [weak self, weak one] maker in MainActor.assumeIsolated { if let one { self?.sharedCanvas.changed(one, by: maker) } } }
         }
         otherCanvas.showWindow = { [weak self] isOpen in
             guard isOpen, let self else { return }

@@ -3,8 +3,15 @@ import Foundation
 /// One thing on a canvas. The paper is 1000 wide on every device; x goes right and y goes down.
 struct CanvasThing: Codable, Equatable, Identifiable {
     enum Kind: String, Codable { case line, box, circle, arrow, words }
-    /// The owner, the chat's agent, or the voice AI of a discussion.
-    enum Maker: String, Codable { case owner, agent, voice }
+    /// The owner, the chat's agent, the voice AI of a discussion, or a guest by the uid.
+    struct Maker: RawRepresentable, Codable, Hashable {
+        static let owner = Maker(rawValue: "owner"), agent = Maker(rawValue: "agent"), voice = Maker(rawValue: "voice")
+        static func guest(_ uid: UInt32) -> Maker { Maker(rawValue: String(uid)) }
+
+        let rawValue: String
+        var isGuest: Bool { !rawValue.isEmpty && rawValue.utf8.allSatisfy { (48...57).contains($0) } }
+        var isAI: Bool { self == .agent || self == .voice }
+    }
     enum Ink: String, Codable {
         case black, red, orange, yellow, green, blue, purple, pink, brown, gray
     }
@@ -38,7 +45,7 @@ struct CanvasThing: Codable, Equatable, Identifiable {
     var from: End?, to: End?
     var words: String?
     var size: CGFloat?
-    /// Nil is black for the owner's things and purple for an AI's.
+    /// Nil is black for a person's things and purple for an AI's.
     var ink: Ink?
     /// Nil is medium, solid and straight.
     var wide: Wide?, dash: Dash?, form: Form?

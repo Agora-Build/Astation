@@ -437,8 +437,8 @@ to Flutter, checked against the fixtures `talk-*.json`. They arrive on an event
 channel of their own because words come often. `discussion.dart` holds the
 panel's state and `talk.dart` shows it.
 
-The voice goes through Agora's voice-only SDK, pinned in the Xcode project and
-in `app/build.gradle.kts`. The engine exists only during a talk, so that voice
+The voice goes through Agora's SDK, pinned in the Xcode project and in
+`app/build.gradle.kts`. The engine exists only during a talk, so that voice
 input and Read aloud find the sound as they left it. After a minute without a
 word or a touch the voice asks whether the user is still there, and 20 seconds
 later the talk ends. Android asks for "Nearby devices" when Bluetooth headphones
@@ -487,6 +487,35 @@ The words of a discussion stay on the Mac it was held on, with the chat's earlie
 messages: the latest 50 discussions of each chat (`EarlierTalk`). Holding the sound
 wave shows them. "Load earlier discussion" gives the running one the latest 10
 rounds, and scrolling up 10 more.
+
+"Add people" makes a room at the Portal and moves the talk there, on the Agora
+project set at the Portal, for up to 60 minutes; whoever has the link joins in a
+browser. `RemoteRoom` holds
+the room's rules and `RemoteRoomHTTP` its requests, for the Mac and the iPhone;
+`MobileRoom` and `MobileRoomHTTP` are their twins on Android.
+The phone hears only the people and the voice AI the Portal lists, and takes
+written words only from that voice AI. While others are there only a tap sends a
+card. The voice AI hears one person at a time, the owner at first. The owner
+chooses somebody else with a tap on a name, or when a guest asks for it (a
+`wish`). Each change goes to the Portal, then to the Station, and the line under
+the names changes once the Station says whom it hears. Once a room is made, the
+voice AI gets no names of hosts, repos and other chats, and only the owner's
+hand switches. A room needs a fresh engine, since it is on another Agora
+project. Signing out waits up to three seconds until the Portal knows that it
+ended.
+
+In a room "Share your screen" shows the others the whole screen, over the
+connection of the owner's voice, without the phone's sound and with at most as
+many pixels as Full HD. The phone asks the owner each time. On Android that is
+the system's question, and `MobileTalkService` has the type `mediaProjection`
+only while the screen is shared; Agora's own question and service are taken out
+of the manifest. On the iPhone it is iOS's own sheet. iOS gives the pictures only
+to an extension, `ios/Screen`, where Agora's handler passes them on to Astation on
+the phone; there is no app group. It has its own bundle ID,
+`build.agora.astation.ios.Screen`, so signing for a phone needs a second profile.
+The sharing ends when somebody is taken out of the room, because the talk then
+moves to a new connection and the system's yes is good for one. The bar says that
+the screen is shared and can't be hidden until that ends.
 
 ## Messages that wait
 
@@ -554,6 +583,39 @@ screen or not. A press on the canvas counts as a sign that the owner is there.
 
 "Turn the canvas" asks the phone for the other orientation
 (`SystemChrome.setPreferredOrientations`), and gives it back when the page goes.
+
+In a discussion with other people, "Draw Together" lets everybody draw on the
+canvas, and "Draw Alone" takes it back. Everybody draws on their own device and
+sees each other's changes over Agora's Signaling. One device of the owner, the
+one the Portal names, keeps the canvas: it checks, numbers and gives out every
+change. The others show its last one with their own open changes on top, and ask
+for all of it again when a number is missing for 5 seconds. `canvas_session.dart`
+holds this once for both phones, `shared_canvas.dart` who draws on which canvas.
+The native side (`SignalingWire` on the iPhone, `MobileSignaling` on Android) only
+logs in, sends, receives and encrypts. Who made a thing is who Signaling says sent
+it. A guest changes and removes only their own things. `test/canvas_cases.json`
+tests that on the Mac too.
+
+## Sessions without an agent
+
+"New Session" under the "+" of Chats starts a session of people who talk, see the
+owner's screen and draw, without an agent and without the voice AI. "Join Session…"
+goes into somebody else's, also into a discussion with the voice AI. An account
+has one open at a time, and that one is offered first. `session.dart` holds the
+page's state and `session_page.dart` shows it. The rules are in `RemoteSession`
+(the Mac and the iPhone) and `MobileSession` (Android), checked against the
+fixture `session-state.json`. "Make it small" leaves `TalkPill`, as in a
+discussion, without the dash: nothing else on the screen would bring it back.
+The session goes on while Astation is away.
+
+"Open in Astation" on the page of a session opens `astation://stoa/j/<token>`.
+`app.dart` gets it as Flutter's route and fills in the form; joining takes a tap.
+On Android `MobileLinkActivity` hands it to the Astation that runs. A guest needs
+no account. Their requests carry only the guest's token, which stays in memory,
+and never the sign-in. The phone remembers the name.
+
+The canvas of a session goes when it ends; "Save as a picture" keeps it. An
+owner's phone that lost the connection still has it when it comes back.
 
 ## Shell commands (CMD)
 

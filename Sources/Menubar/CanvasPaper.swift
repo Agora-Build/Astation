@@ -87,7 +87,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
         window?.makeFirstResponder(self)
         finish()
         canvas.panel = nil
-        guard !endsText else { return }
+        guard !endsText, !canvas.isWaiting else { return }
         switch canvas.tool {
         case .pen:
             live = canvas.new(.line)
@@ -102,7 +102,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
     }
 
     private func take(_ place: CGPoint, clicks: Int) {
-        let sheet = canvas.sheet, hit = sheet.thing(at: place, max(16, 14 * unit))
+        let sheet = canvas.sheet, hit = sheet.thing(at: place, max(16, 14 * unit), where: canvas.mayChange)
         if clicks == 2, let hit, hit.id == canvas.selected { type(into: hit); return }
         if let thing = canvas.selection {
             func far(_ grip: (grip: Grip, place: CGPoint)) -> CGFloat { hypot(grip.place.x - place.x, grip.place.y - place.y) }
@@ -168,7 +168,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
 
     private func rub(_ place: CGPoint) {
         let sheet = shown
-        guard let thing = sheet.thing(at: place, 16, where: { sheet.touches($0, place, 16) }) else { return }
+        guard let thing = sheet.thing(at: place, 16, where: { canvas.mayChange($0) && sheet.touches($0, place, 16) }) else { return }
         gone.insert(thing.id)
         needsDisplay = true
     }
@@ -180,7 +180,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
         if !gone.isEmpty { canvas.remove(gone) }
         if isWriting {
             let place = place(event)
-            type(at: CGPoint(x: place.x, y: max(4, place.y - 16)))
+            type(at: CGPoint(x: place.x, y: max(4, place.y - 16 * canvas.k)))
         }
         guard var thing else { return }
         if isNew, thing.kind == .line {
@@ -201,7 +201,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
     // MARK: - The keys
 
     override func keyDown(with event: NSEvent) {
-        guard let thing = canvas.selection else { return super.keyDown(with: event) }
+        guard let thing = canvas.selection, !canvas.isWaiting else { return super.keyDown(with: event) }
         switch event.keyCode {
         case 51, 117: canvas.remove([thing.id])
         case 36, 76: type(into: thing)
@@ -216,8 +216,8 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(undo(_:)): typing?.steps.canUndo ?? canvas.canStepBack
-        case #selector(redo(_:)): typing?.steps.canRedo ?? canvas.canStepForward
+        case #selector(undo(_:)): typing?.steps.canUndo ?? (canvas.canStepBack && !canvas.isWaiting)
+        case #selector(redo(_:)): typing?.steps.canRedo ?? (canvas.canStepForward && !canvas.isWaiting)
         default: true
         }
     }
@@ -235,8 +235,9 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
     /// New words.
     func type(at place: CGPoint) {
         var thing = canvas.new(.words)
-        (thing.x, thing.y, thing.size) = (CanvasSheet.tenth(place.x), CanvasSheet.tenth(place.y), 26)
-        type(into: thing, at: place, size: 26, width: 0, isCentered: false)
+        let size = 26 * canvas.k
+        (thing.x, thing.y, thing.size) = (CanvasSheet.tenth(place.x), CanvasSheet.tenth(place.y), size)
+        type(into: thing, at: place, size: size, width: 0, isCentered: false)
     }
 
     private func type(into thing: CanvasThing, at place: CGPoint, size: CGFloat, width: CGFloat, isCentered: Bool) {
@@ -368,7 +369,7 @@ final class CanvasPaper: NSView, NSTextViewDelegate, NSUserInterfaceValidations 
         }
         if typing == nil, let thing = sheet.things.first(where: { $0.id == canvas.selected }) { mark(thing, on: sheet, in: context) }
         context.restoreGState()
-        if sheet.things.isEmpty, typing == nil {
+        if sheet.things.isEmpty, typing == nil, !canvas.isWaiting {
             let hint = NSAttributedString(string: "Draw here", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: WindowLook.rgb(0x9A9AA2)])
             let size = hint.size()
             hint.draw(at: NSPoint(x: paper.midX - size.width / 2, y: paper.midY - size.height / 2))

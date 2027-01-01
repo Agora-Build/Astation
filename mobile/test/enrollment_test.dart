@@ -100,6 +100,8 @@ void main() {
       final labels = find.text('Agents').evaluate().length;
       await tester.tap(find.byKey(const ValueKey('chats-new')));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('New Agent'));
+      await tester.pumpAndSettle();
       expect(find.text('Tasks'), findsNothing);
       // The Agents page adds its title to the tab's label.
       expect(find.text('Agents'), findsNWidgets(labels + 1));

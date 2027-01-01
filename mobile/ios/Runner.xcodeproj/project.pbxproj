@@ -10,6 +10,7 @@
 		F12A006D91873445AB020012 /* AtemSessionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB020011 /* AtemSessionClient.swift */; };
 		F12A006D91873445AB020002 /* AtemSessionJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB020001 /* AtemSessionJournal.swift */; };
 		F12A006D91873445ABF1E502 /* ChatFileSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E501 /* ChatFileSender.swift */; };
+		F12A006D91873445ABF1EA02 /* SignalingWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1EA01 /* SignalingWire.swift */; };
 		F12A006D91873445ABF1F502 /* ChatFileFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1F501 /* ChatFileFetcher.swift */; };
 		F12A006D91873445ABF1E802 /* AgentTalkChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E801 /* AgentTalkChat.swift */; };
 		F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E601 /* ChatPictures.swift */; };
@@ -23,6 +24,7 @@
 		F12A006D91873445AB010002 /* PhoneAgentWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010001 /* PhoneAgentWorkspace.swift */; };
 		ABC000000000000000000001 /* AstationRemote in Frameworks */ = {isa = PBXBuildFile; productRef = ABC000000000000000000000002 /* AstationRemote */; };
 		ABC000000000000000000004 /* RtcBasic in Frameworks */ = {isa = PBXBuildFile; productRef = ABC000000000000000000000005 /* RtcBasic */; };
+		ABC000000000000000000007 /* AgoraRTM in Frameworks */ = {isa = PBXBuildFile; productRef = ABC000000000000000000000008 /* AgoraRTM */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
@@ -35,6 +37,13 @@
 		A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */; };
 		A41D7C2E58B64F0E9C3D2B14 /* PhoneTalk.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */; };
 		A41D7C2E58B64F0E9C3D2B16 /* PhoneCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */; };
+		5E3B9C1F7A2D4E60B8C4D108 /* PhoneSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */; };
+		A41D7C2E58B64F0E9C3D2B18 /* PhoneTalkScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */; };
+		A41D7C2E58B64F0E9C3D2BC0 /* PhoneCanvasLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */; };
+		A41D7C2E58B64F0E9C3D2B20 /* ScreenHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B21 /* ScreenHandler.swift */; };
+		A41D7C2E58B64F0E9C3D2B22 /* ReplayKit in Frameworks */ = {isa = PBXBuildFile; productRef = A41D7C2E58B64F0E9C3D2B23 /* ReplayKit */; };
+		A41D7C2E58B64F0E9C3D2B24 /* ReplayKit in Frameworks */ = {isa = PBXBuildFile; productRef = A41D7C2E58B64F0E9C3D2B25 /* ReplayKit */; };
+		A41D7C2E58B64F0E9C3D2B26 /* Screen.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B27 /* Screen.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F12A006D91873445ABF1E702 /* PhoneChatFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */; };
 		C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */; };
 		AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */; };
@@ -53,6 +62,13 @@
 			remoteGlobalIDString = 97C146ED1CF9000F007C117D;
 			remoteInfo = Runner;
 		};
+		A41D7C2E58B64F0E9C3D2B29 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A41D7C2E58B64F0E9C3D2B2A;
+			remoteInfo = Screen;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -66,12 +82,24 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A41D7C2E58B64F0E9C3D2B2C /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A41D7C2E58B64F0E9C3D2B26 /* Screen.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		F12A006D91873445AB020011 /* AtemSessionClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionClient.swift"; sourceTree = "<group>"; };
 		F12A006D91873445AB020001 /* AtemSessionJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionJournal.swift"; sourceTree = "<group>"; };
 		F12A006D91873445ABF1E501 /* ChatFileSender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatFileSender.swift"; sourceTree = "<group>"; };
+		F12A006D91873445ABF1EA01 /* SignalingWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/SignalingWire.swift"; sourceTree = "<group>"; };
 		F12A006D91873445ABF1F501 /* ChatFileFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatFileFetcher.swift"; sourceTree = "<group>"; };
 		F12A006D91873445ABF1E801 /* AgentTalkChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AgentTalkChat.swift"; sourceTree = "<group>"; };
 		F12A006D91873445ABF1E601 /* ChatPictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/ChatPictures.swift"; sourceTree = "<group>"; };
@@ -98,6 +126,12 @@
 		A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneReadAloud.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTalk.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCommands.swift; sourceTree = "<group>"; };
+		5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSession.swift; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTalkScreen.swift; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCanvasLine.swift; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2B21 /* ScreenHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenHandler.swift; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2B28 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A41D7C2E58B64F0E9C3D2B27 /* Screen.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Screen.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneChatFiles.swift; sourceTree = "<group>"; };
 		C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDeviceInvitationViewController.swift; sourceTree = "<group>"; };
 		AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneManagerAccessViewController.swift; sourceTree = "<group>"; };
@@ -121,12 +155,31 @@
 				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
 				ABC000000000000000000001 /* AstationRemote in Frameworks */,
 				ABC000000000000000000004 /* RtcBasic in Frameworks */,
+				ABC000000000000000000007 /* AgoraRTM in Frameworks */,
+				A41D7C2E58B64F0E9C3D2B22 /* ReplayKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A41D7C2E58B64F0E9C3D2B2D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A41D7C2E58B64F0E9C3D2B24 /* ReplayKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		A41D7C2E58B64F0E9C3D2B33 /* Screen */ = {
+			isa = PBXGroup;
+			children = (
+				A41D7C2E58B64F0E9C3D2B21 /* ScreenHandler.swift */,
+				A41D7C2E58B64F0E9C3D2B28 /* Info.plist */,
+			);
+			path = Screen;
+			sourceTree = "<group>";
+		};
 		331C8082294A63A400263BE5 /* RunnerTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -152,6 +205,7 @@
 			children = (
 				9740EEB11CF90186004384FC /* Flutter */,
 				97C146F01CF9000F007C117D /* Runner */,
+				A41D7C2E58B64F0E9C3D2B33 /* Screen */,
 				97C146EF1CF9000F007C117D /* Products */,
 				331C8082294A63A400263BE5 /* RunnerTests */,
 			);
@@ -161,6 +215,7 @@
 			isa = PBXGroup;
 			children = (
 				97C146EE1CF9000F007C117D /* Runner.app */,
+				A41D7C2E58B64F0E9C3D2B27 /* Screen.appex */,
 				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
 			);
 			name = Products;
@@ -179,6 +234,7 @@
 				F12A006D91873445AB020011 /* AtemSessionClient.swift */,
 				F12A006D91873445AB020001 /* AtemSessionJournal.swift */,
 				F12A006D91873445ABF1E501 /* ChatFileSender.swift */,
+				F12A006D91873445ABF1EA01 /* SignalingWire.swift */,
 				F12A006D91873445ABF1F501 /* ChatFileFetcher.swift */,
 				F12A006D91873445ABF1E801 /* AgentTalkChat.swift */,
 				F12A006D91873445ABF1E601 /* ChatPictures.swift */,
@@ -198,6 +254,9 @@
 				A41D7C2E58B64F0E9C3D2B13 /* PhoneReadAloud.swift */,
 				A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */,
 				A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */,
+				5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */,
+				A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */,
+				A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */,
 				F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */,
 				C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */,
 				AC52BEF3852A43038C310701 /* PhoneManagerAccessViewController.swift */,
@@ -236,21 +295,44 @@
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
+				A41D7C2E58B64F0E9C3D2B2C /* Embed Foundation Extensions */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A41D7C2E58B64F0E9C3D2B2B /* PBXTargetDependency */,
 			);
 			name = Runner;
 			packageProductDependencies = (
 				ABC000000000000000000000002 /* AstationRemote */,
 				ABC000000000000000000000005 /* RtcBasic */,
+				ABC000000000000000000000008 /* AgoraRTM */,
+				A41D7C2E58B64F0E9C3D2B23 /* ReplayKit */,
 				78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */,
 			);
 			productName = Runner;
 			productReference = 97C146EE1CF9000F007C117D /* Runner.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A41D7C2E58B64F0E9C3D2B2A /* Screen */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A41D7C2E58B64F0E9C3D2B2F /* Build configuration list for PBXNativeTarget "Screen" */;
+			buildPhases = (
+				A41D7C2E58B64F0E9C3D2B2E /* Sources */,
+				A41D7C2E58B64F0E9C3D2B2D /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Screen;
+			packageProductDependencies = (
+				A41D7C2E58B64F0E9C3D2B25 /* ReplayKit */,
+			);
+			productName = Screen;
+			productReference = A41D7C2E58B64F0E9C3D2B27 /* Screen.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -283,7 +365,8 @@
 			mainGroup = 97C146E51CF9000F007C117D;
 			packageReferences = (
 				ABC000000000000000000000003 /* AstationRemote */,
-				ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraAudio_iOS" */,
+				ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */,
+				ABC000000000000000000000009 /* XCRemoteSwiftPackageReference "AgoraRtm_iOS" */,
 				781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */,
 			);
 			productRefGroup = 97C146EF1CF9000F007C117D /* Products */;
@@ -292,6 +375,7 @@
 			targets = (
 				97C146ED1CF9000F007C117D /* Runner */,
 				331C8080294A63A400263BE5 /* RunnerTests */,
+				A41D7C2E58B64F0E9C3D2B2A /* Screen */,
 			);
 		};
 /* End PBXProject section */
@@ -368,6 +452,7 @@
 				F12A006D91873445AB020012 /* AtemSessionClient.swift in Sources */,
 				F12A006D91873445AB020002 /* AtemSessionJournal.swift in Sources */,
 				F12A006D91873445ABF1E502 /* ChatFileSender.swift in Sources */,
+				F12A006D91873445ABF1EA02 /* SignalingWire.swift in Sources */,
 				F12A006D91873445ABF1F502 /* ChatFileFetcher.swift in Sources */,
 				F12A006D91873445ABF1E802 /* AgentTalkChat.swift in Sources */,
 				F12A006D91873445ABF1E602 /* ChatPictures.swift in Sources */,
@@ -388,10 +473,21 @@
 				A41D7C2E58B64F0E9C3D2B12 /* PhoneReadAloud.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B14 /* PhoneTalk.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B16 /* PhoneCommands.swift in Sources */,
+				5E3B9C1F7A2D4E60B8C4D108 /* PhoneSession.swift in Sources */,
+				A41D7C2E58B64F0E9C3D2B18 /* PhoneTalkScreen.swift in Sources */,
+				A41D7C2E58B64F0E9C3D2BC0 /* PhoneCanvasLine.swift in Sources */,
 				F12A006D91873445ABF1E702 /* PhoneChatFiles.swift in Sources */,
 				C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */,
 				AC52BEF3852A43038C310700 /* PhoneManagerAccessViewController.swift in Sources */,
 				D2A6F09B1E3C4A7DB5E8C900 /* PhoneManagerReviewViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A41D7C2E58B64F0E9C3D2B2E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A41D7C2E58B64F0E9C3D2B20 /* ScreenHandler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -402,6 +498,11 @@
 			isa = PBXTargetDependency;
 			target = 97C146ED1CF9000F007C117D /* Runner */;
 			targetProxy = 331C8085294A63A400263BE5 /* PBXContainerItemProxy */;
+		};
+		A41D7C2E58B64F0E9C3D2B2B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A41D7C2E58B64F0E9C3D2B2A /* Screen */;
+			targetProxy = A41D7C2E58B64F0E9C3D2B29 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -710,6 +811,67 @@
 			};
 			name = Release;
 		};
+		A41D7C2E58B64F0E9C3D2B30 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				DEVELOPMENT_TEAM = XMGQ79XMD5;
+				INFOPLIST_FILE = Screen/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = build.agora.astation.ios.Screen;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A41D7C2E58B64F0E9C3D2B31 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				DEVELOPMENT_TEAM = XMGQ79XMD5;
+				INFOPLIST_FILE = Screen/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = build.agora.astation.ios.Screen;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A41D7C2E58B64F0E9C3D2B32 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				DEVELOPMENT_TEAM = XMGQ79XMD5;
+				INFOPLIST_FILE = Screen/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = build.agora.astation.ios.Screen;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Profile;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -743,6 +905,16 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A41D7C2E58B64F0E9C3D2B2F /* Build configuration list for PBXNativeTarget "Screen" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A41D7C2E58B64F0E9C3D2B30 /* Debug */,
+				A41D7C2E58B64F0E9C3D2B31 /* Release */,
+				A41D7C2E58B64F0E9C3D2B32 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -757,12 +929,20 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraAudio_iOS" */ = {
+		ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/AgoraIO/AgoraAudio_iOS";
+			repositoryURL = "https://github.com/AgoraIO/AgoraRtcEngine_iOS";
 			requirement = {
 				kind = exactVersion;
 				version = 4.7.0;
+			};
+		};
+		ABC000000000000000000000009 /* XCRemoteSwiftPackageReference "AgoraRtm_iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/AgoraIO/AgoraRtm_iOS";
+			requirement = {
+				kind = exactVersion;
+				version = 2.3.1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -775,8 +955,23 @@
 		};
 		ABC000000000000000000000005 /* RtcBasic */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraAudio_iOS" */;
+			package = ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */;
 			productName = RtcBasic;
+		};
+		ABC000000000000000000000008 /* AgoraRTM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABC000000000000000000000009 /* XCRemoteSwiftPackageReference "AgoraRtm_iOS" */;
+			productName = AgoraRTM;
+		};
+		A41D7C2E58B64F0E9C3D2B23 /* ReplayKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */;
+			productName = ReplayKit;
+		};
+		A41D7C2E58B64F0E9C3D2B25 /* ReplayKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABC000000000000000000000006 /* XCRemoteSwiftPackageReference "AgoraRtcEngine_iOS" */;
+			productName = ReplayKit;
 		};
 		78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */ = {
 			isa = XCSwiftPackageProductDependency;

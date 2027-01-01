@@ -85,6 +85,8 @@ class _ConversationPaneState extends State<ConversationPane> {
   late final _others = Listenable.merge([
     widget.controller.talk.running,
     widget.controller.talk.small,
+    widget.controller.session.running,
+    widget.controller.session.small,
     widget.controller.commands.switches,
   ]);
 
@@ -2223,7 +2225,7 @@ class MessageView extends StatelessWidget {
             (_) =>
                 onProblem?.call('Couldn’t open the share window. Try again.'),
           ),
-      onListen: writing || controller.talk.running.value
+      onListen: writing || controller.isTalking
           ? null
           : () {
               controller.voice.done();

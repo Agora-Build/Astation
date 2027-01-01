@@ -3,6 +3,9 @@
   "state": "on",
   "activity": "drawing",
   "muted": false,
+  "people": [],
+  "inRoom": false,
+  "voiceAI": "here",
   "startedAt": 1000000000,
   "knownUpTo": 60000,
   "entries": [

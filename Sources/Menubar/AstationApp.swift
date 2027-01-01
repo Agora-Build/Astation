@@ -24,6 +24,8 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var managerRequestWatcher: ManagerRequestWatcher?
     private var certificateSync: CertificateSync?
     private var localAPIServer: LocalAPIServer?
+    /// A link that opened the app.
+    private var sessionLink: String?
     
     /// Two copies would both act as this Mac. The first holds a lock file until its process ends.
     static func isOnlyCopy(in directory: URL) -> Bool {
@@ -213,16 +215,23 @@ class AstationApp: NSObject, NSApplicationDelegate {
         watcher.start()
         managerRequestWatcher = watcher
 
+        if let sessionLink { statusBarController.join(link: sessionLink) }
         Log.info("Astation fully operational!")
         Log.info("Global hotkeys: \(shortcuts.shortcutLabel(for: .voice)) (PTT voice dictation), \(shortcuts.shortcutLabel(for: .video)) (video)")
         Log.info("Log file: \(Log.logFile.path)")
     }
 
-    /// Ends this Mac's manager presence at once, so phones are told without waiting for it to lapse.
+    /// Ends the discussion or session and this Mac's manager presence at once, so that nobody waits for them to lapse.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let watcher = managerRequestWatcher, watcher.isPresent else { return .terminateNow }
+        let watcher = managerRequestWatcher.flatMap { $0.isPresent ? $0 : nil }
+        let discussion = MainActor.assumeIsolated { hubManager?.discussion.flatMap { $0.isRunning ? $0 : nil } }
+        let session = MainActor.assumeIsolated { hubManager?.session.flatMap { $0.isRunning ? $0 : nil } }
+        guard watcher != nil || discussion != nil || session != nil else { return .terminateNow }
         Task { @MainActor in
-            await watcher.finish(within: .seconds(2))
+            async let ended: Void? = discussion?.finish(within: .seconds(2))
+            async let left: Void? = session?.finish(within: .seconds(2))
+            await watcher?.finish(within: .seconds(2))
+            _ = await (ended, left)
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -240,6 +249,12 @@ class AstationApp: NSObject, NSApplicationDelegate {
         Log.info("Astation terminated")
     }
     
+    /// "Open in Astation" on the page of a session.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let link = urls.map(\.absoluteString).first(where: { RemoteSession.Door.token(in: $0) != nil }) else { return }
+        if let statusBarController { MainActor.assumeIsolated { statusBarController.join(link: link) } } else { sessionLink = link }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         statusBarController?.showStatus()
         return false

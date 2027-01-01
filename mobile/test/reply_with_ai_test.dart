@@ -14,7 +14,6 @@ import 'support/preview_gateway.dart';
 class _Gateway extends PreviewGateway {
   _Gateway() : super(signedIn: true);
   final asked = <AiAsk>[];
-  final shared = <String>[];
   var answer = Completer<String>();
 
   @override
@@ -22,9 +21,6 @@ class _Gateway extends PreviewGateway {
     asked.add(ask);
     return answer.future;
   }
-
-  @override
-  Future<void> share(String text) async => shared.add(text);
 }
 
 void main() {

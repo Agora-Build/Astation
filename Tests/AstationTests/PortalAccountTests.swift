@@ -120,7 +120,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertEqual(initial.issuer, "https://auth.agora.build")
         #endif
         XCTAssertEqual(initial.resource, initial.portalURL)
-        XCTAssertEqual(try initial.oidcConfiguration.apiScopes, ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates"])
+        XCTAssertEqual(try initial.oidcConfiguration.apiScopes, ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates", "stoa:rooms"])
         let settings = try AccountServiceSettings(portalURL: " https://portal.example/ ", issuer: "https://auth.portal.example/",
             clientID: "native-test", resource: "https://portal.example")
         settings.save(defaults: defaults)
@@ -276,7 +276,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         let header = encode(Data(try json(["typ":"at+jwt", "alg":"ES256", "kid":"one"]).utf8))
         let payload = encode(Data(try json(["iss": config.issuer, "sub":"ab01234567890123456789012345",
             "aud": config.resource, "iat":now, "exp":now + 900, "client_id":config.clientID,
-            "scope":"integrations:read integrations:approve agora:projects agora:certificates"]).utf8))
+            "scope":"integrations:read integrations:approve agora:projects agora:certificates stoa:rooms"]).utf8))
         let signed = header + "." + payload
         let token = signed + "." + encode(try key.signature(for: Data(signed.utf8)).rawRepresentation)
         await http.set("/.well-known/openid-configuration", try json(["issuer":config.issuer,
@@ -393,6 +393,48 @@ final class AccountServiceSettingsTests: XCTestCase {
             let after = await http.requests()
             XCTAssertEqual(after.count, before.count)
         }
+    }
+
+    func testADiscussionsRoomEndsBeforeSignOut() async throws {
+        let http = PortalHTTP(), config = try settings(), fixture = try PortalHubFixture(config: config, http: http)
+        defer { fixture.cleanup() }
+        let rooms = "/api/v1/stoa/discussions"
+        let entry = #"{"id":"d1","lease":"l1","epoch":1,"appId":"app1","channel":"r-1","linkOn":true,"me":{"uid":1201,"token":"007m"},"voice":1203,"hears":1201,"people":[{"uid":1201,"name":"Lee","role":"owner"}]}"#
+        await http.set(rooms, #"{"id":"d1","link":"https://agora.build/stoa/j/a","linkOn":true}"#, 201)
+        await http.set(rooms + "/d1/enter", entry)
+        await http.set(rooms + "/d1/beat", entry)
+        await http.set(rooms + "/d1/voice", #"{"epoch":1,"appId":"app1","channel":"r-1","voice":{"uid":1203,"hears":1201,"token":"007v","expiresAt":4000000000000}}"#)
+        await http.set(rooms + "/d1/end", "", 204)
+        let controller = AgentTerminalController(hubManager: fixture.hub), made = MadeUpTalk()
+        made.put(in: controller)
+        controller.talkRooms = { try fixture.hub.talkRooms() }
+        defer { controller.close() }
+        controller.open(clientId: "host", agent: try AtemAgentInfo(session: JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: [
+            "session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222", "provider": "claude", "cwd_label": "Portal",
+            "state": "running", "activity": "ready", "activity_since": 1, "controller": NSNull(), "capabilities": ["chat-v1"], "created_at": 1] as [String: Any]))))
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.hub.signedInAccount != nil }
+        controller.openTalk()
+        await waitUntil { if case .ask = controller.talk.page { true } else { false } }
+        controller.talk.allow()
+        made.start()
+        guard case .talk(let live) = controller.talk.page else { return XCTFail("a discussion") }
+        live.addPeople()
+        await waitUntil { live.entries.last?.item == .invite("https://agora.build/stoa/j/a") }
+        XCTAssertTrue(live.isInRoom)
+
+        try await fixture.hub.signOutAccount()
+        XCTAssertNil(controller.talk.page)
+        let calls = await http.requests().filter { $0.url?.path.hasPrefix(rooms) == true }
+        let asked = try JSONSerialization.jsonObject(with: XCTUnwrap(calls.first?.httpBody)) as? NSDictionary
+        XCTAssertEqual(asked, ["voiceAI": true])
+        XCTAssertEqual(calls.last?.url?.absoluteString, config.portalURL + rooms + "/d1/end", "with the sign-in that goes")
+        XCTAssertTrue(calls.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer portal-access" })
+        for call in calls {
+            let said = String(decoding: call.httpBody ?? Data(), as: UTF8.self)
+            XCTAssertFalse(["Portal", "claude", "ses-", "host"].contains { said.localizedCaseInsensitiveContains($0) }, "no repo, host or agent goes there")
+        }
+        XCTAssertThrowsError(try fixture.hub.talkRooms())
     }
 
     func testConsoleReconnectResponsesPreserveAgoraBuildLoginWithoutRefreshing() async throws {

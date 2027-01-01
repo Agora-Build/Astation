@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import 'account_connection.dart';
 import 'account_group.dart';
 import 'agent_request.dart';
 import 'agent_tool.dart';
+import 'canvas_session.dart';
 import 'commands.dart';
 import 'host_lock.dart';
 import 'mcp_server.dart';
@@ -257,6 +261,28 @@ abstract class AstationGateway {
   /// Too often for a new snapshot each time.
   Stream<FileProgress> get fileProgress;
 
+  /// The account's session or discussion that is open, null when none is. A
+  /// failure of these says in words why.
+  Future<FoundSession?> findSession();
+  Future<void> endFoundSession(String session);
+
+  /// What the user called themselves last, as a guest.
+  Future<String?> sessionName();
+
+  /// Starts the session [id] in place of any other. What becomes of it is told
+  /// by [session].
+  Future<void> startSession(int id, SessionDoor door, {required bool muted});
+  Stream<SessionState> get session;
+
+  /// Carries out [act] in the session [id], if it is the one that runs.
+  Future<void> inSession(int id, SessionAct act);
+
+  /// Somebody's screen, from Agora.
+  Widget sessionScreen(int person);
+
+  /// The phone's own window asks where the picture goes.
+  Future<void> savePicture(String name, Uint8List picture);
+
   /// How much of the file has come that [getFile] gets.
   Stream<({String id, int percent})> get comingFile;
 
@@ -304,6 +330,29 @@ abstract class AstationGateway {
 
   /// The card's message goes without the canvas.
   Future<void> leaveOutTalkCanvas();
+
+  /// "Add people": the link comes as an entry of the discussion's.
+  Future<void> addTalkPeople();
+  Future<void> turnTalkLinkOff();
+  Future<void> takeOutOfTalk(int person);
+
+  /// The voice AI hears this guest, null for the owner.
+  Future<void> hearInTalk(int? person);
+
+  /// "Not Now" to a guest who asks for it.
+  Future<void> refuseTalkWish(int person);
+  Future<void> bringVoiceAIBack();
+
+  /// The system asks the owner once more before the others see the screen.
+  Future<void> shareTalkScreen();
+  Future<void> stopTalkScreen();
+
+  /// Everybody in it draws on the canvas of its chat, or only the owner again.
+  Future<void> drawTogether();
+  Future<void> drawAlone();
+
+  /// A line for a canvas that several people draw on.
+  CanvasWire canvasWire();
 
   /// Keeps the screen on while [use] needs it. Each use has its own say.
   Future<void> keepAwake(Object use, bool on);
@@ -1328,6 +1377,8 @@ class NativeGateway implements AstationGateway {
   static const _progress = EventChannel('build.agora.astation/files.v1');
   static const _talk = EventChannel('build.agora.astation/talk.v1');
   static const _talkAsks = MethodChannel('build.agora.astation/talk-asks.v1');
+  static const _session = EventChannel('build.agora.astation/session.v1');
+  static const _screen = 'build.agora.astation/screen';
 
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? args]) async {
     try {
@@ -1434,6 +1485,56 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> keepAwake(Object use, bool on) => _keepAwake(use, on);
   @override
+  Future<FoundSession?> findSession() async {
+    final found = await _invoke<Map>('findSession');
+    return found == null
+        ? null
+        : (
+            session: found['session'] as String,
+            voiceAI: found['voiceAI'] as bool,
+            people: found['people'] as int,
+          );
+  }
+
+  @override
+  Future<void> endFoundSession(String session) =>
+      _invoke<void>('endFoundSession', {'session': session});
+  @override
+  Future<String?> sessionName() => _invoke<String>('sessionName');
+  @override
+  Future<void> startSession(int id, SessionDoor door, {required bool muted}) =>
+      _invoke<void>('startSession', {
+        'id': id,
+        'door': door.toJson(),
+        'muted': muted,
+      });
+  @override
+  Stream<SessionState> get session => _session.receiveBroadcastStream().map(
+    (event) => SessionState.fromJson(_row(event)),
+  );
+  @override
+  Future<void> inSession(int id, SessionAct act) =>
+      _invoke<void>(act.method, {'id': id, ...act.fields});
+  @override
+  Widget sessionScreen(int person) => switch (defaultTargetPlatform) {
+    TargetPlatform.iOS => UiKitView(
+      key: ValueKey(person),
+      viewType: _screen,
+      creationParams: person,
+      creationParamsCodec: const StandardMessageCodec(),
+    ),
+    _ => AndroidView(
+      key: ValueKey(person),
+      viewType: _screen,
+      creationParams: person,
+      creationParamsCodec: const StandardMessageCodec(),
+    ),
+  };
+  @override
+  Future<void> savePicture(String name, Uint8List picture) =>
+      _invoke<void>('savePicture', {'name': name, 'bytes': picture});
+
+  @override
   Future<String?> talkRepo(String host, String folder) =>
       _invoke<String>('talkRepo', {'host': host, 'folder': folder});
   @override
@@ -1537,6 +1638,31 @@ class NativeGateway implements AstationGateway {
   Future<void> useTalkCanvas() => _invoke<void>('useTalkCanvas');
   @override
   Future<void> leaveOutTalkCanvas() => _invoke<void>('leaveOutTalkCanvas');
+  @override
+  Future<void> addTalkPeople() => _invoke<void>('addTalkPeople');
+  @override
+  Future<void> turnTalkLinkOff() => _invoke<void>('turnTalkLinkOff');
+  @override
+  Future<void> takeOutOfTalk(int person) =>
+      _invoke<void>('takeOutOfTalk', {'person': person});
+  @override
+  Future<void> hearInTalk(int? person) =>
+      _invoke<void>('hearInTalk', {'person': person});
+  @override
+  Future<void> refuseTalkWish(int person) =>
+      _invoke<void>('refuseTalkWish', {'person': person});
+  @override
+  Future<void> shareTalkScreen() => _invoke<void>('shareTalkScreen');
+  @override
+  Future<void> stopTalkScreen() => _invoke<void>('stopTalkScreen');
+  @override
+  Future<void> drawTogether() => _invoke<void>('drawTogether');
+  @override
+  Future<void> drawAlone() => _invoke<void>('drawAlone');
+  @override
+  Future<void> bringVoiceAIBack() => _invoke<void>('bringVoiceAIBack');
+  @override
+  CanvasWire canvasWire() => _CanvasLine();
   static Map<String, Object?> _row(Object? row) =>
       Map<String, Object?>.from(row! as Map);
   @override
@@ -2115,4 +2241,48 @@ class NativeGateway implements AstationGateway {
   ) async => LaunchReceipt.fromJson(
     Map<String, Object?>.from((await _invoke<Map>(method, args))!),
   );
+}
+
+/// The phone's native side logs in to Agora's Signaling and encrypts.
+class _CanvasLine extends CanvasWire {
+  _CanvasLine() {
+    _channel.setMethodCallHandler((call) async {
+      final told = call.arguments as Map;
+      // An old line may still hear something.
+      if (told['id'] != _id) return;
+      switch (call.method) {
+        case 'heard':
+          heard(told['uid'] as int, told['message'] as Uint8List);
+        case 'isIn':
+          isIn();
+        case 'failed':
+          failed();
+        case 'refused':
+          refused(told['refused'] == true);
+      }
+    });
+  }
+
+  static const _channel = MethodChannel('build.agora.astation/canvas.v1');
+  static int _newest = 0;
+  final int _id = ++_newest;
+
+  void _tell(String what, [Map<String, Object?> more = const {}]) => unawaited(
+    _channel.invokeMethod<void>(what, {...more, 'id': _id}).catchError((_) {}),
+  );
+
+  @override
+  void join(CanvasPlace place) => _tell('join', {
+    'appId': place.appId,
+    'uid': place.uid,
+    'channel': place.channel,
+    'key': place.key,
+    'token': place.token,
+  });
+  @override
+  void renew(String token) => _tell('renew', {'token': token});
+  @override
+  void send(Uint8List message) => _tell('send', {'message': message});
+  @override
+  void leave() => _tell('leave');
 }

@@ -7,7 +7,7 @@ import java.util.TimeZone
 
 /** What the voice AI knows of an agent: the newest part of its chat. No terminal output, no approvals and nothing of
  * the credentials, vaults and memory. The twin of the Mac's and the iPhone's `RemoteTalkContext`. */
-internal data class MobileTalkContext(val agent: String, val chat: String, val repo: String?, val host: String, val status: String,
+internal data class MobileTalkContext(val agent: String, val chat: String, val repo: String?, val host: String?, val status: String,
     /** Oldest first. */
     val messages: List<Message>,
     /** The lines of the chats the user can switch to. */

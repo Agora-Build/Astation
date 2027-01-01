@@ -1,7 +1,7 @@
 import Foundation
 
-/// The sign-in of a discussion's line. A locked phone can't read the saved one, so a line that drops meanwhile comes
-/// back with the token it had.
+/// The sign-in of a discussion. A locked phone can't read the saved one, so a line that drops meanwhile comes back with
+/// the token it had, and its room goes on with that one.
 @MainActor
 final class RemoteTalkToken {
     private let read: () async throws -> String
@@ -39,6 +39,8 @@ public final class RemoteTalkSocket {
     /// The Station listens: it has answered `started` or `resumed`.
     private var open = false
     private var waiting: [RemoteTalkRequest] = []
+    /// The newest `room` the Station hasn't answered. It is said again after a drop.
+    private var room: RemoteTalkRequest?
 
     public convenience init(station: RemoteRecoveryHTTP) {
         // The station's session lives as long as this does.
@@ -49,10 +51,12 @@ public final class RemoteTalkSocket {
         (self.connect, self.timing) = (connect, timing)
     }
 
-    public func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
+    /// Again after `ended`, into a room.
+    public func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool, room: RemoteTalkRequest.Room?) {
+        talk = nil
         waitForStation()
         run = Task { [weak self] in
-            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas)
+            var first = RemoteTalkRequest.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas, room: room)
             while !Task.isCancelled {
                 guard let self else { return }
                 do { try await listen(first) } catch {
@@ -69,7 +73,12 @@ public final class RemoteTalkSocket {
 
     public func send(_ request: RemoteTalkRequest) {
         guard run != nil else { return }
-        guard open, let socket else { return waiting.append(request) }
+        let isRoom = if case .room = request { true } else { false }
+        if isRoom { room = request }
+        guard open, let socket else {
+            if !isRoom { waiting.append(request) }
+            return
+        }
         write(request, to: socket)
     }
 
@@ -101,11 +110,19 @@ public final class RemoteTalkSocket {
             case .started(let started):
                 talk = started.talk
                 listening(socket)
+                if self.room == nil, case .start(_, _, _, _, _, _, let room?) = first { self.room = .room(room) }
                 heard(reply)
             case .resumed: listening(socket)
             case .ended: return finish(reply)
             // It closes the socket after this one. A refused `resume` is tried again.
             case .error where !open: if talk == nil { return finish(reply) }
+            case .room(let channel, let hears):
+                // It may be the answer to the one before.
+                if case .room(let said)? = room, said.channel == channel, said.hears == hears { room = nil }
+                heard(reply)
+            case .error("agora_refused"):
+                room = nil
+                heard(reply)
             case .error, .call, .draw: heard(reply)
             }
         }
@@ -115,7 +132,8 @@ public final class RemoteTalkSocket {
         deadline?.cancel()
         deadline = nil
         open = true
-        waiting.forEach { write($0, to: socket) }
+        // The voice AI starts in the room with the newest context.
+        (waiting + [room].compactMap { $0 }).forEach { write($0, to: socket) }
         waiting = []
         // A quiet line and a dead one look the same without them.
         pings = Task { [weak self, timing] in
@@ -159,7 +177,7 @@ public final class RemoteTalkSocket {
         run?.cancel()
         pings?.cancel()
         deadline?.cancel()
-        (run, pings, deadline, open, waiting) = (nil, nil, nil, false, [])
+        (run, pings, deadline, open, waiting, room) = (nil, nil, nil, false, [], nil)
     }
 
     private func write(_ request: RemoteTalkRequest, to socket: URLSessionWebSocketTask, then: @escaping @Sendable () -> Void = {}) {

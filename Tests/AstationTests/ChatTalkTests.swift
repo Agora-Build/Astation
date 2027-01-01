@@ -9,43 +9,120 @@ final class MadeUpTalk {
     final class Link: RemoteTalkLink {
         var heard: (RemoteTalkReply) -> Void = { _ in }
         var sent: [RemoteTalkRequest] = []
-        func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
-            sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas))
+        func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool, room: RemoteTalkRequest.Room?) {
+            sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas, room: room))
         }
-        func send(_ request: RemoteTalkRequest) { sent.append(request) }
+        func send(_ request: RemoteTalkRequest) {
+            sent.append(request)
+            if case .room(let room) = request { heard(.room(channel: room.channel, hears: room.hears)) }
+        }
         func stop() { sent.append(.stop) }
         var told: [String] { sent.compactMap { if case .tell(let text) = $0 { text } else { nil } } }
         var results: [RemoteTalkRequest.Result] { sent.compactMap { if case .result(_, let result) = $0 { result } else { nil } } }
         var contexts: [String] { sent.compactMap { if case .context(let about, _) = $0 { about } else { nil } } }
     }
 
-    final class Voice: RemoteTalkVoice {
-        var received: (Data) -> Void = { _ in }
+    final class Voice: RemoteRoomVoice, TalkPictures {
+        var received: (UInt32, Data) -> Void = { _, _ in }
         var failed: (String) -> Void = { _ in }
+        var passed: (UInt32, Bool) -> Void = { _, _ in }
+        var spoke: (Set<UInt32>) -> Void = { _ in }
+        var ownSpoke: (Bool) -> Void = { _ in }
         var isOn = false
+        func move(to place: RemoteTalkReply.Started, hearing uids: Set<UInt32>) {}
+        func hear(_ uids: Set<UInt32>) {}
+        func renew(_ token: String) {}
         func join(_ started: RemoteTalkReply.Started) { isOn = true }
         func setMuted(_ muted: Bool) {}
         func leave() { isOn = false }
+
+        var joined: () -> Void = {}
+        /// What it was asked to share, and nil for a stop.
+        private(set) var pictures: [TalkScreen.Place?] = []
+        var refusal: Error?
+        private(set) var stopped: () -> Void = {}
+        func share(_ place: TalkScreen.Place, stopped: @escaping () -> Void) async throws {
+            pictures.append(place)
+            self.stopped = stopped
+            if let refusal { throw refusal }
+        }
+        func stopSharing() { pictures.append(nil) }
     }
 
-    let link = Link(), voice = Voice()
+    /// The Portal with one room, where people come and go as the test says.
+    final class Portal: AccountOIDCHTTP, @unchecked Sendable {
+        private let lock = NSLock()
+        private var guests: [(uid: Int, name: String)] = [], calls: [String] = []
+        private var hasCanvas = false
+        /// Whom the voice AI hears, and who asked for it.
+        private var heard: Int?, asking: Set<Int> = []
+        func ask(_ uid: Int) { _ = lock.withLock { asking.insert(uid) } }
+        /// Its answer to everything, in place of the room's.
+        private var refusal: (Int, String)?
+        var asked: [String] { lock.withLock { calls } }
+        func join(_ uid: Int, _ name: String) { lock.withLock { guests.append((uid, name)) } }
+        func refuse(_ status: Int, _ body: String) { lock.withLock { refusal = (status, body) } }
+        func allow() { lock.withLock { refusal = nil } }
+
+        func send(_ request: URLRequest) async throws -> (Data, Int) {
+            try lock.withLock {
+                let call = request.url!.lastPathComponent
+                calls.append(call)
+                if let refusal { return (Data(refusal.1.utf8), refusal.0) }
+                let people = [(uid: 1201, name: "Lee", role: "owner")] + guests.map { (uid: $0.uid, name: $0.name, role: "guest") }, answer: [String: Any]
+                switch call {
+                case "discussions": answer = ["id": "d1", "link": "https://agora.build/stoa/j/q8ZtV4mKx7bN2", "linkOn": true]
+                case "voice":
+                    heard = (try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any])["hears"] as? Int
+                    if let heard { asking.remove(heard) }
+                    answer = ["epoch": 1, "appId": "room-app", "channel": "r-1", "voice": ["uid": 1203, "hears": heard ?? NSNull(), "token": "007v", "expiresAt": 4_000_000_000_000] as [String: Any]]
+                case _ where request.httpMethod == "PUT" && request.url!.path.contains("/people/"):
+                    asking.remove(Int(call)!)
+                    answer = [:]
+                case "link": answer = ["link": NSNull(), "linkOn": false]
+                case "canvas":
+                    let body = try request.httpBody.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    hasCanvas = body??["on"] as? Bool == true
+                    answer = [:]
+                default: answer = ["id": "d1", "lease": "l1", "epoch": 1, "appId": "room-app", "channel": "r-1", "linkOn": true, "me": ["uid": 1201, "token": "007m"],
+                    "voice": 1203, "hears": heard ?? NSNull(), "people": people.map { ["uid": $0.uid, "name": $0.name, "role": $0.role, "asks": asking.contains($0.uid)] },
+                    "canvas": hasCanvas, "live": hasCanvas ? ["channel": "c-1", "key": "key", "token": "007c", "keeper": 1201] as [String: Any] : NSNull()]
+                }
+                return (try JSONSerialization.data(withJSONObject: answer), 200)
+            }
+        }
+    }
+
+    let link = Link(), voice = Voice(), portal = Portal(), signaling = MadeUpSignaling()
     private var send = 0
+
+    func rooms() throws -> RemoteRoomHTTP { try RemoteRoomHTTP(origin: "https://agora.build", http: portal) { "portal-access" } }
 
     func start() { link.heard(.started(.init(talk: "talk-1", appID: "app", channel: "talk-1", uid: 1, token: "007x"))) }
 
-    func say(_ who: String, _ turn: Int, _ text: String) {
+    /// `uid`: the voice AI's, once there is a room.
+    func say(_ who: String, _ turn: Int, _ text: String, from uid: UInt32 = 1203) {
         send += 1
-        hear(["object": "\(who).transcription", "turn_id": turn, "text": text, "send_ts": send])
+        hear(["object": "\(who).transcription", "turn_id": turn, "text": text, "send_ts": send], from: uid)
     }
 
-    func hear(_ message: [String: Any]) {
-        voice.received(Data("m\(send)|1|1|\(try! JSONSerialization.data(withJSONObject: message).base64EncodedString())".utf8))
+    func hear(_ message: [String: Any], from uid: UInt32 = 1203) {
+        voice.received(uid, Data("m\(send)|1|1|\(try! JSONSerialization.data(withJSONObject: message).base64EncodedString())".utf8))
+    }
+
+    /// Windows by name, and only those are open.
+    var windows: [TalkScreen.Window] = [], mayCapture = true
+
+    var mac: TalkScreen.Mac {
+        .init(isAllowed: { [self] in mayCapture }, windows: { [self] in windows }, isOpen: { [self] id in windows.contains { $0.id == id } })
     }
 
     func put(in controller: AgentTerminalController) {
         controller.talkLink = { [link] in link }
         controller.talkVoice = { [voice] in voice }
+        controller.talkRooms = { [self] in try rooms() }
         controller.offersTalk = { true }
+        controller.canvasWire = { [signaling] in signaling.wire() }
     }
 }
 
@@ -62,8 +139,9 @@ final class ChatTalkTests: XCTestCase {
 
     private func talk() -> ChatTalk {
         let talk = ChatTalk(.init(refusal: { self.refusal }, isAllowed: { self.allowed }, allow: { self.allowed = true },
-            isSetUp: { try self.setUp.get() }, make: { [made] in RemoteTalk(chat: Chat(), voice: made.voice, link: made.link) },
-            earlier: { ("Portal", EarlierRounds([EarlierTalk(at: Date(), length: 60, lines: [.user("Is it done?"), .voice("Yes.")])])) }))
+            isSetUp: { try self.setUp.get() }, make: { [made] in
+                (RemoteTalk(chat: Chat(), voice: made.voice, link: made.link, rooms: .init(voice: made.voice, portal: made.rooms)), made.voice)
+            }, mac: made.mac, earlier: { ("Portal", EarlierRounds([EarlierTalk(at: Date(), length: 60, lines: [.user("Is it done?"), .voice("Yes.")])])) }))
         talk.willOpen = { self.opened += 1 }
         return talk
     }
@@ -251,6 +329,23 @@ final class ChatTalkTests: XCTestCase {
         XCTAssertFalse(made.voice.isOn, "End is on the small bar too")
     }
 
+    func testTheRoomEndsForEverybodyBeforeAstationQuits() async throws {
+        allowed = true
+        let talk = talk()
+        talk.open()
+        made.start()
+        guard case .talk(let live) = talk.page else { return XCTFail("a discussion") }
+        live.addPeople()
+        for _ in 0..<400 where !live.isInRoom { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(live.isInRoom)
+        await talk.finish(within: .seconds(10))
+        XCTAssertEqual(made.portal.asked.last, "end", "the Portal knows already")
+        XCTAssertFalse(made.voice.isOn)
+        XCTAssertEqual(page(talk), "none")
+        await talk.finish(within: .seconds(10))
+        XCTAssertEqual(made.portal.asked.count, 4, "nothing runs any more")
+    }
+
     func testBeforeItRunsThereIsNothingToMakeSmall() async throws {
         let talk = talk()
         talk.open()
@@ -318,6 +413,40 @@ final class ChatTalkTests: XCTestCase {
         XCTAssertEqual(page(talk), "none")
         XCTAssertFalse(talk.isSmall)
         XCTAssertFalse(made.voice.isOn)
+    }
+
+    func testWhoComesAndGoesDoesntShowTheHiddenBar() async throws {
+        allowed = true
+        made.portal.join(1301, "Mina")
+        let talk = talk()
+        talk.open()
+        made.start()
+        guard case .talk(let live) = talk.page else { return XCTFail("a discussion") }
+        live.addPeople()
+        for _ in 0..<400 where !live.isInRoom { try await Task.sleep(for: .milliseconds(5)) }
+        talk.shrink()
+        talk.hide()
+        made.portal.join(1302, "Tom")
+        // Somebody unknown in the channel, so the Portal is asked within a second.
+        made.voice.passed(1302, true)
+        for _ in 0..<1000 where live.guests.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(live.guests.map(\.name), ["Mina", "Tom"])
+        XCTAssertTrue(talk.isRunning && !talk.isShown && !talk.isSmall)
+        made.link.heard(.call(id: "a", .askAgent("Which test is red?"), askedBy: "Mina"))
+        XCTAssertTrue(talk.isSmall, "her question waits for the owner's tap")
+        live.dropCard()
+
+        talk.hide()
+        made.portal.ask(1302)
+        made.voice.passed(1302, true)
+        for _ in 0..<1000 where !talk.isSmall { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(talk.isSmall, "Tom wants the voice AI to hear him")
+        XCTAssertTrue(live.entries.contains { if case .wish(let guest) = $0.item { guest.name == "Tom" && $0.waits } else { false } })
+        live.letHear(1302)
+        for _ in 0..<1000 where live.isChanging || live.hears == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(live.hears, 1302)
+        XCTAssertFalse(live.entries.contains(where: \.waits))
+        talk.close()
     }
 
     func testTheBarsWindowGoesAndComesBack() {

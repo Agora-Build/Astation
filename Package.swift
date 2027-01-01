@@ -20,6 +20,8 @@ let package = Package(
         .package(path: "native-remote"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),
         .package(url: "https://github.com/AgoraIO/AgoraRtcEngine_macOS.git", exact: "4.7.0"),
+        // Signaling. Not AgoraRtm_Apple: that one brings an aosl of its own beside the one of the voice library.
+        .package(url: "https://github.com/AgoraIO/AgoraRtm_macOS.git", exact: "2.3.1"),
         // ASR uses no NeMo text normalization; omit its additional Rust runtime.
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.5", traits: []),
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", exact: "0.18.0"),
@@ -43,6 +45,7 @@ let package = Package(
                 .product(name: "RtcBasic", package: "AgoraRtcEngine_macOS"),
                 .product(name: "VideoCodecEnc", package: "AgoraRtcEngine_macOS"),
                 .product(name: "AINS", package: "AgoraRtcEngine_macOS"),
+                .product(name: "AgoraRTM", package: "AgoraRtm_macOS"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "WhisperKit"),
                 .product(name: "Hub", package: "swift-transformers"),

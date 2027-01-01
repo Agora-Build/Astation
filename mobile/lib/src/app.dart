@@ -7,6 +7,9 @@ import 'chat.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'keyboard.dart';
+import 'session.dart';
+import 'session_page.dart';
+import 'talk.dart';
 import 'theme.dart';
 import 'welcome.dart';
 import 'workspace.dart';
@@ -20,6 +23,8 @@ class AstationApp extends StatefulWidget {
 
 class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
   late final controller = WorkspaceController(widget.gateway);
+  late final Future<void> _started;
+  final _navigator = GlobalKey<NavigatorState>();
   // In front if the app already is at start; otherwise unknown until the
   // first change, which then applies.
   bool? _away;
@@ -30,7 +35,27 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _away = false;
     }
-    unawaited(controller.start());
+    _started = controller.start();
+    // The link that started the app on Android. An iPhone hands it over later.
+    unawaited(
+      _openLink(WidgetsBinding.instance.platformDispatcher.defaultRouteName),
+    );
+  }
+
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation route) async {
+    unawaited(_openLink('${route.uri}'));
+    return true;
+  }
+
+  /// "Open in Astation" on the page of a session, which needs no account. It
+  /// only fills in the form.
+  Future<void> _openLink(String link) async {
+    if (OpenSession.tokenIn(link) == null) return;
+    await _started;
+    final context = _navigator.currentContext;
+    if (context == null || !context.mounted) return;
+    await joinSession(context, controller, link);
   }
 
   @override
@@ -59,6 +84,7 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Astation',
+    navigatorKey: _navigator,
     debugShowCheckedModeBanner: false,
     theme: astationTheme(),
     builder: (_, child) =>
@@ -107,7 +133,22 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
                     child: controller.loading
                         ? const Center(child: CircularProgressIndicator())
                         : controller.snapshot?.account == null
-                        ? WelcomeScreen(controller: controller)
+                        ? Column(
+                            children: [
+                              // A guest's session goes on without an account.
+                              SafeArea(
+                                bottom: false,
+                                child: TalkPill(controller),
+                              ),
+                              Expanded(
+                                child: MediaQuery.removePadding(
+                                  context: context,
+                                  removeTop: true,
+                                  child: WelcomeScreen(controller: controller),
+                                ),
+                              ),
+                            ],
+                          )
                         : SafeArea(
                             // The tab bar and the chat colour the bottom.
                             bottom: false,

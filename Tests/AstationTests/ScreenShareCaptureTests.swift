@@ -36,6 +36,19 @@ final class ScreenShareCaptureTests: XCTestCase {
         XCTAssertEqual(layout.sourceRect, CGRect(x: 1500, y: 800, width: 100, height: 100))
     }
 
+    func testADiscussionsPictureHasNoMorePixelsThanFullHD() throws {
+        func size(_ width: CGFloat, _ height: CGFloat, _ scale: CGFloat) throws -> [Int] {
+            let layout = try ScreenCaptureLayout.fullHD(CGSize(width: width, height: height), scale: scale)
+            XCTAssertLessThanOrEqual(layout.width * layout.height, 1920 * 1080)
+            return [layout.width, layout.height]
+        }
+        XCTAssertEqual(try size(801, 601, 1), [800, 600], "a small one as it is")
+        XCTAssertEqual(try size(1920, 1080, 2), [1920, 1080])
+        XCTAssertEqual(try size(1728, 1117, 2), [1790, 1156])
+        XCTAssertEqual(try size(10_000, 1, 1), [10_000, 2])
+        XCTAssertThrowsError(try size(0, 0, 2))
+    }
+
     func testInvalidRegionIsRejected() {
         XCTAssertThrowsError(try ScreenCaptureLayout.make(
             points: CGSize(width: 1920, height: 1080),

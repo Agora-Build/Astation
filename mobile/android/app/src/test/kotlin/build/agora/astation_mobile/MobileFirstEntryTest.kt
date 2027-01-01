@@ -35,4 +35,12 @@ class MobileFirstEntryTest {
         assertEquals("taken", runBlocking { MobileEnrollmentTransportFailure.firstEntry({ "taken" }) { kept = false } })
         assertTrue(kept)
     }
+
+    @Test fun onlyASilentStationKeepsTheListThatIsShown() {
+        for (away in listOf(MobileLoginFailure("unavailable"), MobileEnrollmentTransportFailure.entries(503, null)))
+            assertTrue("$away", MobileEnrollmentTransportFailure.stationAway(away))
+        for (answer in listOf(MobileDeviceIdentityFailure("device_removed"), IllegalArgumentException("frozen"),
+            MobileLoginFailure("sign_in_required"), MobileEnrollmentTransportFailure.entries(404, "recovery_record_not_found")))
+            assertFalse("$answer", MobileEnrollmentTransportFailure.stationAway(answer))
+    }
 }

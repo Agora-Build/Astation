@@ -30,13 +30,21 @@
 			<key>CFBundleURLSchemes</key>
 			<array><string>build.agora.astation.ios</string></array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Link of a session</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>astation</string></array>
+		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan setup codes, and take photos to send to your agents.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice input writes down what you say, on this phone. A real-time discussion sends your voice to a voice AI in the cloud.</string>
+	<string>Voice input writes down what you say, on this phone. A real-time discussion sends your voice to a voice AI in the cloud, and a session to the people in it.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save the picture of a canvas to your photos.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm your request to enroll this device in your Agora.Build account.</string>
 	<key>UIApplicationSceneManifest</key>

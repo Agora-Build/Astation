@@ -70,6 +70,41 @@ void main() {
       );
     });
 
+    test('guests are in it with their names', () {
+      TalkEntry guest(int id, String name, String text) =>
+          TalkEntry(id, TalkEntryKind.guest, text, name: name);
+      final lines = [
+        guest(0, 'Mina', 'Why is it red?'),
+        _voice(1, 'It asks for a permission.'),
+        guest(2, 'Tom', 'Can Claude move it?'),
+      ];
+      KeptTalk? kept(List<TalkEntry> entries) => KeptTalk.of(
+        TalkState(
+          id: 1,
+          phase: TalkPhase.on,
+          startedAt: at,
+          entries: [...entries, invite],
+        ),
+        'Claude',
+        at,
+      );
+      expect(kept(lines), isNull, reason: 'the owner said nothing');
+      final talk = kept([...lines, _user(3, 'Do it.'), _voice(4, 'Written.')])!;
+      for (final talk in [talk, KeptTalk.fromJson(talk.toJson())]) {
+        expect(talk.lines.map((line) => line.name), [
+          'Mina',
+          '',
+          'Tom',
+          '',
+          '',
+        ]);
+        expect(talk.rounds.map((round) => round.said), [
+          (user: 'Mina: Why is it red?', voice: 'It asks for a permission.'),
+          (user: 'Tom: Can Claude move it?\nDo it.', voice: 'Written.'),
+        ]);
+      }
+    });
+
     test('its lines, without troubles, questions and what wasn’t sent', () {
       TalkState state(List<TalkEntry> entries) => TalkState(
         id: 1,

@@ -1,8 +1,8 @@
 import CoreFoundation
 import Foundation
 
-/// What an AI changes on a canvas. The agent sends blocks with one JSON object per line, the voice AI single changes. Each
-/// may change only its own things.
+/// What an AI or somebody in a session changes on a canvas. The agent sends blocks with one JSON object per line, the voice
+/// AI single changes, a person messages. Each may change only its own things, the owner everything.
 extension CanvasSheet {
     /// How many changes were drawn and how many didn't fit, and how many things were drawn or changed.
     typealias Outcome = (drawn: Int, out: Int, things: Int)
@@ -12,7 +12,8 @@ extension CanvasSheet {
         case waits
     }
     static let mostWords = 400
-    private static let mostChanges = 50, mostThings = 200, mostPoints = 500, longestID = 40
+    static let mostChanges = 50, mostPoints = 500
+    private static let mostThings = 200, longestID = 40
 
     /// Nil when the block is broken: nothing of it is drawn.
     static func changes(in block: String) -> [[String: Any]]? {
@@ -42,25 +43,53 @@ extension CanvasSheet {
         return change["do"] as? String == "add" && change["kind"] as? String == "arrow" ? .waits : .out
     }
 
-    private mutating func fits(_ change: [String: Any], _ maker: CanvasThing.Maker, _ now: Int) -> Bool {
+    /// One message of a session. What was taken, in the order that counts for everybody.
+    mutating func draw(_ changes: [Any], by maker: CanvasThing.Maker, at now: Int?) -> [[String: Any]] {
+        changes.prefix(Self.mostChanges).compactMap { $0 as? [String: Any] }.filter { fits($0, maker, now) }
+    }
+
+    /// A guest's new things have the uid before their ID, and nobody else's.
+    private static func may(_ maker: CanvasThing.Maker, name id: String) -> Bool {
+        let first = id.utf8.prefix { (48...57).contains($0) }, isNumbered = !first.isEmpty && id.utf8.dropFirst(first.count).first == 45
+        return maker.isGuest ? id.hasPrefix(maker.rawValue + "-") : !isNumbered
+    }
+
+    /// Somebody else's canvas. What doesn't keep to the rules is left out.
+    init(height: CGFloat, text: CGFloat, reading things: [Any]) {
+        self.init(things: [], height: height, text: text)
+        let all = things.compactMap { $0 as? [String: Any] }.compactMap { fields in Self.id(fields["id"]).map { ($0, fields) } }
+        var order: [String] = [], read: [String: CanvasThing] = [:]
+        // An arrow can point to a thing that lies over it.
+        for arrows in [false, true] {
+            for (id, fields) in all where (fields["kind"] as? String == "arrow") == arrows && read[id] == nil && !id.isEmpty && id.utf16.count <= Self.longestID {
+                guard let by = fields["by"] as? String, let thing = thing(fields, id: id, by: .init(rawValue: by)) else { continue }
+                read[id] = thing
+                if !arrows { self.things.append(thing) }
+            }
+        }
+        for (id, _) in all where read[id] != nil && !order.contains(id) { order.append(id) }
+        self.things = order.compactMap { read[$0] }
+    }
+
+    private mutating func fits(_ change: [String: Any], _ maker: CanvasThing.Maker, _ now: Int?) -> Bool {
         guard let id = Self.id(change["id"]), !id.isEmpty, id.utf16.count <= Self.longestID else { return false }
         guard let index = things.firstIndex(where: { $0.id == id }) else {
-            guard change["do"] as? String == "add", things.count(where: { $0.by == maker }) < Self.mostThings,
+            guard change["do"] as? String == "add", Self.may(maker, name: id), things.count(where: { $0.by == maker }) < Self.mostThings,
                   var thing = thing(change, id: id, by: maker) else { return false }
             thing.at = now
             things.append(thing)
             return true
         }
         let old = things[index]
-        guard old.by == maker else { return false }
+        guard old.by == maker || maker == .owner else { return false }
         switch change["do"] as? String {
         case "remove": remove([id])
         case "change":
             guard let data = try? JSONEncoder().encode(old), let was = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
             var fields = was.merging(change) { $1 }
             fields["kind"] = old.kind.rawValue
-            guard var thing = thing(fields, id: id, by: maker) else { return false }
-            thing.at = old.at
+            guard var thing = thing(fields, id: id, by: old.by) else { return false }
+            (thing.at, thing.took) = (old.at, old.took)
             things[index] = thing
         default: return false
         }
@@ -174,7 +203,7 @@ extension CanvasSheet {
         for (name, value) in [("form", thing.form?.rawValue), ("ink", thing.ink?.rawValue), ("wide", thing.wide?.rawValue), ("dash", thing.dash?.rawValue)] {
             add(name, value.map(Self.json))
         }
-        let maker = switch thing.by { case .owner: "the owner"; case .agent: "the coding agent"; case .voice: "the voice AI" }
+        let maker = switch thing.by { case .owner: "the owner"; case .agent: "the coding agent"; case .voice: "the voice AI"; default: "a guest" }
         add("by", Self.json(thing.by == reader ? "you" : maker))
         return "{" + fields.map { "\"\($0.0)\":\($0.1)" }.joined(separator: ",") + "}"
     }

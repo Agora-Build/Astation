@@ -11,6 +11,7 @@ import 'controller.dart';
 import 'earlier_talks.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'shared_canvas.dart';
 
 /// What the panel of a discussion shows.
 enum TalkPage {
@@ -71,6 +72,12 @@ class Discussion extends ChangeNotifier {
   /// What the owner allows at the start.
   String _place = '';
 
+  /// The chat's canvas, while everybody draws on it.
+  late final shared = SharedCanvas(
+    () => _gateway.canvasWire(),
+    now: _controller.now,
+  );
+
   /// How high a new canvas is on this phone.
   double paper = 0;
 
@@ -124,6 +131,11 @@ class Discussion extends ChangeNotifier {
     _leave();
     final run = ++_run;
     _target = target;
+    if (_controller.session.running.value) {
+      return _refuse('End your session first.');
+    }
+    // One that is over may still have its small bar.
+    _controller.session.dismiss();
     page = TalkPage.checking;
     notifyListeners();
     final (about, place) = await _read(agent);
@@ -211,8 +223,9 @@ class Discussion extends ChangeNotifier {
 
   void _changed(TalkState next) {
     if (next.id != _run || page != TalkPage.talk) return;
-    // One that needs the owner isn't hidden.
-    if (next.waiting.difference(state?.waiting ?? const {}).isNotEmpty) {
+    // One that needs the owner isn't hidden, nor one that shows their screen.
+    if (next.sharesScreen ||
+        next.waiting.difference(state?.waiting ?? const {}).isNotEmpty) {
       _hidden = false;
     }
     state = next;
@@ -228,6 +241,12 @@ class Discussion extends ChangeNotifier {
       if (_opening == target) _opening = null;
       // Small, the owner can be anywhere.
       if (_opening == null && _shown) _back();
+    }
+    if (next.canvas case final place?
+        when running.value && place.keeper == place.uid) {
+      shared.draw(place, _controller.earlier.canvas(_target!));
+    } else {
+      shared.end();
     }
     if (running.value) {
       _chats.add(_target!);
@@ -414,6 +433,20 @@ class Discussion extends ChangeNotifier {
     if (isAbout(target)) _tell(_gateway.useTalkCanvas());
   }
 
+  void addPeople() => _tell(_gateway.addTalkPeople());
+  void turnLinkOff() => _tell(_gateway.turnTalkLinkOff());
+  void takeOut(TalkGuest guest) => _tell(_gateway.takeOutOfTalk(guest.id));
+
+  /// The voice AI hears this guest, null for the owner.
+  void letHear(int? guest) => _tell(_gateway.hearInTalk(guest));
+  void notNow(int guest) => _tell(_gateway.refuseTalkWish(guest));
+  void bringVoiceAIBack() => _tell(_gateway.bringVoiceAIBack());
+  void shareScreen() => _tell(_gateway.shareTalkScreen());
+  void stopScreen() => _tell(_gateway.stopTalkScreen());
+  void drawTogether() => _tell(_gateway.drawTogether());
+  void drawAlone() => _tell(_gateway.drawAlone());
+  void shareLink(String link) => _tell(_gateway.share(link));
+
   /// Ends it and closes its panel.
   void close() {
     if (page == null) return;
@@ -437,9 +470,10 @@ class Discussion extends ChangeNotifier {
     running.value ? notifyListeners() : _leave();
   }
 
-  /// The small bar's dash, or the panel was pulled down.
+  /// The small bar's dash, or the panel was pulled down. While the others see
+  /// the screen, the bar stays and says so.
   void hide() {
-    _hidden = running.value;
+    _hidden = running.value && state?.sharesScreen != true;
     _shown = false;
     running.value ? notifyListeners() : _leave();
   }
@@ -460,6 +494,7 @@ class Discussion extends ChangeNotifier {
     if (!running.value) return;
     running.value = false;
     _hidden = false;
+    shared.end();
     _keep(isOver: true);
     _chats.clear();
     _kept = '';
@@ -489,6 +524,7 @@ class Discussion extends ChangeNotifier {
     unawaited(_changes?.cancel());
     running.dispose();
     small.dispose();
+    shared.dispose();
     super.dispose();
   }
 }
@@ -520,11 +556,11 @@ class _Canvas implements TalkCanvas {
     return jsonEncode({...seen, 'picture': ?await _picture(canvas)});
   }
 
-  /// Only of what the list doesn't say: the owner's pen. The voice AI waits, so
+  /// Only of what the list doesn't say: a person's pen. The voice AI waits, so
   /// it goes without one that takes long.
   static Future<String?> _picture(ChatCanvas canvas) async {
     if (!canvas.things.any(
-      (thing) => thing.kind == ThingKind.line && thing.by == Author.owner,
+      (thing) => thing.kind == ThingKind.line && !thing.by.isAI,
     )) {
       return null;
     }

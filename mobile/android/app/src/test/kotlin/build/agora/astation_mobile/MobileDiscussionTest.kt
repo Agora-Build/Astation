@@ -42,7 +42,7 @@ class MobileDiscussionTest {
             override fun error(code: String?, message: String?, details: Any?) {}
             override fun endOfStream() {}
         })
-        discussion.start(1, app.chat(target("Portal"), emptyMap<String, Any>()), listOf("Portal", "Atem", "Vox").map(::row), MadeUpVoice(), link, "en")
+        discussion.start(1, app.chat(target("Portal"), emptyMap<String, Any>()), listOf("Portal", "Atem", "Vox").map(::row), MadeUpVoice(), MadeUpPictures(), link, "en")
         link.heard(MadeUpLink.started)
     }
     private fun call(tool: Tool): Outcome? {
