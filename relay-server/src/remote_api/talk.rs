@@ -1109,6 +1109,10 @@ impl Answer {
         if !self.offers(&call.name) {
             return failed_call("there is no such tool");
         }
+        // Somebody may have come in since this answer began. The app refuses these then, too.
+        if matches!(&*call.name, "send_message" | "switch_chat") && !matches!(self.talk().await, Ok(Some(talk)) if talk.voices().len() < 2) {
+            return failed_call("other people are here now");
+        }
         self.at_app(&mut self.pending(), &call.name, arguments, wait).await
     }
 

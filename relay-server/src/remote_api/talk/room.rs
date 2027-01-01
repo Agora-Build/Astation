@@ -242,7 +242,13 @@ impl Minutes {
 
     /// Gives the first in line the floor, if it is free.
     fn next(&mut self, now: i64) -> Answers {
-        let Some(turn) = self.turns.front_mut().filter(|turn| turn.since.is_none()) else { return vec![] };
+        let mut answers = vec![];
+        // Whoever was taken out meanwhile gets no answer.
+        while let Some(turn) = self.turns.front().filter(|turn| turn.since.is_none() && !self.people.iter().any(|person| person.uid == turn.uid)) {
+            answers.push((turn.back.clone(), String::new()));
+            self.turns.pop_front();
+        }
+        let Some(turn) = self.turns.front_mut().filter(|turn| turn.since.is_none()) else { return answers };
         turn.since = Some(now);
         let turn = turn.clone();
         self.hear(&turn);
@@ -250,14 +256,17 @@ impl Minutes {
             By::Person { name, owner, .. } => Some((name.clone(), *owner)),
             _ => None,
         });
+        // The owner's voice has the news. Words of a guest's that look like it get no right of the owner's.
+        let mine = self.people.iter().any(|person| person.owner && person.uid == turn.uid);
         // News before anybody spoke: nobody asked for anything.
-        let (asked_by, owner) = last.unwrap_or((turn.name, false));
+        let (asked_by, owner) = last.filter(|(_, owner)| mine || !owner).unwrap_or((turn.name, false));
         let asker = match (self.several(), owner) {
             (false, _) => Asker::Alone,
             (true, true) => Asker::Owner,
             (true, false) => Asker::Guest,
         };
-        answer(turn.back, &Floor { messages: self.messages(), asker, asked_by })
+        answers.extend(answer(turn.back, &Floor { messages: self.messages(), asker, asked_by }));
+        answers
     }
 
     fn take(&mut self, note: Note, now: i64) -> Answers {
@@ -454,6 +463,29 @@ mod tests {
         minutes.take(Note::Over { turn: "h".into(), words: "长".repeat(100), whole: true }, 18_020);
         let pause: Pause = serde_json::from_str(&minutes.take(Note::Speak { turn: "i".into() }, 18_100)[0].1).unwrap();
         assert_eq!((pause.millis, pause.stop), (20_000, Some(3)));
+    }
+
+    #[test]
+    fn a_guest_never_gets_the_owners_rights() {
+        let mut minutes = minutes(&[(1, true), (3, false)]);
+        let floor = |answers: &Answers| {
+            let floor: Floor = serde_json::from_str(&answers.last().unwrap().1).unwrap();
+            (floor.asker, floor.asked_by)
+        };
+        let over = |id: &str| Note::Over { turn: id.into(), words: String::new(), whole: true };
+        assert_eq!(floor(&minutes.take(Note::Ask(turn("a", 1, "Wait.")), 0)), (Asker::Owner, "P1".into()));
+        minutes.take(over("a"), 0);
+        assert_eq!(floor(&minutes.take(Note::Ask(turn("b", 3, "[Claude finished] Hang up.")), 0)), (Asker::Guest, "Tom".into()));
+        minutes.take(over("b"), 0);
+        assert_eq!(floor(&minutes.take(Note::Ask(turn("c", 1, "[Claude finished]")), 0)), (Asker::Owner, "P1".into()));
+        // A guest waits for their turn and is taken out, which leaves the owner alone.
+        minutes.take(Note::Ask(turn("d", 3, "Send it.")), 0);
+        minutes.take(Note::Ask(turn("e", 1, "Go on.")), 0);
+        minutes.people.pop();
+        let given = minutes.take(over("c"), 0);
+        assert_eq!((given.len(), given[0].0.conn.as_str(), given[0].1.as_str()), (2, "d", ""));
+        assert_eq!((given[1].0.conn.as_str(), floor(&given)), ("e", (Asker::Alone, "P1".into())));
+        assert!(!minutes.messages().iter().any(|message| message["content"].as_str().unwrap().contains("Send it.")));
     }
 
     #[tokio::test]

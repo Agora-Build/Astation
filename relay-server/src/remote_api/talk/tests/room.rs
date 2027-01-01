@@ -357,6 +357,23 @@ async fn only_the_owner_alone_can_send_by_voice() {
     assert_eq!(cloud.last_ai().2, GUESTS_TOOLS);
 }
 
+#[tokio::test]
+async fn nothing_is_sent_by_voice_once_somebody_came_in() {
+    for (tool, arguments) in [("send_message", json!({})), ("switch_chat", json!({"chat": "Vox"}))] {
+        let cloud = Cloud::new(vec![later(500, calls("", tool, arguments)), says("Tap Send.")]).await;
+        let station = with(&cloud, |_| {}).await;
+        let (mut app, _) = start(&station.ws, "owner").await;
+        let (ws, alone) = (station.ws.clone(), cloud.token());
+        let asked = tokio::spawn(async move { answer(&ws, &alone, user("Yes, send it.")).await });
+        a_moment().await;
+        enter(&mut app, room("room-1", &[(LEE, "Lee"), (TOM, "Tom")])).await;
+        assert_eq!(asked.await.unwrap().1, "Tap Send.");
+        assert!(cloud.seen().ai.last().unwrap()["messages"].to_string().contains("other people are here now"));
+        // Nothing went to the app.
+        stop(&mut app).await;
+    }
+}
+
 const GUESTS_TOOLS: [&str; 4] = ["show_message", "ask_agent", "see_canvas", "draw"];
 
 #[tokio::test]
