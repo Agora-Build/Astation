@@ -255,6 +255,8 @@ impl Station {
             "host-a",
         )
         .await;
+        // The heads: a link replaced before they are out closes and answers no ping.
+        next_client_json(&mut socket).await;
         socket
     }
 

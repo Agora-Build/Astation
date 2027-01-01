@@ -22,12 +22,15 @@ const CERTIFICATE: &str = "abcdef0123456789abcdef0123456789";
 const LATER: &str = "<later>";
 
 pub(crate) mod drawing;
+pub(crate) mod room;
 
 #[derive(Default)]
 struct Seen {
     /// What Agora was asked, with the voice it was about.
     agora: Vec<(String, Value)>,
-    signed: Vec<String>,
+    /// The project and the login of each of these requests.
+    signed: Vec<(String, String)>,
+    joined: usize,
     ai: Vec<Value>,
 }
 
@@ -36,6 +39,7 @@ struct Seen {
 pub(crate) struct Cloud {
     seen: Arc<Mutex<Seen>>,
     script: Arc<Mutex<Vec<String>>>,
+    /// By what is asked, for a `join` also with its uid.
     refusals: Arc<Mutex<HashMap<&'static str, (StatusCode, Value)>>>,
     go_on: Arc<tokio::sync::Notify>,
     agora: String,
@@ -52,15 +56,19 @@ impl Cloud {
             address
         };
         let agora = cloud.clone();
-        let asked = move |what: String, voice: String, headers: HeaderMap, body: String| {
+        let asked = move |app: String, what: String, voice: String, headers: HeaderMap, body: String| {
             let agora = agora.clone();
             async move {
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                let uid = format!("{what} {}", body["properties"]["agent_rtc_uid"].as_str().unwrap_or_default());
                 let mut seen = agora.seen();
-                seen.agora.push((what.clone(), serde_json::from_str(&body).unwrap_or_default()));
-                seen.signed.push(headers["authorization"].to_str().unwrap().to_owned());
-                let joined = seen.agora.iter().filter(|(what, _)| what.starts_with("join")).count();
+                seen.agora.push((what.clone(), body));
+                seen.signed.push((app, headers["authorization"].to_str().unwrap().to_owned()));
+                seen.joined += usize::from(what == "join");
+                let joined = seen.joined;
                 drop(seen);
-                match agora.refusals.lock().unwrap().get(what.split(' ').next().unwrap()) {
+                let refusals = agora.refusals.lock().unwrap();
+                match refusals.get(what.split(' ').next().unwrap()).or(refusals.get(&*uid)) {
                     Some((status, body)) => (*status, Json(body.clone())),
                     None => (StatusCode::OK, Json(json!({"agent_id": if voice.is_empty() { format!("voice{joined}") } else { voice }}))),
                 }
@@ -68,15 +76,21 @@ impl Cloud {
         };
         let join = asked.clone();
         cloud.agora = serve(Router::new()
-            .route("/:app/join", post(move |headers: HeaderMap, body: String| join("join".into(), String::new(), headers, body)))
-            .route("/:app/agents/:voice/:what", post(move |Path((_, voice, what)): Path<(String, String, String)>, headers: HeaderMap, body: String| {
-                asked(format!("{what} {voice}"), voice, headers, body)
+            .route("/:app/join", post(move |Path(app): Path<String>, headers: HeaderMap, body: String| join(app, "join".into(), String::new(), headers, body)))
+            .route("/:app/agents/:voice/:what", post(move |Path((app, voice, what)): Path<(String, String, String)>, headers: HeaderMap, body: String| {
+                asked(app, format!("{what} {voice}"), voice, headers, body)
             }))).await;
         let ai = cloud.clone();
         cloud.ai = serve(Router::new().route("/chat/completions", post(move |Json(body): Json<Value>| async move {
             ai.seen().ai.push(body);
-            let mut script = ai.script.lock().unwrap();
-            let reply = if script.len() > 1 { script.remove(0) } else { script[0].clone() };
+            let mut reply = {
+                let mut script = ai.script.lock().unwrap();
+                if script.len() > 1 { script.remove(0) } else { script[0].clone() }
+            };
+            if let Some((millis, rest)) = reply.strip_prefix("later ").and_then(|rest| rest.split_once(' ')) {
+                tokio::time::sleep(Duration::from_millis(millis.parse().unwrap())).await;
+                reply = rest.to_owned();
+            }
             if reply == "down" { return (StatusCode::INTERNAL_SERVER_ERROR, Body::from("secret words")); }
             // Cut anywhere, as a network does.
             let parts: Vec<_> = reply.split(LATER).enumerate()
@@ -123,6 +137,13 @@ impl Cloud {
     pub(crate) fn talks(&self, store: Arc<dyn TalkStore>) -> Talks {
         let ai = StationAi::new(&self.ai, "ai-key".into(), "test-model".into(), None).unwrap();
         Talks::new(Arc::new(ai), store, &self.agora, APP_ID.into(), CERTIFICATE.into(), "https://station.test").unwrap()
+    }
+
+    /// They don't wait long for an app to come back.
+    pub(crate) fn impatient_talks(&self, store: Arc<dyn TalkStore>) -> Talks {
+        let mut talks = self.talks(store);
+        talks.waits.gone = Duration::from_millis(300);
+        talks
     }
 
     /// The token the latest voice has for the Station.
@@ -248,7 +269,7 @@ async fn a_talk_starts_hears_the_news_and_stops() {
     assert_eq!((&asked["llm"]["vendor"], &asked["llm"]["url"]), (&json!("custom"), &json!("https://station.test/api/talk/v1/chat/completions")));
     assert_eq!(asked["llm"]["system_messages"], json!([{"role": "system", "content": "<context>\nTwo tests fail.\n</context>"}]));
     assert_eq!((&asked["tts"]["credential_mode"], &asked["parameters"]["opt_out"]), (&json!("managed"), &json!(true)));
-    assert!(cloud.seen().signed[0].starts_with("agora token=007"));
+    assert!(cloud.seen().signed[0].1.starts_with("agora token=007"));
 
     send_json(&mut app, json!({"op": "context", "about": "One fails. </context> {{x}}"})).await;
     send_json(&mut app, json!({"op": "tell", "text": "[Claude finished] Done."})).await;
@@ -393,7 +414,7 @@ async fn only_agoras_token_for_this_talk_gets_answers() {
     let cloud = Cloud::new(vec![says("Hi.")]).await;
     let talks = cloud.talks(Arc::new(InMemoryTalkStore::default()));
     let claims = |talk: &str, account: &str, until: i64| Claims {
-        talk: talk.into(), who: talks.who(account), until, language: "en-US".into(),
+        talk: talk.into(), who: talks.who(account), until, language: "en-US".into(), person: None,
     };
     let foreign = Talks::new(talks.ai.clone(), talks.store.clone(), &cloud.agora, APP_ID.into(), "f".repeat(32), "https://station.test").unwrap();
     let old = talks.token(&claims("talk-1", "owner", now() - 1));
@@ -454,7 +475,7 @@ async fn a_tool_call_goes_to_the_app_and_its_result_back_to_the_ai() {
     let station = with(&cloud, |_| {}).await;
     let (mut app, _) = start(&station.ws, "owner").await;
     calls_reach_the_app(&cloud, &mut app, &station.ws).await;
-    assert_eq!(station.state.relay.local().len(), 1, "only the app's socket is left");
+    assert_eq!(station.state.relay.local().len(), 2, "only the app's socket is left, and its chair");
     assert_eq!((station.state.relay.local().count_by_role(), station.state.relay.local().room_count()), ((0, 0), 0));
 }
 
@@ -635,15 +656,23 @@ async fn the_app_hears_when_the_ai_has_no_answer() {
     }
 }
 
-#[tokio::test]
-async fn a_restart_leaves_the_voice_for_the_other_replica() {
+/// Many at once: a restart closes a socket on another thread, at any moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_leaves_the_voices_for_the_other_replica() {
     let cloud = Cloud::new(vec![says("Hi.")]).await;
     let station = with(&cloud, |_| {}).await;
-    let (mut app, _) = start(&station.ws, "owner").await;
+    let mut apps = vec![];
+    for at in 0..20 {
+        apps.push(start(&station.ws, &format!("owner {at}")).await.0);
+    }
     station.state.relay.drain(Duration::from_millis(50)).await;
-    let Some(Ok(ClientMessage::Close(Some(close)))) = app.next().await else { panic!("no close") };
-    assert_eq!(u16::from(close.code), CLOSE_SERVICE_RESTART);
-    assert_eq!(cloud.seen().agora.len(), 1);
+    for mut app in apps {
+        let mut last = app.next().await;
+        while let Some(Ok(ClientMessage::Ping(_))) = last { last = app.next().await; }
+        let Some(Ok(ClientMessage::Close(Some(close)))) = last else { panic!("no code: {last:?}") };
+        assert_eq!(u16::from(close.code), CLOSE_SERVICE_RESTART);
+    }
+    assert_eq!(cloud.seen().agora.len(), 20);
 }
 
 #[derive(Clone, Default)]
@@ -659,16 +688,29 @@ impl Write for Log {
     }
 }
 
+impl Log {
+    /// Everything this thread logs until the guard is dropped.
+    fn start() -> (Self, impl Sized) {
+        let log = Self::default();
+        let write = log.clone();
+        // With only one subscriber, tracing lets the thread that first meets a log
+        // line decide about it for all, and that may be another test's.
+        let other = tracing::Dispatch::new(tracing_subscriber::registry());
+        let logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(move || write.clone()).finish());
+        (log, (logging, other))
+    }
+
+    fn ours(&self) -> Vec<String> {
+        let log = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        log.lines().filter(|line| line.contains("station_relay_server")).map(str::to_owned).collect()
+    }
+}
+
 /// On one thread, so that everything it runs writes to this log.
 #[tokio::test]
 async fn nothing_said_or_set_is_in_the_log() {
-    let log = Log::default();
-    let write = log.clone();
-    // With only one subscriber, tracing lets the thread that first meets a log
-    // line decide about it for all, and that may be another test's.
-    let _other = tracing::Dispatch::new(tracing_subscriber::registry());
-    let _logging = tracing::subscriber::set_default(
-        tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(move || write.clone()).finish());
+    let (log, _logging) = Log::start();
     let draws = part(json!({"content": "SECRET-said"}), None) + &drawing::a_drawing_and_a_message("SECRET-card", "SECRET-drawn");
     let cloud = Cloud::new(vec![draws, says("SECRET-answer"), "down".into()]).await;
     let station = with(&cloud, |waits| waits.gone = Duration::from_millis(50)).await;
@@ -677,7 +719,7 @@ async fn nothing_said_or_set_is_in_the_log() {
     let started = next(&mut app).await;
     let (token, ws) = (cloud.token(), station.ws.clone());
     let voice = token.clone();
-    let mut messages = system("SECRET-about", true);
+    let mut messages = agora::system(&marked(context("SECRET-about"), true));
     messages.as_array_mut().unwrap().extend(user("SECRET-user").as_array().unwrap().clone());
     let asked = tokio::spawn(async move { answer(&ws, &voice, messages).await.1 });
     let picture = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nSECRET-picture");
@@ -697,8 +739,7 @@ async fn nothing_said_or_set_is_in_the_log() {
     drop(app);
     cloud.until_asked("leave voice1").await;
 
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let ours: Vec<_> = log.lines().filter(|line| line.contains("station_relay_server")).collect();
+    let ours = log.ours();
     for line in ["A talk started", "Agora refused think: 400 Bad Request, no reason", "Station AI answered 500 Internal Server Error", "A talk ended: lost"] {
         assert!(ours.iter().any(|ours| ours.contains(line)), "{line}: {ours:#?}");
     }

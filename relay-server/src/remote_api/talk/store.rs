@@ -1,5 +1,5 @@
-//! Which socket each account's talk is on, shared by the replicas. Nothing said
-//! in the talk or its chat is in here.
+//! Which socket each account's talk is on and what ends its voices, shared by the
+//! replicas. Nothing said in the talk or its chat is in here, and nobody's name.
 use std::{collections::HashMap, sync::Mutex};
 
 use async_trait::async_trait;
@@ -9,13 +9,44 @@ use crate::cluster::{ConnRef, StoreError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Talk {
-    /// Also its channel at Agora.
+    /// Also its channel at Agora while the user talks alone.
     pub id: String,
     pub socket: ConnRef,
-    /// Agora's ID for the voice; `None` until it has joined.
-    pub voice: Option<String>,
+    /// `None` until a voice has joined.
+    pub place: Option<Place>,
     /// Unix seconds.
     pub until: i64,
+}
+
+impl Talk {
+    /// In a channel of the Station's own, not in a room.
+    pub fn alone(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.channel == self.id)
+    }
+
+    pub fn voices(&self) -> &[Voice] {
+        self.place.as_ref().map(|place| &place.voices[..]).unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub app_id: String,
+    pub channel: String,
+    pub voices: Vec<Voice>,
+}
+
+/// One of Agora's voices. It hears one person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    pub uid: u32,
+    /// That person's uid.
+    pub hears: u32,
+    /// Agora's ID for it.
+    pub id: String,
+    /// Signs the requests about it. The Station makes its own only in its own
+    /// project, where this is `None`: a room's certificate never comes here.
+    pub token: Option<String>,
 }
 
 /// One talk per account. `who` is `Talks::who`, never the account itself.

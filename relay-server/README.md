@@ -433,33 +433,45 @@ day from each replica.
 
 `GET /api/remote/v1/talk` is a WebSocket with the account's access token. The
 app talks with Agora's live voice in an RTC channel; the Station starts and
-ends that voice and thinks for it with the AI set with `STATION_AI_*`. It never
+ends that voice and thinks for it with the AI set with `STATION_AI_*`. With
+other people it goes on in a room of the Portal, on the owner's own Agora
+project, where each person has a voice that hears only them. The Station never
 talks to a host: what the voice wants shown, sent or asked goes to the app as a
 `call`. `capabilities` has `"talk": true` when it is set up.
 
 | The app sends | |
 |---|---|
-| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US","names":["Atem"],"canvas":true}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell`: which agent, chat and host it is, the chat, and the lines of the chats the user can switch to. `names` are those chats' names, up to 100, for the voice to understand them. With `canvas` the voice may see the canvas; missing means no |
-| `{"op":"resume","talk":"…"}` | First, within 30 seconds after losing the socket |
-| `{"op":"context","about":"…","canvas":true}` | Replaces `about` and `canvas` |
-| `{"op":"tell","text":"[Claude answered] …"}` | News for the voice to tell |
+| `{"op":"start","about":"…","agent":"Claude","chat":"Portal","language":"en-US","names":["Atem"],"canvas":true}` | First. `about` is what the voice knows, up to 48 KiB, as are `context` and `tell`: which agent, chat and host it is, the chat, and, outside a room, the lines of the chats the user can switch to. `names` are those chats' names, up to 100, for the owner's voice to understand them. With `canvas` the voice may see the canvas; missing means no |
+| `{"op":"start",…,"room":{"app_id","channel","people"}}` | First: the same, in a room from the beginning |
+| `{"op":"resume","talk":"…"}` | First, within 30 seconds after losing the socket. A `room` that had no answer yet is sent again |
+| `{"op":"room","app_id","channel","people":[{"uid","hears","name","owner","token"}]}` | Everybody to hear, each time the whole list, at most 8. For each, Agora's voice `uid` joins `channel` with `token` and hears the uid `hears`. Every uid is from 1 to 2147483647 and in the list only once. Who is new gets a voice, who is missing loses it, and another channel moves them all. The first one ends the voice of the talk alone |
+| `{"op":"context","about":"…","canvas":true}` | Replaces `about` and `canvas`. Sent before the first `room`, without the user's other chats: the voices of a room get the newest one |
+| `{"op":"tell","text":"[Claude answered] …"}` | News for the voice to tell, always with the brackets. In a room the owner's voice tells it, or else the first |
 | `{"op":"result","call":"…","result":{…}}` | Within 15 seconds after its `call`, up to 48 KiB. For `see_canvas` within 2 seconds: `{"canvas":"<its sizes>","things":[…],"picture":"<base64 PNG>"}`, up to 240,000 bytes in all when it has a `picture`. For `draw`: `{"drawn":6,"left_out":1}`. For `switch_chat`: the new chat's `context`, sent with a `context` message before; the AI goes on with it in the same answer |
 | `{"op":"stop"}` | |
 
 | The Station sends | |
 |---|---|
-| `{"op":"started","talk","app_id","channel","uid","token","agent_uid","minutes"}` | The app joins `channel` with these |
+| `{"op":"started","talk","app_id","channel","uid","token","agent_uid","minutes"}` | The app joins `channel` with these. In a room only `talk` and `minutes`, then `room` |
+| `{"op":"room","channel","uids"}` | The voices that listen now. An `error` `agora_refused` after it: the others couldn't start, and the same `room` again tries them once more. Only the error: nobody could, and the voices stay where they were |
 | `{"op":"resumed"}` | |
-| `{"op":"call","call","tool","arguments"}` | `show_message {"text","canvas"}`, `send_message {}`, `ask_agent {"question"}`, `see_canvas {}`, `switch_chat {"chat"}`, `hang_up {}`, or `draw {}` once a drawing is finished. With `canvas` the canvas goes with the message. After `hang_up` the app lets the voice finish and sends `stop` |
+| `{"op":"call","call","tool","arguments"}` | `show_message {"text","canvas"}`, `send_message {}`, `ask_agent {"question"}`, `see_canvas {}`, `switch_chat {"chat"}`, `hang_up {}`, or `draw {}` once a drawing is finished. With `canvas` the canvas goes with the message. After `hang_up` the app lets the voice finish and sends `stop`. In a room with `asked_by`, the name of the person whose words led to it. Unless the owner is the only one in the list, there is no `send_message`, `ask_agent` is a card too, and only the owner's words lead to `hang_up`. In a room there is no `switch_chat`: the owner goes to another chat by hand, and the app sends its `context` |
 | `{"op":"draw","call","changes":[{…}]}` | The next changes to the canvas, while the AI writes them: at most 50 for a `call`, 4 KiB each. Nothing answers it. Its `call` follows, unless the user interrupts |
-| `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word; the apps ask "Are you still there?" after one minute and stop 20 seconds later), `time_limit` (30 minutes), `replaced` (an account has one talk), `lost` (nothing to resume) or `failed` (the voice has left). Then the socket closes |
+| `{"op":"ended","reason"}` | `stopped`, `quiet` (5 minutes without a word; the apps ask "Are you still there?" after one minute and stop 20 seconds later), `time_limit` (30 minutes), `replaced` (an account has one talk), `lost` (nothing to resume, or in a room the Station restarted) or `failed` (the voice has left). Then the socket closes |
 | `{"op":"error","code"}` | `talk_not_set_up`, `sign_in_required`, `talk_daily_limit` (10 talks a day for an account, or `TALKS_PER_DAY`; one that didn't start doesn't count), `bad_request`, `agora_refused` or `ai_unavailable`. It closes the socket only before `started` |
 
 Agora asks `POST /api/talk/v1/chat/completions` for each answer, in the OpenAI
-format, with a token that is good for that one talk. The Station neither stores
-nor logs what is said or what `about` tells: it goes to Agora and comes back
-with each request. The canvas goes only to the AI, which must take pictures: the
-Station asks the app for it before each answer while the voice may see it.
+format, with a token that is good for that one talk and, in a room, for that one
+person's voice. The Station neither stores nor logs what is said or what `about`
+tells: it goes to Agora and comes back with each request. The canvas goes only to
+the AI, which must take pictures: the Station asks the app for it before each
+answer while the voice may see it.
+
+For the voices of a room, the replica with the app's socket also keeps the newest
+48 KiB of what was said, only in memory, and lets them answer one after the other;
+a drawing is finished first. With several people the AI answers only when it is
+asked something; if not, its answer is empty. Redis has what ends the voices:
+their IDs, uids, tokens, app ID and channel, until the talk ends.
 
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's

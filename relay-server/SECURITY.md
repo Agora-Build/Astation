@@ -18,8 +18,14 @@ do not replace application authentication.
   owner's other agents and hosts, and the Station's AI answers. The app tells
   about another chat only once its owner allowed that chat's repo. The AI also
   gets the chat's canvas, once its owner opens it in the discussion or asks for
-  a drawing. The Station keeps and logs nothing of it. Agora's requests carry a
-  token signed for that one talk, which ends with it.
+  a drawing. The Station stores and logs nothing of it. Agora's requests carry a
+  token signed for that one talk, which ends with it. When other people join, it
+  goes on in the owner's Agora project: the Station gets tokens for its voices,
+  never the certificate, and keeps them in Redis until the talk ends. What is said
+  stays in memory. While others are in, the AI has no way to send anything to the
+  agent; only the owner's tap in the app does, also when a guest asked for the
+  message. In a room the app doesn't tell about the owner's other chats, and the
+  AI can't go to one. What a guest says can't make it hang up.
 - Pairing rooms expire after 10 minutes when no Astation is connected.
 - Atem messages carry a stable, sanitized `atem_id` envelope.
 - Astations prove a per-installation P-256 key before they may own a keyed

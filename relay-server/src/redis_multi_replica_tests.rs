@@ -1183,3 +1183,96 @@ async fn redis_a_talk_works_across_replicas() {
     assert_eq!(next_frame(&mut new).await["reason"], "stopped");
     cloud.until_asked("leave voice2").await;
 }
+
+/// Each person's voice asks another replica than the app is on; then the app
+/// comes back on that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn redis_people_in_a_room_share_one_talk_across_replicas() {
+    use crate::remote_api::talk::tests::{self as talk, room};
+    let _guard = REDIS_LOCK.lock().await;
+    flush().await;
+    let mut shared = Shared::new();
+    shared.accounts = talk::accounts(shared.knowledge.clone(), shared.vault.clone());
+    let (one, two) = (start_replica(&shared).await, start_replica(&shared).await);
+    one.cluster.health.refresh().await.unwrap();
+    let cloud = talk::Cloud::new(room::two_answers()).await;
+    for replica in [&one, &two] {
+        replica.cluster.relay.configure_talks(Arc::new(cloud.talks(replica.cluster.talks.clone())));
+    }
+
+    let (mut app, started) = talk::start(&one.ws, "owner").await;
+    room::enter(&mut app, room::room("SECRET-room", &[(room::LEE, "Lee"), (room::TOM, "Tom")])).await;
+    let tom = cloud.key(room::TOM);
+    room::two_at_once(&cloud, [&one.ws, &two.ws]).await;
+
+    let mut back = talk::open(&two.ws, "owner").await;
+    send_json(&mut back, serde_json::json!({"op": "resume", "talk": started["talk"]})).await;
+    assert_eq!(next_frame(&mut back).await["op"], "resumed");
+    wait_closed(&mut app).await;
+    assert_eq!(talk::answer(&one.ws, &tom, talk::user("Third?")).await.1, "Two.");
+    assert_eq!(cloud.last_ai().1, ["Lee: First?", "(assistant) One.", "Tom: Second?", "(assistant) Two.", "Tom: Third?"]);
+
+    let conn = crate::cluster::redis::RedisConn::connect(&test_url()).await.unwrap();
+    let kept: Vec<String> = conn.run(|mut c| async move {
+        let keys: Vec<String> = redis::cmd("KEYS").arg("relay:talk:*").query_async(&mut c).await?;
+        redis::cmd("MGET").arg(&keys).query_async(&mut c).await
+    }).await.unwrap();
+    assert!(kept.len() == 1 && kept[0].contains("token-1303"));
+    assert!(!["Lee", "Tom", "First", "One.", "Two tests fail", "Claude", "Portal"].iter().any(|secret| kept[0].contains(secret)), "{kept:?}");
+    send_json(&mut back, serde_json::json!({"op": "stop"})).await;
+    assert_eq!(next_frame(&mut back).await["reason"], "stopped");
+    for voice in ["leave voice2", "leave voice3"] {
+        cloud.until_asked(voice).await;
+    }
+}
+
+/// What was said is gone with the replica that had the app's socket. The other
+/// one ends the talk when the app comes back, or when it doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn redis_a_restart_ends_the_voices_of_a_room() {
+    use crate::remote_api::talk::tests::{self as talk, room};
+    let _guard = REDIS_LOCK.lock().await;
+    flush().await;
+    let mut shared = Shared::new();
+    shared.accounts = talk::accounts(shared.knowledge.clone(), shared.vault.clone());
+    let (one, two) = (start_replica(&shared).await, start_replica(&shared).await);
+    let cloud = talk::Cloud::new(room::two_answers()).await;
+    one.cluster.relay.configure_talks(Arc::new(cloud.talks(one.cluster.talks.clone())));
+    two.cluster.relay.configure_talks(Arc::new(cloud.impatient_talks(two.cluster.talks.clone())));
+
+    let (mut app, started) = talk::start(&one.ws, "owner").await;
+    room::enter(&mut app, room::room("room-1", &[(room::LEE, "Lee")])).await;
+    let (mut other, _) = talk::start(&one.ws, "somebody else").await;
+    room::enter(&mut other, room::room("room-2", &[(room::TOM, "Tom")])).await;
+    let tom = cloud.key(room::TOM);
+    let (alone, started_alone) = talk::start(&one.ws, "somebody alone").await;
+    let key = cloud.token();
+    one.state.relay.drain(Duration::from_secs(5)).await;
+    assert_eq!(expect_close_code(&mut app).await, 1012);
+    assert_eq!(expect_close_code(&mut other).await, 1012);
+    two.cluster.health.refresh().await.unwrap();
+
+    let mut back = talk::open(&two.ws, "owner").await;
+    send_json(&mut back, serde_json::json!({"op": "resume", "talk": started["talk"]})).await;
+    assert_eq!(next_frame(&mut back).await, serde_json::json!({"op": "ended", "reason": "lost"}));
+    cloud.until_asked("leave voice2").await;
+
+    // A talk alone goes on: Agora knows what was said.
+    drop(alone);
+    let mut back = talk::open(&two.ws, "somebody alone").await;
+    send_json(&mut back, serde_json::json!({"op": "resume", "talk": started_alone["talk"]})).await;
+    assert_eq!(next_frame(&mut back).await["op"], "resumed");
+    talk::answer(&two.ws, &key, talk::user("First?")).await;
+    room::enter(&mut back, room::room("room-3", &[(room::LEE, "Lee")])).await;
+    talk::answer(&two.ws, &cloud.key(room::LEE), talk::user("Second?")).await;
+    assert_eq!(cloud.last_ai().1, ["First?", "(assistant) One.", "Second?"]);
+
+    let asked = tokio::spawn({
+        let ws = two.ws.clone();
+        async move { talk::answer(&ws, &tom, talk::user("Is anybody there?")).await }
+    });
+    cloud.until_asked("leave voice4").await;
+    asked.abort();
+}
