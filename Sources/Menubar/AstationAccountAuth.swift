@@ -168,14 +168,26 @@ final class AstationAccountAuth: Sendable {
     }
 
     func accessToken() async throws -> String {
-        try await tokenProvider().validToken(for: configuration)
+        try await sayingRefusal { try await tokenProvider().validToken(for: configuration) }
+    }
+
+    /// The caller only fails. The hub has to hear that the sign-in is over.
+    private func sayingRefusal<Value>(_ operation: () async throws -> Value) async throws -> Value {
+        do { return try await operation() } catch {
+            if error as? AccountLoginError == .signInRequired {
+                NotificationCenter.default.post(name: .accountSignInRefused, object: nil)
+            }
+            throw error
+        }
     }
 
     func performAuthorized<Value: Sendable>(
         _ operation: @Sendable (String) async throws -> Value,
         unauthorized: @Sendable (Error) -> Bool
     ) async throws -> Value {
-        try await tokenProvider().performAuthorized(operation, unauthorized: unauthorized, for: configuration)
+        try await sayingRefusal {
+            try await tokenProvider().performAuthorized(operation, unauthorized: unauthorized, for: configuration)
+        }
     }
 
     func clearSession() async throws { try await provider?.signOut() }

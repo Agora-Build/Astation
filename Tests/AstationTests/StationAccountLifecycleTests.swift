@@ -68,7 +68,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
 @MainActor private final class StationAccountFixture {
     let origin: String
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let suite = "Astation.station-account.\(UUID())"
+    let suite: String
     let defaults: UserDefaults
     var sockets: [StationTestSocket] = []
     var urls: [URL] = []
@@ -85,8 +85,10 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     var authorize: (() async throws -> AccountLoginSession)?
 
     init(stationSubject: String = "test-owner", origin: String = "https://station-tests.example", tokenStatus: Int = 400,
+        suite: String = "Astation.station-account.\(UUID())",
         makeStationAccountAuth: ((AccountServiceSettings, String) throws -> AstationAccountAuth)? = nil) throws {
         self.origin = origin
+        self.suite = suite
         defaults = UserDefaults(suiteName: suite)!
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let settings = try AccountServiceSettings(portalURL: "https://portal.example", issuer: "https://auth.example",
@@ -279,6 +281,95 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             if !isSame { XCTAssertNil(controller.canvas.chat, "its window is closed") }
             XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.count ?? 0, isSame ? 1 : 0, next ?? "signed out")
         }
+    }
+
+    private func grants(_ fixture: StationAccountFixture, as subject: String = "test-owner") throws -> AccountSignInGrants {
+        try AccountSignInGrants(portal: session(fixture.portalStorage, as: subject), station: session(fixture.stationStorage, as: subject))
+    }
+
+    func testSignedOutThisMacHasNoConnectionToItsHosts() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture), grants = try grants(fixture)
+        XCTAssertFalse(fixture.hub.isSignedOut)
+        try await fixture.hub.signOutAccount()
+        XCTAssertTrue(fixture.hub.isSignedOut)
+        XCTAssertFalse(fixture.hub.signInEnded, "the owner did it")
+        XCTAssertTrue(socket.cancelled)
+        fixture.hub.startIdentityRelay()
+        XCTAssertEqual(fixture.sockets.count, 1, "nothing opens it again")
+        XCTAssertEqual(fixture.hub.deviceSessionStore.getAllActive().map(\.id), ["retained-pairing"])
+
+        fixture.authorizeBoth = { grants }
+        try await fixture.hub.signInAccount()
+        XCTAssertFalse(fixture.hub.isSignedOut)
+        XCTAssertEqual(fixture.sockets.count, 2)
+    }
+
+    func testASignInThatEndsByItselfClosesTheHostsAndIsToldOnce() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture), grants = try grants(fixture)
+        let controller = AgentTerminalController(hubManager: fixture.hub)
+        controller.open(clientId: "host", agent: nil)
+        XCTAssertNotNil(controller.terminalView)
+        // What a refused refresh leaves. Whatever needs a token next finds out.
+        try fixture.portalStorage.write(nil)
+        _ = try? await fixture.hub.portalAuth?.accessToken()
+        try await waitUntil { fixture.hub.isSignedOut }
+        XCTAssertTrue(fixture.hub.signInEnded)
+        XCTAssertTrue(socket.cancelled)
+        XCTAssertNil(controller.terminalView, "its chat is closed")
+
+        let restarted = try StationAccountFixture(suite: fixture.suite)
+        try restarted.portalStorage.write(nil)
+        restarted.hub.startIdentityRelay()
+        restarted.hub.refreshProjects()
+        try await waitUntil { restarted.hub.isSignedOut }
+        XCTAssertFalse(restarted.hub.signInEnded, "told before the restart")
+        XCTAssertTrue(restarted.sockets.allSatisfy(\.cancelled))
+
+        fixture.authorizeBoth = { grants }
+        try await fixture.hub.signInAccount()
+        XCTAssertFalse(fixture.hub.isSignedOut || fixture.hub.signInEnded)
+    }
+
+    func testARefusedStationAloneIsNotSignedOut() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture)
+        try fixture.stationStorage.write(nil)
+        _ = try? await fixture.hub.accountAuth.accessToken()
+        try await waitUntil { fixture.hub.stationAccountSignInRequired }
+        XCTAssertFalse(fixture.hub.isSignedOut)
+        XCTAssertFalse(socket.cancelled)
+    }
+
+    func testTheAgentsWindowShowsOnlyTheCardWhileSignedOut() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        var signIns = 0
+        let page = HostedPage(ConnectionsView(hubManager: fixture.hub, terminal: AgentTerminalController(hubManager: fixture.hub),
+            pages: CredentialPages(hub: fixture.hub), groups: fixture.hub.accountGroups, onSignIn: { signIns += 1 }), width: 800, height: 500)
+        defer { page.close() }
+        await page.wait { page.texts.contains("Pair Host…") }
+        XCTAssertTrue(page.texts.contains("Pair Host…"))
+        XCTAssertFalse(page.texts.contains(SignedOutCard.title))
+
+        let grants = try grants(fixture)
+        try await fixture.hub.signOutAccount()
+        await page.wait { page.texts.contains(SignedOutCard.title) }
+        XCTAssertEqual(Set(page.texts).subtracting([""]), [SignedOutCard.title, "Sign in to see your hosts and agents.", "Sign In"])
+        try page.press("Sign In")
+        XCTAssertEqual(signIns, 1)
+
+        var reply: CheckedContinuation<AccountSignInGrants, Error>?
+        fixture.authorizeBoth = { try await withCheckedThrowingContinuation { reply = $0 } }
+        let pending = Task { try await fixture.hub.signInAccount() }
+        await page.wait { page.texts.contains("Signing in…") }
+        XCTAssertEqual(Set(page.texts).subtracting([""]), [SignedOutCard.title, "Finish signing in in your browser.", "Signing in…"])
+        reply?.resume(returning: grants)
+        try await pending.value
+        await page.wait { page.texts.contains("Pair Host…") }
+        XCTAssertTrue(page.texts.contains("Pair Host…"))
+        XCTAssertFalse(page.texts.contains(SignedOutCard.title))
     }
 
     func testCancelBeforeAndAfterChoosingADifferentAccount() async throws {
@@ -640,11 +731,13 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         try await waitUntil { fixture.hub.projectLoadError != nil }
         XCTAssertNil(fixture.hub.signedInAccount)
         fixture.hub.startIdentityRelay()
-        let socket = try XCTUnwrap(fixture.sockets.first)
-        socket.emit(#"{"type":"relayAuthResult","status":"verified"}"#)
+        XCTAssertTrue(fixture.sockets.isEmpty, "signed out")
         fixture.authorizeBoth = { try AccountSignInGrants(portal: portal.session, station: station.session) }
         let generation = fixture.hub.integrationAccountGeneration
         let pending = Task { try await fixture.hub.prepareVerificationAccount(account: AstationIdentity.shared.id) }
+        try await waitUntil { !fixture.sockets.isEmpty }
+        let socket = try XCTUnwrap(fixture.sockets.first)
+        socket.emit(#"{"type":"relayAuthResult","status":"verified"}"#)
         try await waitUntil { socket.registrations.count == 1 }
         socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
         try await pending.value
@@ -674,11 +767,18 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             }
             fixture.hub.refreshProjects()
             try await waitUntil { fixture.hub.accountSignInRequired && fixture.hub.projectLoadError != nil }
+            XCTAssertTrue(socket.cancelled, state)
             fixture.authorizePortal = { saved.session }
-            try await fixture.hub.prepareVerificationAccount(account: AstationIdentity.shared.id)
+            let pending = Task { try await fixture.hub.prepareVerificationAccount(account: AstationIdentity.shared.id) }
+            try await waitUntil { fixture.sockets.count == 2 }
+            let next = fixture.sockets[1]
+            next.emit(#"{"type":"relayAuthResult","status":"verified"}"#)
+            try await waitUntil { next.registrations.count == 1 }
+            next.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+            try await pending.value
             XCTAssertEqual(fixture.portalSignIns, 1, state)
             XCTAssertEqual(fixture.signIns, 0, state)
-            XCTAssertFalse(fixture.hub.needsAccountSignIn)
+            XCTAssertFalse(fixture.hub.needsAccountSignIn || fixture.hub.isSignedOut)
             XCTAssertEqual(socket.registrations.count, 1)
         }
     }

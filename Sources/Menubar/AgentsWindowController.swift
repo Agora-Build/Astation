@@ -9,12 +9,13 @@ class AgentsWindowController: NSWindowController {
     private weak var hubManager: AstationHubManager?
     private var screenFit = ScreenFit(smallestWidth: ConnectionsView.smallestWidth)
 
-    @MainActor convenience init(hubManager: AstationHubManager, pages: CredentialPages, pairHost: @escaping @MainActor () -> Void = {},
-        showConnections: @escaping @MainActor () -> Void = {}) {
+    @MainActor convenience init(hubManager: AstationHubManager, pages: CredentialPages, signIn: @escaping @MainActor () -> Void = {},
+        pairHost: @escaping @MainActor () -> Void = {}, showConnections: @escaping @MainActor () -> Void = {}) {
         let terminal = AgentTerminalController(hubManager: hubManager)
         let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal,
             pages: pages, groups: hubManager.accountGroups,
-            onPairHost: { MainActor.assumeIsolated(pairHost) }, showConnections: { MainActor.assumeIsolated(showConnections) }))
+            onSignIn: { MainActor.assumeIsolated(signIn) }, onPairHost: { MainActor.assumeIsolated(pairHost) },
+            showConnections: { MainActor.assumeIsolated(showConnections) }))
 
         let window = NSWindow(contentViewController: host)
         window.title = "Agents"

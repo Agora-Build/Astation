@@ -70,6 +70,13 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var stationAccountSignInRequired = true
     @Published private(set) var accountSignInInProgress = false
     var needsAccountSignIn: Bool { signedInAccount == nil || accountSignInRequired || stationAccountSignInRequired }
+    /// The saved sign-in was read and there is none to use, so this Mac has no connection to any host. A sign-in that
+    /// can't be read while the Mac is locked, or used without a network, isn't signed out.
+    @Published private(set) var isSignedOut = false
+    /// It ended by itself: an update needs a new one, or Agora.Build ended it.
+    @Published private(set) var signInEnded = false
+    /// An account was signed in here, and the owner didn't sign it out.
+    private let signedInKey = "astationAccountSignedIn"
     @Published private(set) var agoraConnection: PortalAgoraConnection?
     private var projectLoadTask: Task<Void, Never>?
     @Published private var accountGeneration = UUID() {
@@ -194,6 +201,7 @@ class AstationHubManager: ObservableObject {
             do { _ = try await portal.accessToken() }
             catch AccountLoginError.signInRequired {
                 guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
+                followSignIn()
                 guard allowSignIn else { throw AccountLoginError.signInRequired }
                 var needsBoth = station?.session.subject != owner || station?.refreshPending == true
                 if !needsBoth {
@@ -225,6 +233,7 @@ class AstationHubManager: ObservableObject {
             signedInName = recovered?.session.profile?.name
             accountSignInRequired = false
             repairedPortal = true
+            followSignIn()
             NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
         }
         do {
@@ -388,6 +397,8 @@ class AstationHubManager: ObservableObject {
 
     /// Guards against concurrent identity relay reconnect attempts.
     private var identityRelayActive = false
+    /// Set once the app started it. Signing in starts it again.
+    private var identityRelayWanted = false
     /// Backoff is reset only after the relay verifies this Astation's key.
     private var identityRelayReconnectPolicy = IdentityRelayReconnectPolicy()
     /// Invalidates delayed retries left behind by an older socket generation.
@@ -1678,6 +1689,8 @@ class AstationHubManager: ObservableObject {
             name: .credentialsChanged,
             object: nil
         )
+        NotificationCenter.default.addObserver(self, selector: #selector(accountSignInRefused),
+                                               name: .accountSignInRefused, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(stationServerChanged),
             name: .serverInfoChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
@@ -1872,6 +1885,29 @@ class AstationHubManager: ObservableObject {
         NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
     }
 
+    /// After every definite answer about the sign-in. Signed out, this Mac closes its connections to all hosts.
+    @MainActor private func followSignIn() {
+        let out = signedInAccount == nil || accountSignInRequired
+        if !out { accountDefaults.set(true, forKey: signedInKey) }
+        guard out != isSignedOut else { return }
+        isSignedOut = out
+        signInEnded = out && accountDefaults.bool(forKey: signedInKey)
+        if out {
+            Log.info("[Account] Signed out" + (signInEnded ? ": the sign-in ended by itself" : ""))
+            accountDefaults.removeObject(forKey: signedInKey)
+            closeStationChannels()
+            pauseIdentityRelay()
+        } else if identityRelayWanted { startIdentityRelay() }
+    }
+
+    /// Agora.Build refused the saved sign-in, whatever asked for it. Reading it again says whether it's gone.
+    @objc private func accountSignInRefused() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.needsAccountSignIn else { return }
+            self.loadProjects()
+        }
+    }
+
     @MainActor func signInAccount() async throws {
         try await authorizeAccount(.consent)
     }
@@ -1954,6 +1990,7 @@ class AstationHubManager: ObservableObject {
         accountSignInRequired = false
         stationAccountSignInRequired = false
         accountSessionChanged()
+        followSignIn()
     }
 
     @MainActor func signOutAccount() async throws {
@@ -1984,6 +2021,8 @@ class AstationHubManager: ObservableObject {
         signedInAccount = nil; signedInName = nil; agoraConnection = nil
         accountSignInRequired = true
         stationAccountSignInRequired = true
+        accountDefaults.removeObject(forKey: signedInKey)
+        followSignIn()
         projects = []; selectedProject = nil; portalProjects = [:]
         projectCacheUpdatedAt = nil; usingSavedProjects = false
         try await oldPortal?.clearSession()
@@ -2073,6 +2112,7 @@ class AstationHubManager: ObservableObject {
                 signedInAccount = record?.session.subject
                 signedInName = record?.session.profile?.name
                 accountSignInRequired = record == nil || record?.refreshPending == true
+                followSignIn()
                 if let station = try? await accountAuth.current() {
                     guard epoch == accountGeneration, !Task.isCancelled else { return }
                     stationAccountSignInRequired = station.refreshPending || station.session.subject != record?.session.subject
@@ -2120,6 +2160,7 @@ class AstationHubManager: ObservableObject {
                 guard epoch == accountGeneration, !Task.isCancelled else { return }
                 if error as? AccountLoginError == .signInRequired || error as? PortalAPIError == .signInRequired {
                     accountSignInRequired = true
+                    followSignIn()
                 }
                 if error as? PortalAPIError == .connectAgora {
                     agoraConnection = PortalAgoraConnection(ready: true, connect: true, connected: false, name: agoraConnection?.name)
@@ -2169,6 +2210,7 @@ class AstationHubManager: ObservableObject {
             if epoch == accountGeneration, !Task.isCancelled,
                error as? AccountLoginError == .signInRequired || error as? PortalAPIError == .signInRequired {
                 accountSignInRequired = true
+                followSignIn()
                 NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
             }
             if orSaved, epoch == accountGeneration, !Task.isCancelled, !project.signKey.isEmpty, Self.isProjectNetworkFailure(error) {
@@ -3522,7 +3564,8 @@ class AstationHubManager: ObservableObject {
     /// Connect to the relay using this Astation's own identity as the room code.
     /// Atem stores the identity after first pairing and uses it for TUI auto-connect.
     func startIdentityRelay() {
-        guard !systemIsSleeping, !identityRelayActive else { return }
+        identityRelayWanted = true
+        guard !systemIsSleeping, !isSignedOut, !identityRelayActive else { return }
 
         // Start NWPathMonitor once — fires when network comes back, enabling
         // immediate reconnect without polling. No battery overhead while offline.

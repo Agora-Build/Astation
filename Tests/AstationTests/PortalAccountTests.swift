@@ -248,10 +248,12 @@ final class AccountServiceSettingsTests: XCTestCase {
         fixture.hub.refreshProjects()
         await waitUntil { fixture.hub.usingSavedProjects && fixture.hub.projectLoadError != nil }
         XCTAssertTrue(generate.isEnabled, "A network outage must not disable authorized local token generation")
+        XCTAssertFalse(fixture.hub.isSignedOut, "nor does it sign out")
 
         try fixture.storage.write(AccountSessionRecord(session: record.session, refreshPending: true))
         fixture.hub.refreshProjects()
         await waitUntil { fixture.hub.accountSignInRequired && !generate.isEnabled }
+        XCTAssertTrue(fixture.hub.isSignedOut)
         XCTAssertFalse(signIn.isHidden)
         XCTAssertFalse(connect.isEnabled)
         XCTAssertFalse(controller.validateMenuItem(contextGenerate))
@@ -303,6 +305,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         fixture.hub.refreshProjects()
         await waitUntil { fixture.hub.projectLoadError == AccountLoginError.storage.localizedDescription }
         XCTAssertNil(fixture.hub.signedInAccount)
+        XCTAssertFalse(fixture.hub.isSignedOut, "a locked Mac isn't signed out")
         XCTAssertEqual(try cache.read(), saved, "A locked Keychain must not clear the saved projects")
 
         // The Keychain can still be locked when the unlock notice arrives; the read retries.

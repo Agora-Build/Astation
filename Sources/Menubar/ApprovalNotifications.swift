@@ -30,6 +30,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var banner: NSPanel?
     private var bannerKey: String?
     private var alerted: [String] = []
+    private var signInBanner: NSPanel?
     private var taskBanner: NSPanel?
     /// The paused task the banner shows.
     private var shownTask: ActivityEntry?
@@ -41,6 +42,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var controlActivityWindow: ControlActivityWindowController?
     /// Opens the manager window; a manager request notice can do nothing else.
     var openManagerRequests: (() -> Void)?
+    /// Opens the browser to sign in.
+    var signIn: () -> Void = {}
     /// Opens a paused task on its agent's page.
     var openTask: ((ActivityEntry) -> Void)?
     /// Opens an agent's chat at the card with its question or plan.
@@ -160,7 +163,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     func setInAppEnabled(_ enabled: Bool) {
         inAppEnabled = enabled
         defaults.set(enabled, forKey: inAppKey)
-        if !enabled { banner?.orderOut(nil); clearAccountBanners() }
+        if !enabled { banner?.orderOut(nil); clearAccountBanners(); clearSignInBanner() }
     }
 
     func setPushEnabled(_ enabled: Bool) {
@@ -218,6 +221,34 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
                 receivedVerified(hint)
             }
         }
+    }
+
+    /// The sign-in ended by itself, or there is one again. The alert stays until the owner acts: after an update they may
+    /// not be at the Mac.
+    @MainActor func signInEnded(_ ended: Bool) {
+        clearSignInBanner()
+        guard ended, inAppEnabled else { return }
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.identifier = NSUserInterfaceItemIdentifier("signInBanner")
+        panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear
+        panel.hasShadow = true; panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let content = NSHostingView(rootView: SignInBannerView(signIn: { [weak self] in
+            self?.clearSignInBanner()
+            self?.signIn()
+        }, dismiss: { [weak self] in self?.clearSignInBanner() }))
+        panel.contentView = content
+        if let frame = NSScreen.main?.visibleFrame {
+            let height = content.fittingSize.height
+            panel.setFrame(NSRect(x: frame.maxX - 384, y: frame.maxY - 16 - height, width: 368, height: height), display: true)
+        }
+        signInBanner = panel
+        panel.orderFrontRegardless()
+    }
+
+    private func clearSignInBanner() {
+        signInBanner?.orderOut(nil)
+        signInBanner = nil
     }
 
     /// `tasks` wait for the owner's decision, newest first. Each is told once, and its banner goes once it is decided.
@@ -403,6 +434,25 @@ private struct ControlReviewBannerView: View {
             Text("\(count) saved stop\(count == 1 ? "" : "s") still need\(count == 1 ? "s" : "") a signature or host confirmation.")
             HStack { Spacer(); Button("Review Control Activity", action: review).buttonStyle(.borderedProminent) }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct SignInBannerView: View {
+    let signIn: () -> Void
+    let dismiss: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "person.crop.circle.badge.exclamationmark").foregroundStyle(.orange)
+                Text(SignedOutCard.title).font(.headline)
+                Spacer()
+                Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss alert")
+            }
+            Text("Sign in to see your hosts and agents. Until then they can’t ask you for anything on this Mac.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Sign In", action: signIn).buttonStyle(.borderedProminent) }
+        }.padding(16).frame(width: 368, alignment: .topLeading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 }
