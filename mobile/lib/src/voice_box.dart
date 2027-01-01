@@ -1,12 +1,102 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'theme.dart';
 import 'voice_input.dart';
 
-/// Under the words while the owner speaks: × drops them, ✓ keeps them.
+/// While a finger holds [child] down, the phone listens.
+class HoldToSpeak extends StatelessWidget {
+  const HoldToSpeak(
+    this.voice, {
+    super.key,
+    required this.start,
+    this.selectsText = false,
+    required this.child,
+  });
+  final VoiceInput voice;
+  final VoidCallback? start;
+
+  /// With the keyboard open, a hold selects words or pastes, as in any app.
+  final bool selectsText;
+  final Widget child;
+
+  void _hold(int pointer) {
+    voice.held = true;
+    HapticFeedback.mediumImpact();
+    // What is held goes or changes as soon as it listens, so it can't tell.
+    final fingers = GestureBinding.instance.pointerRouter;
+    late final PointerRoute follow;
+    follow = (event) {
+      if (event is! PointerUpEvent && event is! PointerCancelEvent) return;
+      fingers.removeRoute(pointer, follow);
+      voice.letGo();
+    };
+    fingers.addRoute(pointer, follow);
+    start!();
+  }
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+    behavior: HitTestBehavior.opaque,
+    excludeFromSemantics: true,
+    gestures: {
+      if (start != null)
+        _Hold: GestureRecognizerFactoryWithHandlers<_Hold>(
+          _Hold.new,
+          (hold) => hold
+            ..isOffered = (() =>
+                !selectsText || View.of(context).viewInsets.bottom == 0)
+            ..onLongPress = () => _hold(hold.primaryPointer!),
+        ),
+    },
+    child: child,
+  );
+}
+
+/// Shorter than the text box's own.
+class _Hold extends LongPressGestureRecognizer {
+  _Hold() : super(duration: const Duration(milliseconds: 400));
+  late bool Function() isOffered;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      isOffered() && super.isPointerAllowed(event);
+}
+
+/// The microphone in the message box. After a tap it listens until ✓ or ×, and
+/// held down until it is let go.
+class VoiceButton extends StatelessWidget {
+  const VoiceButton(this.voice, {super.key, required this.onPressed});
+  final VoiceInput voice;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => HoldToSpeak(
+    voice,
+    start: onPressed,
+    child: TooltipTheme(
+      // Its name doesn't come instead.
+      data: const TooltipThemeData(triggerMode: TooltipTriggerMode.manual),
+      child: IconButton(
+        tooltip: 'Voice input',
+        icon: const Icon(Icons.mic_none_rounded, size: 20),
+        visualDensity: VisualDensity.compact,
+        style: IconButton.styleFrom(
+          backgroundColor: AppColors.sage,
+          foregroundColor: AppColors.ink,
+        ),
+        onPressed: onPressed,
+      ),
+    ),
+  );
+}
+
+/// Under the words while the owner speaks: × drops them, ✓ keeps them. Neither
+/// is there while a finger holds.
 class ListeningRow extends StatelessWidget {
   const ListeningRow(this.voice, {super.key});
   final VoiceInput voice;
@@ -14,26 +104,40 @@ class ListeningRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      _button(
-        label: 'Cancel',
-        icon: Icons.close_rounded,
-        color: AppColors.sage,
-        onPressed: voice.cancel,
-      ),
+      if (!voice.held)
+        _button(
+          label: 'Cancel',
+          icon: Icons.close_rounded,
+          color: AppColors.sage,
+          onPressed: voice.cancel,
+        ),
       const SizedBox(width: 10),
       ExcludeSemantics(child: _Loudness(voice.finishing ? null : voice.level)),
       const SizedBox(width: 10),
       Expanded(
         child: Text.rich(
           TextSpan(
-            text: voice.finishing ? 'Writing…' : 'Listening ',
+            text: voice.finishing
+                ? 'Writing…'
+                : voice.level == null
+                ? 'Starting…'
+                : 'Listening ',
             style: const TextStyle(fontWeight: FontWeight.w600),
             children: [
-              if (!voice.finishing)
+              if (!voice.finishing && voice.level != null)
                 WidgetSpan(
                   alignment: PlaceholderAlignment.baseline,
                   baseline: TextBaseline.alphabetic,
                   child: RunningClock(voice.since),
+                ),
+              if (!voice.finishing && voice.held)
+                const TextSpan(
+                  text: '  Release to stop',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w400,
+                    fontSize: 13,
+                    color: AppColors.muted,
+                  ),
                 ),
             ],
           ),
@@ -41,13 +145,25 @@ class ListeningRow extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
       ),
-      _button(
-        label: 'Done',
-        icon: Icons.check_rounded,
-        color: AppColors.deep,
-        ink: Colors.white,
-        onPressed: voice.finishing ? null : voice.done,
-      ),
+      if (voice.held)
+        const SizedBox.square(
+          dimension: 48,
+          child: Center(
+            child: CircleAvatar(
+              radius: 20,
+              backgroundColor: AppColors.deep,
+              child: Icon(Icons.mic_rounded, size: 20, color: Colors.white),
+            ),
+          ),
+        )
+      else
+        _button(
+          label: 'Done',
+          icon: Icons.check_rounded,
+          color: AppColors.deep,
+          ink: Colors.white,
+          onPressed: voice.finishing ? null : voice.done,
+        ),
     ],
   );
 

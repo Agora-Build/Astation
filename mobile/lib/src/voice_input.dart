@@ -51,6 +51,9 @@ class VoiceInput extends ChangeNotifier {
   /// The owner is done, and the last words are still to come.
   bool finishing = false;
 
+  /// The owner holds the button or the box down until they are done.
+  bool held = false;
+
   // The words go between what stood before and after the cursor.
   String _box = '', _before = '', _after = '';
   String _words = '';
@@ -130,10 +133,25 @@ class VoiceInput extends ChangeNotifier {
   }
 
   /// Keeps the words.
-  void done() {
+  void done() => _done(Duration.zero);
+
+  /// The finger is up. One lets go while the last word still sounds.
+  /// Before it listens, as while the speech model comes, it goes on as after a
+  /// tap.
+  void letGo() {
+    if (held) _done(const Duration(milliseconds: 300));
+    held = false;
+  }
+
+  void _done(Duration still) {
     if (listeningIn == null || finishing) return;
     finishing = true;
-    unawaited(_recording?.stop());
+    final run = _run;
+    void stop() {
+      if (run == _run) unawaited(_recording?.stop());
+    }
+
+    still == Duration.zero ? stop() : Timer(still, stop);
     notifyListeners();
   }
 
@@ -150,7 +168,7 @@ class VoiceInput extends ChangeNotifier {
   void _over() {
     _quiet?.cancel();
     listeningIn = null;
-    finishing = false;
+    finishing = held = false;
     _recording = null;
     level = null;
     notifyListeners();

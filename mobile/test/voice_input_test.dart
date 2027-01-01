@@ -104,6 +104,114 @@ void main() {
     await close(tester, gateway);
   });
 
+  testWidgets('held down, the microphone listens until it is let go', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await tester.enterText(composer, 'First:');
+    final at = tester.getCenter(microphone);
+    Future<TestGesture> hold() async {
+      final finger = await tester.startGesture(at);
+      await pump(tester);
+      await pump(tester);
+      return finger;
+    }
+
+    var finger = await hold();
+    var recording = gateway.speech.recording!;
+    expect(find.textContaining('Release to stop'), findsOneWidget);
+    expect(done, findsNothing);
+    expect(cancel, findsNothing);
+    recording.say('Check the log.');
+    await finger.moveBy(const Offset(-120, -80));
+    await pump(tester);
+    expect(recording.stopped, isFalse);
+    expect(written(tester), 'First: Check the log.');
+    await finger.up();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('Writing…'), findsOneWidget);
+    expect(recording.stopped, isFalse, reason: 'the last word still sounds');
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(recording.stopped, isTrue);
+    recording
+      ..say('Then tell me.')
+      ..end();
+    await tester.pumpAndSettle();
+    expect(written(tester), 'First: Check the log. Then tell me.');
+    expect(microphone, findsOneWidget);
+    expect(gateway.commandCount, 0);
+
+    // The system takes the finger, as for a call.
+    finger = await hold();
+    recording = gateway.speech.recording!;
+    expect(recording.stopped, isFalse);
+    await finger.cancel();
+    await pump(tester);
+    expect(recording.stopped, isTrue);
+    recording.end();
+    await tester.pumpAndSettle();
+
+    // A tap works as before, and letting go ends nothing.
+    await listen(tester, gateway);
+    expect(gateway.speech.recording!.stopped, isFalse);
+    expect(find.textContaining('Release to stop'), findsNothing);
+    await tester.tap(done);
+    gateway.speech.recording!.end();
+    await tester.pumpAndSettle();
+
+    // The first time the speech model comes, and nobody holds it that long.
+    gateway.speech.model = false;
+    finger = await hold();
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Download'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the box listens while it is held and the keyboard is closed', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await tester.enterText(composer, 'Please check  on Wraith.');
+    point(tester, before: ' on Wraith');
+    Future<TestGesture> hold([Offset from = Offset.zero]) async {
+      final finger = await tester.startGesture(
+        tester.getCenter(composer) + from,
+      );
+      for (var i = 0; i < 7; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      return finger;
+    }
+
+    // At the edge of the box, where no letter stands.
+    var finger = await hold(const Offset(0, 20));
+    final recording = gateway.speech.recording!;
+    expect(find.textContaining('Release to stop'), findsOneWidget);
+    recording.say('the sign-up screen.');
+    await finger.up();
+    await pump(tester);
+    expect(recording.stopped, isTrue);
+    recording.end();
+    await tester.pumpAndSettle();
+    expect(written(tester), 'Please check the sign-up screen on Wraith.');
+    expect(tester.testTextInput.isVisible, isFalse, reason: 'for the next one');
+
+    // A tap is for typing. Then a hold is for the words, as in any app.
+    await tester.tap(composer);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    finger = await hold();
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(gateway.speech.recording, same(recording));
+    expect(box(tester).selection.isCollapsed, isFalse);
+    await close(tester, gateway);
+  });
+
   testWidgets('a host that drops ends the listening and keeps the words', (
     tester,
   ) async {

@@ -59,6 +59,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) lazy var files = ChatFileBox(prompt: Binding { [weak self] in self?.prompt ?? "" } set: { [weak self] in self?.prompt = $0 },
         sender: hubManager.chatFiles)
     private(set) lazy var canvas = OpenCanvas(store: hubManager.earlierMessages)
+    let place = ChatPlace()
     /// The canvas of the discussion's chat while another page is open.
     private lazy var otherCanvas = OpenCanvas(store: hubManager.earlierMessages)
     /// Its microphone and the AI's voice, and its line to the Station.
@@ -72,7 +73,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     private(set) var chat: AtemSessionTarget? {
         didSet {
             showCanvas()
-            if chat != oldValue { canvasRead = nil }
+            if chat != oldValue { canvasRead = nil; place.reset() }
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
@@ -478,6 +479,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
 
     private func sent(_ text: String, to target: AtemSessionTarget) {
         recall.sent(text)
+        place.goToNewest()
         // A canvas that came back to the message box goes this way too.
         if let message = files.sender.messages(for: target).last, message.files.contains(where: { $0.name == ChatCanvas.list }) { canvas.sent(message.id, as: message.requestID) }
     }

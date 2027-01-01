@@ -395,11 +395,20 @@ entitlement, which a release build needs. Without it the iPhone shows its model,
 such as "iPhone 16 Pro". A rename registers with Station again at once;
 existing signed entries keep the name they were signed with.
 
+## Where one reads in a chat
+
+New messages don't move whoever reads further up: `chat_place.dart` keeps what
+they had, also beyond the chat's 500 messages or when only the newest page is
+back after a reconnect, and says over the chat's end how many are new. The Mac's
+twin is `Sources/Menubar/ChatPlace.swift`.
+
 ## Voice input
 
 The microphone in a chat's message box writes down speech on the phone, Chinese
 and English also in one sentence, where the cursor is or in place of what is
-selected, and never sends by itself. `voice_input.dart`
+selected, and never sends by itself. After a tap it listens until ✓ or ×, held
+down until it is let go. The box itself does so too while the keyboard is
+closed. `voice_input.dart`
 holds the words, `voice_box.dart` shows them, `phone_speech.dart`
 records and recognizes with `record` and `sherpa_onnx`. The first use downloads
 three files (241 MB, pinned by revision and SHA-256) from Hugging Face:

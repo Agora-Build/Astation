@@ -1150,6 +1150,9 @@ class PreviewGateway implements AstationGateway {
   /// What stands above Codex's messages, and the older ones already loaded.
   EarlierMessages earlier = EarlierMessages.none;
   List<ChatMessage> older = [];
+
+  /// Codex's chat has only the messages of [sent].
+  bool onlySent = false;
   int earlierAsks = 0;
   Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
@@ -1457,29 +1460,31 @@ class PreviewGateway implements AstationGateway {
                 sending: sending,
                 messages: [
                   ...older,
-                  ChatMessage(
-                    id: 'codex-1',
-                    role: MessageRole.user,
-                    markdown: 'How does the mobile foundation look?',
-                    createdAt: clock.subtract(const Duration(minutes: 3)),
-                  ),
-                  ChatMessage(
-                    id: 'codex-2',
-                    role: MessageRole.assistant,
-                    markdown:
-                        'The layout is in place. **Here is what I would build next.**\n\n'
-                        '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
-                        '3. Preserve drafts when you switch agents.\n\n'
-                        '```dart\nawait client.refresh();\n```\n\n'
-                        'See the [Astation project](https://github.com/Agora-Build/Astation).',
-                    createdAt: clock.subtract(const Duration(minutes: 2)),
-                    tools: const [
-                      ToolActivity(
-                        title: 'Reviewed the mobile layout',
-                        detail: 'Phone, tablet and separating hinges.',
-                      ),
-                    ],
-                  ),
+                  if (!onlySent)
+                    ChatMessage(
+                      id: 'codex-1',
+                      role: MessageRole.user,
+                      markdown: 'How does the mobile foundation look?',
+                      createdAt: clock.subtract(const Duration(minutes: 3)),
+                    ),
+                  if (!onlySent)
+                    ChatMessage(
+                      id: 'codex-2',
+                      role: MessageRole.assistant,
+                      markdown:
+                          'The layout is in place. **Here is what I would build next.**\n\n'
+                          '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
+                          '3. Preserve drafts when you switch agents.\n\n'
+                          '```dart\nawait client.refresh();\n```\n\n'
+                          'See the [Astation project](https://github.com/Agora-Build/Astation).',
+                      createdAt: clock.subtract(const Duration(minutes: 2)),
+                      tools: const [
+                        ToolActivity(
+                          title: 'Reviewed the mobile layout',
+                          detail: 'Phone, tablet and separating hinges.',
+                        ),
+                      ],
+                    ),
                   ...?sent[codex],
                 ],
               ),
