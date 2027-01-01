@@ -16,6 +16,26 @@ internal data class MobileChatFile(val id: String, val file: File, val name: Str
     val isPicture get() = mediaType.startsWith("image/")
 }
 
+/** A file of a message in a chat, whichever device sent it. */
+internal data class MobileSentFile(val id: String, val name: String, val size: Long, val mediaType: String,
+    /** Only of a file the host still has. */
+    val digest: String? = null,
+    /** The host let it go. */
+    val removed: Boolean = false) {
+    init {
+        require(MobileHostPairing.uuid(id) && name.toByteArray().size in 1..255 && size >= 0 && mediaType.length in 1..127)
+        // It becomes a folder's name.
+        require(digest == null || Regex("[0-9a-f]{64}").matches(digest))
+    }
+    val isPicture get() = mediaType.startsWith("image/")
+
+    companion object {
+        /** As Flutter has it. */
+        fun read(row: Map<*, *>) = MobileSentFile(row["id"] as String, row["name"] as String, (row["size"] as Number).toLong(),
+            row["mediaType"] as String, row["digest"] as String?)
+    }
+}
+
 /** Why a file can't be sent, in words for its owner. */
 internal class MobileChatFileRefusal(override val message: String) : Exception(message) {
     companion object {
@@ -92,44 +112,63 @@ internal class MobileChatFileCopies(val folder: File, private val limit: Long, p
     }
 }
 
-/** The files sent from this phone, by their ID, in this app's [caches]: a small copy of a picture, which the chat shows, and
- * the whole file, to open it. The same file is here once, however many messages have it. The host doesn't give a file back,
- * so another device shows its name only. [small] makes the small copy, or null of a file that isn't a picture this phone can
- * read. */
+/** The files of the chats on this phone, by their ID, in this app's [caches]: a small copy of a picture, which the chat
+ * shows, and the whole file, to open it. The same file is here once, however many messages have it. One from another device is
+ * here once it was opened ([MobileChatFileFetcher]). [small] makes the small copy, or null of a file that isn't a picture this
+ * phone can read. */
 internal class MobileChatPictures(caches: File, private val small: (File) -> ByteArray?) {
     private val folder = File(caches, "chat-pictures")
     /** Each whole file has a folder of its digest, and there the name it first came with. */
     private val originals = File(caches, ORIGINALS)
     /** Which of them an ID is, with its own name and media type. */
     private val records = File(caches, "chat-records")
+    /** Files that are still on their way from a host. */
+    val parts = File(caches, "chat-parts")
 
     /** Takes the file over. Not for the main thread. */
     fun keep(file: MobileChatFile): MobileChatFile {
-        val kept = keepOriginal(file)
-        try {
-            if (file.isPicture) small(kept.file)?.let { picture ->
-                folder.mkdirs()
-                File(folder, file.id).writeBytes(picture)
-            }
-        } catch (_: IOException) { /* It shows by its name. */ }
+        val kept = file.copy(file = keepOriginal(file.id, file.name, file.digest, file.mediaType, file.file))
+        if (file.isPicture) keepSmall(file.id, kept.file)
         return kept
     }
 
-    @Synchronized private fun keepOriginal(file: MobileChatFile): MobileChatFile {
-        val place = File(originals, file.digest).apply { mkdirs() }
+    /** Takes the whole file of a message over from [source], or has it from another ID. False when this phone doesn't have it. */
+    fun keep(file: MobileSentFile, source: File? = null): Boolean {
+        if (original(file.id) != null) return true
+        val digest = file.digest ?: return false
+        keepOriginal(file.id, file.name, digest, file.mediaType, source ?: content(digest) ?: return false)
+        return original(file.id) != null
+    }
+
+    /** The small copy of one that came from a host. Not for the main thread. */
+    fun keepSmall(file: MobileSentFile) {
+        if (file.isPicture && path(file.id) == null) original(file.id)?.let { keepSmall(file.id, it) }
+    }
+
+    private fun keepSmall(id: String, picture: File) {
+        try {
+            val made = small(picture) ?: return
+            folder.mkdirs()
+            File(folder, id).writeBytes(made)
+        } catch (_: IOException) { /* It shows by its name. */ }
+    }
+
+    @Synchronized private fun keepOriginal(id: String, sentName: String, digest: String, mediaType: String, source: File): File {
+        val place = File(originals, digest).apply { mkdirs() }
         // A name is never a path.
-        val name = File(file.name).name.let { if (it in listOf("", ".", "..")) "File" else it }
-        val known = content(file.digest)
+        val name = File(sentName).name.let { if (it in listOf("", ".", "..")) "File" else it }
+        val known = content(digest)
         val content = known ?: File(place, name)
-        if (known != null) file.file.delete() else if (!file.file.renameTo(content)) return file
+        if (known == null) { if (!source.renameTo(content)) return source }
+        else if (source != known) source.delete()
         // Its 7 days start again.
         place.setLastModified(System.currentTimeMillis())
         try {
             records.mkdirs()
-            val record = JSONObject().put("digest", file.digest).put("name", name).put("type", file.mediaType)
-            File(records, file.id).writeText(record.toString())
+            val record = JSONObject().put("digest", digest).put("name", name).put("type", mediaType)
+            File(records, id).writeText(record.toString())
         } catch (_: IOException) { /* It doesn't open. */ }
-        return file.copy(file = content)
+        return content
     }
 
     private fun record(id: String) = try { JSONObject(File(records, id).readText()) }
@@ -139,12 +178,15 @@ internal class MobileChatPictures(caches: File, private val small: (File) -> Byt
     /** The file with this digest, whatever its name, if this phone has it. */
     fun content(digest: String): File? = File(originals, digest).listFiles()?.firstOrNull()
 
+    /** The whole file, if this phone has it. */
+    fun original(id: String) = record(id)?.let { content(it.getString("digest")) }
+
     fun path(id: String) = File(folder, id).takeIf { it.isFile }?.path
 
     /** Shows a file: the answer is where a picture is that Astation shows itself. [show] opens any other in another app. */
     fun open(id: String, show: (file: File, name: String, type: String) -> Unit): String? {
         val record = record(id)
-        val file = record?.let { content(it.getString("digest")) } ?: throw MobileChatFileRefusal("This file isn’t on this phone.")
+        val file = record?.let { content(it.getString("digest")) } ?: throw MobileChatFileRefusal("Original file not found")
         if (path(id) != null) return file.path
         show(file, record.getString("name"), record.getString("type"))
         return null
@@ -165,8 +207,9 @@ internal class MobileChatPictures(caches: File, private val small: (File) -> Byt
     /** Another account is on this phone, or none. */
     @Synchronized fun removeOriginals() { for (kept in listOf(records, originals)) kept.deleteRecursively() }
 
-    /** Hosts let the files go after 7 days, and so does this phone. */
+    /** Hosts let the files go after 7 days, and so does this phone. For the start of the app, when no part goes on. */
     @Synchronized fun removeOld(now: Long = System.currentTimeMillis()) {
+        parts.deleteRecursively()
         for (kept in listOf(folder, records, originals))
             kept.listFiles()?.filter { now - it.lastModified() > 7 * 86_400_000L }?.forEach { it.deleteRecursively() }
     }
@@ -192,6 +235,8 @@ internal interface MobileChatFileHost {
     fun openFile(target: MobileChatTarget, file: MobileChatFile): String?
     fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray): String?
     fun dropFile(target: MobileChatTarget, id: String)
+    /** Answers as those two, for [MobileChatFileFetcher.answered]. */
+    fun getFile(target: MobileChatTarget, id: String, offset: Long): String?
     /** False when it can't go now. The same request again is safe: the host answers it with the first one's receipt. */
     fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean): Boolean
     /** Gives the host a `!` command, once. [takeover]: whose control of the agent it takes over. */
@@ -221,6 +266,8 @@ internal interface MobileChatFileHost {
  * `ChatFileSender`. All operations run on the UI thread.
  */
 internal class MobileChatFileSender(private val pieceBytes: Int, private val now: () -> Long,
+    /** Files go the other way too, without waiting for these. */
+    val fetcher: MobileChatFileFetcher,
     /** The file's ID changed. */
     private val renamed: (old: String, new: String) -> Unit,
     /** The messages or what they are doing changed. */
@@ -458,11 +505,13 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
         messages = emptyList()
         discussed = emptyMap()
         uploads.clear()
+        fetcher.clear()
     }
 
     /** Takes the messages to a host one step further. */
     fun advance(through: MobileChatFileHost) {
         val attachment = through.attachment ?: return
+        fetcher.advance(through)
         follow(through, attachment)
         for (message in messages.filter { it.isAskedBack && it.target.host == through.host }) {
             // Asked again in another chat: the answer may have been lost with the last one.
@@ -709,12 +758,16 @@ internal class MobileChatFileSender(private val pieceBytes: Int, private val now
 }
 
 /** How Flutter gets the files and the messages with them. */
-internal class MobileChatFileRows(private val picture: (id: String) -> String?) {
-    fun row(file: MobileChatFile) = row(file.id, file.name, file.size, file.mediaType, removed = false)
+internal class MobileChatFileRows(private val isHere: (id: String) -> Boolean = { false }, private val picture: (id: String) -> String?) {
+    fun row(file: MobileChatFile) = row(file.id, file.name, file.size, file.mediaType)
 
-    fun row(id: String, name: String, size: Long, mediaType: String, removed: Boolean): Map<String, Any?> = mapOf(
+    /** What is still on this phone opens, also after the host let it go. */
+    fun row(file: MobileSentFile) = row(file.id, file.name, file.size, file.mediaType) +
+        mapOf("digest" to file.digest, "removed" to (file.removed && !isHere(file.id)))
+
+    private fun row(id: String, name: String, size: Long, mediaType: String): Map<String, Any?> = mapOf(
         "id" to id, "name" to name, "size" to size, "mediaType" to mediaType,
-        "picture" to if (mediaType.startsWith("image/")) picture(id) else null, "removed" to removed)
+        "picture" to if (mediaType.startsWith("image/")) picture(id) else null, "removed" to false)
 
     /** [reached]: the message's host is connected. */
     fun row(message: MobileChatFileSender.Message, reached: Boolean): Map<String, Any?> = mapOf(
@@ -745,7 +798,7 @@ internal class MobileChatFileRows(private val picture: (id: String) -> String?) 
         val requests = kept.map { it.request }
         return kept.map { message ->
             val here = own.find { it.request == message.request }
-            mapOf("requestId" to (here?.id ?: message.request), "text" to message.text, "files" to message.files, "sent" to 0L, "total" to 0L,
+            mapOf("requestId" to (here?.id ?: message.request), "text" to message.text, "files" to message.files.map(::row), "sent" to 0L, "total" to 0L,
                 "state" to "kept", "reason" to chat.why?.reason, "canCancel" to (controls && here?.isAskedBack != true), "discussed" to false,
                 // It sends all that wait, so it stands under the last.
                 "anyway" to (message === kept.last() && controls && chat.why?.anyway == true && !anyway))

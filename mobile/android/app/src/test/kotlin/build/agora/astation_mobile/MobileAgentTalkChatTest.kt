@@ -55,6 +55,7 @@ class MobileAgentTalkChatTest {
         override fun openFile(target: MobileChatTarget, file: MobileChatFile) = null
         override fun putFile(target: MobileChatTarget, id: String, offset: Long, piece: ByteArray) = null
         override fun dropFile(target: MobileChatTarget, id: String) {}
+        override fun getFile(target: MobileChatTarget, id: String, offset: Long): String? = null
         override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) = true
         override fun run(target: MobileChatTarget, request: String, text: String, command: CredSigned, takeover: MobileController?) = true
         override fun request(id: String) = records[id]
@@ -78,7 +79,8 @@ class MobileAgentTalkChatTest {
         }
     }
 
-    private val sender = MobileChatFileSender(98_304, { now }, { _, _ -> }, {}, {})
+    private val sender = MobileChatFileSender(98_304, { now },
+        MobileChatFileFetcher(MobileChatPictures(File(""), { null }), 98_304, { now }) { _, _ -> }, { _, _ -> }, {}, {})
     private val host = Host()
     private val link = MadeUpLink()
     private val names = MobileTalkContext("Codex", "Website", "Agora-Build/Portal", "Genie", "", emptyList())

@@ -53,7 +53,8 @@ android.sourceSets.getByName("main") {
     java.srcDir(atemSdk.resolve("kotlin"))
     jniLibs.srcDir(atemSdk.resolve("jniLibs"))
 }
-android.sourceSets.getByName("test").resources.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
+android.sourceSets.getByName("test").resources.srcDirs("../../../native-remote/Tests/AstationRemoteTests/Fixtures",
+    "../../../Tests/AstationTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir(atemSdk.resolve("../test-assets"))
 android.sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")

@@ -35,6 +35,10 @@ internal data class MobileChatTarget(val host: String, val trust: Long, val sess
         "session" to session, "processGeneration" to process)
     fun json() = JSONObject().put("host", host).put("trust", trust).put("session", session).put("process", process)
     companion object {
+        /** As the pages name an agent, whose host may be away. */
+        fun named(row: Map<*, *>) = MobileChatTarget(row["host"] as String, (row["trustGeneration"] as Number).toLong(),
+            row["session"] as String, row["processGeneration"] as String)
+
         fun read(row: JSONObject): MobileChatTarget {
             val saved = MobileChatTarget(row.get("host") as String, MobileDeviceEnrollment.number(row, "trust"),
                 row.get("session") as String, row.get("process") as String)
@@ -281,8 +285,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     override fun works(target: MobileChatTarget) = sessions[target.session]?.activity in setOf("working", "waiting")
 
-    private fun sendFile(target: MobileChatTarget, operation: (ClientConnection) -> Outgoing): String? {
-        if (access != "control" || !runs(target)) return null
+    private fun sendFile(target: MobileChatTarget, controls: Boolean = true, operation: (ClientConnection) -> Outgoing): String? {
+        if (controls && access != "control" || !runs(target)) return null
         val outgoing = try { operation(requireNotNull(core)) } catch (_: Exception) { return null }
         val relay = requireNotNull(socket)
         // A sealed frame that doesn't go leaves a gap the host refuses.
@@ -315,6 +319,10 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
 
     override fun dropFile(target: MobileChatTarget, id: String) {
         sendFile(target) { it.sendFileDrop(target.session, id, now().toULong()) }
+    }
+
+    override fun getFile(target: MobileChatTarget, id: String, offset: Long) = sendFile(target, controls = false) {
+        it.sendFileGet(target.session, id, offset.toULong(), now().toULong())
     }
 
     override fun submit(target: MobileChatTarget, request: String, text: String, files: List<String>, takeover: Boolean) =
@@ -575,7 +583,10 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
                 if (launches?.refused(event.re, event.code, event.detail, now()) == true) update = true
-                event.re?.let { files.answered(it, null, event.code, this) }
+                event.re?.let {
+                    files.answered(it, null, event.code, this)
+                    files.fetcher.answered(it, null, event.code, this)
+                }
             }
             is ClientEvent.Session -> {
                 if (prompts?.receive(event.op, event.re, event.json) == true ||
@@ -584,6 +595,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                     val state = JSONObject(event.json).getJSONObject("data")
                     files.answered(asked, MobileChatFileSender.Received(state.getString("file_id"),
                         MobileDeviceEnrollment.number(state, "received"), state.getBoolean("ready")), null, this)
+                }
+                if (event.op == "file_data") event.re?.let { asked ->
+                    val data = JSONObject(event.json).getJSONObject("data")
+                    files.fetcher.answered(asked, MobileChatFileFetcher.Piece(data.getString("file_id"),
+                        MobileDeviceEnrollment.number(data, "offset"), data.getString("data")), null, this)
                 }
             }
             is ClientEvent.Family -> when {

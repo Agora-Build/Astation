@@ -81,7 +81,7 @@ internal class MobileAgentTalkChat(private val target: MobileChatTarget, private
 
     /** Without what approvals ask, and without what was run in the agent's terminal and printed there. */
     private fun discussed(message: MobileAgentChat.Said) =
-        MobileTalkContext.Message(message.fromAgent, message.at, message.written, message.tools, message.files)
+        MobileTalkContext.Message(message.fromAgent, message.at, message.written, message.tools, message.files.map { it.name })
             .takeIf { it.text.isNotEmpty() || it.tools.isNotEmpty() || it.files.isNotEmpty() }
 
     companion object { const val REFUSED = "This chat can’t be sent to right now." }
