@@ -11,13 +11,14 @@ struct AgentChatView: View {
     let narrow: Bool
     let files: ChatFileBox
     let canvas: OpenCanvas
+    let place: ChatPlace
     let host: String
     let recall: ChatRecall
     let openTerminal: () -> Void
 
     var body: some View {
         AgentChatTimeline(client: hub.sessionClient(for: clientID, at: target), target: target, help: help, narrow: narrow, files: files, canvas: canvas,
-            host: host, recall: recall, openTerminal: openTerminal)
+            place: place, host: host, recall: recall, openTerminal: openTerminal)
     }
 }
 
@@ -35,33 +36,36 @@ struct AgentChatTimeline: View {
     private let openTerminal: () -> Void
     @ObservedObject private var help: ChatHelp
     @ObservedObject private var reader: MessageReader
+    @ObservedObject private var place: ChatPlace
     @State private var spots = ChatSpots()
 
     init(client: AtemSessionClient?, target: AtemSessionTarget, help: ChatHelp, narrow: Bool = false, files: ChatFileBox? = nil,
-         canvas: OpenCanvas? = nil, host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
+         canvas: OpenCanvas? = nil, place: ChatPlace = ChatPlace(), host: String = "the host", recall: ChatRecall? = nil, openTerminal: @escaping () -> Void = {}) {
         (self.client, self.target, changes, self.narrow, self.files, self.host) = (client, target, client?.changes ?? 0, narrow, files, host)
-        self.canvas = canvas
+        (self.canvas, self.place) = (canvas, place)
         (self.recall, self.openTerminal) = (recall, openTerminal)
         (self.help, reader) = (help, help.reader)
     }
 
     var body: some View {
-        let snapshot = client?.activitySnapshot(target), messages = snapshot.map(shown) ?? []
+        let snapshot = client?.activitySnapshot(target), messages = place.follow(snapshot.map(shown) ?? [])
         let _ = connect(spots)
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
             VStack(alignment: .leading, spacing: 9) {
-                if let client {
-                    chat(client, snapshot, messages)
-                } else {
-                    Text("This agent's connection is no longer available. Go back and open the agent again.")
-                        .foregroundStyle(.secondary)
-                    waiting([])
+                if let client, let snapshot {
+                    historyNotice(snapshot)
+                    if !snapshot.loaded && !snapshot.closed && messages.isEmpty {
+                        ProgressView("Loading messages...")
+                    }
+                    OlderMessages(client: client, target: target, snapshot: snapshot)
                 }
+                rows(messages)
+                end(snapshot, messages)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 4)
-            .background(PlaceKeeper(first: messages.first?.rowID))
+            .background(PlaceKeeper(first: messages.first?.rowID, place: place))
             .overlay(ChatMenuArea(spots: spots, narrow: narrow, explained: help.explanation?.message.id))
             .coordinateSpace(.named(ChatMenuArea.space))
         }
@@ -70,6 +74,8 @@ struct AgentChatTimeline: View {
         // A chat opens at its newest message and follows new ones from there.
         .defaultScrollAnchor(.bottom)
         .modifier(NoScrollEdge())
+        .overlay(alignment: .bottom) { NewMessagesButton(news: place.news, goToNewest: place.goToNewest) }
+        .onDisappear(perform: place.reset)
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
         }
@@ -145,20 +151,18 @@ struct AgentChatTimeline: View {
         }
     }
 
+    private func rows(_ messages: [AgentChatWire]) -> some View {
+        let newest = messages.last?.messageId, writing = Self.writing(client, target)
+        return ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
+            AgentActivityMessageView(message: message, foot: foot, isUnfinished: writing && message.messageId == newest, narrow: narrow, host: host,
+                agent: client?.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "the agent",
+                discussed: files?.sender.isDiscussed(request: message.requestId) == true, canvas: canvas, spots: spots).equatable()
+        }
+    }
+
     @ViewBuilder
-    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?, _ messages: [AgentChatWire]) -> some View {
+    private func end(_ snapshot: AtemSessionChat.Snapshot?, _ messages: [AgentChatWire]) -> some View {
         if let snapshot {
-            historyNotice(snapshot)
-            if !snapshot.loaded && !snapshot.closed {
-                ProgressView("Loading messages...")
-            }
-            OlderMessages(client: client, target: target, snapshot: snapshot)
-            let newest = messages.last?.messageId, writing = Self.writing(client, target)
-            ForEach(Array(zip(messages, feet(messages))), id: \.0.rowID) { message, foot in
-                AgentActivityMessageView(message: message, foot: foot, isUnfinished: writing && message.messageId == newest, narrow: narrow, host: host,
-                    agent: client.registry[target.session_id].map { AgentAuthText.provider($0.provider) } ?? "the agent",
-                    discussed: files?.sender.isDiscussed(request: message.requestId) == true, canvas: canvas, spots: spots).equatable()
-            }
             // The first page shows as a whole, and may have one of these.
             if snapshot.loaded || snapshot.closed {
                 waiting(snapshot.loaded && snapshot.messages.isEmpty ? nil : Set(messages.compactMap(\.requestId)), snapshot)
@@ -170,10 +174,11 @@ struct AgentChatTimeline: View {
                 Text("Chat: \(error.replacingOccurrences(of: "_", with: " ")).")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        } else if client.hasChat(target) {
+        } else if client?.hasChat(target) == true {
             ProgressView("Loading messages...")
         } else {
-            Text("Chat isn't available for this agent. Use its terminal.")
+            Text(client == nil ? "This agent's connection is no longer available. Go back and open the agent again."
+                : "Chat isn't available for this agent. Use its terminal.")
                 .foregroundStyle(.secondary)
             waiting([])
         }
@@ -263,18 +268,22 @@ struct NoScrollEdge: ViewModifier {
 struct PlaceKeeper: NSViewRepresentable {
     /// The oldest message shown, or round of a discussion.
     let first: String?
+    var place: ChatPlace?
 
     func makeNSView(context: Context) -> Keeper { Keeper() }
 
     func updateNSView(_ view: Keeper, context: Context) {
         if view.first != nil, view.first != first { view.hold() }
-        view.first = first
+        (view.first, view.place) = (first, place)
+        place?.toEnd = { [weak view] in view?.goToEnd($0) ?? $0() }
     }
 
     final class Keeper: NSView {
         var first: String?
+        weak var place: ChatPlace?
         private var fromEnd: CGFloat?
         private var height: CGFloat = 0
+        private var isLooking = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -283,6 +292,38 @@ struct PlaceKeeper: NSViewRepresentable {
             height = clip.bounds.height
             clip.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSView.frameDidChangeNotification, object: clip)
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+
+        /// SwiftUI may still be at work on what the chat shows.
+        @objc private func moved() {
+            guard place != nil, !isLooking else { return }
+            isLooking = true
+            DispatchQueue.main.async { [weak self] in
+                self?.isLooking = false
+                guard let self, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+                place?.stands(content.frame.height - scroll.contentView.bounds.maxY)
+            }
+        }
+
+        /// From far up, it shows only the last stretch of the way. With less motion it is there at once, and only then
+        /// waits as long, for a second click on the button.
+        func goToEnd(_ done: @escaping () -> Void) {
+            Task { @MainActor [weak self] in
+                defer { done() }
+                guard let self, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+                window?.layoutIfNeeded()
+                let clip = scroll.contentView
+                let isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                var left = isCalm ? clip.bounds.height : min(content.frame.height - clip.bounds.maxY, clip.bounds.height)
+                while true {
+                    left = left < 1 ? 0 : left * 0.75
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, content.frame.height - clip.bounds.height - (isCalm ? 0 : left))))
+                    scroll.reflectScrolledClipView(clip)
+                    guard left > 0, (try? await Task.sleep(for: .milliseconds(16))) != nil else { return }
+                }
+            }
         }
 
         @objc private func resized() {
@@ -303,6 +344,7 @@ struct PlaceKeeper: NSViewRepresentable {
 
         override func setFrameSize(_ size: NSSize) {
             super.setFrameSize(size)
+            moved()
             guard let fromEnd, let scroll = enclosingScrollView, let content = scroll.documentView else { return }
             self.fromEnd = nil
             scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: content.frame.height - fromEnd))
@@ -329,7 +371,7 @@ extension AgentChatWire {
         return parts?.contains { $0.kind != "text" } == true ? next == nil && !writing : next?.hasText != false
     }
 
-    private var hasText: Bool {
+    var hasText: Bool {
         parts?.contains { $0.kind == "text" && $0.markdown?.contains { !$0.isWhitespace } == true } == true
     }
 

@@ -210,6 +210,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try await accountLogin?.signOut()
         // A previously selected destination may still have a saved grant. Require fresh consent.
         try await next.signOut()
+        ChatPictures.removeOriginals()
         let defaults = UserDefaults.standard
         if station == MobileAccountLogin.builtInStation(development: development) {
           defaults.removeObject(forKey: "mobile.station." + selected)
@@ -1315,7 +1316,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "signOut":
       suspendHome()
       enrollment?.accountChanged()
-      accountOperation(reply: reply, reset: true) { try await $0.signOut(); return nil }
+      accountOperation(reply: reply, reset: true) { try await $0.signOut(); ChatPictures.removeOriginals(); return nil }
     case "verifyLogin":
       guard developmentBuild else { reply(FlutterMethodNotImplemented); return }
       accountOperation(reply: reply) { try await $0.verifyLogin() }

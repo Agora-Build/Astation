@@ -41,6 +41,11 @@ struct AgentPageView: View {
 
     private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
 
+    /// Whoever reads further up keeps the chat while its host is away.
+    private var chatSession: AgentTerminalController.OpenSession? {
+        terminal.session ?? (terminal.place.isAway ? terminal.chat.map { .init(clientID: opened.clientID, target: $0) } : nil)
+    }
+
     private var hostName: String { hub.hostName(clientID: opened.clientID, device: terminal.chat?.atem_device_id) }
 
     var body: some View {
@@ -68,9 +73,9 @@ struct AgentPageView: View {
                                 return id == AstationIdentity.shared.id || name == id ? nil : name
                             }, sendToAgent: { [weak terminal] in terminal?.sendToAgent($0) })
                             .id(opened.clientID + "/" + opened.agentID)
-                        } else if let session = terminal.session {
+                        } else if let session = chatSession {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target, help: help, narrow: beside > 0,
-                                files: terminal.files, canvas: terminal.canvas, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
+                                files: terminal.files, canvas: terminal.canvas, place: terminal.place, host: hostName, recall: recall, openTerminal: { [weak terminal] in terminal?.tab = .terminal })
                                 .frame(minHeight: approvals.isEmpty ? nil : 110)
                         } else {
                             ScrollView {

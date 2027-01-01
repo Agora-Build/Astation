@@ -2576,6 +2576,138 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(try below(), 0, accuracy: 2, "back at the bottom, it follows again")
     }
 
+    /// New messages leave whoever reads further up where they are, and a button leads to them.
+    @MainActor
+    func testTheChatStaysWhereOneReadsAndSaysWhatIsNew() throws {
+        final class Hub: ObservableObject { @Published var isListed = true }
+        struct Page: View {
+            @ObservedObject var hub: Hub
+            let client: AtemSessionClient, target: AtemSessionTarget, place: ChatPlace, help = noHelp
+            var body: some View { AgentChatTimeline(client: hub.isListed ? client : nil, target: target, help: help, place: place) }
+        }
+        _ = NSApplication.shared
+        let f = SessionFixture(); try f.ready()
+        let hub = Hub(), place = ChatPlace()
+        f.client.onChange = { hub.objectWillChange.send() }
+        let hosting = NSHostingView(rootView: Page(hub: hub, client: f.client, target: f.target, place: place))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ done: () -> Bool = { false }) {
+            for _ in 0..<15 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        var sequence: UInt64 = 0
+        func open(_ ids: ClosedRange<Int>) throws {
+            settle { f.client.chatSnapshot(f.target) != nil }
+            try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+            sequence = 1
+            for index in ids { try add(index, history: true) }
+            try event(f, "history_end", sequence, fields: ["page": page(ids.count)]); sequence += 1
+            settle()
+        }
+        func add(_ index: Int, history: Bool = false) throws {
+            let text = "Message \(index). " + String(repeating: "with more to read ", count: index * 7 % 11)
+            try event(f, "message", sequence, fields: message("m\(index)", text: text, history: history)); sequence += 1
+        }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func scroll() throws -> NSScrollView { try XCTUnwrap(views(hosting).compactMap { $0 as? NSScrollView }.first) }
+        func below() throws -> CGFloat { try XCTUnwrap(scroll().documentView).frame.height - scroll().contentView.bounds.maxY }
+        /// Where the text of a message ends, below the top of the window's content.
+        func end(_ index: Int) -> CGFloat? {
+            views(hosting).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("Message \(index). ") }.map { $0.convert($0.bounds, to: hosting).maxY }
+        }
+        func read(_ index: Int) throws {
+            let clip = try scroll().contentView
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + (try XCTUnwrap(end(index))) - 200)); settle()
+        }
+        func click() throws {
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(.mouseEvent(with: type, location: NSPoint(x: 372, y: 26), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            // On macOS 15 a button may wait for the next event itself.
+            let up = try event(.leftMouseUp)
+            NSApp.postEvent(up, atStart: true)
+            window.sendEvent(try event(.leftMouseDown))
+            if NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) != nil { window.sendEvent(up) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        func goes(_ why: String, line: UInt = #line) throws {
+            try click(); XCTAssertNotNil(place.news, "it stays for a second click", line: line); try click()
+            for _ in 0..<100 where place.news != nil || place.isAway { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            settle()
+            XCTAssertEqual(try below(), 0, accuracy: 2, why, line: line)
+            XCTAssertNil(place.news, why, line: line); XCTAssertFalse(place.isAway, why, line: line)
+        }
+
+        try open(1...50)
+        XCTAssertEqual(try below(), 0, accuracy: 2)
+        try add(51); settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2, "follows at the newest message"); XCTAssertNil(place.news)
+
+        try read(30)
+        XCTAssertNil(place.news, "nothing is new yet")
+        try add(52); settle()
+        XCTAssertEqual(try XCTUnwrap(end(30)), 200, accuracy: 1)
+        XCTAssertEqual(place.news, "1 new message")
+        try add(53); settle()
+        XCTAssertEqual(try XCTUnwrap(end(30)), 200, accuracy: 1)
+        XCTAssertEqual(place.news, "2 new messages")
+        try goes("one click")
+        try add(54); settle()
+        XCTAssertEqual(try below(), 0, accuracy: 2, "and follows from there")
+
+        // By hand.
+        try read(40); try add(55); settle()
+        XCTAssertEqual(place.news, "1 new message")
+        let content = try XCTUnwrap(scroll().documentView)
+        try scroll().contentView.scroll(to: NSPoint(x: 0, y: content.frame.height - scroll().contentView.bounds.height)); settle()
+        XCTAssertNil(place.news)
+
+        // The host is away, and then only the newest messages are here again.
+        func away(_ ids: ClosedRange<Int>) throws {
+            f.source = nil; f.client.connectionChanged(); hub.isListed = false; settle()
+            XCTAssertEqual(try XCTUnwrap(end(20)), 200, accuracy: 1, "while the host is away")
+            f.source = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: UUID().uuidString),
+                account: "account-a", device: "host-a", pairingSession: "pairing-1")
+            f.client.connectionChanged()
+            try f.handshake(attachment: UUID().uuidString.lowercased()); try f.snapshot(); hub.isListed = true; settle()
+            XCTAssertEqual(try XCTUnwrap(end(20)), 200, accuracy: 1, "while it loads")
+            try open(ids)
+            XCTAssertEqual(try XCTUnwrap(end(20)), 200, accuracy: 1, "after it")
+        }
+        try read(20)
+        try away(50...58)
+        XCTAssertEqual(place.news, "3 new messages")
+        XCTAssertNotNil(end(1)); XCTAssertNotNil(end(58))
+        try away(90...110)
+        XCTAssertEqual(place.news, "New messages", "nobody knows how many")
+        XCTAssertNil(end(110))
+        try goes("what is here by now")
+        XCTAssertNil(end(58)); XCTAssertNotNil(end(110))
+    }
+
+    /// A chat keeps 500 messages. Whoever reads its oldest keeps them in sight.
+    @MainActor
+    func testTheOldestMessagesStayWhileOneReadsThem() throws {
+        let f = SessionFixture(); try f.ready()
+        _ = f.client.readChat(f.target)
+        try event(f, "opened", 0, fields: ["status": ["state": "ready", "since": 1_760_500_000_000]])
+        try event(f, "history_end", 1, fields: ["page": page(0)])
+        for index in 2...501 { try event(f, "message", UInt64(index), fields: message("m\(index)", text: "Message \(index)")) }
+        let place = ChatPlace()
+        func shown() -> [String?] { place.follow(f.client.activitySnapshot(f.target)?.messages ?? []).map(\.messageId) }
+        XCTAssertEqual([shown().first, shown().last], ["m2", "m501"])
+        place.stands(0); place.stands(5000)
+        for index in 502...510 { try event(f, "message", UInt64(index), fields: message("m\(index)", text: "Message \(index)")) }
+        XCTAssertEqual(f.client.activitySnapshot(f.target)?.messages.first?.messageId, "m11")
+        XCTAssertEqual(shown(), (2...510).map { "m\($0)" })
+        XCTAssertEqual(place.news, "9 new messages")
+        place.stands(10)
+        XCTAssertEqual(shown().first, "m11"); XCTAssertNil(place.news)
+    }
+
     /// The chat gives its messages to the lists as it shows them. A list loads older ones when its end is in sight,
     /// also while the chat stays at its newest.
     @MainActor

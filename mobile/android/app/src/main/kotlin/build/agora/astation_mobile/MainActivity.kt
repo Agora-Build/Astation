@@ -238,6 +238,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         try {
             account?.signOut()
             next.signOut()
+            filePicker.pictures.removeOriginals()
             val edit = getPreferences(MODE_PRIVATE).edit().putString("environment", selected)
             if (station == MobileOAuthConfig.builtInStation(development)) edit.remove("station.$selected")
             else edit.putString("station.$selected", station)
@@ -676,7 +677,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "signOut" -> {
                 cancelPendingLogin()
-                accountOperation(result, reset = true) { it.signOut(); null }
+                accountOperation(result, reset = true) { it.signOut(); filePicker.pictures.removeOriginals(); null }
             }
             "verifyLogin" -> {
                 if (!developmentBuild) result.notImplemented()

@@ -15,6 +15,7 @@ import 'canvas_blocks.dart';
 import 'canvas_card.dart';
 import 'canvas_page.dart';
 import 'chat_files.dart';
+import 'chat_place.dart';
 import 'commands.dart';
 import 'commands_page.dart';
 import 'controller.dart';
@@ -85,6 +86,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.controller.commands.switches,
   ]);
 
+  final _place = ChatPlace();
+
   // As they last stood, for while the host is away and until the chat is back.
   AgentSummary? _agent;
   Conversation? _conversation;
@@ -94,6 +97,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     super.initState();
     _voice.addListener(_spoke);
     _others.addListener(_changed);
+    _place.addListener(_changed);
     // What was typed when the app last ran shows once it is read.
     widget.controller.earlier.read(widget.target).then((_) {
       if (mounted) setState(() {});
@@ -104,6 +108,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   void dispose() {
     _voice.removeListener(_spoke);
     _others.removeListener(_changed);
+    _place.dispose();
     _draft.dispose();
     _typing.dispose();
     _boxScroll.dispose();
@@ -227,7 +232,16 @@ class _ConversationPaneState extends State<ConversationPane> {
     final connected = live?.connected == true;
     final load = controller.load(agent.target);
     final sending = _sending();
-    final messages = conversation?.messages ?? const <ChatMessage>[];
+    final approvals = [
+      for (final request
+          in controller.snapshot?.approvals ?? const <ApprovalRequest>[])
+        if (request.target == agent.target) request,
+    ];
+    final messages = _place.follow(
+      conversation?.messages ?? const [],
+      approvals.map((request) => request.id),
+      isLoading: conversation?.loading == true,
+    );
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =
         conversation != null &&
@@ -436,6 +450,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         )
                       : ChatTimeline(
                           key: const ValueKey(ChatTab.chat),
+                          place: _place,
                           canvas: widget.controller.earlier.canvas(
                             agent.target,
                           ),
@@ -445,7 +460,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 current.earlier != EarlierMessages.none)
                               OlderMessages(
                                 state: current.earlier,
-                                oldest: messages.firstOrNull?.id,
+                                oldest: current.messages.firstOrNull?.id,
                                 load: () =>
                                     controller.loadEarlier(agent.target),
                               ),
@@ -519,11 +534,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 onProblem: _problem,
                               ),
                             ...sending,
-                            for (final request
-                                in controller.snapshot?.approvals.where(
-                                      (item) => item.target == agent.target,
-                                    ) ??
-                                    <ApprovalRequest>[])
+                            for (final request in approvals)
                               Padding(
                                 key: ValueKey(('approval', request.id)),
                                 padding: const EdgeInsets.symmetric(
@@ -690,6 +701,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                             listening: _voice.listeningIn == agent.target
                                 ? ListeningRow(_voice)
                                 : null,
+                            voice: _voice,
+                            onSpeak:
+                                !taskMode &&
+                                    !talking &&
+                                    agent.connected &&
+                                    controller.foreground
+                                ? () => _speak(agent.target)
+                                : null,
                             hint: taskMode
                                 ? 'Describe a task…'
                                 : 'Message your agent…',
@@ -732,17 +751,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                                       : null,
                                 ),
                               if (!taskMode && !talking)
-                                IconButton(
-                                  tooltip: 'Voice input',
-                                  icon: const Icon(
-                                    Icons.mic_none_rounded,
-                                    size: 20,
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                  style: IconButton.styleFrom(
-                                    backgroundColor: AppColors.sage,
-                                    foregroundColor: AppColors.ink,
-                                  ),
+                                VoiceButton(
+                                  _voice,
                                   onPressed:
                                       agent.connected && controller.foreground
                                       ? () => _speak(agent.target)
@@ -978,6 +988,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       confirm: (asked) => _confirmInChat(page, controller, target, asked),
     );
     if (!sent) return;
+    _place.goToNewest?.call();
     if (mounted &&
         controller.selected == target &&
         _draft.text == original &&
@@ -1115,6 +1126,8 @@ class MessageBox extends StatelessWidget {
     this.onPasteFiles,
     this.focusNode,
     this.listening,
+    this.voice,
+    this.onSpeak,
     this.scroll,
     this.onSwipe,
   });
@@ -1142,6 +1155,11 @@ class MessageBox extends StatelessWidget {
 
   /// Stands under the words in place of all buttons.
   final Widget? listening;
+
+  /// Held down while the keyboard is closed, the box listens, also where the
+  /// microphone is too far for the thumb.
+  final VoiceInput? voice;
+  final VoidCallback? onSpeak;
   final ScrollController? scroll;
 
   /// With [scroll]: a swipe up (true) or down in the words.
@@ -1178,7 +1196,7 @@ class MessageBox extends StatelessWidget {
             // Stays the same one, with its cursor, when the buttons go.
             Expanded(
               key: const ValueKey('field'),
-              child: switch (scroll) {
+              child: _heldToSpeak(switch (scroll) {
                 final scroll? => BoxSwipe(
                   scroll: scroll,
                   onSwipe: enabled && listening == null ? onSwipe : null,
@@ -1191,7 +1209,7 @@ class MessageBox extends StatelessWidget {
                       : _field(),
                 ),
                 null => _field(),
-              },
+              }),
             ),
             if (listening == null)
               ValueListenableBuilder<TextEditingValue>(
@@ -1207,6 +1225,22 @@ class MessageBox extends StatelessWidget {
       ],
     ),
   );
+
+  Widget _heldToSpeak(Widget field) => switch (voice) {
+    final voice? => HoldToSpeak(
+      voice,
+      start: listening == null && onSpeak != null
+          ? () {
+              // Hidden with Back, the keyboard would come up afterwards.
+              focusNode?.unfocus();
+              onSpeak!();
+            }
+          : null,
+      selectsText: true,
+      child: field,
+    ),
+    null => field,
+  };
 
   Widget _field({bool isShell = false}) => Padding(
     // One line is as tall as the send button's 48 px target, so it
@@ -1856,12 +1890,16 @@ class ChatTimeline extends StatefulWidget {
   const ChatTimeline({
     super.key,
     this.canvas,
+    this.place,
     this.above = 0,
     required this.children,
   });
 
   /// It draws thing by thing when the end of the chat is in sight.
   final ChatCanvas? canvas;
+
+  /// It says what is new while one reads further up.
+  final ChatPlace? place;
 
   /// Room above the first row.
   final double above;
@@ -1882,9 +1920,12 @@ class _ChatTimelineState extends State<ChatTimeline> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && scroll.hasClients) {
         scroll.jumpTo(scroll.position.maxScrollExtent);
+        _isMoving = false;
       }
     });
     widget.canvas?.watchers.add(_seesEnd);
+    widget.place?.goToNewest = _goToNewest;
+    if (widget.place != null) scroll.addListener(_moved);
   }
 
   @override
@@ -1901,9 +1942,40 @@ class _ChatTimelineState extends State<ChatTimeline> {
       scroll.hasClients &&
       scroll.position.extentAfter < 1;
 
+  /// By itself: as it opens, and on its way to the newest message.
+  bool _isMoving = true;
+
+  /// What the button says on that way. It stays there for a second tap, which
+  /// would stop the chat.
+  String? _news;
+
+  void _moved() {
+    if (!_isMoving) widget.place?.stands(scroll.position.extentAfter);
+  }
+
+  Future<void> _goToNewest() async {
+    if (_isMoving || !scroll.hasClients) return;
+    _isMoving = true;
+    // The newest message becomes the scroll origin, and nothing in between is
+    // laid out.
+    setState(() {
+      _news = widget.place?.news;
+      anchor = null;
+    });
+    widget.place?.comesBack();
+    scroll.jumpTo(0);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) await glide(scroll.position, scroll.position.maxScrollExtent);
+    if (!mounted) return;
+    setState(() => _news = null);
+    _isMoving = false;
+    _moved();
+  }
+
   @override
   void dispose() {
     widget.canvas?.watchers.remove(_seesEnd);
+    widget.place?.closes();
     scroll.dispose();
     super.dispose();
   }
@@ -1924,7 +1996,7 @@ class _ChatTimelineState extends State<ChatTimeline> {
     // Keep one message at the scroll origin. Older pages grow upward and
     // new replies grow downward without moving a reader between them.
     final split = index < 0 ? rows.length : index;
-    return GestureDetector(
+    final list = GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: Padding(
@@ -1958,6 +2030,34 @@ class _ChatTimelineState extends State<ChatTimeline> {
           ],
         ),
       ),
+    );
+    if (widget.place == null) return list;
+    final news = _news ?? widget.place?.news;
+    return Stack(
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) {
+            _moved();
+            return false;
+          },
+          child: list,
+        ),
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 10,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: news == null
+                ? const SizedBox.shrink()
+                : NewMessagesButton(
+                    key: const ValueKey('new-messages'),
+                    news,
+                    onPressed: _goToNewest,
+                  ),
+          ),
+        ),
+      ],
     );
   }
 }
