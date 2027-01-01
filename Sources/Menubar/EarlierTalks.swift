@@ -48,7 +48,7 @@ struct EarlierTalk: Codable, Equatable {
 }
 
 extension EarlierTalk {
-    /// Nil while the user has said nothing. What went wrong isn't kept, nor what the owner didn't send.
+    /// Nil while nobody has said anything. What went wrong isn't kept, nor what the owner didn't send.
     @MainActor init?(_ talk: RemoteTalk, _ entries: [RemoteTalk.Entry]) {
         let lines = entries.compactMap { entry -> Line? in
             switch entry.item {
@@ -63,7 +63,12 @@ extension EarlierTalk {
             case .trouble, .allow, .wish, .invite: nil
             }
         }
-        guard let at = talk.startedAt, lines.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }
+        guard let at = talk.startedAt, lines.contains(where: {
+            switch $0 {
+            case .user, .guest: true
+            default: false
+            }
+        }) else { return nil }
         self.init(at: at, length: Date().timeIntervalSince(at), lines: lines)
     }
 }

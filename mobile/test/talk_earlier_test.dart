@@ -88,7 +88,7 @@ void main() {
         'Claude',
         at,
       );
-      expect(kept(lines), isNull, reason: 'the owner said nothing');
+      expect(kept(lines)!.rounds, hasLength(2), reason: 'only guests spoke');
       final talk = kept([...lines, _user(3, 'Do it.'), _voice(4, 'Written.')])!;
       for (final talk in [talk, KeptTalk.fromJson(talk.toJson())]) {
         expect(talk.lines.map((line) => line.name), [

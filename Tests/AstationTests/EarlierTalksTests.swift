@@ -1,5 +1,5 @@
 import AppKit
-import AstationRemote
+@testable import AstationRemote
 import SwiftUI
 import XCTest
 @testable import Menubar
@@ -105,6 +105,9 @@ final class EarlierTalksTests: XCTestCase {
         defer { pages.close() }
         let store = pages.hub.earlierMessages, atem = pages.agents[1]
         try await pages.start()
+        XCTAssertNil(EarlierTalk(pages.talk, [.init(id: 0, item: .voice("Hello."))]))
+        XCTAssertEqual(EarlierTalk(pages.talk, [.init(id: 0, item: .guest("Mina", "Is it red?"))])?.lines, [.guest("Mina", "Is it red?")],
+                       "only a guest spoke")
         pages.made.say("user", 1, "Is it done?")
         try await pages.settle()
         XCTAssertEqual(store.talks(in: id).map(\.lines), [[.user("Is it done?")]], "at once")
