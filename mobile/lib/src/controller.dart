@@ -98,6 +98,7 @@ class WorkspaceController extends ChangeNotifier {
     if (target != _selected) {
       readAloud.stop();
       voice.done();
+      stopFile();
       talk.shrink();
     }
     _selected = target;
@@ -149,6 +150,10 @@ class WorkspaceController extends ChangeNotifier {
   final Map<AgentTarget, List<ChatFile>> _files = {};
   final Map<AgentTarget, List<String>> _fileNotes = {};
   final Map<String, ValueNotifier<double>> _sendingParts = {};
+  final comingFile = ValueNotifier<ComingFile?>(null);
+  // The file [getFile] waits for, and how often it was called.
+  String? _fileAsked;
+  int _fileAsks = 0;
   final Map<String, DateTime> _arrived = {};
   final Map<AgentTarget, ChatTab> _chatTabs = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
@@ -171,6 +176,7 @@ class WorkspaceController extends ChangeNotifier {
   final Map<String, DateTime> _triedAt = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   StreamSubscription<FileProgress>? _fileProgress;
+  StreamSubscription<({String id, int percent})>? _comingFile;
   Timer? _expiry;
   int _hostLists = 0;
   (String, bool)? _presenceWatch;
@@ -610,6 +616,36 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Whether a sent file is on this phone now: if it isn't, it comes from its
+  /// host. [comingFile] has how far it is, and then why it can't come.
+  Future<bool> getFile(AgentTarget target, ChatFile file) async {
+    final ask = ++_fileAsks;
+    _fileAsked = file.id;
+    if (comingFile.value?.id != file.id) comingFile.value = null;
+    FileOutcome outcome;
+    try {
+      outcome = await gateway.getFile(target, file);
+    } catch (_) {
+      outcome = FileOutcome.notFound;
+    }
+    if (_disposed || ask != _fileAsks) return false;
+    _fileAsked = null;
+    comingFile.value = switch (outcome) {
+      FileOutcome.here || FileOutcome.stopped => null,
+      _ => (id: file.id, percent: null, failure: outcome),
+    };
+    return outcome == FileOutcome.here;
+  }
+
+  /// Also takes back what its card says.
+  void stopFile() {
+    _fileAsks++;
+    comingFile.value = null;
+    if (_fileAsked == null) return;
+    _fileAsked = null;
+    unawaited(gateway.stopFile().catchError((_) {}));
+  }
+
   /// What waits for [target] goes in spite of the text typed in its terminal.
   Future<void> sendAnyway(AgentTarget target) async {
     AnywayResult? result;
@@ -785,6 +821,10 @@ class WorkspaceController extends ChangeNotifier {
         progress.sent,
         progress.total,
       );
+    }, onError: (_) {});
+    _comingFile = gateway.comingFile.listen((file) {
+      if (file.id != _fileAsked) return;
+      comingFile.value = (id: file.id, percent: file.percent, failure: null);
     }, onError: (_) {});
     try {
       openTarget = OpenTarget.parse(await gateway.takeOpenTarget());
@@ -1749,6 +1789,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> showTalked(AgentTarget target) async {
     readAloud.stop();
     voice.done();
+    if (target != _selected) stopFile();
     _selected = target;
     error = null;
     // Else it opens with its host.
@@ -1966,6 +2007,7 @@ class WorkspaceController extends ChangeNotifier {
     if (chatTab(target) == tab) return;
     _chatTabs[target] = tab;
     voice.done();
+    stopFile();
     notifyListeners();
   }
 
@@ -2894,6 +2936,8 @@ class WorkspaceController extends ChangeNotifier {
     _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
     unawaited(_fileProgress?.cancel());
+    unawaited(_comingFile?.cancel());
+    comingFile.dispose();
     readAloud
       ..stop()
       ..dispose();

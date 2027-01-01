@@ -612,12 +612,15 @@ class _ConversationPaneState extends State<ConversationPane> {
                               files: files,
                               notes: controller.fileNotes(agent.target),
                               reading: controller.pickingFiles == agent.target,
-                              onOpen: (file) => openChatFile(
-                                context,
-                                controller.gateway,
-                                file,
-                                below: _title,
-                              ),
+                              onOpen: (file) {
+                                controller.stopFile();
+                                openChatFile(
+                                  context,
+                                  controller.gateway,
+                                  file,
+                                  below: _title,
+                                );
+                              },
                               onRemove: (file) =>
                                   controller.removeFile(agent.target, file),
                             ),
@@ -2322,6 +2325,7 @@ class MessageView extends StatelessWidget {
       framed?.text ?? message.markdown,
       message.files,
       host,
+      target: target,
       onCanvas: target == null
           ? null
           : () => _openSentCanvas(context, controller, target!, provider),
@@ -2422,6 +2426,7 @@ Widget _bubbleBody(
   String text,
   List<ChatFile> files,
   String host, {
+  required AgentTarget? target,
   VoidCallback? onCanvas,
 }) {
   final words = _LongText(
@@ -2437,7 +2442,10 @@ Widget _bubbleBody(
       MessageFiles(
         files,
         host: host,
-        onOpen: (file) => openChatFile(context, controller.gateway, file),
+        coming: controller.comingFile,
+        onOpen: (file) => target == null
+            ? openChatFile(context, controller.gateway, file)
+            : openSentFile(context, controller, target, file),
         onCanvas: onCanvas,
       ),
     ],
@@ -2560,6 +2568,7 @@ class _SendingMessage extends StatelessWidget {
               message.text,
               message.files,
               host,
+              target: target,
               onCanvas: () =>
                   _openSentCanvas(context, controller, target, provider),
             ),

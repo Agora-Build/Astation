@@ -299,6 +299,40 @@ class PreviewGateway implements AstationGateway {
     return openedPicture;
   }
 
+  /// The sent files that were asked for, and what becomes of each: null while
+  /// its host has more of it to send.
+  final askedFiles = <ChatFile>[];
+  FileOutcome? fileOutcome = FileOutcome.here;
+  Completer<FileOutcome>? _arrival;
+  int fileStops = 0;
+  final coming = StreamController<({String id, int percent})>.broadcast();
+
+  void fileComes(int percent) =>
+      coming.add((id: askedFiles.last.id, percent: percent));
+
+  void fileEnds(FileOutcome outcome) {
+    _arrival?.complete(outcome);
+    _arrival = null;
+  }
+
+  @override
+  Stream<({String id, int percent})> get comingFile => coming.stream;
+
+  @override
+  Future<FileOutcome> getFile(AgentTarget target, ChatFile file) async {
+    fileEnds(FileOutcome.stopped);
+    askedFiles.add(file);
+    if (fileOutcome case final outcome?) return outcome;
+    fileComes(0);
+    return (_arrival = Completer()).future;
+  }
+
+  @override
+  Future<void> stopFile() async {
+    fileStops++;
+    fileEnds(FileOutcome.stopped);
+  }
+
   /// The kept messages the host was asked for, and the chats that sent anyway.
   final askedBack = <String>[];
   final sentAnyway = <AgentTarget>[];
@@ -1525,6 +1559,7 @@ class PreviewGateway implements AstationGateway {
 
   Future<void> dispose() async {
     await progress.close();
+    await coming.close();
     await _changes.close();
   }
 
