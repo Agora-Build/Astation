@@ -407,8 +407,12 @@ enum ChatText {
 
     /// Web addresses are links even inside code. Only addresses written in full count: README.md isn't one.
     static func styled(_ markdown: String) -> AttributedString {
-        var text = (try? AttributedString(markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
+        linked((try? AttributedString(markdown: markdown,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown))
+    }
+
+    static func linked(_ text: AttributedString) -> AttributedString {
+        var text = text
         let plain = String(text.characters)
         for match in links.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
             guard let url = match.url, let found = Range(match.range, in: plain), plain[found].lowercased().hasPrefix("http"),
@@ -555,8 +559,14 @@ private struct AgentActivityMessageView: View, Equatable {
     private func agentText(_ part: AgentChatPart, draws: Bool) -> some View {
         let pieces = part.canvasPieces, first = draws ? pieces.firstIndex { if case .block = $0 { true } else { false } } : nil
         ForEach(Array(pieces.enumerated()), id: \.offset) { index, piece in
-            if case .words(let words) = piece { Text(ChatText.styled(words)) }
-            else if index == first, let canvas { CanvasMarks(canvas: canvas, message: message.rowID, blocks: message.canvasBlocks, agent: agent) }
+            if case .words(let words) = piece {
+                ForEach(Array(CodeBlocks.split(words).enumerated()), id: \.offset) {
+                    switch $1 {
+                    case .words(let words): Text(ChatText.styled(words))
+                    case .code(let code): CodeBlock(code: code)
+                    }
+                }
+            } else if index == first, let canvas { CanvasMarks(canvas: canvas, message: message.rowID, blocks: message.canvasBlocks, agent: agent) }
         }
     }
 
@@ -591,6 +601,30 @@ private struct AgentActivityMessageView: View, Equatable {
                 Text(reason.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Code in a message, with a button that copies only that.
+private struct CodeBlock: View {
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(ChatText.linked(AttributedString(code))).font(.callout.monospaced())
+            Button {
+                ChatMenuView.copy(code)
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+            } label: {
+                Image(systemName: copied ? "checkmark" : ChatAction.copy.symbol).font(.system(size: 12)).frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .help(copied ? "Copied" : "Copy This Code").accessibilityLabel(copied ? "Copied" : "Copy This Code")
+        }
+        .padding(EdgeInsets(top: 8, leading: 11, bottom: 8, trailing: 9))
+        .background(Color(WindowLook.page), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(WindowLook.line)))
     }
 }
 

@@ -336,6 +336,13 @@ final class CanvasAnswerTests: XCTestCase {
         XCTAssertEqual(message("assistant", "m2", "```\n```canvas\n" + box("c1") + "\n```").canvasBlocks, [], "inside another block")
     }
 
+    func testCodeStandsBesideTheWords() {
+        let text = "Step 1:\n\n```bash\ngh auth status\n```\n\n1. Then\n\n   ~~~\n   one\n     two\n\n   ```\n   ~~~\nDone."
+        XCTAssertEqual(CodeBlocks.split(text), [.words("Step 1:"), .code("gh auth status"), .words("1. Then"), .code("one\n  two\n\n```"), .words("Done.")])
+        XCTAssertEqual(CodeBlocks.split("Look:\n```\nstill being wri"), [.words("Look:"), .code("still being wri")])
+        for plain in ["No `code` here\n\n", "", "```inline``` is no block", "```\n\n```"] { XCTAssertEqual(CodeBlocks.split(plain), [.words(plain)]) }
+    }
+
     func testAPreviewLeavesTheBlockOut() {
         for (line, shown) in [
             ("Here is the way. ```canvas {\"do\":\"add\"} ``` The cache is new.", "Here is the way. The cache is new."),

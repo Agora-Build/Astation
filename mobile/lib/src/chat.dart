@@ -2706,6 +2706,7 @@ Widget chatMarkdown(
       ),
     ),
     inlineSyntaxes: [_CodeLink()],
+    builders: {'pre': _CodeBlocks()},
     onTapLink: (shown, href, _) => _openLink(context, controller, shown, href),
     styleSheet: MarkdownStyleSheet(
       p: const TextStyle(fontSize: 15.5, height: 1.5, color: AppColors.ink),
@@ -2716,14 +2717,7 @@ Widget chatMarkdown(
         height: 1.5,
         color: AppColors.olive,
       ),
-      code: const TextStyle(
-        fontFamily: 'PlexMono',
-        fontSize: 13,
-        height: 1.5,
-        color: AppColors.deep,
-        backgroundColor: AppColors.paper,
-      ),
-      codeblockPadding: const EdgeInsets.all(12),
+      code: _codeStyle,
       codeblockDecoration: BoxDecoration(
         color: AppColors.paper,
         border: Border.all(color: AppColors.line),
@@ -2758,6 +2752,88 @@ Widget chatMarkdown(
   ),
 );
 
+const _codeStyle = TextStyle(
+  fontFamily: 'PlexMono',
+  fontSize: 13,
+  height: 1.5,
+  color: AppColors.deep,
+  backgroundColor: AppColors.paper,
+);
+
+class _CodeBlocks extends MarkdownElementBuilder {
+  @override
+  Widget visitText(md.Text text, TextStyle? preferredStyle) =>
+      _CodeBlock(text.text.replaceFirst(RegExp(r'\n$'), ''));
+}
+
+/// Code that scrolls sideways, and beside it a button that copies only that.
+class _CodeBlock extends StatefulWidget {
+  const _CodeBlock(this.code);
+  final String code;
+  @override
+  State<_CodeBlock> createState() => _CodeBlockState();
+}
+
+class _CodeBlockState extends State<_CodeBlock> with _Copies {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Flexible(
+        child: Scrollbar(
+          controller: _scroll,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+            child: Text(widget.code, style: _codeStyle),
+          ),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(6),
+        child: _SmallIcon(
+          icon: copied ? Icons.check : Icons.copy_outlined,
+          label: copied ? 'Copied' : 'Copy this code',
+          onPressed: () => copy(widget.code),
+        ),
+      ),
+    ],
+  );
+}
+
+/// A button that says for two seconds that it has copied something.
+mixin _Copies<T extends StatefulWidget> on State<T> {
+  Timer? _copied;
+  bool get copied => _copied != null;
+
+  void copy(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    _copied?.cancel();
+    setState(() {
+      _copied = Timer(
+        const Duration(seconds: 2),
+        () => setState(() => _copied = null),
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _copied?.cancel();
+    super.dispose();
+  }
+}
+
 /// Under an agent's reply: Copy, Share and Listen, then Reply with AI, which
 /// drafts an answer in the message box, and Explain with AI, which opens
 /// [_Explanation].
@@ -2786,26 +2862,7 @@ class _MessageActions extends StatefulWidget {
   State<_MessageActions> createState() => _MessageActionsState();
 }
 
-class _MessageActionsState extends State<_MessageActions> {
-  Timer? _copied;
-
-  @override
-  void dispose() {
-    _copied?.cancel();
-    super.dispose();
-  }
-
-  void _copy() {
-    Clipboard.setData(ClipboardData(text: widget.text));
-    _copied?.cancel();
-    setState(() {
-      _copied = Timer(
-        const Duration(seconds: 2),
-        () => setState(() => _copied = null),
-      );
-    });
-  }
-
+class _MessageActionsState extends State<_MessageActions> with _Copies {
   @override
   Widget build(BuildContext context) => Transform.translate(
     offset: const Offset(-8, 2),
@@ -2817,9 +2874,9 @@ class _MessageActionsState extends State<_MessageActions> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _SmallIcon(
-              icon: _copied == null ? Icons.copy_outlined : Icons.check,
-              label: _copied == null ? 'Copy' : 'Copied',
-              onPressed: _copy,
+              icon: copied ? Icons.check : Icons.copy_outlined,
+              label: copied ? 'Copied' : 'Copy',
+              onPressed: () => copy(widget.text),
             ),
             _SmallIcon(
               icon: Icons.ios_share,

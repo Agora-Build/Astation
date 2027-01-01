@@ -362,6 +362,54 @@ extension AgentChatPart {
     var canvasPieces: [CanvasBlocks.Piece] { kind == "text" ? CanvasBlocks.split(markdown ?? "") : [] }
 }
 
+/// The line that begins a code block.
+private struct Fence {
+    let language: String
+    let indent: Int
+    private let mark: Character, count: Int
+
+    init?(_ line: String) {
+        let (indent, mark, count, rest) = Self.read(line)
+        guard mark == "`" || mark == "~", count >= 3, !rest.contains("`") else { return nil }
+        (self.indent, self.mark, self.count) = (indent, mark, count)
+        language = rest.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+    }
+
+    func ends(at line: String) -> Bool {
+        let (_, mark, count, rest) = Self.read(line)
+        return mark == self.mark && count >= self.count && rest.isEmpty
+    }
+
+    private static func read(_ line: String) -> (indent: Int, mark: Character, count: Int, rest: String) {
+        let start = line.drop { $0 == " " || $0 == "\t" }, mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
+        return (line.count - start.count, mark, count, start.dropFirst(count).trimmingCharacters(in: .whitespaces))
+    }
+}
+
+/// A message's words, and the code between them, which has a button that copies only that.
+enum CodeBlocks {
+    enum Piece: Equatable { case words(String), code(String) }
+
+    static func split(_ markdown: String) -> [Piece] {
+        var pieces: [Piece] = [], lines: [String] = [], open: Fence?
+        func end() {
+            let text = lines.joined(separator: "\n")
+            if text.contains(where: { !$0.isWhitespace }) { pieces.append(open == nil ? .words(text.trimmingCharacters(in: .newlines)) : .code(text)) }
+            lines = []
+        }
+        for line in markdown.components(separatedBy: "\n") {
+            if let fence = open {
+                if fence.ends(at: line) { end(); open = nil }
+                // In a list the whole block is further in.
+                else { lines.append(String(line.dropFirst(min(fence.indent, line.prefix { $0 == " " || $0 == "\t" }.count)))) }
+            } else if let fence = Fence(line) { end(); open = fence } else { lines.append(line) }
+        }
+        if pieces.isEmpty, open == nil { return [.words(markdown)] }
+        end()
+        return pieces.isEmpty ? [.words(markdown)] : pieces
+    }
+}
+
 /// An agent draws on a chat's canvas with code blocks of the language `canvas`. They are no text to read.
 enum CanvasBlocks {
     struct Block: Equatable {
@@ -376,25 +424,23 @@ enum CanvasBlocks {
 
     static func split(_ markdown: String) -> [Piece] {
         guard markdown.contains("canvas") else { return [.words(markdown)] }
-        var pieces: [Piece] = [], words: [String] = [], block: [String]?, open: (mark: Character, count: Int)?
+        var pieces: [Piece] = [], words: [String] = [], block: [String]?, open: Fence?
         func endWords() {
             let text = words.joined(separator: "\n").trimmingCharacters(in: .newlines)
             if text.contains(where: { !$0.isWhitespace }) { pieces.append(.words(text)) }
             words = []
         }
         for line in markdown.components(separatedBy: "\n") {
-            let start = line.drop { $0 == " " || $0 == "\t" }, mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
-            let rest = start.dropFirst(count).trimmingCharacters(in: .whitespaces)
             if let fence = open {
-                let isEnd = mark == fence.mark && count >= fence.count && rest.isEmpty
+                let isEnd = fence.ends(at: line)
                 if isEnd { open = nil }
                 if let lines = block {
                     if isEnd { pieces.append(.block(Block(text: lines.joined(separator: "\n"), isWhole: true))) }
                     block = isEnd ? nil : lines + [line]
                 } else { words.append(line) }
-            } else if mark == "`" || mark == "~", count >= 3, !rest.contains("`") {
-                open = (mark, count)
-                if rest.split(whereSeparator: \.isWhitespace).first == "canvas" { endWords(); block = [] } else { words.append(line) }
+            } else if let fence = Fence(line) {
+                open = fence
+                if fence.language == "canvas" { endWords(); block = [] } else { words.append(line) }
             } else { words.append(line) }
         }
         if let block { pieces.append(.block(Block(text: block.joined(separator: "\n"), isWhole: false))) }
