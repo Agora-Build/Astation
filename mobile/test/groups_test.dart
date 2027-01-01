@@ -42,6 +42,19 @@ AccountGroup _group({
   repos: repos,
 );
 
+/// Its connected host still reads its folders.
+class _BusyGateway extends ManagerGateway {
+  bool isBusy = true;
+  int asked = 0;
+
+  @override
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) {
+    asked++;
+    if (isBusy) throw const GatewayFailure('workspace_busy', 'Busy.');
+    return super.listWorkspaces(scope);
+  }
+}
+
 /// The Agents tab on a manager phone with Genie (connected), Studio (offline)
 /// and Truck (available).
 class _Page extends StatefulWidget {
@@ -1328,6 +1341,39 @@ void main() {
     ]);
     // The page shows it as typed.
     expect(_in(_key('group-repo-$_atem'), 'Agora-Build/Atem'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a repo a host has by now is offered, also in an open sheet', (
+    tester,
+  ) async {
+    const portal = 'github.com/agora-build/portal';
+    final gateway =
+        _gateway(groups: [_group()], gateway: _BusyGateway()) as _BusyGateway;
+    await _open(tester, gateway);
+    expect(gateway.asked, 0);
+    await _tap(tester, _key('group-p1'));
+    await tester.tap(_key('change-repos'));
+    await tester.pumpAndSettle();
+    expect(_key('tick-repo-$portal'), findsNothing);
+    await _tap(tester, _key('tick-repo-$_atem'));
+    // The host reads its folders first, then says what it has.
+    gateway
+      ..isBusy = false
+      ..seenRepos = [_astation, _atem, portal];
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('tick-repo-$portal'));
+    await _tap(tester, _saveButton);
+    expect(gateway.groups.single.repos, [_astation, _atem, portal]);
+
+    final asked = gateway.asked;
+    await _tap(tester, _key('groups-back'));
+    gateway.seenRepos = [_astation];
+    await _tap(tester, _key('add-group'));
+    expect(gateway.asked, asked + 1);
+    expect(_key('tick-repo-$_astation'), findsOneWidget);
+    expect(_key('tick-repo-$portal'), findsNothing);
     await gateway.dispose();
   });
 

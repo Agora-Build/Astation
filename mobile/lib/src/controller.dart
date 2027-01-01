@@ -1758,6 +1758,28 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Has each connected host say which repos it has by now, and reads the
+  /// groups again with them. A host that doesn't say keeps those it named.
+  Future<void> readRepos() async {
+    final state = snapshot;
+    if (state?.managesDeviceList != true) return;
+    await Future.wait([
+      for (final host in state!.hosts)
+        if (workspaceBrowseScope(host.id) case final scope?)
+          () async {
+            try {
+              await _readWorkspace(
+                () => workspaceBrowseScope(host.id) == scope,
+                () => gateway.listWorkspaces(scope),
+              );
+            } catch (_) {
+              return;
+            }
+            await readGroups();
+          }(),
+    ]);
+  }
+
   AccountGroup? group(String? id) =>
       accountGroups?.groups.where((group) => group.id == id).firstOrNull;
 

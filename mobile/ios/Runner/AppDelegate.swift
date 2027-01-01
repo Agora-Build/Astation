@@ -1768,6 +1768,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           switch answer {
           case .success(let result):
+            if folder == nil { agents.workspacesListed?(result) }
             if let bytes = try? JSONSerialization.data(withJSONObject: result) { reply(String(decoding: bytes, as: UTF8.self)) }
             else { reply(FlutterError(code: "workspace_unavailable", message: "Could not read the host reply.", details: nil)) }
           case .failure(.refused("busy")): reply(FlutterError(code: "workspace_busy", message: "Atem is reading its folders.", details: nil))
