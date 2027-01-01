@@ -132,7 +132,7 @@ struct Minutes {
     topic: Topic,
     hears: u32,
     people: Vec<Person>,
-    /// Also of those who have left.
+    /// Also of those who have left, while their words are here.
     names: HashMap<u32, String>,
     /// Before there was a room, and in it.
     alone: VecDeque<Line>,
@@ -258,10 +258,12 @@ impl Chair {
     /// Who is there and who is heard from now on. Returns what a new voice has to know.
     pub(super) fn seat(&self, room: &Room) -> Topic {
         let mut minutes = self.lock();
-        minutes.hears = room.hears;
-        minutes.people.clone_from(&room.people);
-        minutes.names.extend(room.people.iter().map(|person| (person.uid, person.name.clone())));
-        minutes.topic.clone()
+        let Minutes { topic, hears, people, names, said, .. } = &mut *minutes;
+        *hears = room.hears;
+        people.clone_from(&room.people);
+        names.retain(|uid, _| said.iter().any(|line| line.by == By::Guest(*uid)));
+        names.extend(people.iter().map(|person| (person.uid, person.name.clone())));
+        topic.clone()
     }
 
     /// Takes notes from every replica.
@@ -343,6 +345,18 @@ mod tests {
         assert_eq!(asked(1, "Yes."), all(Asker::Alone, "P1", "P1"));
         let brief = ask(&chair, "b", 1, "So?").unwrap();
         assert!(!said(&brief).iter().any(|words| words.contains("Hang up.") && !words.starts_with('[')), "{:?}", said(&brief));
+    }
+
+    #[test]
+    fn a_name_stays_as_long_as_its_words() {
+        let chair = chair(3, &[1, 3]);
+        ask(&chair, "a", 3, "So?").unwrap();
+        for guest in 10..40 {
+            seat(&chair, 1, &[1, guest]);
+        }
+        let mut names: Vec<_> = chair.lock().names.keys().copied().collect();
+        names.sort();
+        assert_eq!(names, [1, 3, 39]);
     }
 
     #[test]
