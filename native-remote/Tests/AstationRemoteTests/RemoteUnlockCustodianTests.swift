@@ -343,12 +343,11 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         XCTAssertTrue(flow.isPrompting(first), "the owner can approve it again")
         XCTAssertTrue(cancelled.isEmpty)
 
-        // Another manager turns the switch off while the owner confirms: nothing is signed over it.
+        // Another manager turns the switch off while the clearing statement is on its way: it isn't signed again over that.
         let changed = try self.statement(2, locked: true, auto: false)
-        do {
-            try await flow.approve(first) { station.locks["host-a"] = changed; return [.fresh] }
-            XCTFail("signed over a change the owner didn't see")
-        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        station.beforeStore = { station.locks["host-a"] = changed }
+        do { try await flow.approve(first) { [.fresh] }; XCTFail("signed over other flags") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
         do { try await flow.approve(first) { throw CancellationError() }; XCTFail("a grant without the owner") }
         catch { XCTAssertTrue(error is CancellationError) }
         XCTAssertEqual(station.held("host-a")?.counter, 2)
@@ -374,6 +373,20 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         let locked = await locking.value
         XCTAssertEqual(locked, ["host-a"])
         XCTAssertEqual(station.held("host-a").map { [$0.locked, $0.auto] }, [false, true], "the lock came first, and is cleared")
+        guard sent.count == 1, case .grant = sent[0].body else { return XCTFail("the grant") }
+    }
+
+    func testALockSetWhileTheOwnerConfirmsIsClearedToo() async throws {
+        let (flow, station) = try lockingSubject()
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .link("conn-1"))
+        try await settle { prompts.count == 1 }
+        let lock = try self.statement(1, locked: true, auto: false)
+        var asked = 0
+        try await flow.approve(first) { asked += 1; station.locks["host-a"] = lock; return [.fresh] }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(station.events, ["lock 2", "host_lock host-a"])
+        XCTAssertEqual(station.held("host-a").map { [$0.locked, $0.auto] }, [false, false])
         guard sent.count == 1, case .grant = sent[0].body else { return XCTFail("the grant") }
     }
 

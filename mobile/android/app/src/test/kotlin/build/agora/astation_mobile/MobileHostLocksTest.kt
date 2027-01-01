@@ -383,6 +383,16 @@ class MobileHostLocksTest {
         assertEquals("a statement nobody can check is replaced", Triple(4, false, true), station.flags)
     }
 
+    /** The Mac keeps an `atem cred lock` at the Station while this phone's prompt for that host waits. */
+    @Test fun aLockSetWhileThePromptWaitsIsClearedByTheSameApproval() = run {
+        assertFalse(locks.newest(host).locked)
+        station.held = core.signed(1, locked = true, auto = true)
+        locks.unlock(host) { app.events += "granted" }
+        assertEquals(listOf("stored", "granted"), app.events)
+        assertEquals(Triple(2, false, true), station.flags)
+        assertEquals(listOf(fresh), app.signed)
+    }
+
     @Test fun anUnlockWaitsForTheLockThisPhoneIsSetting() = runBlocking {
         station.storing = 150
         val locking = launch { locks.lockByItself(host) }

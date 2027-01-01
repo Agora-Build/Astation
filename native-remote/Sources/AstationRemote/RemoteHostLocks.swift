@@ -186,16 +186,16 @@ public final class RemoteHostLocks {
     }
 
     /// Before a person's grant, under the same confirmation: clears a lock by hand, or signs again the flags of a
-    /// signer that isn't a manager any more. `shown` is what the owner approved over.
-    func clear(_ host: String, shown: Statement?) async throws {
+    /// signer that isn't a manager any more. The newest statement counts, also one that came while the owner confirmed:
+    /// another manager's app keeps the host's own lock meanwhile.
+    func clear(_ host: String) async throws {
         let held = try await read(host)
         guard held.locked || !held.current else { return }
-        guard let shown, held.sameFlags(shown) else { throw RemoteRecoveryError.confirmationRequired }
         try await change(host, over: held, confirm: {}) { (false, $0.auto) }
     }
 
     /// Signs and stores the next statement, once more on the statement a conflict returns. One the owner confirmed is
-    /// signed again only over the flags they were shown.
+    /// signed again only over the same flags.
     private func change(_ host: String, over shown: Statement,
         confirm: @MainActor () async throws -> Void = { throw RemoteRecoveryError.confirmationRequired },
         to flags: (Statement) -> (locked: Bool, auto: Bool)) async throws {
