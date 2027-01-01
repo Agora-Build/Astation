@@ -25,14 +25,19 @@ class ChatPlace extends ChangeNotifier {
   VoidCallback? goToNewest;
 
   /// What the chat shows of [now]. [cards]: what the agent waits for.
-  List<ChatMessage> follow(List<ChatMessage> now, Iterable<String> cards) {
+  /// [isLoading]: there is more of [now] to come.
+  List<ChatMessage> follow(
+    List<ChatMessage> now,
+    Iterable<String> cards, {
+    bool isLoading = false,
+  }) {
     _cards = cards.toSet();
     if (!_isAway || _shown.isEmpty) {
       _isApart = false;
       return _shown = now;
     }
     // The chat loads anew.
-    if (now.isEmpty) return _shown;
+    if (isLoading || now.isEmpty) return _shown;
     if (now.any((message) => message.id == _shown.first.id)) {
       _isApart = false;
       return _shown = now;
@@ -73,7 +78,7 @@ class ChatPlace extends ChangeNotifier {
     if (!_isAway) return null;
     if (_isApart) return 'New messages';
     final seen = _shown.indexWhere((message) => message.id == _seen);
-    if (seen < 0) return null;
+    if (seen < 0 && _seen != null) return null;
     final count =
         _shown
             .skip(seen + 1)

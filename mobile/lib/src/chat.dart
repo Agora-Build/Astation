@@ -240,6 +240,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     final messages = _place.follow(
       conversation?.messages ?? const [],
       approvals.map((request) => request.id),
+      isLoading: conversation?.loading == true,
     );
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =

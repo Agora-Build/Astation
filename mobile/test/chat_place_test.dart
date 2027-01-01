@@ -181,6 +181,33 @@ void main() {
     });
   }
 
+  testWidgets('nothing goes while the chat loads anew', (tester) async {
+    final gateway = await open(tester);
+    await up(tester, 53);
+    final place = tester.getTopLeft(message(53));
+    for (final some in [1, 2]) {
+      gateway.codexLoading = true;
+      await now(tester, gateway, (_) => said60().skip(50).take(some).toList());
+      expect(tester.getTopLeft(message(53)), place);
+      expect(button, findsNothing);
+    }
+    gateway.codexLoading = false;
+    await now(tester, gateway, (_) => [...said60().skip(50), said(60)]);
+    expect(tester.getTopLeft(message(53)), place);
+    expect(find.text('1 new message'), findsOneWidget);
+    await end(tester, gateway);
+  });
+
+  test('a new card counts also in a chat with only cards', () {
+    final place = ChatPlace()
+      ..follow(const [], ['first'])
+      ..stands(0)
+      ..stands(900);
+    expect(place.news, null);
+    place.follow(const [], ['first', 'second']);
+    expect(place.news, '1 new message');
+  });
+
   testWidgets('a chat opens again at its newest message', (tester) async {
     final gateway = await open(tester, (g) => g.canSendTask = true);
     await up(tester, 40);

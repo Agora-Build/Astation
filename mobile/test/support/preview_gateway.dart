@@ -1153,6 +1153,9 @@ class PreviewGateway implements AstationGateway {
 
   /// Codex's chat has only the messages of [sent].
   bool onlySent = false;
+
+  /// The chat with Codex has only a part of its messages yet.
+  bool codexLoading = false;
   int earlierAsks = 0;
   Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
@@ -1453,6 +1456,7 @@ class PreviewGateway implements AstationGateway {
             if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
                 target: codex,
+                loading: codexLoading,
                 canSendTask: canSendTask,
                 taskNotice: taskNotice,
                 tasks: tasks,
