@@ -72,6 +72,22 @@ sent to an old/new environment interchangeably, to the Agora BFF, or to an Atem
 (the retired `credentialSync` message no longer exists). Device keys, paired Atems, trust records, Recovery Kit and
 encrypted data are retained. Login does not enroll or verify devices.
 
+## While the Mac is signed out
+
+The Agents window shows only a card, **You're signed out**, with **Sign In**. The
+Mac closes its connections to every host: no chats, approvals or unlocking there.
+Agents go on working and the account's other devices can still answer them.
+Pairings stay, and signing in again brings everything back.
+
+Astation counts as signed out only once it has read the saved sign-in and found
+none it can use. A locked Mac, a lost network or a Station that can't be reached
+changes nothing.
+
+When the sign-in ends by itself (an update asks for new permissions, or Agora.Build
+ends it) an alert says so once, at the top right of the screen. It stays until you
+press **Sign In** or close it, and follows **In-app alerts** in Approval
+Notifications. Signing out yourself shows no alert.
+
 ## The owner of your hosts
 
 The Station keeps which Agora.Build account owns the hosts of a device list, and

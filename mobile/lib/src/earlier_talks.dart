@@ -10,8 +10,8 @@ class KeptTalk {
   KeptTalk(this.startedAt, this.length, this.lines)
     : rounds = _roundsOf(startedAt, length, lines);
 
-  /// What is kept of [state], the discussion with [agent], or null while the
-  /// owner said nothing. Not its troubles and questions, nor a message that
+  /// What is kept of [state], the discussion with [agent], or null while nobody
+  /// said anything. Not its troubles and questions, nor a message that
   /// wasn't sent.
   static KeptTalk? of(TalkState state, String agent, DateTime now) {
     final startedAt = state.startedAt;
@@ -51,9 +51,7 @@ class KeptTalk {
           TalkEntryKind.invite => null,
         },
     ]);
-    return talk.lines.any((line) => line.kind == TalkEntryKind.user)
-        ? talk
-        : null;
+    return talk.rounds.isEmpty ? null : talk;
   }
 
   final DateTime startedAt;

@@ -21,6 +21,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
     private var pausedTasks: AnyCancellable?
+    private var signInEnded: AnyCancellable?
     private var managerRequestWatcher: ManagerRequestWatcher?
     private var certificateSync: CertificateSync?
     private var localAPIServer: LocalAPIServer?
@@ -191,6 +192,10 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 guard let hubManager else { return }
                 notifications?.pausedTasksChanged(tasks, name: hubManager.activityName)
             }
+        notifications.signIn = { [weak self] in self?.statusBarController.signIn() }
+        signInEnded = hubManager.$signInEnded.removeDuplicates().sink { [weak notifications] ended in
+            MainActor.assumeIsolated { notifications?.signInEnded(ended) }
+        }
         notifications.openTask = { [weak self] in self?.statusBarController.showTask($0) }
         notifications.openChat = { [weak self] entry in MainActor.assumeIsolated { self?.statusBarController.showChat(entry) } }
         hubManager.controlReviewsDidChange = { [weak notifications, weak hubManager] notice in

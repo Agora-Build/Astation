@@ -116,6 +116,7 @@ struct ConnectionsView: View {
     @ObservedObject var terminal: AgentTerminalController
     @ObservedObject var pages: CredentialPages
     @ObservedObject var groups: AccountGroups
+    var onSignIn: () -> Void = {}
     var onPairHost: () -> Void = {}
     var showConnections: () -> Void = {}
     @StateObject private var work = GroupWork()
@@ -131,6 +132,16 @@ struct ConnectionsView: View {
     }
 
     var body: some View {
+        Group {
+            if hubManager.isSignedOut { SignedOutCard(isSigningIn: hubManager.accountSignInInProgress, onSignIn: onSignIn) }
+            else { hosts }
+        }
+        .frame(minWidth: Self.smallestWidth, maxWidth: .infinity, minHeight: 400, maxHeight: .infinity)
+        .background(Color(WindowLook.page))
+        .overlay(alignment: .top) { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
+    }
+
+    private var hosts: some View {
         HStack(spacing: 0) {
             ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
                 activity: hubManager.activity, groups: groups, terminal: terminal, group: group?.id,
@@ -157,9 +168,6 @@ struct ConnectionsView: View {
                 .frame(minWidth: 520, maxWidth: .infinity)
                 .modifier(BesideTalk(talk: terminal.talk, agent: opened?.kind))
         }
-        .frame(minWidth: Self.smallestWidth, minHeight: 400)
-        .background(Color(WindowLook.page))
-        .overlay(alignment: .top) { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
         .modifier(HostLockWindow(hubManager: hubManager, locks: hubManager.hostLocks))
         .sheet(isPresented: $addingGroup) {
             GroupAddSheet(hosts: GroupPage.offered(hubManager.pairedHosts(keys: groups.hostKeys)), repoSeen: hubManager.seenRepos,
@@ -214,6 +222,29 @@ struct ConnectionsView: View {
         terminal.selectedClientId = onlineClients.first(where: { $0.id == hubManager.pinnedClientId })?.id
             ?? onlineClients.first(where: \.isFocused)?.id
             ?? onlineClients.first?.id
+    }
+}
+
+/// All that the Agents window shows while this Mac is signed out.
+struct SignedOutCard: View {
+    static let title = "You’re signed out"
+    let isSigningIn: Bool
+    let onSignIn: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark").font(.system(size: 34)).foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(Self.title).font(.system(size: 16, weight: .semibold)).padding(.top, 12).accessibilityAddTraits(.isHeader)
+            Text(isSigningIn ? "Finish signing in in your browser." : "Sign in to see your hosts and agents.")
+                .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 5)
+            Button(isSigningIn ? "Signing in…" : "Sign In", action: onSignIn)
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(isSigningIn).padding(.top, 18)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 28).padding(.horizontal, 24)
+        .frame(width: 320)
+        .card(radius: 12)
     }
 }
 

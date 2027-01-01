@@ -20,7 +20,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     }
     private lazy var agentsWindowController = MainActor.assumeIsolated {
         AgentsWindowController(hubManager: hubManager, pages: settingsWindowController.credentialPages,
-            pairHost: { [weak self] in self?.pairRemoteAtem() },
+            signIn: { [weak self] in self?.signIn() }, pairHost: { [weak self] in self?.pairRemoteAtem() },
             showConnections: { [weak self] in self?.settingsWindowController.showRequests(.connections) })
     }
     private lazy var sessionWindowController = MainActor.assumeIsolated { SessionWindowController(session) }
@@ -869,6 +869,11 @@ class StatusBarController: NSObject, NSMenuDelegate {
             settingsWindowController.showAccount()
             return
         }
+        signIn()
+    }
+
+    /// Opens the browser to sign in.
+    func signIn() {
         Task { @MainActor [weak self] in
             guard let self, !hubManager.accountSignInInProgress else { return }
             defer { setupMenu() }

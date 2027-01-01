@@ -244,6 +244,39 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertFalse(panel.isVisible, "in-app alerts are off")
     }
 
+    func testASignInThatEndedStaysOnScreenUntilTheOwnerActs() throws {
+        _ = NSApplication.shared
+        let suite = "sign-in-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifications = ApprovalNotifications(defaults: defaults, platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
+        var shown: [NSWindow] { NSApplication.shared.windows.filter { $0.identifier?.rawValue == "signInBanner" && $0.isVisible } }
+        notifications.signInEnded(false)
+        XCTAssertTrue(shown.isEmpty)
+        notifications.signInEnded(true)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown.first?.frame.width, 368)
+        NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
+        XCTAssertEqual(shown.count, 1, "the account's other alerts go")
+        notifications.signInEnded(false)
+        XCTAssertTrue(shown.isEmpty, "signed in again")
+
+        notifications.signInEnded(true)
+        notifications.setInAppEnabled(false)
+        XCTAssertTrue(shown.isEmpty)
+        notifications.signInEnded(true)
+        XCTAssertTrue(shown.isEmpty, "in-app alerts are off")
+    }
+
+    func testTheSignInAlertsButtons() async throws {
+        var presses: [String] = []
+        let page = HostedPage(SignInBannerView(signIn: { presses.append("sign in") }, dismiss: { presses.append("close") }), width: 368, height: 160)
+        defer { page.close() }
+        await page.wait { page.texts.contains("Sign In") }
+        XCTAssertTrue(page.texts.contains("Sign in to see your hosts and agents. Until then they can’t ask you for anything on this Mac."))
+        try page.press("Sign In")
+        XCTAssertEqual(presses, ["sign in"])
+    }
+
     func testUnsupportedHostIsHiddenWithoutLosingItsPairingOrFallingBack() async throws {
         let f = try TerminalHubFixture()
         try await f.start(); try await f.authenticate()

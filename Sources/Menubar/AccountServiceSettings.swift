@@ -4,6 +4,7 @@ import CryptoKit
 
 extension Notification.Name {
     static let accountLoginChanged = Notification.Name("accountLoginChanged")
+    static let accountSignInRefused = Notification.Name("accountSignInRefused")
 }
 
 struct AccountServiceSettings: Equatable, Sendable {

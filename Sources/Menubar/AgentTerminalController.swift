@@ -83,6 +83,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     lazy var offersTalk: @MainActor () async throws -> Bool = { [hubManager] in try await hubManager.offersTalk() }
     @MainActor private(set) lazy var talk = makeTalk()
     private var accountChange: AnyCancellable?
+    private var signedOut: AnyCancellable?
     private var messagesBack: AnyCancellable?
     /// The open chat, also while its host is away.
     private(set) var chat: AtemSessionTarget? {
@@ -189,6 +190,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
             self?.closeTalk()
             self?.canvas.show(nil)
             self?.otherCanvas.show(nil)
+        }
+        signedOut = hubManager.$isSignedOut.removeDuplicates().filter { $0 }.sink { [weak self] _ in
+            self?.closeTalk()
+            self?.close()
+            self?.selectedGroup = nil
         }
         NotificationCenter.default.addObserver(self, selector: #selector(releaseForegroundControl),
             name: NSApplication.didResignActiveNotification, object: nil)
