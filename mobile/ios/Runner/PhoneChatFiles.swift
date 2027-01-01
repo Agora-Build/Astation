@@ -295,6 +295,11 @@ final class PhoneFileProgress: NSObject, FlutterStreamHandler {
     shown = next
   }
 
+  /// A file that comes from its host.
+  func show(_ coming: ChatFileFetcher.Shown?) {
+    if let coming, let percent = coming.percent { sink?(["fileId": coming.id, "percent": percent]) }
+  }
+
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     sink = events; return nil
   }
@@ -315,7 +320,19 @@ extension ChatFileDraft {
 
 extension AgentChatFile {
   var presentation: [String: Any] {
-    ChatFileDraft.presentation(id: file_id, name: name, size: size, mediaType: media_type, removed: removed == true)
+    // What is still on this phone opens.
+    let isGone = removed == true && ChatPictures.original(file_id) == nil
+    var row = ChatFileDraft.presentation(id: file_id, name: name, size: size, mediaType: media_type, removed: isGone)
+    row["digest"] = digest
+    return row
+  }
+
+  /// As Flutter has it.
+  init?(_ row: [String: Any]) {
+    guard let id = row["id"] as? String, let name = row["name"] as? String, let size = PhoneAgentWorkspace.counter(row["size"]),
+          let type = row["mediaType"] as? String else { return nil }
+    self.init(file_id: id, name: name, size: size, media_type: type, digest: row["digest"] as? String)
+    if !isValid { return nil }
   }
 }
 
@@ -375,6 +392,13 @@ extension AtemSessionClient {
 
 extension AtemSessionTarget {
   var host: RemoteWorkHost { RemoteWorkHost(account: account_id, device: atem_device_id, trust: host_trust_gen) }
+
+  /// As Flutter has it. `account` is the host's name for the owner, nil while it is away.
+  init?(_ row: [String: Any], account: String?) {
+    guard let owner = row["account"] as? String, let host = row["host"] as? String, let session = row["session"] as? String,
+          let trust = PhoneAgentWorkspace.counter(row["trustGeneration"]), let process = row["processGeneration"] as? String else { return nil }
+    self.init(account_id: account ?? owner, atem_device_id: host, host_trust_gen: trust, session_id: session, process_gen: process)
+  }
 }
 
 extension Sequence<ChatFileSender.Message> {

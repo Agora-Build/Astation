@@ -240,6 +240,13 @@ abstract class AstationGateway {
   /// says why the file can't be opened.
   Future<String?> openFile(String id);
 
+  /// Gets a sent file from its host if this phone doesn't have it, in place of
+  /// the one that is on its way.
+  Future<FileOutcome> getFile(AgentTarget target, ChatFile file);
+
+  /// What has come stays for the next try.
+  Future<void> stopFile();
+
   /// Takes back a message with files. Null when the host may have it already.
   Future<({String text, List<ChatFile> files})?> cancelFiles(String requestId);
 
@@ -249,6 +256,9 @@ abstract class AstationGateway {
 
   /// Too often for a new snapshot each time.
   Stream<FileProgress> get fileProgress;
+
+  /// How much of the file has come that [getFile] gets.
+  Stream<({String id, int percent})> get comingFile;
 
   /// The repo in [folder] on [host], null when the host names none.
   Future<String?> talkRepo(String host, String folder);
@@ -1571,6 +1581,17 @@ class NativeGateway implements AstationGateway {
   Future<String?> openFile(String id) =>
       _invoke<String>('openFile', {'id': id});
   @override
+  Future<FileOutcome> getFile(AgentTarget target, ChatFile file) async {
+    final outcome = await _invoke<String>('getFile', {
+      'target': target.toJson(),
+      'file': file.toJson(),
+    });
+    return FileOutcome.values.byName(outcome!);
+  }
+
+  @override
+  Future<void> stopFile() => _invoke<void>('stopFile');
+  @override
   Future<({String text, List<ChatFile> files})?> cancelFiles(
     String requestId,
   ) async {
@@ -1592,16 +1613,23 @@ class NativeGateway implements AstationGateway {
         'requestId': requestId,
         'takeover': takeover,
       });
+  static final _fileRows = _progress.receiveBroadcastStream().map(_row);
   @override
-  Stream<FileProgress> get fileProgress =>
-      _progress.receiveBroadcastStream().map((event) {
-        final row = _row(event);
-        return (
+  Stream<FileProgress> get fileProgress => _fileRows
+      .where((row) => row.containsKey('requestId'))
+      .map(
+        (row) => (
           requestId: row['requestId'] as String,
           sent: row['sent'] as int,
           total: row['total'] as int,
-        );
-      });
+        ),
+      );
+  @override
+  Stream<({String id, int percent})> get comingFile => _fileRows
+      .where((row) => row.containsKey('fileId'))
+      .map(
+        (row) => (id: row['fileId'] as String, percent: row['percent'] as int),
+      );
   @override
   Future<String> sendTask(
     String context,

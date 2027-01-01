@@ -703,6 +703,7 @@ class ChatFile {
     required this.name,
     required this.size,
     required this.mediaType,
+    this.digest,
     this.picture,
     this.removed = false,
   });
@@ -711,10 +712,13 @@ class ChatFile {
   final int size;
   final String mediaType;
 
-  /// Where the small copy of a picture sent from this phone is.
+  /// Only of a sent file the host still has.
+  final String? digest;
+
+  /// Where the small copy of a picture that is on this phone is.
   final String? picture;
 
-  /// The host doesn't have it any more.
+  /// Neither the host nor this phone has it any more.
   final bool removed;
 
   bool get isPicture => mediaType.startsWith('image/');
@@ -732,10 +736,39 @@ class ChatFile {
     name: _string(json, 'name'),
     size: _integer(json, 'size'),
     mediaType: _string(json, 'mediaType'),
+    digest: json['digest'] as String?,
     picture: json['picture'] as String?,
     removed: json['removed'] == true,
   );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'size': size,
+    'mediaType': mediaType,
+    'digest': digest,
+  };
 }
+
+/// What became of getting a sent file.
+enum FileOutcome {
+  /// This phone has it.
+  here,
+  stopped,
+
+  /// The host doesn't have it any more, as it was sent.
+  notFound,
+
+  /// The host isn't connected.
+  away,
+
+  /// Twice it wasn't the file that was sent.
+  damaged,
+}
+
+/// What the card of a sent file says of it: how much has come from its host, or
+/// why it hasn't.
+typedef ComingFile = ({String id, int? percent, FileOutcome? failure});
 
 enum SendingState {
   sending,

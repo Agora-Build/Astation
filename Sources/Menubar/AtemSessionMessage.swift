@@ -16,7 +16,7 @@ enum AtemSessionWire {
     static func diagnosticErrorCode(_ value: String?) -> String {
         let codes: Set<String> = ["unsupported_version", "unauthorized", "forbidden", "stale_target",
             "unknown_session", "lease_held", "stale_lease", "request_id_reused", "receipt_limit",
-            "session_closed", "busy", "paused", "invalid_request", "no_space", "digest_mismatch", "files_not_ready"]
+            "session_closed", "busy", "paused", "invalid_request", "no_space", "digest_mismatch", "files_not_ready", "file_gone", "file_changed"]
         return value.flatMap { codes.contains($0) ? $0 : nil } ?? "unknown_error"
     }
     static func validHostID(_ value: String) -> Bool {
@@ -35,6 +35,7 @@ enum AtemSessionWire {
     static func modelName(_ value: String) -> Bool {
         value.utf8.count <= 128 && value.range(of: #"^[A-Za-z0-9._:/@\[\]-]+$"#, options: .regularExpression) != nil
     }
+    static func digest(_ value: String) -> Bool { value.range(of: #"^[0-9a-f]{64}\z"#, options: .regularExpression) != nil }
     static func check(_ condition: Bool) throws { if !condition { throw AtemSessionJSON.Invalid.json } }
 }
 
@@ -345,6 +346,10 @@ struct AtemSessionMessage: Codable, Equatable {
                 && offset != nil && data?.isEmpty == false)
         case "file_drop":
             try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && file_id.map(AtemSessionWire.uuid) == true)
+        case "file_get":
+            try AtemSessionWire.check(binding != nil && binding?.lease_epoch == nil && file_id.map(AtemSessionWire.uuid) == true && offset != nil)
+        case "file_data":
+            try AtemSessionWire.check(re != nil && file_id.map(AtemSessionWire.uuid) == true && offset != nil && data != nil)
         case "file_state":
             try AtemSessionWire.check(re != nil && file_id.map(AtemSessionWire.uuid) == true && received != nil && ready != nil)
         case "approval_request": try AtemSessionWire.check(approval?.valid == true)

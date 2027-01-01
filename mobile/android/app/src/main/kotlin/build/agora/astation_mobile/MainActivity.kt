@@ -31,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import org.json.JSONObject
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
@@ -67,13 +68,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
     private val filePickerActivity = MobileActivityResult(this)
     private val filePicker by lazy { MobileChatFilePicker(this, filePickerActivity, ::requestScanPermission) }
-    private val fileRows by lazy { MobileChatFileRows(filePicker.pictures::path) }
+    private val fileRows by lazy { MobileChatFileRows({ filePicker.pictures.original(it) != null }, filePicker.pictures::path) }
     /** The files in the message boxes, by their ID. */
     private val pickedFiles = mutableMapOf<String, MobileChatFile>()
     private var fileEvents: EventChannel.EventSink? = null
     private var talkAsks: MethodChannel? = null
     private val fileSender by lazy {
-        MobileChatFileSender(filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime, filePicker.pictures::rename,
+        val fetcher = MobileChatFileFetcher(filePicker.pictures, filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime) { id, percent ->
+            fileEvents?.success(mapOf("fileId" to id, "percent" to percent))
+        }
+        MobileChatFileSender(filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime, fetcher, filePicker.pictures::rename,
             changed = { publish() },
             progressed = { fileEvents?.success(mapOf("requestId" to it.id, "sent" to it.received, "total" to it.total)) })
     }
@@ -891,6 +895,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "canPasteFiles" -> result.success(filePicker.canPaste())
             "openFile" -> try { result.success(filePicker.open(call.argument<String>("id").orEmpty())) }
                 catch (refusal: MobileChatFileRefusal) { result.error("file_unavailable", refusal.message, null) }
+            "getFile" -> getFile(call, result)
+            "stopFile" -> { fileSender.fetcher.stop(); result.success(null) }
             "dropFiles" -> { dropFiles(call.argument<List<String>>("ids").orEmpty()); result.success(null) }
             "cancelFiles" -> {
                 val id = call.argument<String>("requestId").orEmpty()
@@ -1248,6 +1254,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) {
             result.error("files_unavailable", (error as? MobileChatFileRefusal)?.message ?: "Couldn’t add files. Try again.", null)
+        }
+    }
+
+    /** The answer says why a message's file isn't here, or that it is and opens. */
+    private fun getFile(call: MethodCall, result: MethodChannel.Result) {
+        val asked = try {
+            MobileSentFile.read(call.argument<Map<*, *>>("file").orEmpty()) to MobileChatTarget.named(call.argument<Map<*, *>>("target").orEmpty())
+        } catch (_: RuntimeException) { result.success(MobileChatFileFetcher.Outcome.NOT_FOUND.wire); return }
+        val (file, target) = asked
+        fileSender.fetcher.get(file, target, agentWorkspaces[target.host]) { outcome ->
+            accountScope.launch {
+                // Astation itself shows a picture that has its small copy.
+                if (outcome == MobileChatFileFetcher.Outcome.HERE && file.isPicture && filePicker.pictures.path(file.id) == null) {
+                    withContext(Dispatchers.IO) { filePicker.pictures.keepSmall(file) }
+                    publish()
+                }
+                result.success(outcome.wire)
+            }
         }
     }
 

@@ -17,12 +17,16 @@ ChatFile _file(
   String? name,
   int size = 84000,
   String type = 'text/plain',
+  String? digest,
+  String? picture,
   bool removed = false,
 }) => ChatFile(
   id: id,
   name: name ?? '$id.log',
   size: size,
   mediaType: type,
+  digest: digest,
+  picture: picture,
   removed: removed,
 );
 
@@ -456,7 +460,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('IMG_1.jpg'), findsOneWidget);
     expect(find.text('2.4 MB'), findsOneWidget);
-    expect(find.text('No longer on Genie'), findsNWidgets(2));
+    expect(find.text('Original file not found'), findsNWidgets(2));
     // The second message has nothing left on the host.
     expect(find.textContaining('File on Genie · '), findsOneWidget);
     await close(tester, gateway);
@@ -518,12 +522,258 @@ void main() {
     expect(gateway.openedFiles, ['p', 'b']);
     expect(find.byType(PicturePage), findsNothing);
 
-    gateway.openRefusal = 'This file isn’t on this phone.';
+    gateway.openRefusal = 'No app on this phone can open this file.';
     await tester.tap(find.text('b.log'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text(gateway.openRefusal!), findsOneWidget);
     await tester.pumpAndSettle();
     await close(tester, gateway);
+  });
+
+  group('a file that isn’t on this phone', () {
+    const log = 'build.log', whole = '84 KB';
+    final digest = '0' * 64;
+
+    /// The Codex chat with [files] that another device sent.
+    Future<PreviewGateway> chat(
+      WidgetTester tester, [
+      List<ChatFile>? files,
+    ]) async {
+      final preview = PreviewGateway(signedIn: true)..canSendTask = true;
+      final gateway = await open(tester, preview: preview);
+      gateway.sent[codex] = [
+        ChatMessage(
+          id: 'one',
+          role: MessageRole.user,
+          markdown: 'See the log.',
+          createdAt: gateway.clock,
+          files:
+              files ??
+              [
+                _file('a', name: log, digest: digest),
+                _file('b', digest: digest),
+              ],
+        ),
+      ];
+      gateway.emit();
+      await tester.pumpAndSettle();
+      gateway.fileOutcome = null;
+      return gateway;
+    }
+
+    Future<void> comes(
+      WidgetTester tester,
+      PreviewGateway gateway,
+      int percent,
+    ) async {
+      gateway.fileComes(percent);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> ends(
+      WidgetTester tester,
+      PreviewGateway gateway,
+      FileOutcome outcome,
+    ) async {
+      gateway.fileEnds(outcome);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('comes from its host and opens', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final gateway = await chat(tester);
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      expect(gateway.askedFiles.single.toJson(), {
+        'id': 'a',
+        'name': log,
+        'size': 84000,
+        'mediaType': 'text/plain',
+        'digest': digest,
+      });
+      expect(find.text('0% · Stop'), findsOneWidget);
+      expect(find.text(whole), findsOneWidget, reason: 'the other file');
+      await comes(tester, gateway, 40);
+      expect(find.text('40% · Stop'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        .4,
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('$log, 40 %, Stop')),
+        isSemantics(
+          label: '$log, 40 %, Stop',
+          value: '',
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      expect(gateway.openedFiles, isEmpty);
+
+      await ends(tester, gateway, FileOutcome.here);
+      expect(gateway.openedFiles, ['a']);
+      expect(find.text(whole), findsNWidgets(2));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await close(tester, gateway);
+      semantics.dispose();
+    });
+
+    testWidgets('stops when tapped, and for another one', (tester) async {
+      final gateway = await chat(tester);
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      await comes(tester, gateway, 40);
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      expect(gateway.fileStops, 1);
+      expect(find.text(whole), findsNWidgets(2));
+      await comes(tester, gateway, 50);
+      expect(find.textContaining('Stop'), findsNothing);
+
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('b.log'));
+      await tester.pumpAndSettle();
+      expect(gateway.askedFiles.map((file) => file.id), ['a', 'a', 'b']);
+      await comes(tester, gateway, 30);
+      expect(find.textContaining('Stop'), findsOneWidget);
+      await ends(tester, gateway, FileOutcome.here);
+      expect(gateway.openedFiles, ['b']);
+
+      await add(tester, gateway, [_picked(_file('c'))]);
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('c.log'));
+      await tester.pumpAndSettle();
+      expect(gateway.fileStops, 2, reason: 'one above the box too');
+      expect(gateway.openedFiles, ['b', 'c']);
+      await close(tester, gateway);
+    });
+
+    testWidgets('says on its card why it can’t come', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final gateway = await chat(tester);
+      for (final (outcome, words) in [
+        (
+          FileOutcome.away,
+          'Original file not found and Genie isn’t connected.',
+        ),
+        (FileOutcome.notFound, 'Original file not found'),
+        (FileOutcome.damaged, 'This file didn’t arrive whole. Try again.'),
+      ]) {
+        await tester.tap(find.text(log));
+        await tester.pumpAndSettle();
+        await ends(tester, gateway, outcome);
+        expect(find.text(words), findsOneWidget);
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('Open $log')),
+          isSemantics(
+            label: 'Open $log',
+            value: words,
+            isLiveRegion: true,
+            isButton: true,
+          ),
+        );
+      }
+      expect(gateway.openedFiles, isEmpty);
+      await tester.tap(find.text('b.log'));
+      await tester.pumpAndSettle();
+      expect(find.text(whole), findsOneWidget, reason: 'of the first');
+      await close(tester, gateway);
+      semantics.dispose();
+    });
+
+    testWidgets('doesn’t open once the chat was left', (tester) async {
+      final gateway = await chat(tester);
+      Future<void> tap() async {
+        await tester.tap(find.text(log));
+        await tester.pumpAndSettle();
+      }
+
+      await tap();
+      await tester.tap(find.text('Tasks'));
+      await tester.pumpAndSettle();
+      expect(gateway.fileStops, 1);
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      expect(find.text(whole), findsNWidgets(2));
+
+      await tap();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(log), findsNothing);
+      expect(gateway.fileStops, 2);
+      await tester.tap(find.text('Astation mobile').last);
+      await tester.pumpAndSettle();
+
+      // Another page stands over the chat.
+      await tap();
+      unawaited(
+        Navigator.push(
+          tester.element(find.text(log)),
+          MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await ends(tester, gateway, FileOutcome.here);
+      expect(gateway.openedFiles, isEmpty);
+      await close(tester, gateway);
+    });
+
+    testWidgets('goes on while its host or its card is away', (tester) async {
+      final gateway = await chat(tester);
+      await tester.tap(find.text(log));
+      await tester.pumpAndSettle();
+      await comes(tester, gateway, 40);
+      gateway.drop();
+      await tester.pumpAndSettle();
+      expect(find.text('40% · Stop'), findsOneWidget);
+      gateway.back();
+      await tester.pumpAndSettle();
+      expect(gateway.fileStops, 0);
+      await comes(tester, gateway, 60);
+      expect(find.text('60% · Stop'), findsOneWidget);
+
+      gateway.sent[codex] = const [];
+      gateway.emit();
+      await tester.pumpAndSettle();
+      expect(find.text(log), findsNothing);
+      await ends(tester, gateway, FileOutcome.here);
+      expect(gateway.openedFiles, ['a']);
+      await close(tester, gateway);
+    });
+
+    testWidgets('has its words on its picture', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final gateway = await chat(tester, [
+        _file(
+          'p',
+          name: 'shot.png',
+          type: 'image/png',
+          digest: digest,
+          picture: '/no/such/file',
+        ),
+      ]);
+      final picture = find.bySemanticsLabel('Open shot.png');
+      final size = tester.getSize(picture);
+      await tester.tap(picture);
+      await tester.pumpAndSettle();
+      await comes(tester, gateway, 40);
+      expect(find.text('40% · Stop'), findsOneWidget);
+      expect(
+        tester.getSize(find.bySemanticsLabel('shot.png, 40 %, Stop')),
+        size,
+      );
+      await ends(tester, gateway, FileOutcome.notFound);
+      expect(find.text('Original file not found'), findsOneWidget);
+      expect(tester.getSize(picture), size);
+      await close(tester, gateway);
+      semantics.dispose();
+    });
   });
 
   testWidgets('a picture that Astation shows has the whole screen', (
@@ -829,6 +1079,21 @@ void main() {
       'openFile',
       {'id': 'a'},
     ]);
+    final sent = ChatFile.fromJson({...row, 'digest': 'd', 'removed': true});
+    expect((sent.digest, sent.removed), ('d', true));
+    for (final outcome in FileOutcome.values) {
+      answer = outcome.name;
+      expect(await gateway.getFile(codex, sent), outcome);
+      expect(calls.removeLast(), [
+        'getFile',
+        {
+          'target': codex.toJson(),
+          'file': {...row, 'digest': 'd'},
+        },
+      ]);
+    }
+    await gateway.stopFile();
+    expect(calls.removeLast(), ['stopFile', null]);
     for (final result in AnywayResult.values) {
       answer = result.name;
       expect(await gateway.sendAnyway('c', codex), result);
@@ -873,5 +1138,29 @@ void main() {
       ],
       for (final _ in [...AnywayResult.values, null]) anyway,
     ]);
+  });
+
+  test('files that go and files that come are told apart', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = EventChannel('build.agora.astation/files.v1');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
+    messenger.setMockStreamHandler(
+      channel,
+      MockStreamHandler.inline(
+        onListen: (_, events) => events
+          ..success({'requestId': 'r', 'sent': 1, 'total': 2})
+          ..success({'fileId': 'a', 'percent': 40})
+          ..endOfStream(),
+      ),
+    );
+    const gateway = NativeGateway();
+    final (going, coming) = await (
+      gateway.fileProgress.toList(),
+      gateway.comingFile.toList(),
+    ).wait;
+    expect(going, [(requestId: 'r', sent: 1, total: 2)]);
+    expect(coming, [(id: 'a', percent: 40)]);
   });
 }

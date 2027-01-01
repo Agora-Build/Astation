@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'canvas_blocks.dart';
+import 'controller.dart';
 import 'gateway.dart';
 import 'line_icon.dart';
 import 'models.dart';
@@ -32,7 +33,39 @@ String? filesPlace(List<ChatFile> files, String host) =>
       _ => 'Files on $host',
     };
 
-/// Opens a file of a chat, or says why it can't be.
+const _notFound = 'Original file not found';
+
+/// Why a sent file doesn't open. Null while nothing is known against it.
+String? _problem(ChatFile file, FileOutcome? failure, String host) =>
+    switch (failure) {
+      FileOutcome.away => '$_notFound and $host isn’t connected.',
+      FileOutcome.damaged => 'This file didn’t arrive whole. Try again.',
+      FileOutcome.notFound => _notFound,
+      _ => file.removed ? _notFound : null,
+    };
+
+/// Opens a file of a message, once it is on this phone. A tap while it is on
+/// its way stops it.
+Future<void> openSentFile(
+  BuildContext context,
+  WorkspaceController controller,
+  AgentTarget target,
+  ChatFile file,
+) async {
+  final coming = controller.comingFile.value;
+  if (coming?.id == file.id && coming?.percent != null) {
+    controller.stopFile();
+    return;
+  }
+  // Its card may scroll away meanwhile.
+  final page = ModalRoute.of(context);
+  if (!await controller.getFile(target, file)) return;
+  final place = page?.subtreeContext;
+  if (place == null || !place.mounted || !page!.isCurrent) return;
+  await openChatFile(place, controller.gateway, file);
+}
+
+/// Opens a file that is on this phone, or says why it can't be.
 Future<void> openChatFile(
   BuildContext context,
   AstationGateway gateway,
@@ -60,11 +93,20 @@ Future<void> openChatFile(
   }
 }
 
-/// What opens a file.
+/// What opens a file, or stops it on its way.
 class _Opens extends StatelessWidget {
-  const _Opens(this.file, this.onOpen, {this.value, required this.child});
+  const _Opens(
+    this.file,
+    this.onOpen, {
+    this.percent,
+    this.problem,
+    this.value,
+    required this.child,
+  });
   final ChatFile file;
   final VoidCallback onOpen;
+  final int? percent;
+  final String? problem;
 
   /// What else a screen reader says of it.
   final String? value;
@@ -72,9 +114,14 @@ class _Opens extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
+    // A message with one file isn't a button as a whole.
+    container: true,
     button: true,
-    label: 'Open ${file.name}',
-    value: value,
+    liveRegion: problem != null,
+    label: percent == null
+        ? 'Open ${file.name}'
+        : '${file.name}, $percent %, Stop',
+    value: percent == null ? problem ?? value : null,
     onTap: onOpen,
     excludeSemantics: true,
     child: GestureDetector(
@@ -85,59 +132,113 @@ class _Opens extends StatelessWidget {
   );
 }
 
+/// "40% · Stop"
+Widget _comingText(int percent, TextStyle style) => Text.rich(
+  TextSpan(
+    text: '$percent% · ',
+    children: [
+      TextSpan(
+        text: 'Stop',
+        style: TextStyle(
+          decoration: TextDecoration.underline,
+          decorationColor: style.color,
+        ),
+      ),
+    ],
+  ),
+  style: style.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+);
+
+/// Along the lower edge of what stands for the file.
+Widget _comingBar(
+  int percent, {
+  Color color = AppColors.deep,
+  Color background = AppColors.sage,
+}) => ExcludeSemantics(
+  child: LinearProgressIndicator(
+    value: percent / 100,
+    minHeight: 3,
+    color: color,
+    backgroundColor: background,
+  ),
+);
+
 class _FileCard extends StatelessWidget {
   const _FileCard(
     this.file, {
     super.key,
-    this.host,
+    this.percent,
+    this.problem,
     this.onOpen,
     this.onRemove,
   });
   final ChatFile file;
 
-  /// Set in a sent message.
-  final String? host;
+  /// While the file is on its way here.
+  final int? percent;
+
+  /// Why it doesn't open.
+  final String? problem;
 
   /// A tap anywhere but on the ✕.
   final VoidCallback? onOpen;
   final VoidCallback? onRemove;
 
-  String get _state =>
-      file.removed ? 'No longer on ${host ?? 'the host'}' : file.sizeLabel;
-
   @override
   Widget build(BuildContext context) => Container(
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
       color: AppColors.paper,
       border: Border.all(color: AppColors.line),
       borderRadius: BorderRadius.circular(9),
     ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
+    child: Stack(
       children: [
-        Flexible(
-          child: switch (onOpen) {
-            final open? => _Opens(file, open, value: _state, child: _content),
-            null => _content,
-          },
-        ),
-        if (onRemove case final remove?)
-          Semantics(
-            button: true,
-            label: 'Remove ${file.name}',
-            excludeSemantics: true,
-            child: InkResponse(
-              onTap: remove,
-              radius: 18,
-              child: const SizedBox(
-                width: 36,
-                height: 42,
-                child: Icon(Icons.close, size: 13, color: AppColors.ink),
-              ),
-            ),
-          ),
+        _row,
+        if (percent case final percent?)
+          Positioned(left: 0, right: 0, bottom: 0, child: _comingBar(percent)),
       ],
     ),
+  );
+
+  Widget get _row => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: switch (onOpen) {
+          final open? => _Opens(
+            file,
+            open,
+            percent: percent,
+            problem: problem,
+            value: file.sizeLabel,
+            child: _content,
+          ),
+          null => _content,
+        },
+      ),
+      if (onRemove case final remove?)
+        Semantics(
+          button: true,
+          label: 'Remove ${file.name}',
+          excludeSemantics: true,
+          child: InkResponse(
+            onTap: remove,
+            radius: 18,
+            child: const SizedBox(
+              width: 36,
+              height: 42,
+              child: Icon(Icons.close, size: 13, color: AppColors.ink),
+            ),
+          ),
+        ),
+    ],
+  );
+
+  static const _stateStyle = TextStyle(
+    fontSize: 10.5,
+    height: 1.35,
+    color: AppColors.muted,
   );
 
   Widget get _content => Padding(
@@ -167,16 +268,10 @@ class _FileCard extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              Text(
-                _state,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  height: 1.35,
-                  color: AppColors.muted,
-                ),
-              ),
+              if (percent case final percent?)
+                _comingText(percent, _stateStyle)
+              else
+                Text(problem ?? file.sizeLabel, style: _stateStyle),
             ],
           ),
         ),
@@ -288,17 +383,19 @@ class FilesToSend extends StatelessWidget {
   }
 }
 
-/// The files of a message. A picture sent from this phone shows as one.
+/// The files of a message. A picture that is on this phone shows as one.
 class MessageFiles extends StatelessWidget {
   const MessageFiles(
     this.files, {
     super.key,
     required this.host,
+    required this.coming,
     required this.onOpen,
     this.onCanvas,
   });
   final List<ChatFile> files;
   final String host;
+  final ValueListenable<ComingFile?> coming;
   final ValueChanged<ChatFile> onOpen;
 
   /// A tap on a sent canvas.
@@ -320,16 +417,73 @@ class MessageFiles extends StatelessWidget {
               child: GestureDetector(onTap: onCanvas, child: _shown(file)),
             )
           else
-            _shown(file, () => onOpen(file)),
+            ValueListenableBuilder(
+              valueListenable: coming,
+              builder: (_, coming, _) => _shown(
+                file,
+                coming: coming?.id == file.id ? coming : null,
+                onOpen: () => onOpen(file),
+              ),
+            ),
       ],
     ),
   );
 
-  Widget _shown(ChatFile file, [VoidCallback? onOpen]) {
+  Widget _shown(ChatFile file, {ComingFile? coming, VoidCallback? onOpen}) {
     final path = file.picture;
-    if (path == null) return _FileCard(file, host: host, onOpen: onOpen);
+    final percent = coming?.percent;
+    final problem = _problem(file, coming?.failure, host);
+    if (path == null) {
+      return _FileCard(
+        file,
+        percent: percent,
+        problem: problem,
+        onOpen: onOpen,
+      );
+    }
     final picture = _Picture(file, path, width: 190, height: 118, radius: 9);
-    return onOpen == null ? picture : _Opens(file, onOpen, child: picture);
+    if (onOpen == null) return picture;
+    return _Opens(
+      file,
+      onOpen,
+      percent: percent,
+      problem: problem,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: Stack(
+          children: [
+            picture,
+            if (percent != null || problem != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _over(percent, problem),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// What a card would say, on the picture.
+  Widget _over(int? percent, String? problem) {
+    const style = TextStyle(fontSize: 11, height: 1.35, color: Colors.white);
+    const ground = Color(0xA6000000);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          color: ground,
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          child: percent == null
+              ? Text(problem ?? '', style: style)
+              : _comingText(percent, style),
+        ),
+        if (percent != null)
+          _comingBar(percent, color: Colors.white, background: ground),
+      ],
+    );
   }
 }
 

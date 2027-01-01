@@ -14,7 +14,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     /** The owner's message of this request shows. */
     private val arrived: (request: String) -> Unit, private val waits: Waits? = null) {
     /** A message the host keeps until the agent can take it. [text] is null until the host has told it. */
-    class Kept(val request: String, val text: String? = null, val files: List<Map<String, Any?>> = emptyList())
+    class Kept(val request: String, val text: String? = null, val files: List<MobileSentFile> = emptyList())
     /** Why messages wait. [anyway]: the text typed in the terminal can be set aside for them. */
     data class Why(val reason: String, val anyway: Boolean)
     /** Hears what the chat is told of the messages that wait on the host (session-v1 §J). */
@@ -66,7 +66,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
 
     /** A message as a discussion reads it. */
     class Said(val request: String?, val turn: String?, val fromAgent: Boolean, val at: Long, text: String, val tools: List<MobileTalkContext.Tool>,
-        val files: List<String>) {
+        val files: List<MobileSentFile>) {
         /** What somebody wrote, without the framing and the notes. */
         val written by lazy { MobileChatText.written(byUser = !fromAgent, text) }
     }
@@ -252,7 +252,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     val request = data.getString("requestId")
                     val text = data.getString("text")
                     require(MobileHostPairing.uuid(request) && text.toByteArray().size <= 131_072)
-                    val kept = Kept(request, text, presentFiles(data.optJSONArray("files")))
+                    val kept = Kept(request, text, readFiles(data.optJSONArray("files")))
                     waiting = if (waiting.any { it.request == request }) waiting.map { if (it.request == request) kept else it } else waiting + kept
                     require(waiting.size <= MOST_WAITING)
                     waits?.keeps(kept)
@@ -358,12 +358,12 @@ internal class MobileAgentChat(val session: String, val process: String, private
         }
         val markdown = text.joinToString("\n\n")
         require(textBytes <= 131_072)
-        val files = presentFiles(data.optJSONArray("files"))
+        val files = readFiles(data.optJSONArray("files"))
         // A shell command isn't something that was said.
         val said = if (isCommand && markdown.startsWith("!")) "" else markdown
-        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "asks" to asks, "files" to files,
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools, "asks" to asks,
             "command" to isCommand, "output" to output) to
-            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, said, used, files.map { it["name"] as String })
+            Said(data.opt("requestId") as? String, data.opt("turnId") as? String, role == "assistant", at, said, used, files)
     }
 
     /** What a `!` command printed, and how it ended where the agent says so. */
@@ -373,21 +373,20 @@ internal class MobileAgentChat(val session: String, val process: String, private
         return mapOf("text" to boundedText(part, "text", 0, 16_384, "\n\t"), "exitCode" to code)
     }
 
-    private fun presentFiles(sent: JSONArray?): List<Map<String, Any?>> {
+    private fun readFiles(sent: JSONArray?): List<MobileSentFile> {
         if (sent == null) return emptyList()
         require(sent.length() <= 10)
         return (0 until sent.length()).map(sent::getJSONObject).map { file ->
-            val id = file.getString("file_id")
-            val name = file.getString("name")
-            val type = file.getString("media_type")
-            require(MobileHostPairing.uuid(id) && name.toByteArray().size in 1..255 && type.length in 1..127)
-            files.row(id, name, MobileDeviceEnrollment.number(file, "size"), type, removed = file.opt("removed") == true)
+            MobileSentFile(file.getString("file_id"), file.getString("name"), MobileDeviceEnrollment.number(file, "size"),
+                file.getString("media_type"), file.opt("digest") as String?, removed = file.opt("removed") == true)
         }
     }
 
     /** [discussed]: a discussion sent the message of this request. */
     fun snapshot(target: Map<String, Any>, history: Boolean, discussed: (request: String?) -> Boolean) = mapOf("target" to target,
-        "messages" to order.mapNotNull { messages[it] }.map { it.value + ("discussed" to discussed(it.said.request)) }, "loading" to (!loaded && notice == null),
+        "messages" to order.mapNotNull { messages[it] }.map {
+            it.value + mapOf("files" to it.said.files.map(files::row), "discussed" to discussed(it.said.request))
+        }, "loading" to (!loaded && notice == null),
         "earlier" to (if (history) earlier else "none"), "canRetryChat" to (notice != null), "notice" to notice)
 }
 private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

@@ -6,13 +6,30 @@ struct ChatFileItem: Identifiable, Equatable {
     let name: String
     let size: UInt64
     let isPicture: Bool
-    var isRemoved = false
+    /// In a message on the host.
+    var sent: AgentChatFile?
+    var isRemoved: Bool { sent?.removed == true }
 
     init(_ file: ChatFileDraft) { (id, name, size, isPicture) = (file.id, file.name, file.size, file.isPicture) }
 
-    init(_ file: AgentChatFile) {
-        (id, name, size, isPicture, isRemoved) = (file.file_id, file.name, file.size, file.isPicture, file.removed == true)
+    init(_ file: AgentChatFile) { (id, name, size, isPicture, sent) = (file.file_id, file.name, file.size, file.isPicture, file) }
+
+    static let notFound = "Original file not found"
+
+    /// Why a sent file doesn't open. Nil while nothing is known against it.
+    func problem(_ failure: ChatFileFetcher.Outcome?, host: String) -> String? {
+        switch failure {
+        case .away: return "\(Self.notFound) and \(host) isn’t connected."
+        case .damaged: return "This file didn’t arrive whole. Try again."
+        case .notFound: return Self.notFound
+        default: return isRemoved && ChatPictures.original(id) == nil ? Self.notFound : nil
+        }
     }
+
+    static func coming(_ percent: Int) -> Text { (Text("\(percent)% · ") + Text("Stop").underline()).monospacedDigit() }
+
+    /// What a click does, for a screen reader.
+    func action(_ percent: Int?) -> String { percent.map { "\(name), \($0) %, Stop" } ?? "Open \(name)" }
 
     private static let sizes: ByteCountFormatter = {
         let format = ByteCountFormatter()
@@ -44,6 +61,9 @@ extension ChatPictures {
         return cache
     }()
 
+    /// Its small copy is another one now.
+    static func forget(_ id: String) { copies.removeObject(forKey: id as NSString) }
+
     /// The small copy of a file, read from the disk once.
     static func image(_ file: ChatFileItem) -> NSImage? {
         guard file.isPicture else { return nil }
@@ -56,20 +76,21 @@ extension ChatPictures {
 
 private struct ChatFileCard: View {
     let file: ChatFileItem
-    /// Set in a sent message.
-    var host: String?
+    /// While the file is on its way here.
+    var percent: Int?
+    /// Why it doesn't open.
+    var problem: String?
     var help: String?
     /// A click anywhere but on the ✕.
     var open: (() -> Void)?
     var remove: (() -> Void)?
 
-    private var state: String { file.isRemoved ? "No longer on \(host ?? "the host")" : ChatFileItem.size(file.size) }
-
     var body: some View {
         HStack(spacing: 0) {
             if let open {
                 Button(action: open) { content.contentShape(Rectangle()) }.buttonStyle(.plain)
-                    .accessibilityLabel("Open \(file.name)").accessibilityValue(state)
+                    .accessibilityLabel(file.action(percent))
+                    .accessibilityValue(percent == nil ? problem ?? ChatFileItem.size(file.size) : "")
             } else { content }
             if let remove {
                 Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).padding(5).contentShape(Rectangle()) }
@@ -78,6 +99,8 @@ private struct ChatFileCard: View {
             }
         }
         .font(.system(size: 12)).foregroundStyle(Color.primary)
+        .overlay(alignment: .bottom) { percent.map(ComingBar.init) }
+        .clipShape(RoundedRectangle(cornerRadius: 9))
         .card()
         .help(help ?? file.name)
     }
@@ -94,7 +117,9 @@ private struct ChatFileCard: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).fontWeight(.semibold).truncationMode(.middle)
-                Text(state).font(.system(size: 11)).foregroundStyle(Color.secondary)
+                (percent.map(ChatFileItem.coming) ?? Text(problem ?? ChatFileItem.size(file.size)))
+                    .font(.system(size: 11)).foregroundStyle(Color.secondary)
+                    .lineLimit(problem == nil ? 1 : nil)
             }
             .lineLimit(1)
         }
@@ -102,7 +127,28 @@ private struct ChatFileCard: View {
     }
 }
 
-/// The files of a message. A picture sent from this Mac shows as one, and a sent canvas opens the chat's.
+private struct ComingBar: View {
+    let percent: Int
+
+    var body: some View {
+        GeometryReader { space in
+            Color(WindowLook.chosenItem).frame(width: space.size.width * CGFloat(percent) / 100)
+        }
+        .frame(height: 3).background(Color(WindowLook.chip))
+        .accessibilityHidden(true)
+    }
+}
+
+/// How far a file is on its way here. Only its card draws again.
+private struct Coming<Content: View>: View {
+    @ObservedObject var fetcher: ChatFileFetcher
+    let id: String
+    @ViewBuilder let content: (ChatFileFetcher.Shown?) -> Content
+
+    var body: some View { content(fetcher.shown.flatMap { $0.id == id ? $0 : nil }) }
+}
+
+/// The files of a message. A picture that is on this Mac shows as one, and a sent canvas opens the chat's.
 struct ChatFileRow: View {
     let files: [ChatFileItem]
     let host: String
@@ -114,23 +160,43 @@ struct ChatFileRow: View {
             ForEach(files) { file in
                 if let canvas, file.name == ChatCanvas.picture {
                     SentCanvas(canvas: canvas) { shown(file, help: $0) }
-                } else { shown(file, open: box.map { box in { box.open(file.id) } }) }
+                } else if let box {
+                    Coming(fetcher: box.sender.fetcher, id: file.id) { coming in shown(file, coming) { box.open(file) } }
+                } else { shown(file) }
             }
         }
         .textSelection(.disabled)
     }
 
     @ViewBuilder
-    private func shown(_ file: ChatFileItem, help: String? = nil, open: (() -> Void)? = nil) -> some View {
+    private func shown(_ file: ChatFileItem, _ coming: ChatFileFetcher.Shown? = nil, help: String? = nil, open: (() -> Void)? = nil) -> some View {
+        let problem = file.problem(coming?.failure, host: host)
         if let image = ChatPictures.image(file) {
             let picture = Image(nsImage: image).resizable().scaledToFill()
-                .frame(width: 190, height: 118).clipShape(RoundedRectangle(cornerRadius: 9))
+                .frame(width: 190, height: 118)
+                .overlay(alignment: .bottom) { over(coming?.percent, problem) }
+                .clipShape(RoundedRectangle(cornerRadius: 9))
                 .help(help ?? file.name)
             if let open {
-                Button(action: open) { picture.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Open \(file.name)")
+                Button(action: open) { picture.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityLabel(file.action(coming?.percent)).accessibilityValue(problem ?? "")
             } else { picture.accessibilityLabel(file.name) }
         } else {
-            ChatFileCard(file: file, host: host, help: help, open: open)
+            ChatFileCard(file: file, percent: coming?.percent, problem: problem, help: help, open: open)
+        }
+    }
+
+    /// What a card would say, on the picture.
+    @ViewBuilder
+    private func over(_ percent: Int?, _ problem: String?) -> some View {
+        if let text = percent.map(ChatFileItem.coming) ?? problem.map({ Text($0) }) {
+            VStack(spacing: 0) {
+                text.font(.system(size: 11)).foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.black.opacity(0.65))
+                percent.map(ComingBar.init)
+            }
         }
     }
 }
@@ -175,7 +241,7 @@ struct ChatFileTray: View {
         if !box.drafts.isEmpty || box.reading > 0 {
             FlowLayout(spacing: 6) {
                 ForEach(box.drafts.withoutCanvasList(\.name)) { file in
-                    ChatFileCard(file: ChatFileItem(file), open: { box.open(file.id) }, remove: { box.remove(file.id) })
+                    ChatFileCard(file: ChatFileItem(file), open: { box.open(ChatFileItem(file)) }, remove: { box.remove(file.id) })
                 }
                 if box.reading > 0 { ProgressView().controlSize(.small).padding(10).accessibilityLabel("Reading the files") }
             }

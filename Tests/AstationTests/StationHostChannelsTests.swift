@@ -738,6 +738,26 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertFalse(isShown)
     }
 
+    func testLeavingTheChatStopsItsFile() throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub), fetcher = f.hub.chatFiles.fetcher
+        _ = try welcomed(f)
+        defer { controller.close() }
+        controller.files.openFile = { _ in XCTFail("nothing to open"); return true }
+        let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        let file = ChatFileItem(AgentChatFile(file_id: UUID().uuidString.lowercased(), name: "notes.txt", size: 10, media_type: "text/plain",
+            digest: String(repeating: "0", count: 64)))
+        let ways: [(String, () -> Void)] = [("a tab", { controller.tab = .terminal }), ("another agent", { controller.open(clientId: self.id, agent: agents[1]) }),
+            ("a host", { controller.close() }), ("signing out", { f.hub.chatFiles.clear() })]
+        for (what, leave) in ways {
+            controller.open(clientId: id, agent: agents[0])
+            controller.files.open(file)
+            XCTAssertTrue(fetcher.isGetting(file.id), what)
+            leave()
+            XCTAssertFalse(fetcher.isGetting(file.id), what)
+            XCTAssertNil(fetcher.shown, what)
+        }
+    }
+
     /// Opens the first agent's page with a discussion that talks to nobody.
     private func discussing(_ f: TerminalHubFixture, _ made: MadeUpTalk) async throws -> AgentTerminalController {
         _ = try welcomed(f)

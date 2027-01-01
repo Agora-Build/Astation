@@ -45,7 +45,7 @@ android {
     }
 }
 
-val atemSdk = file("../../../build/atem-client/2faec22e6f975fba4adca68e3197185d5a9c9fe2/atem-client-android")
+val atemSdk = file("../../../build/atem-client/a9b8eab16335993564eec3bafb50afe1a2235634/atem-client-android")
 check(atemSdk.resolve("README.txt").isFile) {
     "Run python3 scripts/check-atem-client-android.py --install from the repository root."
 }
@@ -53,7 +53,8 @@ android.sourceSets.getByName("main") {
     java.srcDir(atemSdk.resolve("kotlin"))
     jniLibs.srcDir(atemSdk.resolve("jniLibs"))
 }
-android.sourceSets.getByName("test").resources.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
+android.sourceSets.getByName("test").resources.srcDirs("../../../native-remote/Tests/AstationRemoteTests/Fixtures",
+    "../../../Tests/AstationTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir(atemSdk.resolve("../test-assets"))
 android.sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")

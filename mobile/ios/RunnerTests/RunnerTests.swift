@@ -26,6 +26,7 @@ private final class Codex {
   private(set) var client: AtemSessionClient!
   private(set) var chats: [AgentChatWire] = []
   private(set) var prompts: [AtemSessionMessage] = []
+  var gets: [AtemSessionMessage] = []
   private let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "genie", connectionId: "one"), account: "account",
     device: "genie", pairingSession: "pairing")
   private var chat = ""
@@ -34,6 +35,7 @@ private final class Codex {
   init() throws {
     client = AtemSessionClient(context: { [context] in context }, send: { [unowned self] message, _ in
       if message.op == "submit" { prompts.append(message) }
+      if message.op == "file_get" { gets.append(message) }
       return true
     }, files: sender, sendChat: { [unowned self] message, _ in chats.append(message); return true }, openChannel: { _ in })
     client.start()
@@ -63,6 +65,8 @@ private final class Codex {
       from: context.route)
   }
 
+  func receive(_ message: AtemSessionMessage) { client.receive(message, from: context.route) }
+
   /// What Flutter shows of the messages on their way.
   func rows() throws -> [[String: Any]] { client.sending(sender.messages, in: target, try XCTUnwrap(client.chatSnapshot(target))) }
 }
@@ -91,7 +95,8 @@ final class RunnerTests: XCTestCase {
     }
     func cleanUpConnection(_ connection: FlutterBinaryMessengerConnection) {}
 
-    /// What Flutter gets: a value or a `FlutterError`.
+    /// What Flutter gets: a value or a `FlutterError`. It asks on the main thread, as in the app.
+    @MainActor
     func call(_ method: String, _ arguments: [String: Any] = [:]) async -> Any? {
       let codec = FlutterStandardMethodCodec.sharedInstance()
       let call = codec.encode(FlutterMethodCall(methodName: method, arguments: arguments))
@@ -429,6 +434,38 @@ final class RunnerTests: XCTestCase {
     XCTAssertNoThrow(try login.phoneEnrollment())
   }
 
+  func testFlutterIsToldWhyAFileIsNotHere() async throws {
+    let messenger = Messenger(), bridge = MobileWorkspaceBridge(messenger: messenger)
+    // The bridge's start forgets the agents and the files on their way.
+    _ = await messenger.call("readState")
+    let login = try MobileAccountLogin(development: true)
+    login.subject = "runner-tests"
+    bridge.accountLogin = login
+    bridge.agents = [workspace()]
+    let file = AgentChatFile(file_id: UUID().uuidString.lowercased(), name: "notes.txt", size: 10, media_type: "text/plain",
+      digest: String(repeating: "0", count: 64))
+    func get(_ row: [String: Any], _ target: [String: Any]) async -> String? {
+      await messenger.call("getFile", ["file": row, "target": target]) as? String
+    }
+    var answer = await get(file.presentation, target("Portal"))
+    XCTAssertEqual(answer, "away")
+    var bare = file
+    bare.digest = nil
+    answer = await get(bare.presentation, target("Portal"))
+    XCTAssertEqual(answer, "notFound")
+    answer = await get([:], [:])
+    XCTAssertEqual(answer, "notFound")
+    // Not among the app's copies, which the bridge's start removes meanwhile.
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data("text".utf8).write(to: url)
+    let here = try PhoneChatFileCopies.draft(url, name: "notes.txt")
+    ChatPictures.keep(here)
+    defer { here.removeCopy(); ChatPictures.remove(here.id) }
+    answer = await get(here.presentation, target("Portal"))
+    XCTAssertEqual(answer, "here")
+    _ = await messenger.call("stopFile")
+  }
+
   /// A font that isn't found falls back to the system's without a word.
   func testThePagesUseTheAppsFonts() {
     XCTAssertEqual(PhonePageStyle.font(.sans, 15).fontName, "IBMPlexSans-Regular")
@@ -656,6 +693,44 @@ final class PhoneChatFilesTests: XCTestCase {
     let other = AgentChatFile(file_id: "other", name: "other.png", size: 1, media_type: "image/png", removed: true).presentation
     XCTAssertNil(other["picture"], "from another device")
     XCTAssertEqual(other["removed"] as? Bool, true)
+    let here = AgentChatFile(file_id: shot.id, name: "shot.png", size: 1, media_type: "image/png", removed: true).presentation
+    XCTAssertEqual(here["removed"] as? Bool, false, "this phone still has it")
+  }
+
+  func testAFileOfAnotherDeviceComesFromItsHost() throws {
+    let codex = try Codex(), bytes = Data(count: 150_000)
+    let sent = try Copies.draft(Copies.write(bytes, name: "notes.txt"), name: "notes.txt")
+    let row = AgentChatFile(file_id: UUID().uuidString.lowercased(), name: "notes.txt", size: sent.size, media_type: "text/plain",
+      digest: sent.digest).presentation
+    let file = try XCTUnwrap(AgentChatFile(row)), flutter = PhoneAgentWorkspace.presentationTarget(codex.target, owner: "owner")
+    XCTAssertEqual(file.presentation as NSDictionary, row as NSDictionary)
+    XCTAssertEqual(AtemSessionTarget(flutter, account: "account"), codex.target)
+    XCTAssertEqual(AtemSessionTarget(flutter, account: nil)?.account_id, "owner")
+    for (key, wrong) in [("digest", "../up"), ("id", "up"), ("size", -1)] as [(String, Any)] {
+      XCTAssertNil(AgentChatFile(row.merging([key: wrong]) { $1 }), key)
+    }
+
+    let progress = PhoneFileProgress(), fetcher = codex.sender.fetcher
+    var told: [[String: Any]] = [], outcomes: [ChatFileFetcher.Outcome] = []
+    _ = progress.onListen(withArguments: nil) { if let row = $0 as? [String: Any] { told.append(row) } }
+    let watching = fetcher.$shown.sink { progress.show($0) }
+    fetcher.get(file, from: codex.target, through: codex.client) { outcomes.append($0) }
+    while let asked = codex.gets.first {
+      codex.gets.removeFirst()
+      var piece = AtemSessionMessage(op: "file_data")
+      (piece.re, piece.file_id, piece.offset) = (asked.id, asked.file_id, asked.offset)
+      piece.data = bytes.dropFirst(Int(asked.offset!)).prefix(98_304).base64EncodedString()
+      codex.receive(piece)
+    }
+    XCTAssertEqual(outcomes, [.here])
+    XCTAssertEqual(told.map { $0["percent"] as? Int }, [0, 65])
+    XCTAssertEqual(Set(told.compactMap { $0["fileId"] as? String }), [file.file_id])
+    var shown: [UIViewController] = []
+    let presenter = Presenter()
+    presenter.picks = { shown.append($0) }
+    XCTAssertTrue(PhoneFilePreview.open(file.file_id, from: presenter))
+    XCTAssertEqual(shown.count, 1)
+    watching.cancel()
   }
 
   func testFlutterGetsWhatWaitsOnTheHost() throws {

@@ -186,7 +186,7 @@ final class PhoneAgentWorkspace {
 
   private var isCurrent: Bool { !closed && current() }
 
-  static func counter(_ value: Any?) -> UInt64? {
+  nonisolated static func counter(_ value: Any?) -> UInt64? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
           ["c", "C", "s", "S", "i", "I", "l", "L", "q", "Q"].contains(String(cString: number.objCType)),
           number.int64Value >= 0, number.uint64Value <= AtemSessionWire.maximumCounter else { return nil }
