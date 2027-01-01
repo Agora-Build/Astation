@@ -1,3 +1,4 @@
+import Combine
 import Flutter
 import LocalAuthentication
 import SafariServices
@@ -110,6 +111,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// The files in the message boxes, by their ID.
   private var pickedFiles: [String: ChatFileDraft] = [:]
   private let fileProgress = PhoneFileProgress()
+  private var comingFile: AnyCancellable?
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
   let discussion = PhoneTalk()
@@ -478,7 +480,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       contextID = UUID().uuidString
       agentTasks = [:]
       dropFiles(Array(pickedFiles.keys))
-      fileSender.messages.flatMap(\.files).forEach { $0.removeCopy() }
+      fileSender.clear()
       fileSender = newFileSender()
       hostListShown = false
     }
@@ -1979,8 +1981,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "canPasteFiles": reply(filePicker.canPaste)
     case "openFile":
       guard let id = args["id"] as? String, let presenter = foregroundPresenter() else { reply(nil); return }
-      let gone = FlutterError(code: "file_unavailable", message: "This file isn’t on this phone.", details: nil)
+      let gone = FlutterError(code: "file_unavailable", message: "Original file not found", details: nil)
       reply(PhoneFilePreview.open(id, from: presenter) ? nil : gone)
+    case "getFile":
+      let row = args["target"] as? [String: Any] ?? [:], agents = connection(row["host"])
+      guard let file = (args["file"] as? [String: Any]).flatMap(AgentChatFile.init),
+            let target = AtemSessionTarget(row, account: agents?.host.account_id) else {
+        reply(ChatFileFetcher.Outcome.notFound.rawValue); return
+      }
+      fileSender.fetcher.get(file, from: target, through: agents?.sessionClient) { reply($0.rawValue) }
+    case "stopFile":
+      fileSender.fetcher.stop()
+      reply(nil)
     case "dropFiles":
       dropFiles(args["ids"] as? [String] ?? [])
       reply(nil)
@@ -2336,6 +2348,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let next = sender.messages.map(\.shown)
       guard next != shown else { return }
       shown = next
+      scheduleAgentUpdate(agentGeneration)
+    }
+    comingFile = sender.fetcher.$shown.sink { [fileProgress] in fileProgress.show($0) }
+    sender.fetcher.pictured = { [weak self] _ in
+      guard let self else { return }
       scheduleAgentUpdate(agentGeneration)
     }
     return sender
