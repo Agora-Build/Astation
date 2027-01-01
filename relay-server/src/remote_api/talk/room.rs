@@ -348,8 +348,8 @@ impl Chair {
         self.lock().topic.context = context;
     }
 
-    /// Who is there from now on; `moved` when it is in another channel, with other uids.
-    pub(super) fn seat(&self, people: &[Person], moved: bool) -> Topic {
+    /// Who is there from now on; `moved` when it is in another channel, with other uids. Also returns who was there.
+    pub(super) fn seat(&self, people: &[Person], moved: bool) -> (Topic, Vec<Person>) {
         let mut minutes = self.lock();
         // Voices that go are silent.
         minutes.speaking = minutes.speaking.filter(|speaking| !moved && people.iter().any(|person| person.uid == speaking.uid));
@@ -360,9 +360,9 @@ impl Chair {
                 }
             }
         }
-        minutes.people = people.to_vec();
+        let before = std::mem::replace(&mut minutes.people, people.to_vec());
         minutes.rename();
-        minutes.topic.clone()
+        (minutes.topic.clone(), before)
     }
 
     /// The uid of the owner's voice.

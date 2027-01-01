@@ -582,7 +582,15 @@ async fn the_others_stay_when_a_voice_is_refused_or_leaves() {
     cloud.refusals.lock().unwrap().clear();
     cloud.asked();
     assert_eq!(enter(&mut app, both()).await, json!([LEE, TOM]));
+    let tom = cloud.key(TOM);
     assert_eq!(cloud.whats(), ["join 1303"], "the same list again starts who is missing");
+
+    // No voice gets into another channel, so those of this one go on.
+    cloud.refuse("join", StatusCode::FORBIDDEN, json!({}));
+    send_json(&mut app, room("room-2", &[(2203, "Lee"), (2303, "Tom")])).await;
+    assert_eq!(next(&mut app).await, refused);
+    assert_eq!(ask(&station.ws, tom, "Still here?").await.unwrap().0, "Hi.");
+    cloud.refusals.lock().unwrap().clear();
 
     // Both left by themselves. The talk goes on, and the app can bring them back.
     cloud.refuse("update", StatusCode::NOT_FOUND, json!({}));

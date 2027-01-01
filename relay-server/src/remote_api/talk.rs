@@ -393,7 +393,7 @@ impl Talks {
     async fn enter(&self, who: &str, talk: &mut Talk, chair: &Chair, room: Room) -> Vec<String> {
         let was = talk.clone();
         let moved = !was.place.as_ref().is_some_and(|place| place.app_id == room.app_id && place.channel == room.channel);
-        let topic = chair.seat(&room.people, moved);
+        let (topic, before) = chair.seat(&room.people, moved);
         let (mut voices, gone): (Vec<Voice>, Vec<Voice>) =
             was.voices().iter().cloned().partition(|voice| !moved && room.people.iter().any(|person| person.heard_by(voice)));
         // A new voice can need the uid of one that goes.
@@ -407,6 +407,7 @@ impl Talks {
         let joined: Vec<Voice> = joined.into_iter().flatten().collect();
         // Nobody would be heard there. The voices stay where they are, until the app tries again.
         if moved && refused && joined.is_empty() {
+            chair.seat(&before, false);
             return vec![error("agora_refused")];
         }
         for voice in &mut voices {
@@ -418,6 +419,9 @@ impl Talks {
         let swapped = self.store.swap(who, &was, Some(&there)).await;
         if !matches!(swapped, Ok(true)) {
             self.agora.leave(&there, &joined).await;
+            if moved {
+                chair.seat(&before, false);
+            }
             // Another talk or socket took its place, and that one tells the app.
             return if swapped.is_ok() { vec![] } else { vec![error("ai_unavailable")] };
         }
