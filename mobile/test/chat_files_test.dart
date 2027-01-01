@@ -642,6 +642,8 @@ void main() {
       }
 
       await tester.tap(composer);
+      // Without the keyboard the box would listen.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
       await tester.pumpAndSettle();
       await paste();
       expect(written(tester), 'copied words');
