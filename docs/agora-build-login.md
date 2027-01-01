@@ -79,6 +79,9 @@ Mac closes its connections to every host: no chats, approvals or unlocking there
 Agents go on working and the account's other devices can still answer them.
 Pairings stay, and signing in again brings everything back.
 
+In Settings, Connections, Agent Tools, Integrations, Credentials, and Devices and
+Security show the same card instead of what belongs to the account.
+
 Astation counts as signed out only once it has read the saved sign-in and found
 none it can use. A locked Mac, a lost network or a Station that can't be reached
 changes nothing.

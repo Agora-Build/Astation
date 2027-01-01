@@ -87,10 +87,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// The last key action's progress or error, under the key status.
     private var encryptionMessage: String?
     private var rotatingKey = false
+    private let signIn: @MainActor () -> Void
+    private var signedOut: AnyCancellable?
 
     init(hubManager: AstationHubManager, hotkeyManager: HotkeyManager,
-         recordingManager: AudioRecordingManager = AudioRecordingManager(), dictationManager: VoiceDictationManager? = nil) {
+         recordingManager: AudioRecordingManager = AudioRecordingManager(), dictationManager: VoiceDictationManager? = nil,
+         signIn: @escaping @MainActor () -> Void = {}) {
         self.hubManager = hubManager
+        self.signIn = signIn
         self.shortcutsController = KeyboardShortcutsViewController(manager: hotkeyManager)
         self.recordingController = AudioRecordingViewController(manager: recordingManager, hotkeys: hotkeyManager)
         self.transcriptionController = TranscriptionViewController(recorder: recordingManager)
@@ -109,6 +113,16 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         NotificationCenter.default.addObserver(
             self, selector: #selector(relayIdentityKeyChanged),
             name: .relayIdentityKeyChanged, object: nil)
+        signedOut = hubManager.$isSignedOut.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] in
+            self?.accountPagesChanged(isSignedOut: $0)
+        }
+    }
+
+    private func accountPagesChanged(isSignedOut: Bool) {
+        // Their counts of requests come and go too.
+        sidebarTable?.reloadData()
+        guard isSignedOut else { return refreshShownPage() }
+        for window in [deviceEnrollmentWindow, managerAccessWindow, managerOfferWindow] as [NSWindowController?] { window?.close() }
     }
 
     deinit {
@@ -187,6 +201,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         about.label = "About"
         about.view = makeAboutView()
         tabs.addTabViewItem(about)
+        MainActor.assumeIsolated { coverAccountPages(tabs.tabViewItems) }
         let sidebar = FillView(WindowLook.sidebar)
         let table = NSTableView()
         table.headerView = nil
@@ -249,6 +264,16 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         NSApp.activate(ignoringOtherApps: true)
 
         self.window = window
+    }
+
+    /// Signed out, the pages about the account show only the card.
+    @MainActor func coverAccountPages(_ items: [NSTabViewItem]) {
+        for item in items {
+            guard let sees = (item.identifier as? String).flatMap({ AccountPage.sees[$0] }) else { continue }
+            let page = item.viewController ?? NSViewController()
+            if item.viewController == nil, let view = item.view { page.view = view }
+            item.viewController = AccountPage(page, sees: sees, hubManager: hubManager, signIn: signIn)
+        }
     }
 
     private func makeAboutView() -> NSView {
@@ -579,7 +604,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     private var shownSecurityTab: SecurityTab? {
-        guard window?.isVisible == true, tabView?.selectedTabViewItem?.identifier as? String == "security" else { return nil }
+        guard window?.isVisible == true, !hubManager.isSignedOut,
+              tabView?.selectedTabViewItem?.identifier as? String == "security" else { return nil }
         return securityPanes.firstIndex { !$0.isHidden }.flatMap(SecurityTab.init(rawValue:))
     }
 
@@ -1712,14 +1738,20 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let tabViewItem else { return }
         tabView.window?.title = tabViewItem.label
-        if tabViewItem.identifier as? String == "integrations" {
-            MainActor.assumeIsolated { integrationController.refreshForDisplay() }
-        }
-        if tabViewItem.identifier as? String == "security" { securityShown() }
+        refreshShownPage()
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)
         if sidebarTable?.selectedRow != index {
             sidebarTable?.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+    }
+
+    private func refreshShownPage() {
+        guard !hubManager.isSignedOut else { return }
+        switch tabView?.selectedTabViewItem?.identifier as? String {
+        case "integrations": MainActor.assumeIsolated { integrationController.refreshForDisplay() }
+        case "security": securityShown()
+        default: break
         }
     }
 
@@ -1797,7 +1829,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -6)
         ])
-        if let page = Self.requestsPage(item.identifier as? String) {
+        if !hubManager.isSignedOut, let page = Self.requestsPage(item.identifier as? String) {
             let count = NSHostingView(rootView: AgentRequestCount(requests: hubManager.agentRequests, page: page))
             count.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(count)

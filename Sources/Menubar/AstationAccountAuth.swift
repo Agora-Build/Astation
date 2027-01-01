@@ -175,7 +175,7 @@ final class AstationAccountAuth: Sendable {
     private func sayingRefusal<Value>(_ operation: () async throws -> Value) async throws -> Value {
         do { return try await operation() } catch {
             if error as? AccountLoginError == .signInRequired {
-                NotificationCenter.default.post(name: .accountSignInRefused, object: nil)
+                NotificationCenter.default.post(name: .accountSignInRefused, object: self)
             }
             throw error
         }

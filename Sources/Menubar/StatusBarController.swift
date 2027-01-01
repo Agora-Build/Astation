@@ -9,7 +9,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private var statusMenu: NSMenu!
     private lazy var settingsWindowController: SettingsWindowController = {
         let settings = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
-                                                recordingManager: recordingManager, dictationManager: dictationManager)
+                                                recordingManager: recordingManager, dictationManager: dictationManager,
+                                                signIn: { [weak self] in self?.signIn() })
         return settings
     }()
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
