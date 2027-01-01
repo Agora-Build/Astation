@@ -507,6 +507,24 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(station.locks.reports.first?.device, "dev-phone")
     }
 
+    /// The Mac keeps an `atem cred lock` at the Station while this phone's prompt for that host waits.
+    func testALockAnotherManagerSetsWhileThePromptWaitsIsClearedByTheSameApproval() async throws {
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        let lock = try HostLockRequest(log: vectors.log(head: 7, now: wall.now), signer: "dev-mac", hostId: "host-a", locked: true,
+            autoUnlock: true, time: wall.now, previous: nil, keyId: "dev-mac")
+        let signature = try lock.finish(signature: vectors.provider("dev-mac").auth.signature(for: lock.signRequest().input).rawRepresentation)
+        _ = try await station.storeHostLock(RemoteCredentialSigned(statement: lock.statementBytes(), signature: signature),
+            genesis: vectors.genesis, host: "host-a")
+
+        try await custody.unlockHost("host-a", reason: "Unlock Studio.")
+        XCTAssertEqual(authentications.count, 1)
+        XCTAssertEqual(station.locks.events, ["lock 1", "lock 2", "grant"])
+        XCTAssertEqual(station.locks.held("host-a").map { [$0.locked, $0.auto] }, [false, true])
+        XCTAssertTrue(custody.requests.isEmpty)
+    }
+
     func testUnlockAutomaticallyAsksTheOwnerOnlyToTurnItOn() async throws {
         let custody = subject()
         var asked = 0

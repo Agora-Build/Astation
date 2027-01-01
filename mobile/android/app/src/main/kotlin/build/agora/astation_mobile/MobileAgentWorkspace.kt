@@ -160,7 +160,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         welcomed: (WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
-        socket = relay
         val client = ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, device, device, null), null)
         val commandLink = object : MobileSessionCommandLink {
             override fun commandsOnRequest(now: Long) = client.commandsOnRequest(log, now.toULong())
@@ -169,9 +168,11 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             override fun perform(operation: MobileCommandOperation) = sendCommand(operation)
         }
         client.use {
+            // Outside the `try`, which ends with this workspace closed: a host that was busy is served again.
+            val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, welcomed, sign)
             core = client
+            socket = relay
             try {
-                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, welcomed, sign)
                 require("view" in info.permissions)
                 authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
@@ -723,11 +724,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return requireNotNull(prompts).stopAgent(row, lease)
     }
 
-    suspend fun lookup(input: Map<*, *>, id: String): Map<String, Any?> {
-        val row = checkTarget(input)
-        require(MobileHostPairing.uuid(id))
-        return requireNotNull(prompts).lookup(row.sessionId, row.processGen, id)
-    }
     fun approvals() = if (online) reviews?.approvals { target(sessions.getValue(it)) }.orEmpty() else emptyList()
     fun rules() = if (online) reviews?.rules { target(sessions.getValue(it)) }.orEmpty() else emptyList()
     fun markApprovalSeen(input: Map<*, *>, args: Map<*, *>) {
@@ -761,7 +757,6 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +
-            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()) +
             ("tasks" to items?.rows(row.sessionId).orEmpty()) + ("canSendTask" to canSendTask) +
             ("taskNotice" to if (access == "control") null else "Tasks need control access on this phone."))
     }

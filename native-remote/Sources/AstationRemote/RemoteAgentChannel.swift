@@ -466,6 +466,24 @@ public enum RemoteHostRecoveryWait {
     }
 }
 
+/// A host that answered `busy` before its welcome, with nothing to wait for: it takes one new channel a second, and this
+/// account's devices often open theirs together. The app opens the channel again by itself.
+public enum RemoteHostBusy {
+    /// Refusals in a row, the last of which is a failure.
+    public static let limit = 5
+
+    public static func refused(_ error: Error?) -> Bool {
+        switch error as? AtemError {
+        case .Channel(code: "busy", _): return true
+        case .Refused(code: "busy", _, _, let next): return next == .retryLater
+        default: return false
+        }
+    }
+
+    /// Seconds until the next try. Random, so that the devices don't meet again. Tests shorten it.
+    nonisolated(unsafe) public static var pause: () -> TimeInterval = { .random(in: 1...3) }
+}
+
 /// A host whose device list is held at a change its Atem doesn't know. It serves no client until its Atem is
 /// updated, so nothing retries it on a timer.
 public enum RemoteHostNeedsUpdate {

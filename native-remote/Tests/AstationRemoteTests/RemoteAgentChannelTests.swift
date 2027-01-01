@@ -487,6 +487,21 @@ final class RemoteHostRecoveryWaitTests: XCTestCase {
         XCTAssertNil(RemoteHostNeedsUpdate.message(for: RemoteChannelError.staleLink, host: "truck-1"))
     }
 
+    func testOnlyABusyWithNothingToWaitForIsTriedAgain() {
+        func refused(_ code: String, _ next: NextStep) -> Bool {
+            RemoteHostBusy.refused(AtemError.Refused(code: code, detail: nil, errorJson: "{}", next: next))
+        }
+        XCTAssertTrue(RemoteHostBusy.refused(AtemError.Channel(code: "busy", detail: "the peer said busy (advisory)")))
+        XCTAssertTrue(refused("busy", .retryLater))
+        XCTAssertFalse(refused("busy", .hostWaitsForRecovery(entryHash: "ab", effectiveAt: 1)))
+        XCTAssertFalse(refused("busy", .hostNeedsUpdate(seq: 7, action: "group_archive")))
+        XCTAssertFalse(refused("unauthorized", .stop))
+        XCTAssertFalse(RemoteHostBusy.refused(AtemError.Channel(code: "stale_target", detail: "")))
+        XCTAssertFalse(RemoteHostBusy.refused(RemoteChannelError.deadlineExceeded))
+        XCTAssertFalse(RemoteHostBusy.refused(nil))
+        for _ in 0..<100 { XCTAssertTrue((1...3).contains(RemoteHostBusy.pause())) }
+    }
+
     func testTheWaitShowsWhenTheHostBecomesUsableInLocalTime() {
         let local = Date(timeIntervalSince1970: 1_793_350_600).formatted(date: .abbreviated, time: .shortened)
         XCTAssertEqual(RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000),

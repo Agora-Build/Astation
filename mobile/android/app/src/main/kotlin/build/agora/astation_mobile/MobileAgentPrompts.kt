@@ -314,15 +314,12 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return firstAnswer(record.id)
     }
 
-    suspend fun lookup(session: String, process: String, id: String): Map<String, Any?> {
+    private suspend fun lookup(session: String, process: String, id: String): Map<String, Any?> {
         val record = requireNotNull(journal[id])
         require(active() && record.session == session && record.process == process)
         if (!record.final) query(Target(session, process), listOf(id))
         return firstAnswer(id)
     }
-
-    fun recent(session: String, process: String) = journal.forTarget(session, process).takeLast(16).asReversed()
-        .map { it.result() + ("kind" to it.kind) }
 
     private fun query(t: Target, ids: List<String>) {
         if (closed || calls.size >= 64) return

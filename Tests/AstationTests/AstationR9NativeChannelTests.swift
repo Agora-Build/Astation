@@ -415,6 +415,8 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let held = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .hostNeedsUpdate(seq: 7, action: "group_archive"))
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(held, host: "host-a"), RemoteHostNeedsUpdate.message(host: "host-a"))
         XCTAssertEqual(AstationR9Connection.failureKind(held), .error)
+        XCTAssertEqual(AstationR9Connection.failureKind(waiting), .error)
+        XCTAssertEqual(AstationR9Connection.failureKind(busy), .busy)
     }
 
     /// A session op this build doesn't read is left out, and the channel stays open; anything else unreadable ends it.

@@ -1252,11 +1252,10 @@ class FramedPrompt {
 
 @immutable
 class ChatRequestStatus {
-  const ChatRequestStatus(this.id, this.status, this.detail, {this.kind});
+  const ChatRequestStatus(this.id, this.status, this.detail);
   final String id;
   final String status;
   final String? detail;
-  final String? kind;
 
   String get label => switch (status) {
     'pending' => 'Waiting for receipt',
@@ -1273,7 +1272,6 @@ class ChatRequestStatus {
         _string(json, 'requestId'),
         _string(json, 'status'),
         json['detail'] as String?,
-        kind: json['kind'] as String?,
       );
 }
 
@@ -1315,7 +1313,6 @@ class Conversation {
     required this.target,
     this.messages = const [],
     this.sending = const [],
-    this.requests = const [],
     this.loading = false,
     this.earlier = EarlierMessages.none,
     this.canRetryChat = false,
@@ -1333,7 +1330,6 @@ class Conversation {
   /// Messages on their way, oldest first. They keep a conversation
   /// listed while its host is away.
   final List<SendingMessage> sending;
-  final List<ChatRequestStatus> requests;
   final bool loading;
   final EarlierMessages earlier;
   final bool canRetryChat;
@@ -1368,11 +1364,6 @@ class Conversation {
         ?message.withoutNotes,
     ],
     sending: _list(json['sending'] ?? [], SendingMessage.fromJson, maximum: 64),
-    requests: _list(
-      json['requests'] ?? [],
-      ChatRequestStatus.fromJson,
-      maximum: 16,
-    ),
     loading: _bool(json, 'loading'),
     earlier: _enum(json, 'earlier', EarlierMessages.values),
     canRetryChat:

@@ -86,7 +86,8 @@ enum PhoneLock {
 final class PhoneAgentWorkspace {
   let owner: String
   let host: RemoteWorkHost
-  typealias OpenLink = (@escaping () -> Bool, @escaping (RemoteAgentChannel.Event) -> Void) async throws -> PhoneAgentLink
+  /// `quietly`: under the confirmation of the try before, without asking the owner again.
+  typealias OpenLink = (_ quietly: Bool, @escaping () -> Bool, @escaping (RemoteAgentChannel.Event) -> Void) async throws -> PhoneAgentLink
   private let deviceID: String
   private let membership: () throws -> MembershipLog
   private let openLink: OpenLink
@@ -117,6 +118,8 @@ final class PhoneAgentWorkspace {
   var workspacesListed: (([String: Any]) -> Void)?
   private var workspacesAsked = false
   private var closed = false
+  /// How often in a row the host answered `busy` in place of a welcome.
+  private var refusals = 0
   private(set) var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
@@ -200,7 +203,8 @@ final class PhoneAgentWorkspace {
     operation = Task { [weak self] in
       guard let self else { return }
       do {
-        let link = try await openLink({ [weak self] in self?.isCurrent == true }, { [weak self] event in self?.receive(event) })
+        if refusals > 0 { try await Task.sleep(for: .seconds(RemoteHostBusy.pause())) }
+        let link = try await openLink(refusals > 0, { [weak self] in self?.isCurrent == true }, { [weak self] event in self?.receive(event) })
         guard isCurrent else { link.disconnect(); return }
         relay = link
         try startSessionClientIfReady()
@@ -337,6 +341,11 @@ final class PhoneAgentWorkspace {
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break
     case .update(.membershipHead), .update(.fenced):
       fail("Access changed. Reconnect to check the signed device list.")
+    case .closed(let error) where welcome == nil && RemoteHostBusy.refused(error) && refusals + 1 < RemoteHostBusy.limit:
+      refusals += 1
+      relay?.disconnect()
+      relay = nil
+      connect()
     case .closed(let error):
       fail(RemoteHostRecoveryWait.message(for: error) ?? RemoteHostNeedsUpdate.message(for: error, host: host.atem_device_id)
         ?? (error as? RemoteRelayHandshakeError)?.localizedDescription ?? "The host disconnected.")
@@ -910,7 +919,7 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(id)
   }
 
-  func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
+  private func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
     let target = try checkedTarget(input)
     guard AtemSessionWire.uuid(requestID), let item = record(requestID), item.target == target else {
       throw RemoteChannelError.invalidInput
@@ -1065,9 +1074,6 @@ final class PhoneAgentWorkspace {
     result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
-    result["requests"] = client.activityRequests(selected).prefix(16).map { item in
-      self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }
-    }
     result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
     return (selected, result)

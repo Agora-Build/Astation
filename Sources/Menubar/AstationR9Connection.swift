@@ -94,15 +94,16 @@ final class AstationR9Connection {
         }
     }
 
-    /// `deviceCheck` remembers what the host's welcome says it reads (designs/groups §5.2).
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/groups §5.2). `quietly`: under the owner's
+    /// confirmation of the try before, without asking again.
     func start(identity: ClientIdentity, log: MembershipLog, signer: AstationChannelSigner,
-               deviceCheck: RemoteDeviceCheck? = nil) throws {
+               deviceCheck: RemoteDeviceCheck? = nil, quietly: Bool = false) throws {
         guard preparation == nil, channel == nil, !closed, current() else { throw RemoteChannelError.staleLink }
         membershipHead = log.head()
         membershipLog = log.snapshot()
         preparation = Task { [weak self] in
             do {
-                try await signer.prepare(isCurrent: { self?.current() == true && self?.closed == false },
+                try await signer.prepare(isCurrent: { self?.current() == true && self?.closed == false }, quietly: quietly,
                     stageChanged: { [weak self] stage in
                         guard let self, !closed, current() else { return }
                         authorizationChanged(stage)
@@ -115,7 +116,7 @@ final class AstationR9Connection {
                 channel = try router.open(hostID: context.device, identity: identity, log: log,
                     deviceCheck: deviceCheck,
                     sign: { [weak self] request in
-                        try await signer.sign(request, isCurrent: { self?.current() == true && self?.closed == false })
+                        try await signer.sign(request, isCurrent: { self?.current() == true && self?.closed == false }, quietly: quietly)
                     }, observe: { [weak self] event in self?.observe(event) })
             } catch {
                 guard let self, !closed, current() else { return }
@@ -373,6 +374,7 @@ final class AstationR9Connection {
     static func failureKind(_ error: Error?) -> AtemSessionClient.ChannelFailure {
         if let error = error as? AtemError, case .Refused(let code, _, _, _) = error, code == "unsupported_version" { return .unsupported }
         if error is RemoteOwnerAuthenticationError || error as? RemoteRecoveryError == .confirmationRequired { return .confirmation }
+        if RemoteHostBusy.refused(error) { return .busy }
         return .error
     }
 

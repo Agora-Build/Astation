@@ -78,12 +78,14 @@ final class AstationChannelSigner {
             confirm: { false }, sign: { try identity.signChannel($0, keyID: keyID, expectedPublicKey: expected, forUnlock: true) })
     }
 
-    func sign(_ request: SignRequest, isCurrent: () -> Bool) async throws -> Data {
-        try await routine.sign(request, isCurrent: isCurrent)
+    func sign(_ request: SignRequest, isCurrent: () -> Bool, quietly: Bool = false) async throws -> Data {
+        try await routine.sign(request, isCurrent: isCurrent, quietly: quietly)
     }
 
-    func prepare(isCurrent: () -> Bool, confirm: (() async -> Bool)? = nil,
+    /// `quietly`: only under a confirmation that is still live, and never asking.
+    func prepare(isCurrent: () -> Bool, quietly: Bool = false, confirm: (() async -> Bool)? = nil,
                  stageChanged: (PreparationStage) -> Void = { _ in }) async throws {
+        if quietly { return try await routine.prepare(isCurrent: isCurrent, quietly: true) }
         let expectedGeneration = generation
         if !foreground() {
             stageChanged(.waitingForForeground)

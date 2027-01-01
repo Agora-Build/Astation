@@ -155,7 +155,7 @@ final class RemoteHostLocksTests: XCTestCase {
         XCTAssertEqual(station.locks["dev-1"]?.statement, try bytes("the_off_switch"))
         XCTAssertEqual(asked, 0, "turning access off asks nothing")
         time += 1
-        try await locks.clear("dev-1", shown: locks.statement("dev-1"))
+        try await locks.clear("dev-1")
         XCTAssertEqual(station.locks["dev-1"]?.statement, try bytes("a_clearing_one"))
         time += 1
         try await locks.setAutomatic("dev-1", true) { asked += 1 }
@@ -290,7 +290,7 @@ final class RemoteHostLocksTests: XCTestCase {
         XCTAssertEqual(signed.map(\.confirmed), [false])
 
         station.locks["dev-1"] = try statement(3, auto: false, signer: "mgr-old")
-        try await locks.clear("dev-1", shown: locks.read("dev-1"))
+        try await locks.clear("dev-1")
         XCTAssertEqual(station.held("dev-1").map { [$0.locked, $0.auto] }, [false, false], "an approval signs the same flags again")
         XCTAssertEqual(signed.last?.confirmed, true)
 
@@ -312,7 +312,7 @@ final class RemoteHostLocksTests: XCTestCase {
         await locks.secondCopies(["dev-1"])
         XCTAssertEqual(station.stores, 1, "not again while it is locked")
 
-        try await locks.clear("dev-1", shown: locks.statement("dev-1"))
+        try await locks.clear("dev-1")
         await locks.secondCopies(["dev-1"])
         XCTAssertEqual(station.stores, 2, "presence from before the unlock doesn't lock it again")
         await locks.secondCopies([])
