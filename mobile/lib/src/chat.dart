@@ -33,6 +33,7 @@ import 'talk.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
+import 'working_face.dart';
 import 'workspace.dart';
 
 class ConversationPane extends StatefulWidget {
@@ -3545,15 +3546,8 @@ class _AgentWorking extends StatelessWidget {
         const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.5,
-                color: AppColors.live,
-              ),
-            ),
-            SizedBox(width: 8),
+            WorkingFace(),
+            SizedBox(width: 9),
             Text(
               'Working…',
               style: TextStyle(fontSize: 14, color: AppColors.muted),

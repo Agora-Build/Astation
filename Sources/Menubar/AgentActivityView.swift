@@ -166,6 +166,7 @@ struct AgentChatTimeline: View {
             // The first page shows as a whole, and may have one of these.
             if snapshot.loaded || snapshot.closed {
                 waiting(snapshot.loaded && snapshot.messages.isEmpty ? nil : Set(messages.compactMap(\.requestId)), snapshot)
+                if !snapshot.closed, Self.writing(client, target) { AgentWorkingLine() }
             }
             if let detail = snapshot.status?.detail {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
