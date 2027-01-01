@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     use crate::cluster::redis::test_support::{flush, test_url, REDIS_LOCK};
     use crate::cluster::ConnRef;
-    use crate::remote_api::talk::store::{Place, Voice};
+    use crate::remote_api::talk::store::Voice;
 
     #[tokio::test]
     #[ignore]
@@ -82,15 +82,15 @@ mod tests {
         flush().await;
         let conn = RedisConn::connect(&test_url()).await.unwrap();
         let store = RedisTalkStore::new(conn.clone());
-        let talk = |id: &str| Talk { id: id.into(), socket: ConnRef::new("c", "r"), place: None, until: chrono::Utc::now().timestamp() + 600 };
+        let talk = |id: &str| Talk { id: id.into(), socket: ConnRef::new("c", "r"), voice: None, until: chrono::Utc::now().timestamp() + 600 };
         let (first, second) = (talk("talk-1"), talk("talk-2"));
         assert_eq!(store.get("who").await.unwrap(), None);
         assert_eq!(store.replace("who", &first).await.unwrap(), None);
         assert_eq!(store.replace("who", &second).await.unwrap(), Some(first.clone()));
         assert!(!store.swap("who", &first, None).await.unwrap());
 
-        let voice = Voice { uid: 1203, hears: 1201, id: "voice".into(), token: Some("token".into()) };
-        let joined = Talk { place: Some(Place { app_id: "app".into(), channel: "room".into(), voices: vec![voice] }), ..second.clone() };
+        let voice = Voice { app_id: "app".into(), channel: "room".into(), uid: 1203, hears: 1201, guests: true, id: "voice".into(), token: Some("token".into()) };
+        let joined = Talk { voice: Some(voice), ..second.clone() };
         assert!(store.swap("who", &second, Some(&joined)).await.unwrap());
         assert_eq!(store.get("who").await.unwrap(), Some(joined.clone()));
         let left: i64 = conn.run(|mut c| async move { redis::cmd("TTL").arg(keys::talk("who")).query_async(&mut c).await }).await.unwrap();

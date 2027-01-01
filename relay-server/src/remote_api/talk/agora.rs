@@ -1,15 +1,14 @@
-//! Agora's live voices for a talk (Conversational AI Engine v2): each hears one
-//! person in a channel, asks the Station for each answer and speaks it. Its errors
-//! can quote what it was sent, so only their status and reason are logged.
+//! Agora's live voice for a talk (Conversational AI Engine v2): it hears one person
+//! in a channel, asks the Station for each answer and speaks it. Its errors can
+//! quote what it was sent, so only their status and reason are logged.
 use std::time::Duration;
 
 use atem_core::{build_rtc_token, Issue, RtcIdentity, RtcPrivileges, RtcTokenRequest, RtmLogin, TokenError};
-use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{room::Topic, store::{Place, Talk, Voice}};
+use super::{room::Topic, store::{Talk, Voice}};
 
 pub(super) const API: &str = "https://api.agora.io/api/conversational-ai-agent/v2/projects";
 /// The channel is random and only for one talk, so the two in it can be fixed.
@@ -109,7 +108,7 @@ impl Agora {
 
     /// Returns the ID of `voice`, which has none yet. It asks `address` for its
     /// answers, with `key`.
-    pub(super) async fn join(&self, talk: &Talk, place: &Place, voice: &Voice, topic: &Topic, names: &[String], address: &str, key: &str) -> Result<String, VoiceError> {
+    pub(super) async fn join(&self, talk: &Talk, voice: &Voice, topic: &Topic, names: &[String], address: &str, key: &str) -> Result<String, VoiceError> {
         let mut keywords = vec!["Astation", "Atem", "Claude", "Codex"];
         for name in names.iter().map(String::as_str) {
             if !name.is_empty() && !keywords.contains(&name) {
@@ -123,7 +122,7 @@ impl Agora {
             Some(_) => (format!("{}-{}", talk.id, &Uuid::new_v4().simple().to_string()[..8]), ROOM_IDLE),
         };
         let body = json!({"name": name, "properties": {
-            "channel": place.channel,
+            "channel": voice.channel,
             "token": token,
             "agent_rtc_uid": voice.uid.to_string(),
             "remote_rtc_uids": [voice.hears.to_string()],
@@ -135,32 +134,28 @@ impl Agora {
                 "model": "speech-2.8-turbo", "voice_setting": {"voice_id": "English_captivating_female1"}}},
             "parameters": {"data_channel": "datastream", "enable_error_message": true, "opt_out": true},
         }});
-        self.post(&place.app_id, &token, "join", &body).await?["agent_id"].as_str().map(str::to_owned).ok_or(VoiceError::Unavailable)
+        self.post(&voice.app_id, &token, "join", &body).await?["agent_id"].as_str().map(str::to_owned).ok_or(VoiceError::Unavailable)
     }
 
-    async fn ask(&self, talk: &Talk, voice: &Voice, what: &str, body: Value) -> Result<(), VoiceError> {
-        let Some(place) = &talk.place else { return Err(VoiceError::Gone) };
-        self.post(&place.app_id, &self.login(talk, voice), &format!("agents/{}/{what}", voice.id), &body).await.map(|_| ())
+    /// Nothing while there is no voice.
+    async fn ask(&self, talk: &Talk, what: &str, body: Value) -> Result<(), VoiceError> {
+        let Some(voice) = &talk.voice else { return Ok(()) };
+        self.post(&voice.app_id, &self.login(talk, voice), &format!("agents/{}/{what}", voice.id), &body).await.map(|_| ())
     }
 
-    pub(super) async fn update(&self, talk: &Talk, voice: &Voice, context: &str) -> Result<(), VoiceError> {
-        self.ask(talk, voice, "update", json!({"properties": {"llm": {"system_messages": system(context)}}})).await
+    pub(super) async fn update(&self, talk: &Talk, context: &str) -> Result<(), VoiceError> {
+        self.ask(talk, "update", json!({"properties": {"llm": {"system_messages": system(context)}}})).await
     }
 
     /// Something to answer that nobody said, after whatever is being said now.
-    pub(super) async fn think(&self, talk: &Talk, voice: &Voice, text: String) -> Result<(), VoiceError> {
-        self.ask(talk, voice, "think", json!({"text": text, "on_listening_action": "append",
+    pub(super) async fn think(&self, talk: &Talk, text: String) -> Result<(), VoiceError> {
+        self.ask(talk, "think", json!({"text": text, "on_listening_action": "append",
             "on_thinking_action": "append", "on_speaking_action": "append"})).await
     }
 
-    /// It stops speaking.
-    pub(super) async fn interrupt(&self, talk: &Talk, voice: &Voice) {
-        let _ = self.ask(talk, voice, "interrupt", Value::Null).await;
-    }
-
-    pub(super) async fn leave(&self, talk: &Talk, voices: &[Voice]) {
+    pub(super) async fn leave(&self, talk: &Talk) {
         // Not answered, it leaves by itself once whom it hears has left the channel.
-        join_all(voices.iter().map(|voice| self.ask(talk, voice, "leave", Value::Null))).await;
+        let _ = self.ask(talk, "leave", Value::Null).await;
     }
 }
 
@@ -206,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_app_and_the_voice_each_get_a_token_for_the_talk_and_a_minute_more() {
-        let talk = Talk { id: "talk-1".into(), socket: crate::cluster::ConnRef::new("c", "r"), place: None, until: chrono::Utc::now().timestamp() + 600 };
+        let talk = Talk { id: "talk-1".into(), socket: crate::cluster::ConnRef::new("c", "r"), voice: None, until: chrono::Utc::now().timestamp() + 600 };
         for (uid, services) in [(APP_UID, 1), (VOICE_UID, 2)] {
             let token = agora().token(&talk, uid);
             assert!(verify_token_signature(&token, CERTIFICATE).unwrap());

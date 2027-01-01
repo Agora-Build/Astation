@@ -39,7 +39,6 @@ struct Seen {
 pub(crate) struct Cloud {
     seen: Arc<Mutex<Seen>>,
     script: Arc<Mutex<Vec<String>>>,
-    /// By what is asked, for a `join` also with its uid.
     refusals: Arc<Mutex<HashMap<&'static str, (StatusCode, Value)>>>,
     go_on: Arc<tokio::sync::Notify>,
     agora: String,
@@ -60,7 +59,6 @@ impl Cloud {
             let agora = agora.clone();
             async move {
                 let body: Value = serde_json::from_str(&body).unwrap_or_default();
-                let uid = format!("{what} {}", body["properties"]["agent_rtc_uid"].as_str().unwrap_or_default());
                 let mut seen = agora.seen();
                 seen.agora.push((what.clone(), body));
                 seen.signed.push((app, headers["authorization"].to_str().unwrap().to_owned()));
@@ -68,7 +66,7 @@ impl Cloud {
                 let joined = seen.joined;
                 drop(seen);
                 let refusals = agora.refusals.lock().unwrap();
-                match refusals.get(what.split(' ').next().unwrap()).or(refusals.get(&*uid)) {
+                match refusals.get(what.split(' ').next().unwrap()) {
                     Some((status, body)) => (*status, Json(body.clone())),
                     None => (StatusCode::OK, Json(json!({"agent_id": if voice.is_empty() { format!("voice{joined}") } else { voice }}))),
                 }
@@ -414,7 +412,7 @@ async fn only_agoras_token_for_this_talk_gets_answers() {
     let cloud = Cloud::new(vec![says("Hi.")]).await;
     let talks = cloud.talks(Arc::new(InMemoryTalkStore::default()));
     let claims = |talk: &str, account: &str, until: i64| Claims {
-        talk: talk.into(), who: talks.who(account), until, language: "en-US".into(), person: None,
+        talk: talk.into(), who: talks.who(account), until, language: "en-US".into(), hears: None,
     };
     let foreign = Talks::new(talks.ai.clone(), talks.store.clone(), &cloud.agora, APP_ID.into(), "f".repeat(32), "https://station.test").unwrap();
     let old = talks.token(&claims("talk-1", "owner", now() - 1));
