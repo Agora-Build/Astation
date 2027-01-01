@@ -1,3 +1,5 @@
+import AgoraRtcKit
+import AgoraRtmKit
 import AtemClient
 import Flutter
 import UIKit
@@ -174,22 +176,80 @@ final class RunnerTests: XCTestCase {
     }
   }
 
-  private final class Voice: RemoteTalkVoice {
-    var received: (Data) -> Void = { _ in }
+  private final class Voice: RemoteSessionVoice, PhoneTalkPictures, PhoneScreens {
+    var received: (UInt32, Data) -> Void = { _, _ in }
     var failed: (String) -> Void = { _ in }
+    var passed: (UInt32, Bool) -> Void = { _, _ in }
+    var spoke: (Set<UInt32>) -> Void = { _ in }
+    var ownSpoke: (Bool) -> Void = { _ in }
+    var showed: (UInt32, Bool) -> Void = { _, _ in }
+    var lostMicrophone: ((String) -> Void)?
+    var hearsVoiceAI = true
+    private(set) var muted = false
+    let screen = UIView()
+    func watch(_ uids: Set<UInt32>) {}
+    func picture(of uid: UInt32) -> UIView? { uid == 1201 ? screen : nil }
+    var began: () -> Void = {}
+    var ended: () -> Void = {}
+    var refusal: Error?
+    private(set) var pictures: [String] = []
     private(set) var left = false
+    func move(to place: RemoteTalkReply.Started, hearing uids: Set<UInt32>) {}
+    func hear(_ uids: Set<UInt32>) {}
+    func renew(_ token: String) {}
     func join(_ started: RemoteTalkReply.Started) {}
-    func setMuted(_ muted: Bool) {}
+    func setMuted(_ muted: Bool) { self.muted = muted }
     func leave() { left = true }
+    func share() throws {
+      pictures.append("ask")
+      if let refusal { throw refusal }
+    }
+    func stopSharing() { pictures.append("stop") }
   }
 
   private final class Line: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     private(set) var stopped = false
-    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {}
+    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool, room: RemoteTalkRequest.Room?) {}
     private(set) var said: [RemoteTalkRequest] = []
-    func send(_ request: RemoteTalkRequest) { said.append(request) }
+    func send(_ request: RemoteTalkRequest) {
+      said.append(request)
+      if case .room(let room) = request { heard(.room(channel: room.channel, hears: room.hears)) }
+    }
     func stop() { stopped = true }
+  }
+
+  /// A room with Mina in it.
+  private final class Portal: AccountOIDCHTTP, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String] = []
+    var asked: [String] { lock.withLock { calls } }
+    private var ended = false
+    /// It has answered, and not only been asked.
+    var hasEnded: Bool { lock.withLock { ended } }
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
+      let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+      let hears = body["hears"] as? Int ?? 0
+      var call = request.url!.path.replacingOccurrences(of: "/api/v1/stoa/discussions", with: "")
+      if call == "/d1/voice" { call += " \(hears)" }
+      if let asks = body["asks"] as? Bool { call += " \(asks)" }
+      lock.withLock { calls.append(call) }
+      if call.hasSuffix("/end") {
+        try await Task.sleep(for: .milliseconds(200))
+        lock.withLock { ended = true }
+      }
+      let person: (Int, String, String) -> [String: Any] = { ["uid": $0, "name": $1, "role": $2] }
+      var answer: [String: Any] = switch call {
+      case "": ["id": "d1", "link": "https://agora.build/stoa/j/1", "linkOn": true]
+      case "/d1/voice \(hears)": ["epoch": 1, "appId": "room", "channel": "r-1",
+        "voice": ["uid": 1203, "hears": hears, "token": "t", "expiresAt": 9_000_000_000_000]]
+      case "/d1/people/1301": ["link": "https://agora.build/stoa/j/2"]
+      default: ["id": "d1", "lease": "l1", "epoch": 1, "appId": "room", "channel": "r-1", "linkOn": true, "guestToken": "g",
+        "me": ["uid": 1201, "token": "t", "expiresAt": 1], "people": [person(1201, "Lee", "owner"), person(1301, "Mina", "guest")]]
+      }
+      if call == "/d1/link" { answer = ["linkOn": false] }
+      return (try JSONSerialization.data(withJSONObject: answer), 200)
+    }
   }
 
   private final class Chat: RemoteTalkChat {
@@ -248,7 +308,7 @@ final class RunnerTests: XCTestCase {
       return chat(messenger, session)
     }
     talk.start(1, about: chat(messenger), agents: ["Portal", "Atem", "Vox"].map { ["target": target($0), "chat": $0, "about": "Claude on Genie"] },
-      voice: Voice(), link: line, language: "en")
+      voice: Voice(), pictures: Voice(), link: line, language: "en")
     line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
     XCTAssertEqual(talk.others.map(\.chat), ["Atem", "Vox"])
     XCTAssertFalse(talk.discusses(target("Atem")))
@@ -348,14 +408,20 @@ final class RunnerTests: XCTestCase {
   }
 
   /// Signed in, with a host and a discussion that began.
-  private func talking(_ messenger: Messenger = Messenger()) throws -> (bridge: MobileWorkspaceBridge, line: Line, voice: Voice) {
+  private func talking(_ messenger: Messenger = Messenger(), rooms: Portal? = nil) async throws
+    -> (bridge: MobileWorkspaceBridge, line: Line, voice: Voice) {
     let bridge = MobileWorkspaceBridge(messenger: messenger)
+    // Reading the saved sign-in would end a discussion.
+    _ = await messenger.call("readState")
     let login = try MobileAccountLogin(development: true)
     login.subject = "runner-tests"
     bridge.accountLogin = login
     bridge.agents = [workspace()]
     let line = Line(), voice = Voice()
-    bridge.discussion.start(1, about: chat(messenger), agents: [], voice: voice, link: line, language: "en")
+    bridge.discussion.start(1, about: chat(messenger), agents: [], voice: voice, pictures: voice, link: line, rooms: try rooms.map { portal in
+      let http = try RemoteRoomHTTP(origin: "https://agora.build", http: portal) { "access" }
+      return .init(voice: voice, portal: { http })
+    }, language: "en")
     line.heard(.started(.init(talk: "talk", appID: "app", channel: "talk", uid: 1, token: "token")))
     return (bridge, line, voice)
   }
@@ -366,8 +432,8 @@ final class RunnerTests: XCTestCase {
     await MainActor.run { PhoneLock.isLocked = { !UIApplication.shared.isProtectedDataAvailable } }
   }
 
-  func testADiscussionKeepsTheHostsConnectedWhileAstationIsAway() throws {
-    let (bridge, line, voice) = try talking()
+  func testADiscussionKeepsTheHostsConnectedWhileAstationIsAway() async throws {
+    let (bridge, line, voice) = try await talking()
     post(UIApplication.didEnterBackgroundNotification)
     XCTAssertTrue(bridge.discussion.isRunning)
     XCTAssertEqual(bridge.lingering, .invalid, "the 30 seconds haven't begun")
@@ -396,7 +462,7 @@ final class RunnerTests: XCTestCase {
 
   func testAChatsCommandNeedsItsHost() async throws {
     let messenger = Messenger()
-    let (bridge, _, _) = try talking(messenger)
+    let (bridge, _, _) = try await talking(messenger)
     // It is still connecting.
     XCTAssertFalse(bridge.agents[0].online)
     for host in ["genie", "studio"] {
@@ -407,8 +473,8 @@ final class RunnerTests: XCTestCase {
   }
 
   /// A sixth host closes another one.
-  func testTheDiscussionsHostStaysUntilItsEnd() throws {
-    let (bridge, _, _) = try talking()
+  func testTheDiscussionsHostStaysUntilItsEnd() async throws {
+    let (bridge, _, _) = try await talking()
     XCTAssertFalse(bridge.agents[0].hasOpenChat, "another chat was opened, or none is")
     XCTAssertTrue(bridge.discussion.isAbout(host: genie.atem_device_id))
     XCTAssertFalse(bridge.discussion.isAbout(host: "studio"))
@@ -416,8 +482,8 @@ final class RunnerTests: XCTestCase {
     XCTAssertFalse(bridge.discussion.isAbout(host: genie.atem_device_id))
   }
 
-  func testWithoutADiscussionTheHostsGoAsBefore() throws {
-    let (bridge, _, _) = try talking()
+  func testWithoutADiscussionTheHostsGoAsBefore() async throws {
+    let (bridge, _, _) = try await talking()
     bridge.discussion.end()
     XCTAssertEqual(bridge.lingering, .invalid, "Astation is in front")
     post(UIApplication.didEnterBackgroundNotification)
@@ -430,7 +496,7 @@ final class RunnerTests: XCTestCase {
 
   func testSigningOutEndsADiscussionInTheBackground() async throws {
     let messenger = Messenger()
-    let (bridge, line, voice) = try talking(messenger)
+    let (bridge, line, voice) = try await talking(messenger)
     post(UIApplication.didEnterBackgroundNotification)
     _ = await messenger.call("signOut")
     XCTAssertFalse(bridge.discussion.isRunning)
@@ -439,12 +505,136 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(bridge.lingering, .invalid)
   }
 
+  func testTheOthersAreToldBeforeASignOut() async throws {
+    let messenger = Messenger(), portal = Portal()
+    let (bridge, line, voice) = try await talking(messenger, rooms: portal)
+    func until(_ asked: String) async throws {
+      for _ in 0..<400 where portal.asked.last != asked { try await Task.sleep(for: .milliseconds(5)) }
+      XCTAssertEqual(portal.asked.last, asked)
+    }
+    _ = await messenger.call("addTalkPeople")
+    try await until("/d1/voice 1201")
+    XCTAssertEqual(portal.asked, ["", "/d1/enter", "/d1/voice 1201"])
+    try await Task.sleep(for: .milliseconds(50))
+    _ = await messenger.call("hearInTalk", ["person": 1301])
+    try await until("/d1/voice 1301")
+    _ = await messenger.call("hearInTalk", ["person": NSNull()])
+    try await until("/d1/voice 1201")
+    _ = await messenger.call("refuseTalkWish", ["person": 1301])
+    try await until("/d1/people/1301 false")
+    _ = await messenger.call("takeOutOfTalk", ["person": 1301])
+    try await until("/d1/people/1301")
+    _ = await messenger.call("turnTalkLinkOff")
+    try await until("/d1/link")
+    _ = await messenger.call("bringVoiceAIBack")
+    XCTAssertFalse(line.stopped || voice.left)
+
+    // Flutter ends it first.
+    _ = await messenger.call("endTalk")
+    XCTAssertFalse(portal.hasEnded)
+    _ = await messenger.call("signOut")
+    XCTAssertTrue(portal.hasEnded, "the sign-out waits for it")
+    XCTAssertFalse(bridge.discussion.isRunning)
+    XCTAssertTrue(line.stopped && voice.left)
+  }
+
+  func testTheScreenIsSharedInARoomUntilStop() async throws {
+    let messenger = Messenger(), portal = Portal()
+    let (bridge, _, voice) = try await talking(messenger, rooms: portal)
+    var said: [String: Any] = [:]
+    _ = bridge.discussion.onListen(withArguments: nil) { said = $0 as? [String: Any] ?? [:] }
+    func expect(_ sharing: Bool, _ trouble: String? = nil, line: UInt = #line) async throws {
+      try await Task.sleep(for: .milliseconds(120))
+      XCTAssertEqual(said["sharing"] as? Bool, sharing, line: line)
+      XCTAssertEqual(said["screenTrouble"] as? String, trouble, line: line)
+    }
+    _ = await messenger.call("shareTalkScreen")
+    XCTAssertEqual(voice.pictures, [], "nobody could see it")
+    _ = await messenger.call("addTalkPeople")
+    for _ in 0..<400 where said["inRoom"] as? Bool != true { try await Task.sleep(for: .milliseconds(5)) }
+
+    _ = await messenger.call("shareTalkScreen")
+    try await expect(false)
+    XCTAssertEqual(voice.pictures, ["ask"], "iOS asks first")
+    voice.began()
+    try await expect(true)
+    _ = await messenger.call("shareTalkScreen")
+    XCTAssertEqual(voice.pictures, ["ask"])
+    _ = await messenger.call("stopTalkScreen")
+    try await expect(false)
+    XCTAssertEqual(voice.pictures, ["ask", "stop"])
+
+    voice.refusal = CocoaError(.featureUnsupported)
+    _ = await messenger.call("shareTalkScreen")
+    try await expect(false, "Astation couldn’t share your screen. Try again.")
+    voice.refusal = nil
+    _ = await messenger.call("shareTalkScreen")
+    voice.began()
+    try await expect(true)
+    voice.ended()
+    try await expect(false, "The others don’t see your screen any more.")
+    XCTAssertEqual(voice.pictures, ["ask", "stop", "ask", "ask"], "iOS stopped it")
+
+    _ = await messenger.call("shareTalkScreen")
+    voice.began()
+    bridge.discussion.end()
+    XCTAssertEqual(voice.pictures.last, "stop")
+    XCTAssertEqual(said["state"] as? String, "over")
+    XCTAssertEqual(said["sharing"] as? Bool, false)
+  }
+
+  func testASessionOfTheUsersOwnAndOneOfSomebodyElse() async throws {
+    let messenger = Messenger(), bridge = MobileWorkspaceBridge(messenger: messenger), portal = Portal()
+    var said: [String: Any] = [:], voice = Voice()
+    _ = bridge.meeting.onListen(withArguments: nil) { said = $0 as? [String: Any] ?? [:] }
+    func until(_ what: String, line: UInt = #line, _ met: () -> Bool) async throws {
+      for _ in 0..<400 where !met() { try await Task.sleep(for: .milliseconds(5)) }
+      XCTAssertTrue(met(), "\(what): \(said) \(portal.asked)", line: line)
+    }
+    let refusal = await messenger.call("findSession") as? FlutterError
+    XCTAssertEqual([refusal?.code, refusal?.message], ["session_refused", "Sign in to Agora.Build again."])
+
+    bridge.meeting.start(1, .new, muted: true, portal: try RemoteRoomHTTP(origin: "https://agora.build", http: portal) { "t" }, voice: voice)
+    try await until("in") { said["state"] as? String == "on" }
+    XCTAssertEqual(portal.asked, ["", "/d1/enter"])
+    XCTAssertEqual((said["people"] as? [[String: Any]])?.map { $0["name"] as? String }, ["Mina"])
+    XCTAssertTrue(voice.muted && said["id"] as? Int == 1)
+    _ = await messenger.call("muteSession", ["id": 1, "muted": false])
+    XCTAssertFalse(voice.muted)
+    _ = await messenger.call("endSession", ["id": 2])
+    _ = await messenger.call("shareSessionScreen", ["id": 1])
+    XCTAssertEqual(voice.pictures, ["ask"])
+    voice.began()
+    try await until("shared") { said["sharing"] as? Bool == true }
+    _ = await messenger.call("takeOutOfSession", ["id": 1, "person": 1301])
+    try await until("taken out") { portal.asked.contains("/d1/people/1301") }
+    XCTAssertEqual(PhoneScreenViews(bridge.meeting.picture).create(withFrame: .zero, viewIdentifier: 1, arguments: 1201).view().subviews, [voice.screen])
+    _ = await messenger.call("signOut")
+    XCTAssertEqual(portal.asked.last, "/d1/end")
+    XCTAssertEqual([said["state"], said["why"]] as? [String], ["over", ""])
+    XCTAssertEqual(voice.pictures.last, "stop")
+    XCTAssertNil(bridge.meeting.picture(of: 1201))
+
+    voice = Voice()
+    bridge.meeting.start(2, .link("q8ZtV4mKx7bN2", name: "Lee"), muted: false, portal: try RemoteRoomHTTP(guestAt: "https://agora.build", http: portal), voice: voice)
+    try await until("in") { said["guest"] as? Bool == true && said["state"] as? String == "on" }
+    _ = await messenger.call("askInSession", ["id": 2, "asks": true])
+    try await until("asked") { portal.asked.last == "/d1/people/1201 true" }
+    _ = await messenger.call("shareSessionScreen", ["id": 2])
+    XCTAssertEqual(voice.pictures, [], "only who started it")
+    _ = await messenger.call("signOut")
+    XCTAssertFalse(voice.left, "it has nothing to do with the account")
+    _ = await messenger.call("endSession", ["id": 2])
+    try await until("left") { portal.asked.last == "/d1/leave" }
+    XCTAssertTrue(voice.left)
+  }
+
   func testADiscussionStartsOnlyInFront() async throws {
     let messenger = Messenger()
-    let (bridge, line, _) = try talking(messenger)
+    let (bridge, line, _) = try await talking(messenger)
     bridge.discussion.end()
     // One that hasn't begun yet can't listen from behind another app.
-    bridge.discussion.start(2, about: chat(messenger), agents: [], voice: Voice(), link: line, language: "en")
+    bridge.discussion.start(2, about: chat(messenger), agents: [], voice: Voice(), pictures: Voice(), link: line, language: "en")
     XCTAssertTrue(bridge.discussion.isRunning)
     post(UIApplication.didEnterBackgroundNotification)
     XCTAssertFalse(bridge.discussion.isRunning)
@@ -1078,3 +1268,100 @@ final class PhoneCommandsTests: XCTestCase {
   }
 }
 #endif
+
+/// Voice and Signaling share Agora's aosl. Neither logs in or joins here.
+@MainActor
+final class SignalingLibraryTests: XCTestCase {
+  private final class Voice: NSObject, AgoraRtcEngineDelegate {}
+  private final class Line: NSObject, AgoraRtmClientDelegate {}
+
+  func testBothLibrariesAreUpAtOnceAndGoInEitherOrder() throws {
+    let app = "f1e2d3c4b5a698701122334455667788", delegate = Voice(), listener = Line()
+    for voiceFirst in [true, false] {
+      let voice = AgoraRtcEngineConfig()
+      voice.appId = app
+      XCTAssertEqual(AgoraRtcEngineKit.sharedEngine(with: voice, delegate: delegate).enableLocalAudio(false), 0)
+      let config = AgoraRtmClientConfig(appId: app, userId: "1201")
+      config.useStringUserId = false
+      let encryption = AgoraRtmEncryptionConfig()
+      (encryption.encryptionMode, encryption.encryptionKey, encryption.encryptionSalt) = (.AES256GCM, "a key", Data(repeating: 7, count: 32))
+      config.encryptionConfig = encryption
+      let line = try AgoraRtmClientKit(config, delegate: listener)
+      if voiceFirst { AgoraRtcEngineKit.destroy() }
+      // It answers "already released" the first time too.
+      _ = line.destroy()
+      if !voiceFirst { AgoraRtcEngineKit.destroy() }
+    }
+  }
+}
+
+/// The line of a shared canvas, without Agora.
+@MainActor
+final class PhoneCanvasLineTests: XCTestCase {
+  private final class Wire: CanvasWire {
+    var heard: (UInt32, Data) -> Void = { _, _ in }, isIn: () -> Void = {}, failed: () -> Void = {}, refused: (Bool) -> Void = { _ in }
+    private(set) var place: RemoteRoomLive?
+    private(set) var did: [String] = []
+    func join(_ place: RemoteRoomLive) { self.place = place; did.append("join") }
+    func renew(_ token: String) { did.append("renew \(token)") }
+    func send(_ message: Data) { did.append("send \(String(decoding: message, as: UTF8.self))") }
+    func leave() { did.append("leave") }
+  }
+  private final class Flutter: NSObject, FlutterBinaryMessenger {
+    private(set) var told: [FlutterMethodCall] = []
+    private var handler: FlutterBinaryMessageHandler?
+    func send(onChannel channel: String, message: Data?) { send(onChannel: channel, message: message, binaryReply: nil) }
+    func send(onChannel channel: String, message: Data?, binaryReply callback: FlutterBinaryReply? = nil) {
+      told.append(FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(message!))
+    }
+    func setMessageHandlerOnChannel(_ channel: String, binaryMessageHandler handler: FlutterBinaryMessageHandler? = nil) -> FlutterBinaryMessengerConnection {
+      self.handler = handler
+      return 0
+    }
+    func cleanUpConnection(_ connection: FlutterBinaryMessengerConnection) {}
+    func call(_ method: String, _ arguments: [String: Any]) {
+      handler?(FlutterStandardMethodCodec.sharedInstance().encode(FlutterMethodCall(methodName: method, arguments: arguments))) { _ in }
+    }
+  }
+
+  func testItCarriesWhatFlutterSaysAndBack() throws {
+    let flutter = Flutter()
+    var wires: [Wire] = []
+    let line = PhoneCanvasLine(flutter) { wires.append(Wire()); return wires.last! }
+    let place: [String: Any] = ["appId": "app", "uid": 1301, "channel": "c1", "key": "k", "token": "t"]
+    flutter.call("join", place.merging(["id": 4]) { $1 })
+    XCTAssertEqual(wires[0].place, .init(appID: "app", uid: 1301, channel: "c1", key: "k", token: "t", keeper: nil, owners: []))
+    flutter.call("renew", ["id": 4, "token": "t2"])
+    flutter.call("send", ["id": 4, "message": FlutterStandardTypedData(bytes: Data("hi".utf8))])
+    flutter.call("send", ["id": 3, "message": FlutterStandardTypedData(bytes: Data("old".utf8))])
+    // In another channel it stays the same line.
+    flutter.call("join", place.merging(["id": 4, "channel": "c2"]) { $1 })
+    XCTAssertEqual(wires.count, 1)
+    XCTAssertEqual(wires[0].did, ["join", "renew t2", "send hi", "join"])
+    wires[0].isIn()
+    wires[0].heard(1201, Data("yes".utf8))
+    wires[0].failed()
+    wires[0].refused(true)
+    XCTAssertEqual(flutter.told.map(\.method), ["isIn", "heard", "failed", "refused"])
+    let told = flutter.told.compactMap { $0.arguments as? [String: Any] }
+    XCTAssertEqual(told.map { $0["id"] as? Int }, [4, 4, 4, 4])
+    XCTAssertEqual(told[1]["uid"] as? Int, 1201)
+    XCTAssertEqual((told[1]["message"] as? FlutterStandardTypedData)?.data, Data("yes".utf8))
+    XCTAssertEqual(told[3]["refused"] as? Bool, true)
+    // A new one takes the place of one that wasn't left.
+    flutter.call("join", place.merging(["id": 5]) { $1 })
+    XCTAssertEqual(wires[0].did.last, "leave")
+    flutter.call("leave", ["id": 5])
+    XCTAssertEqual(wires[1].did, ["join", "leave"])
+    withExtendedLifetime(line) {}
+  }
+
+  func testTheContractsEncryption() throws {
+    let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", sealed = "e1.AQIDBAUGBwgJCgsMfsg1pc6u0vU1zABlbWrpXtLhWs6Gi9/nvI0exbE="
+    let sync = Data(#"{"op":"sync"}"#.utf8)
+    XCTAssertEqual(SignalingWire.seal(sync, with: key, nonce: try .init(data: Data(1...12))), sealed)
+    XCTAssertEqual(SignalingWire.open(sealed, with: key), sync)
+    XCTAssertEqual(SignalingWire.seal(sync, with: key).flatMap { SignalingWire.open($0, with: key) }, sync)
+    XCTAssertNil(SignalingWire.open(sealed.replacingOccurrences(of: "fsg1", with: "fsg2"), with: key))
+  }
+}

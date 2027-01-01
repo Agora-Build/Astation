@@ -479,6 +479,9 @@ class AstationHubManager: ObservableObject {
     }
     var controlReviewsDidChange: (@MainActor (ControlReviewNotice) -> Void)?
     var controlReviewNotificationsEnabled: (@MainActor () -> Bool)?
+    /// Ended before the session goes, so that the Portal still hears of it.
+    weak var discussion: ChatTalk?
+    weak var session: OpenSession?
     /// Awaited before sign-out or an account switch clears the session, while presence can still be ended.
     var accountWillClear: (@MainActor () async -> Void)?
     /// Runs once Agora.Build has given the projects: after start, and after each refresh.
@@ -556,6 +559,18 @@ class AstationHubManager: ObservableObject {
     @MainActor func offersTalk() async throws -> Bool { try await stationAI().offersTalk() }
 
     @MainActor func talkLink() throws -> RemoteTalkLink { RemoteTalkSocket(station: try stationAI()) }
+
+    /// The Portal's rooms, for a discussion with other people.
+    @MainActor func talkRooms() throws -> RemoteRoomHTTP {
+        guard !needsAccountSignIn, let settings = portalSettings, let auth = portalAuth else { throw AccountLoginError.signInRequired }
+        return try RemoteRoomHTTP(origin: settings.portalURL, http: portalAPI.http) { try await auth.accessToken() }
+    }
+
+    /// For a guest, who needs no account.
+    @MainActor func sessionPortal() throws -> RemoteRoomHTTP {
+        guard let settings = portalSettings else { throw AccountLoginError.configuration }
+        return try RemoteRoomHTTP(guestAt: settings.portalURL, http: portalAPI.http)
+    }
 
     @MainActor private func stationAI() throws -> RemoteRecoveryHTTP {
         guard !needsAccountSignIn, let owner = signedInAccount else { throw AccountLoginError.signInRequired }
@@ -1952,6 +1967,9 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func clearAccountSessions() async throws -> UUID {
+        await discussion?.finish(within: .seconds(3))
+        // A guest needs no account.
+        if session?.isGuest != true { await session?.finish(within: .seconds(3)) }
         await accountWillClear?()
         accountGeneration = UUID()
         stationRouteAccountDuringTransition = nil

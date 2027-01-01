@@ -852,6 +852,10 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('chats-new')));
     await tester.pumpAndSettle();
+    expect(find.text('New Session'), findsOneWidget);
+    expect(find.text('Join Session…'), findsOneWidget);
+    await tester.tap(find.text('New Agent'));
+    await tester.pumpAndSettle();
     expect(find.byWidgetPredicate((w) => w is PopupMenuItem), findsNothing);
     expect(find.text('Pick up where you left off.'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());

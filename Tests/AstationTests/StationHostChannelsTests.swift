@@ -1036,7 +1036,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let controller = try await discussing(f, made), canvas = controller.canvas, agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         defer { controller.close() }
         canvas.press(.box)
-        guard case .start(_, _, _, _, _, false)? = made.link.sent.first else { return XCTFail("it is closed") }
+        guard case .start(_, _, _, _, _, false, _)? = made.link.sent.first else { return XCTFail("it is closed") }
         func change(_ id: String, _ x: Int) -> RemoteTalkJSON {
             .fields(["do": .text("add"), "kind": .text("box"), "id": .text(id), "x": .number(Double(x)), "y": .number(100), "w": .number(100), "h": .number(80)])
         }

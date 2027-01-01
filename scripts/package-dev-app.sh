@@ -114,7 +114,8 @@ cp "$repo_dir/Config/Info.plist" "$app_bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$app_bundle/Contents/Info.plist"
 python3 "$repo_dir/scripts/stamp-app-build.py" "$app_bundle/Contents/Info.plist"
 if [[ "$bundle_id" != build.agora.astation && "$sandboxed" == 1 ]]; then
-    /usr/libexec/PlistBuddy -c 'Add :AstationIsolatedTestManager bool true' "$app_bundle/Contents/Info.plist"
+    # A session's link opens Astation, not this one.
+    /usr/libexec/PlistBuddy -c 'Add :AstationIsolatedTestManager bool true' -c 'Delete :CFBundleURLTypes' "$app_bundle/Contents/Info.plist"
 fi
 if [[ -n "$profile" ]]; then
     cp "$profile" "$app_bundle/Contents/embedded.provisionprofile"

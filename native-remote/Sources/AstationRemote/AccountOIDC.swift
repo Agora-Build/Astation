@@ -242,9 +242,10 @@ private extension AccountOIDCConfiguration {
 }
 
 extension AccountOIDCConfiguration {
-    static let portalScopes = ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates"]
+    static let portalScopes = ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates", "stoa:rooms"]
 
-    /// The Portal's part of the one sign-in, on the Mac and on phones: integrations, and Agora projects and certificates.
+    /// The Portal's part of the one sign-in, on the Mac and on phones: integrations, Agora projects and certificates, and
+    /// the rooms of a discussion.
     public static func portal(issuer: String, clientID: String, resource: String) throws -> Self {
         try Self(issuer: issuer, clientID: clientID, resource: resource, requiredScope: portalScopes[0],
                  additionalScopes: Array(portalScopes.dropFirst()))
@@ -269,6 +270,18 @@ public struct AccountRequestNotSent: Error, Equatable, Sendable {
 /// A refresh that failed before its one-use credential could reach Auth. The credential is still good.
 private struct AccountRefreshUnspent: Error {
     let error: Error
+}
+
+/// Runs `restore` again every few seconds until the account service answers: the saved sign-in may still hold. False when it isn't
+/// `wanted` any more.
+@MainActor
+public func onceReached(every pause: Duration = .seconds(3), wanted: () -> Bool, free: () -> Bool, restore: () async throws -> Void) async throws -> Bool {
+    while true {
+        try await Task.sleep(for: pause)
+        guard wanted() else { return false }
+        guard free() else { continue }
+        do { try await restore(); return true } catch AccountLoginError.unavailable {}
+    }
 }
 
 private final class AccountNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

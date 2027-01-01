@@ -874,8 +874,8 @@ enum AnywayResult { done, setAside, notPossible }
 /// What the voice AI hears of a chat before its messages.
 typedef TalkAbout = ({String agent, String chat, String repo, String host});
 
-/// What the owner said in an earlier discussion, and what the voice AI said
-/// until they spoke again.
+/// What the owner and the guests said in an earlier discussion, and what the
+/// voice AI said until one of them spoke again.
 typedef TalkRound = ({String user, String voice});
 
 /// An agent a discussion can be about: Atem, "Claude on Genie".
@@ -883,6 +883,7 @@ typedef TalkAgent = ({AgentTarget target, String chat, String about});
 
 enum TalkPhase { starting, on, over }
 
+/// `talking`: people without the voice AI.
 enum TalkActivity {
   starting,
   listening,
@@ -891,12 +892,15 @@ enum TalkActivity {
   asking,
   confirming,
   muted,
+  talking,
   ending,
 }
 
 enum TalkEntryKind {
   user,
+  guest,
   voice,
+  invite,
   asked,
   news,
   trouble,
@@ -905,10 +909,68 @@ enum TalkEntryKind {
 
   /// Whether the voice AI may read a chat.
   allow,
+
+  /// A guest wants the voice AI to hear them.
+  wish,
   switched,
 }
 
 enum TalkCardState { open, sending, sent, failed }
+
+/// Among other people it can go, and they stay.
+enum TalkVoiceAI { here, coming, gone }
+
+/// Somebody who came with the link.
+typedef TalkGuest = ({int id, String name});
+
+/// Where the canvas of a session is: a channel of Agora's Signaling, and this
+/// phone's login there.
+@immutable
+class CanvasPlace {
+  const CanvasPlace({
+    required this.appId,
+    required this.uid,
+    required this.channel,
+    required this.key,
+    required this.token,
+    required this.keeper,
+    required this.owners,
+  });
+  final String appId;
+  final int uid;
+  final String channel;
+
+  /// The messages are encrypted with it.
+  final String key;
+  final String token;
+
+  /// The owner's device that keeps the canvas, null while none is in.
+  final int? keeper;
+
+  /// Everybody else is a guest.
+  final Set<int> owners;
+
+  factory CanvasPlace.fromJson(Map<String, Object?> json) => CanvasPlace(
+    appId: _string(json, 'appId'),
+    uid: _integer(json, 'uid'),
+    channel: _string(json, 'channel'),
+    key: _string(json, 'key'),
+    token: _string(json, 'token', maximum: 8192),
+    keeper: json['keeper'] as int?,
+    owners: {...(json['owners']! as List).cast<int>()},
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is CanvasPlace &&
+      (other.appId, other.uid, other.channel, other.key, other.token) ==
+          (appId, uid, channel, key, token) &&
+      other.keeper == keeper &&
+      setEquals(other.owners, owners);
+
+  @override
+  int get hashCode => Object.hash(channel, uid, token, keeper);
+}
 
 /// What the voice AI draws on the canvas: how many changes, and how many didn't
 /// fit.
@@ -922,7 +984,11 @@ class TalkEntry {
     this.id,
     this.kind,
     this.text, {
+    this.name = '',
+    this.person,
+    this.link,
     this.card,
+    this.note,
     this.problem,
     this.hasCanvas = false,
     this.drawing,
@@ -934,8 +1000,17 @@ class TalkEntry {
   final TalkEntryKind kind;
   final String text;
 
-  /// Only of a card, with why it can't be sent or wasn't.
+  /// Whose words of a guest's these are, or whose wish, with their ID then.
+  final String name;
+  final int? person;
+
+  /// Of an invite, null while it is made.
+  final String? link;
+
+  /// Only of a card, with who asked for it among other people, and with why
+  /// it can't be sent or wasn't.
   final TalkCardState? card;
+  final String? note;
   final String? problem;
 
   /// The canvas goes along with the card's message.
@@ -960,12 +1035,20 @@ class TalkEntry {
       switch (kind) {
         TalkEntryKind.drawing ||
         TalkEntryKind.allow ||
-        TalkEntryKind.switched => '',
+        TalkEntryKind.wish ||
+        TalkEntryKind.switched ||
+        TalkEntryKind.invite => '',
         _ => _string(json, 'text', empty: true, maximum: 1000000),
       },
+      name: kind == TalkEntryKind.guest || kind == TalkEntryKind.wish
+          ? _string(json, 'name')
+          : '',
+      person: json['person'] as int?,
+      link: json['link'] as String?,
       card: kind == TalkEntryKind.card
           ? _enum(json, 'state', TalkCardState.values)
           : null,
+      note: json['note'] as String?,
       problem: json['problem'] as String?,
       hasCanvas: json['canvas'] == true,
       drawing: kind == TalkEntryKind.drawing
@@ -986,6 +1069,7 @@ class TalkEntry {
     'id': id,
     'kind': kind.name,
     if (text.isNotEmpty) 'text': text,
+    if (name.isNotEmpty) 'name': name,
     if (card case final card?) 'state': card.name,
     if (hasCanvas) 'canvas': true,
     if (drawing case final drawing?) ...{
@@ -1007,6 +1091,17 @@ class TalkState {
     this.activity = TalkActivity.listening,
     this.why = '',
     this.muted = false,
+    this.people = const [],
+    this.inRoom = false,
+    this.voiceAI = TalkVoiceAI.here,
+    this.voiceAIWhy = '',
+    this.hears,
+    this.isChanging = false,
+    this.sharesScreen = false,
+    this.screenTrouble,
+    this.canvas,
+    this.startsCanvas = false,
+    this.canvasTrouble,
     this.startedAt,
     this.knownUpTo,
     this.entries = const [],
@@ -1023,16 +1118,41 @@ class TalkState {
   /// Why it is over, empty when the owner ended it.
   final String why;
   final bool muted;
+
+  /// The other people. [inRoom] says whether any could come.
+  final List<TalkGuest> people;
+  final bool inRoom;
+
+  /// With why it is gone.
+  final TalkVoiceAI voiceAI;
+  final String voiceAIWhy;
+
+  /// The guest whom it hears, or [isChanging] to. Null is the owner.
+  final int? hears;
+  final bool isChanging;
+
+  /// The others see it. Else why they don't any more.
+  final bool sharesScreen;
+  final String? screenTrouble;
+
+  /// Where everybody draws on the chat's canvas. Else whether they soon do, or
+  /// why they can't.
+  final CanvasPlace? canvas;
+  final bool startsCanvas;
+  final String? canvasTrouble;
   final DateTime? startedAt;
 
   /// The time of the first chat's newest message that the voice AI knows.
   final DateTime? knownUpTo;
   final List<TalkEntry> entries;
 
-  /// The cards that need the owner: a message to send, or a chat to allow.
+  /// The cards that need the owner: a message to send, a chat to allow, or a
+  /// guest's wish.
   Set<int> get waiting => {
     for (final entry in entries)
-      if (entry.kind == TalkEntryKind.allow || entry.card == TalkCardState.open)
+      if (entry.kind == TalkEntryKind.allow ||
+          entry.kind == TalkEntryKind.wish ||
+          entry.card == TalkCardState.open)
         entry.id,
   };
 
@@ -1043,18 +1163,226 @@ class TalkState {
   /// How many rounds of earlier discussions the voice AI knows.
   final int remembers;
 
-  factory TalkState.fromJson(Map<String, Object?> json) => TalkState(
+  factory TalkState.fromJson(Map<String, Object?> json) {
+    final canvas = json['canvas'] == null
+        ? const <String, Object?>{}
+        : _object(json['canvas']);
+    return TalkState(
+      id: _integer(json, 'id'),
+      phase: _enum(json, 'state', TalkPhase.values),
+      activity: _enum(json, 'activity', TalkActivity.values),
+      why: json['why'] as String? ?? '',
+      muted: _bool(json, 'muted'),
+      people: _list(
+        json['people'],
+        (person) => (id: _integer(person, 'id'), name: _string(person, 'name')),
+        maximum: 100,
+      ),
+      inRoom: _bool(json, 'inRoom'),
+      voiceAI: _enum(json, 'voiceAI', TalkVoiceAI.values),
+      voiceAIWhy: json['voiceAIWhy'] as String? ?? '',
+      hears: json['hears'] as int?,
+      isChanging: json['changing'] == true,
+      sharesScreen: _bool(json, 'sharing'),
+      screenTrouble: json['screenTrouble'] as String?,
+      canvas: canvas['state'] == 'together'
+          ? CanvasPlace.fromJson(_object(canvas['place']))
+          : null,
+      startsCanvas: canvas['state'] == 'starting',
+      canvasTrouble: canvas['why'] as String?,
+      startedAt: _moment(json, 'startedAt'),
+      knownUpTo: _moment(json, 'knownUpTo'),
+      entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
+      target: AgentTarget.fromJson(_object(json['target'])),
+      firstAgent: _string(json, 'firstAgent'),
+      remembers: json['remembers'] as int? ?? 0,
+    );
+  }
+}
+
+/// The account's open session, wherever it was started, and how many are in it.
+typedef FoundSession = ({String session, bool voiceAI, int people});
+
+/// The way into a session: a new one, the account's open one, or somebody
+/// else's with the secret part of its link.
+@immutable
+class SessionDoor {
+  const SessionDoor.start() : fields = ('new', '', '');
+  const SessionDoor.open(String session) : fields = ('open', session, '');
+  const SessionDoor.join(String token, String name)
+    : fields = ('link', token, name);
+  final (String, String, String) fields;
+
+  Map<String, Object?> toJson() => {
+    fields.$1: fields.$2,
+    if (fields.$3.isNotEmpty) 'name': fields.$3,
+  };
+  @override
+  bool operator ==(Object other) =>
+      other is SessionDoor && other.fields == fields;
+  @override
+  int get hashCode => fields.hashCode;
+}
+
+/// What the user does in a session, for the phone's native side.
+@immutable
+class SessionAct {
+  const SessionAct._(this.method, [this.fields = const {}]);
+  SessionAct.mute(bool muted) : this._('muteSession', {'muted': muted});
+
+  /// To be heard by the voice AI, or not any more.
+  SessionAct.ask(bool asks) : this._('askInSession', {'asks': asks});
+  SessionAct.takeOut(int person)
+    : this._('takeOutOfSession', {'person': person});
+  static const end = SessionAct._('endSession');
+
+  /// Only this phone. The others go on.
+  static const leave = SessionAct._('leaveSession');
+  static const addPeople = SessionAct._('addSessionPeople');
+  static const turnLinkOff = SessionAct._('turnSessionLinkOff');
+  static const shareScreen = SessionAct._('shareSessionScreen');
+  static const stopScreen = SessionAct._('stopSessionScreen');
+  final String method;
+  final Map<String, Object?> fields;
+}
+
+/// Somebody else in a session. A guest has a [place], for a colour of their
+/// own: no two who are there have the same.
+typedef SessionPerson = ({int id, String name, bool isOwner, int place});
+
+enum SessionPhase { starting, on, over }
+
+enum SessionSpeaker { me, person, voiceAI }
+
+/// What was said, as the voice AI wrote it down.
+typedef SessionWords = ({int id, SessionSpeaker by, String name, String text});
+
+/// A session as the phone's native side has it.
+@immutable
+class SessionState {
+  const SessionState({
+    required this.id,
+    required this.phase,
+    this.why = '',
+    this.isLost = false,
+    this.isGuest = false,
+    this.hasVoiceAI = false,
+    this.muted = false,
+    this.session = '',
+    this.me = 0,
+    this.owner,
+    this.place,
+    this.people = const [],
+    this.speaking = const {},
+    this.answering = false,
+    this.hears,
+    this.asks = false,
+    this.wasRefused = false,
+    this.link,
+    this.screen,
+    this.words = const [],
+    this.canvas,
+    this.sharesScreen = false,
+    this.screenTrouble,
+    this.trouble,
+  });
+
+  /// The number it was started with.
+  final int id;
+  final SessionPhase phase;
+
+  /// Why it is over, empty when the user ended it. When it [isLost], only this
+  /// phone is out.
+  final String why;
+  final bool isLost;
+
+  /// It is somebody else's.
+  final bool isGuest;
+  final bool hasVoiceAI;
+  final bool muted;
+
+  /// Empty until this phone is in.
+  final String session;
+  final int me;
+
+  /// Whose it is, null for themselves.
+  final String? owner;
+
+  /// This phone's own, as a guest.
+  final int? place;
+
+  /// Everybody but this phone.
+  final List<SessionPerson> people;
+
+  /// Of them and [me]. The voice AI speaks while it is [answering].
+  final Set<int> speaking;
+  final bool answering;
+
+  /// Whom the voice AI hears, null while it isn't there. This guest [asks] to
+  /// be, or the owner said "Not Now".
+  final int? hears;
+  final bool asks, wasRefused;
+
+  /// Null while nobody new can join, or nobody asked for one here.
+  final String? link;
+
+  /// Whose screen can be seen.
+  final int? screen;
+  final List<SessionWords> words;
+  final CanvasPlace? canvas;
+
+  /// The others see this phone's. Else why they don't any more.
+  final bool sharesScreen;
+  final String? screenTrouble;
+
+  /// What went wrong last, while it goes on.
+  final String? trouble;
+
+  factory SessionState.fromJson(Map<String, Object?> json) => SessionState(
     id: _integer(json, 'id'),
-    phase: _enum(json, 'state', TalkPhase.values),
-    activity: _enum(json, 'activity', TalkActivity.values),
+    phase: _enum(json, 'state', SessionPhase.values),
     why: json['why'] as String? ?? '',
+    isLost: json['lost'] == true,
+    isGuest: _bool(json, 'guest'),
+    hasVoiceAI: _bool(json, 'voiceAI'),
     muted: _bool(json, 'muted'),
-    startedAt: _moment(json, 'startedAt'),
-    knownUpTo: _moment(json, 'knownUpTo'),
-    entries: _list(json['entries'], TalkEntry.fromJson, maximum: 100000),
-    target: AgentTarget.fromJson(_object(json['target'])),
-    firstAgent: _string(json, 'firstAgent'),
-    remembers: json['remembers'] as int? ?? 0,
+    session: json['session'] as String? ?? '',
+    me: json['me'] as int? ?? 0,
+    owner: json['owner'] as String?,
+    place: json['place'] as int?,
+    people: _list(
+      json['people'],
+      (person) => (
+        id: _integer(person, 'id'),
+        name: _string(person, 'name'),
+        isOwner: _bool(person, 'owner'),
+        place: _integer(person, 'place'),
+      ),
+      maximum: 100,
+    ),
+    speaking: {...(json['speaking']! as List).cast<int>()},
+    answering: _bool(json, 'answering'),
+    hears: json['hears'] as int?,
+    asks: json['asks'] == true,
+    wasRefused: json['notNow'] == true,
+    link: json['link'] as String?,
+    screen: json['screen'] as int?,
+    words: _list(
+      json['words'],
+      (words) => (
+        id: _integer(words, 'id'),
+        by: _enum(words, 'by', SessionSpeaker.values),
+        name: words['name'] as String? ?? '',
+        text: _string(words, 'text', maximum: 1000000),
+      ),
+      maximum: 1000,
+    ),
+    canvas: json['canvas'] == null
+        ? null
+        : CanvasPlace.fromJson(_object(json['canvas'])),
+    sharesScreen: _bool(json, 'sharing'),
+    screenTrouble: json['screenTrouble'] as String?,
+    trouble: json['trouble'] as String?,
   );
 }
 

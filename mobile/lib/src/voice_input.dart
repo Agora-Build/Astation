@@ -78,7 +78,7 @@ class VoiceInput extends ChangeNotifier {
     // The owner may have left the app while the speech model came.
     if (listeningIn != null ||
         !_controller.foreground ||
-        _controller.talk.running.value) {
+        _controller.isTalking) {
       return;
     }
     final run = ++_run;

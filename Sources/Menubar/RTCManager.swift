@@ -2,6 +2,7 @@ import Foundation
 #if os(macOS)
 import AppKit
 import CoreGraphics
+import CoreMedia
 #endif
 import CStationCore
 
@@ -28,6 +29,24 @@ struct ScreenShareSource {
     let id: Int64
     let isPrimary: Bool
     let rectPixels: CGRect
+}
+
+/// Whether somebody speaks into the microphone, from 48 kHz samples.
+struct SpeakingMeter {
+    /// Of 32,767: quieter is the room.
+    static let loud = 700.0
+    private var sum = 0.0, count = 0, isSpeaking = false
+
+    /// Something new, about three times a second.
+    mutating func add(_ samples: [Int16]) -> Bool? {
+        for sample in samples { sum += Double(sample) * Double(sample) }
+        count += samples.count
+        guard count >= 14_400 else { return nil }
+        let now = (sum / Double(count)).squareRoot() > Self.loud
+        (sum, count) = (0, 0)
+        defer { isSpeaking = now }
+        return now == isSpeaking ? nil : now
+    }
 }
 
 // MARK: - RTC Manager
@@ -76,6 +95,17 @@ class RTCManager {
     /// Called with what a user sends over the channel's data stream.
     var onStreamMessage: ((_ uid: UInt32, _ data: Data) -> Void)?
 
+    /// Of the others, everybody who speaks now. After `reportSpeaking`.
+    var onSpeaking: ((_ uids: Set<UInt32>) -> Void)?
+    /// The microphone hears somebody, or not any more.
+    var onOwnSpeaking: ((Bool) -> Void)?
+    /// This user's picture has come on, or has gone.
+    var onUserPicture: ((_ uid: UInt32, _ isOn: Bool) -> Void)?
+    /// What is shared, on the capture's queue.
+    var onScreenPicture: ((CMSampleBuffer) -> Void)?
+    /// On the microphone's queue.
+    private var ownVoice = SpeakingMeter()
+
     /// The app has one engine at a time: whoever has it meanwhile gives it back now.
     var willInitialize: (() -> Void)?
 
@@ -95,6 +125,7 @@ class RTCManager {
                 guard let engine = self.engine else { return }
                 let result = samples.withUnsafeBufferPointer { astation_rtc_push_microphone_audio(engine, $0.baseAddress!, Int32($0.count)) }
                 if result != 0 { throw AudioCaptureError.message("RTC microphone publishing failed (\(result)).") }
+                if let isSpeaking = self.ownVoice.add(samples) { DispatchQueue.main.async { [weak self] in self?.onOwnSpeaking?(isSpeaking) } }
             }
         }
         microphonePublisher.onError = { [weak self] error in
@@ -204,6 +235,18 @@ class RTCManager {
                 DispatchQueue.main.async { mgr.onStreamMessage?(uid, copy) }
             }
 
+            callbacks.on_speaking = { uids, count, ctx in
+                guard let ctx else { return }
+                let mgr = Unmanaged<RTCManager>.fromOpaque(ctx).takeUnretainedValue()
+                let copy = Set(UnsafeBufferPointer(start: uids, count: Int(count)))
+                DispatchQueue.main.async { mgr.onSpeaking?(copy) }
+            }
+            callbacks.on_user_picture = { uid, isOn, ctx in
+                guard let ctx else { return }
+                let mgr = Unmanaged<RTCManager>.fromOpaque(ctx).takeUnretainedValue()
+                DispatchQueue.main.async { mgr.onUserPicture?(uid, isOn != 0) }
+            }
+
             return astation_rtc_create(config, callbacks, ctx)
         }
 
@@ -237,6 +280,32 @@ class RTCManager {
         guard let engine else { return }
         let result = token.withCString { astation_rtc_renew_token(engine, $0) }
         if result != 0 { onError?(Int(result), "Agora token renewal failed.") }
+    }
+
+    /// Nobody but these, for a channel where strangers could be. The first time before it joins.
+    func hearOnly(_ uids: Set<UInt32>) {
+        guard let engine else { return }
+        let result = Array(uids).withUnsafeBufferPointer { astation_rtc_hear_only(engine, $0.baseAddress, Int32($0.count)) }
+        if result != 0 { Log.error("[RTCManager] Choosing whom to hear failed: \(result)") }
+    }
+
+    func reportSpeaking() {
+        if let engine, astation_rtc_report_speaking(engine) != 0 { Log.error("[RTCManager] Nobody will say who speaks") }
+    }
+
+    /// Pictures only from these.
+    func seeOnly(_ uids: Set<UInt32>) {
+        guard let engine else { return }
+        let result = Array(uids).withUnsafeBufferPointer { astation_rtc_see_only(engine, $0.baseAddress, Int32($0.count)) }
+        if result != 0 { Log.error("[RTCManager] Choosing whose picture to see failed: \(result)") }
+    }
+
+    /// Once this user is in the channel.
+    @MainActor
+    func show(_ uid: UInt32, in view: NSView?) {
+        guard let engine else { return }
+        let result = astation_rtc_show_user(engine, uid, view.map { Unmanaged.passUnretained($0).toOpaque() })
+        if result != 0 { Log.error("[RTCManager] Showing a picture failed: \(result)") }
     }
 
     /// Join an RTC channel with the given token, channel name, and uid.
@@ -321,7 +390,7 @@ class RTCManager {
     // MARK: - Screen Share
 #if os(macOS)
     @MainActor
-    private func ensureScreenSharePermission() -> Bool {
+    static func mayCaptureScreen() -> Bool {
         if CGPreflightScreenCaptureAccess() {
             return true
         }
@@ -371,20 +440,43 @@ class RTCManager {
             return false
         }
         guard screenCapture == nil else { return _isScreenSharing }
-        guard ensureScreenSharePermission() else { return false }
+        guard Self.mayCaptureScreen() else { return false }
         guard displayId <= Int64(UInt32.max) else {
             onError?(-1, "Invalid display ID.")
             return false
         }
         let displayID = displayId > 0 ? CGDirectDisplayID(displayId) : CGMainDisplayID()
-        let capture = ScreenShareCapture(engine: engine)
+        do {
+            return try await publish(options, on: engine, stopped: { [weak self] error in
+                self?.onError?(-1, "Screen capture stopped: \(error.localizedDescription)")
+            }) { try await $0.start(displayID: displayID, region: regionPixels, options: options, configurePublication: $1) }
+        } catch {
+            onError?(-1, "Screen sharing failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// For a discussion, which asked for the permission before and says itself what went wrong. Without the computer's sound.
+    /// Nothing outside a channel.
+    @MainActor
+    func shareScreen(_ place: TalkScreen.Place, stopped: @escaping () -> Void) async throws {
+        guard let engine, _isInChannel else { return }
+        stopScreenShare()
+        let options = ScreenShareOptions(captureAudio: false, frameRate: 30)
+        _ = try await publish(options, on: engine, stopped: { _ in stopped() }) { try await $0.start(place, options: options, configurePublication: $1) }
+    }
+
+    @MainActor
+    private func publish(_ options: ScreenShareOptions, on engine: OpaquePointer, stopped: @escaping (Error) -> Void,
+                         start: (ScreenShareCapture, (ScreenCaptureLayout) throws -> Void) async throws -> Void) async throws -> Bool {
+        let capture = ScreenShareCapture(engine: engine, shown: onScreenPicture)
         screenCapture = capture
         capture.onStop = { [weak self] error in
             self?.stopScreenShare()
-            self?.onError?(-1, "Screen capture stopped: \(error.localizedDescription)")
+            stopped(error)
         }
         do {
-            try await capture.start(displayID: displayID, region: regionPixels, options: options) { layout in
+            try await start(capture) { layout in
                 let result = astation_rtc_start_external_screen_share(
                     engine, Int32(layout.width), Int32(layout.height), Int32(options.frameRate),
                     options.captureAudio ? 1 : 0
@@ -396,11 +488,9 @@ class RTCManager {
             return true
         } catch {
             // A cancelled start must not tear down a newer capture or a replacement engine.
-            if screenCapture === capture {
-                stopScreenShare()
-                onError?(-1, "Screen sharing failed: \(error.localizedDescription)")
-            }
-            return false
+            guard screenCapture === capture else { return false }
+            stopScreenShare()
+            throw error
         }
     }
 

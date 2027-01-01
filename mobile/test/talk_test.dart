@@ -638,7 +638,10 @@ void main() {
         .state<ScrollableState>(
           find
               .descendant(
-                of: find.byType(BottomSheet),
+                of: find.descendant(
+                  of: find.byType(BottomSheet),
+                  matching: find.byType(CustomScrollView),
+                ),
                 matching: find.byType(Scrollable),
               )
               .first,
@@ -670,6 +673,465 @@ void main() {
     gateway.tell(entries: [...talked, card(TalkCardState.open)]);
     await pump(tester);
     expect(scroll.extentAfter, 0);
+    // The link comes into sight like a card.
+    await tester.drag(find.byType(BottomSheet), const Offset(0, 120));
+    await pump(tester);
+    expect(scroll.extentAfter, greaterThan(50));
+    gateway.tell(
+      entries: [
+        ...talked,
+        card(TalkCardState.open),
+        const TalkEntry(9, TalkEntryKind.invite, ''),
+      ],
+    );
+    await pump(tester);
+    expect(scroll.extentAfter, 0);
+    await close(tester, gateway);
+  });
+
+  testWidgets('people are added with a link', (tester) async {
+    final gateway = await open(tester);
+    Future<void> tell(List<TalkEntry> entries) async {
+      gateway.tell(entries: entries, inRoom: true);
+      await pump(tester);
+    }
+
+    await tester.tap(wave);
+    await tester.pumpAndSettle();
+    final add = find.byTooltip('Add people');
+    expect(add, findsNothing);
+    await tester.tap(allow);
+    await pump(tester);
+    // Not before it has begun.
+    await tester.tap(add);
+    expect(gateway.talkCalls, isEmpty);
+    gateway.tell();
+    await pump(tester);
+    await tester.tap(add);
+    expect(gateway.talkCalls, ['add people']);
+
+    await tell([...talked, const TalkEntry(8, TalkEntryKind.invite, '')]);
+    expect(find.text('Making a link…'), findsOneWidget);
+    // It stands beside the names now, and over the link.
+    expect(add, findsNothing);
+    expect(find.text('Add people'), findsNWidgets(2));
+    for (final button in ['Copy Link', 'Share…', 'Turn link off']) {
+      await tester.tap(find.text(button));
+    }
+    expect(gateway.talkCalls, ['add people']);
+    expect(
+      find.textContaining(
+        'It hears one person at a time, and you choose whom. They can’t send '
+        'anything to Claude.',
+      ),
+      findsOneWidget,
+    );
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    await tell([
+      ...talked,
+      const TalkEntry(8, TalkEntryKind.invite, '', link: link),
+    ]);
+    expect(find.text(link), findsOneWidget);
+    await tester.tap(find.text('Copy Link'));
+    await pump(tester);
+    expect(copied, link);
+    expect(find.text('Copied'), findsOneWidget);
+    // Another link isn't copied yet.
+    await tell([
+      ...talked,
+      const TalkEntry(8, TalkEntryKind.invite, '', link: '${link}2'),
+    ]);
+    expect(find.text('Copy Link'), findsOneWidget);
+    await tester.tap(find.text('Share…'));
+    expect(gateway.shared, ['${link}2']);
+    await tester.tap(find.text('Turn link off'));
+    expect(gateway.talkCalls, ['add people', 'link off']);
+    await tell([
+      ...talked,
+      const TalkEntry(
+        9,
+        TalkEntryKind.news,
+        'The link is off. Nobody new can join.',
+      ),
+    ]);
+    expect(find.text('Copy Link'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('with others there it says who they are and who asked', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    gateway.tell(people: const [mina, tom], entries: together);
+    await pump(tester);
+    expect(find.text('You'), findsOneWidget);
+    expect(find.text('Mina and Tom joined'), findsOneWidget);
+    // Beside the names on top, over their words.
+    expect(find.text('Mina'), findsNWidgets(2));
+    expect(find.text('Voice AI'), findsNWidgets(2));
+    expect(find.text('Send this to Claude?'), findsOneWidget);
+    expect(
+      find.text('Tom asked for it. Only you can send it.'),
+      findsOneWidget,
+    );
+    expect(find.text('Say “send it”'), findsNothing);
+    await makeSmall(tester);
+    expect(find.text('Waiting for you'), findsOneWidget);
+    final said = together.sublist(0, 5);
+    gateway.tell(people: const [mina, tom], entries: said);
+    await pump(tester);
+    expect(find.text('With 2 others'), findsOneWidget);
+    gateway.tell(people: const [tom], entries: said);
+    await pump(tester);
+    expect(find.text('With 1 other'), findsOneWidget);
+    gateway.tell(inRoom: true, entries: said);
+    await pump(tester);
+    expect(find.text('Discussion'), findsOneWidget);
+    // Its end says why, in the bar and in the panel.
+    const why = 'The connection to the discussion was lost.';
+    gateway.tell(phase: TalkPhase.over, why: why, entries: together);
+    await pump(tester);
+    expect(find.text('The discussion ended'), findsOneWidget);
+    await tester.tap(find.byTooltip('Make it large'));
+    await pump(tester);
+    expect(find.text(why), findsOneWidget);
+    expect(find.text('Add people'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('who comes and goes doesn’t show a hidden one, a card does', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    gateway.tell(people: const [mina]);
+    await pump(tester);
+    await sweepDown(tester);
+    for (final (people, news) in const [
+      ([mina, tom], 'Tom joined'),
+      ([tom], 'Mina left'),
+    ]) {
+      gateway.tell(
+        people: people,
+        entries: [...talked, TalkEntry(8, TalkEntryKind.news, news)],
+      );
+      await pump(tester);
+      expect(bar, findsNothing);
+    }
+    // Tom's question waits for the owner's tap.
+    gateway.tell(people: const [tom], entries: together);
+    await pump(tester);
+    expect(bar, findsOneWidget);
+    expect(find.text('Waiting for you'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the owner chooses whom the voice AI hears', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    Future<void> tell({
+      List<TalkGuest> people = const [mina, tom],
+      int? hears,
+      bool changing = false,
+      TalkVoiceAI voiceAI = TalkVoiceAI.here,
+    }) async {
+      gateway.tell(
+        people: people,
+        inRoom: true,
+        hears: hears,
+        isChanging: changing,
+        voiceAI: voiceAI,
+      );
+      await pump(tester);
+    }
+
+    Future<void> choose(String name, String what) async {
+      await tester.tap(find.byTooltip('$name: more'));
+      await pump(tester);
+      await tester.tap(find.text(what).last);
+      await pump(tester);
+    }
+
+    final back = find.text('Talk to It Myself');
+    final wave = find.descendant(
+      of: find.byType(PersonName),
+      matching: find.byIcon(Icons.graphic_eq_rounded),
+    );
+    await tell();
+    expect(find.text('The voice AI hears you.'), findsOneWidget);
+    expect(back, findsNothing);
+    expect(wave, findsNothing);
+    await choose('Mina', 'Let the Voice AI Hear Mina');
+    expect(gateway.talkCalls, ['hear ${mina.id}']);
+
+    await tell(hears: mina.id, changing: true);
+    expect(find.text('The voice AI is changing to Mina…'), findsOneWidget);
+    await tell(hears: mina.id);
+    expect(find.text('The voice AI hears Mina.'), findsOneWidget);
+    expect(wave, findsOneWidget);
+    await tester.tap(back);
+    await choose('Mina', 'Talk to It Myself');
+    await choose('Tom', 'Let the Voice AI Hear Tom');
+    await choose('Tom', 'Take Tom Out');
+    expect(gateway.talkCalls.sublist(1), [
+      'hear me',
+      'hear me',
+      'hear ${tom.id}',
+      'take out ${tom.id}',
+    ]);
+    await tell(changing: true);
+    expect(find.text('The voice AI is changing to you…'), findsOneWidget);
+    expect(back, findsNothing);
+
+    // Nothing of it without others, nor without the voice AI.
+    await tell(people: const []);
+    expect(find.textContaining('The voice AI hears'), findsNothing);
+    await tell(voiceAI: TalkVoiceAI.gone);
+    expect(find.textContaining('The voice AI hears'), findsNothing);
+    await tester.tap(find.byTooltip('Mina: more'));
+    await pump(tester);
+    expect(find.text('Let the Voice AI Hear Mina'), findsNothing);
+    expect(find.text('Take Mina Out'), findsOneWidget);
+    // The menu goes with the panel.
+    talkOf(tester).shrink();
+    await pump(tester);
+    expect(find.text('Take Mina Out'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a guest asks for the voice AI, and the owner decides', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    void tell(List<TalkEntry> more, {int? hears}) => gateway.tell(
+      people: const [mina, tom],
+      hears: hears,
+      entries: [...talked, ...more],
+    );
+    tell([]);
+    await pump(tester);
+    await sweepDown(tester);
+    expect(bar, findsNothing);
+    final wishes = [
+      for (final (id, guest) in const [(8, mina), (9, tom)])
+        TalkEntry(
+          id,
+          TalkEntryKind.wish,
+          '',
+          name: guest.name,
+          person: guest.id,
+        ),
+    ];
+    tell(wishes);
+    await pump(tester);
+    expect(bar, findsOneWidget, reason: 'it needs the owner');
+    await tester.tap(find.byTooltip('Make it large'));
+    await pump(tester);
+    for (final name in ['Mina', 'Tom']) {
+      expect(find.text('$name wants to talk to the voice AI'), findsOneWidget);
+      expect(
+        find.text(
+          'It then hears $name and not you, until $name is done or you talk to '
+          'it yourself. Only you can send something to Claude.',
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(find.text('Not Now').last);
+    await tester.ensureVisible(find.text('Allow').first);
+    await pump(tester);
+    await tester.tap(find.text('Allow').first);
+    expect(gateway.talkCalls, ['not now ${tom.id}', 'hear ${mina.id}']);
+    tell(wishes.sublist(1), hears: mina.id);
+    await pump(tester);
+    expect(
+      find.textContaining('It then hears Tom and not Mina, until'),
+      findsOneWidget,
+    );
+    // They cancelled it.
+    tell([]);
+    await pump(tester);
+    expect(find.text('Allow'), findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a guest’s wish leaves the card in place that is written in', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    final entries = [
+      for (var id = 10; id < 30; id++)
+        TalkEntry(id, TalkEntryKind.voice, 'Line $id'),
+      card(TalkCardState.open),
+      for (var id = 30; id < 40; id++)
+        TalkEntry(id, TalkEntryKind.voice, 'Line $id'),
+    ];
+    gateway.tell(people: const [mina], entries: entries);
+    await pump(tester);
+    await tester.ensureVisible(find.text('Edit'));
+    await pump(tester);
+    await tester.tap(find.text('Edit'));
+    await pump(tester);
+    final place = tester.getCenter(field);
+    gateway.tell(
+      people: const [mina],
+      entries: [
+        ...entries,
+        TalkEntry(40, TalkEntryKind.wish, '', name: 'Mina', person: mina.id),
+      ],
+    );
+    await pump(tester);
+    expect(tester.getCenter(field), place);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the voice AI can go and come back', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    const why = 'The voice AI left after 30 minutes.';
+    void tell(TalkVoiceAI voiceAI, [String why = '']) => gateway.tell(
+      activity: voiceAI == TalkVoiceAI.here
+          ? TalkActivity.listening
+          : TalkActivity.talking,
+      people: const [tom],
+      voiceAI: voiceAI,
+      voiceAIWhy: why,
+    );
+    tell(TalkVoiceAI.gone, why);
+    await pump(tester);
+    expect(find.text(why), findsOneWidget);
+    expect(find.text('Talking'), findsOneWidget);
+    await tester.tap(find.text('Bring it back'));
+    expect(gateway.talkCalls, ['bring back']);
+    tell(TalkVoiceAI.coming);
+    await pump(tester);
+    expect(find.text('The voice AI is coming back…'), findsOneWidget);
+    expect(find.text('Bring it back'), findsNothing);
+    tell(TalkVoiceAI.here);
+    await pump(tester);
+    expect(find.text('The voice AI is coming back…'), findsNothing);
+    expect(find.text('Listening'), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the screen is shared after a question, until Stop', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    final share = find.byTooltip('Share your screen');
+    expect(share, findsNothing, reason: 'nobody could see it');
+    Future<void> tell({bool shares = false, String? trouble}) async {
+      gateway.tell(
+        people: const [mina, tom],
+        sharesScreen: shares,
+        screenTrouble: trouble,
+        startedAt: DateTime.now().subtract(const Duration(seconds: 83)),
+      );
+      await pump(tester);
+    }
+
+    await tell();
+    for (final answer in ['Cancel', 'Share Screen']) {
+      expect(gateway.talkCalls, isEmpty);
+      await tester.tap(share);
+      await pump(tester);
+      expect(find.text('Share your whole screen?'), findsOneWidget);
+      expect(find.textContaining('also notifications'), findsOneWidget);
+      await tester.tap(find.text(answer));
+      await pump(tester);
+      expect(find.text('Share your whole screen?'), findsNothing);
+    }
+    expect(gateway.talkCalls, ['share screen']);
+
+    const seen = 'The others see your screen';
+    expect(find.text(seen), findsNothing, reason: 'the system asks too');
+    double shade() => tester
+        .widget<Opacity>(
+          find.descendant(of: share, matching: find.byType(Opacity)),
+        )
+        .opacity;
+    expect(shade(), 1);
+    await tell(shares: true);
+    expect(find.text(seen), findsOneWidget);
+    expect(shade(), lessThan(.5));
+    await tester.tap(share, warnIfMissed: false);
+    await pump(tester);
+    expect(find.text('Share your whole screen?'), findsNothing);
+    await tester.tap(find.byTooltip('Make it small'));
+    await pump(tester);
+    expect(find.textContaining('Sharing your screen · 1:2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Make it large'));
+    await pump(tester);
+    await tester.tap(find.text('Stop'));
+    expect(gateway.talkCalls, ['share screen', 'stop screen']);
+
+    const trouble = 'The others don’t see your screen any more.';
+    await tell(trouble: trouble);
+    expect(find.text(seen), findsNothing);
+    expect(find.text(trouble).hitTestable(), findsOneWidget);
+    await close(tester, gateway);
+  });
+
+  testWidgets('a shared screen has its sign, always', (tester) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    Future<void> tell({required bool shares}) async {
+      gateway.tell(people: const [mina, tom], sharesScreen: shares);
+      await pump(tester);
+    }
+
+    // The system's question was answered after the panel was pulled down.
+    await tell(shares: false);
+    await sweepDown(tester);
+    expect(bar, findsNothing);
+    await tell(shares: true);
+    expect(bar, findsOneWidget);
+    expect(find.byTooltip('Hide'), findsNothing);
+    // Pulled down, it leaves the bar.
+    await tester.tap(find.byTooltip('Make it large'));
+    await pump(tester);
+    expect(bar, findsNothing);
+    await sweepDown(tester);
+    expect(bar, findsOneWidget);
+    expect(find.textContaining('Sharing your screen'), findsOneWidget);
+
+    await tell(shares: false);
+    expect(bar, findsOneWidget);
+    expect(find.textContaining('Sharing your screen'), findsNothing);
+    await tester.tap(find.byTooltip('Hide'));
+    await pump(tester);
+    expect(bar, findsNothing);
+    await close(tester, gateway);
+  });
+
+  testWidgets('the question for the screen goes with the discussion', (
+    tester,
+  ) async {
+    final gateway = await open(tester);
+    await start(tester, gateway);
+    gateway.tell(people: const [mina, tom]);
+    await pump(tester);
+    await tester.tap(find.byTooltip('Share your screen'));
+    await pump(tester);
+    gateway.tell(phase: TalkPhase.over);
+    await tester.pumpAndSettle();
+    expect(find.text('Share your whole screen?'), findsNothing);
+    expect(title, findsNothing);
+    expect(wave, findsOneWidget, reason: 'the chat stays');
     await close(tester, gateway);
   });
 
@@ -1079,6 +1541,62 @@ void main() {
     await close(tester, gateway);
   });
 
+  for (final size in const [
+    Size(320, 568),
+    Size(360, 640),
+    Size(390, 844),
+    Size(667, 375),
+  ]) {
+    testWidgets('Stop and End are in sight once the screen is shared at '
+        '${size.width.round()}×${size.height.round()}', (tester) async {
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final gateway = await open(tester);
+      await start(tester, gateway);
+      tester.view.physicalSize = size;
+      const long = (id: 1, name: 'Somebody with quite a long name');
+      final words = [
+        for (var id = 1; id < 20; id++)
+          TalkEntry(id, TalkEntryKind.voice, 'Line $id, which is a long one.'),
+      ];
+      for (final text in [1.0, 1.3, 1.4, 1.6, 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = text;
+        for (final isHere in [true, false]) {
+          for (final shares in [false, true]) {
+            gateway.tell(
+              people: const [long, mina],
+              hears: isHere ? long.id : null,
+              voiceAI: isHere ? TalkVoiceAI.here : TalkVoiceAI.gone,
+              voiceAIWhy: isHere ? '' : 'The voice AI left after 30 minutes.',
+              sharesScreen: shares,
+              entries: words,
+            );
+            await pump(tester);
+            await tester.pump(const Duration(seconds: 1));
+            expect(tester.takeException(), isNull, reason: '×$text');
+            final end = find.byTooltip('End').hitTestable();
+            expect(tester.getRect(end).bottom, lessThanOrEqualTo(size.height));
+            if (shares) {
+              expect(find.text('Stop').hitTestable(), findsOneWidget);
+            } else {
+              // The owner reads further up.
+              await tester.drag(
+                find
+                    .ancestor(
+                      of: find.textContaining('Line ').first,
+                      matching: find.byType(Scrollable),
+                    )
+                    .first,
+                const Offset(0, 3000),
+              );
+              await pump(tester);
+            }
+          }
+        }
+      }
+      await close(tester, gateway);
+    });
+  }
+
   for (final dark in [false, true]) {
     for (final (size, text, keyboard) in const [
       (Size(320, 568), 1.0, 0.0),
@@ -1113,6 +1631,46 @@ void main() {
           gateway.tell(activity: TalkActivity.asking);
           await pump(tester);
           expect(tester.takeException(), isNull);
+          void crowd(List<TalkEntry> entries) => gateway.tell(
+            people: [
+              mina,
+              for (var id = 1; id < 7; id++)
+                (id: id, name: 'Somebody with quite a long name $id'),
+            ],
+            voiceAI: TalkVoiceAI.gone,
+            voiceAIWhy: 'The voice AI left after 30 minutes.',
+            entries: entries,
+          );
+          crowd([...together, const TalkEntry(9, TalkEntryKind.invite, '')]);
+          await pump(tester);
+          expect(tester.takeException(), isNull);
+          const long = (id: 1, name: 'Somebody with quite a long name');
+          for (final changing in [true, false]) {
+            gateway.tell(
+              people: const [long, mina],
+              hears: long.id,
+              isChanging: changing,
+              entries: [
+                TalkEntry(
+                  8,
+                  TalkEntryKind.wish,
+                  '',
+                  name: long.name,
+                  person: long.id,
+                ),
+              ],
+            );
+            await pump(tester);
+            expect(tester.takeException(), isNull);
+          }
+          await tester.ensureVisible(find.byTooltip('${long.name}: more'));
+          await pump(tester);
+          await tester.tap(find.byTooltip('${long.name}: more'));
+          await pump(tester);
+          expect(tester.takeException(), isNull);
+          await tester.tap(find.text('Take ${long.name} Out'));
+          await pump(tester);
+          crowd([...together]);
           talkOf(tester).shrink();
           tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
           await pump(tester);
@@ -1124,8 +1682,11 @@ void main() {
           tester.view.viewInsets = FakeViewPadding.zero;
           await pump(tester);
           await tester.tap(
-            find.descendant(of: bar, matching: find.text('Discussion')),
+            find.descendant(of: bar, matching: find.text('Waiting for you')),
           );
+          crowd([...together, card(TalkCardState.open)]);
+          await pump(tester);
+          expect(tester.takeException(), isNull);
           gateway.tell(
             activity: TalkActivity.confirming,
             entries: [...talked, card(TalkCardState.open)],
@@ -1238,12 +1799,33 @@ void main() {
       await gateway.dropTalkCard();
       await gateway.useTalkCanvas();
       await gateway.leaveOutTalkCanvas();
+      await gateway.addTalkPeople();
+      await gateway.takeOutOfTalk(1401);
+      await gateway.hearInTalk(1401);
+      await gateway.hearInTalk(null);
+      await gateway.refuseTalkWish(1301);
+      await gateway.turnTalkLinkOff();
+      await gateway.bringVoiceAIBack();
+      await gateway.shareTalkScreen();
+      await gateway.stopTalkScreen();
+      await gateway.drawTogether();
+      await gateway.drawAlone();
       await gateway.endTalk();
       expect(calls.map((call) => call.$1), [
         'talkRepo', 'offersTalk', 'startTalk', 'tellTalkAgents', //
         'switchTalk', 'allowTalkChat', 'rememberTalk', 'muteTalk', //
         'editTalkCard', 'editTalkCard', 'sendTalkCard', 'dropTalkCard', //
-        'useTalkCanvas', 'leaveOutTalkCanvas', 'endTalk',
+        'useTalkCanvas', 'leaveOutTalkCanvas', 'addTalkPeople', //
+        'takeOutOfTalk', 'hearInTalk', 'hearInTalk', 'refuseTalkWish', //
+        'turnTalkLinkOff', 'bringVoiceAIBack', //
+        'shareTalkScreen', 'stopTalkScreen', 'drawTogether', 'drawAlone', //
+        'endTalk',
+      ]);
+      expect(calls.sublist(15, 19).map((call) => call.$2), [
+        {'person': 1401},
+        {'person': 1401},
+        {'person': null},
+        {'person': 1301},
       ]);
       expect(calls.first.$2, {'host': 'genie', 'folder': 'portal-2'});
       expect(calls[2].$2, {
@@ -1341,6 +1923,10 @@ void main() {
             'why': 'Gone.',
             'activity': 'listening',
             'muted': false,
+            'people': <Object?>[],
+            'inRoom': false,
+            'voiceAI': 'here',
+            'sharing': false,
             'entries': <Object?>[],
           }),
         ),
@@ -1360,6 +1946,7 @@ void main() {
         ...json as Map<String, Object?>,
         'id': 1,
         'target': claude.toJson(),
+        'sharing': false,
       });
       expect(state.activity, TalkActivity.drawing);
       expect(state.entries.map((entry) => entry.drawing), [
@@ -1374,6 +1961,48 @@ void main() {
       ]);
     });
 
+    test('carries who draws on the canvas', () {
+      List<Object?> read(String name) => jsonDecode(
+        File('../native-remote/Tests/AstationRemoteTests/Fixtures/$name')
+            .readAsStringSync(),
+      ) as List;
+      final states = [
+        for (final canvas in [null, ...read('talk-together.json')])
+          TalkState.fromJson({
+            ...read('talk-state.json')[5]! as Map<String, Object?>,
+            'id': 1,
+            'target': claude.toJson(),
+            'sharing': false,
+            'canvas': canvas,
+          }),
+      ];
+      expect(
+        [
+          for (final TalkState(:canvas, :startsCanvas, :canvasTrouble)
+              in states)
+            (canvas?.channel, startsCanvas, canvasTrouble),
+        ],
+        [
+          (null, false, null),
+          (null, false, 'Agora.Build can’t be reached. Try again.'),
+          (null, true, null),
+          ('c-1', false, null),
+        ],
+      );
+      expect(
+        states.last.canvas,
+        const CanvasPlace(
+          appId: 'room-app',
+          uid: 1201,
+          channel: 'c-1',
+          key: 'key-1',
+          token: '007c2',
+          keeper: 1201,
+          owners: {1201},
+        ),
+      );
+    });
+
     test('carries the switch to another chat', () {
       final json = jsonDecode(
         File(
@@ -1385,6 +2014,7 @@ void main() {
         ...json as Map<String, Object?>,
         'id': 1,
         'target': codex.toJson(),
+        'sharing': false,
         'remembers': 3,
       });
       expect((state.activity, state.remembers), (TalkActivity.ending, 3));

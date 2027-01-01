@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_tool.dart';
+import 'package:astation_mobile/src/canvas_session.dart';
 import 'package:astation_mobile/src/commands.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/host_lock.dart';
@@ -14,6 +15,9 @@ import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/session_access.dart';
 import 'package:astation_mobile/src/voice_input.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
+import 'signaling.dart';
 
 /// A phone that hears what the test says.
 class PreviewSpeech implements Speech {
@@ -143,7 +147,7 @@ class PreviewGateway implements AstationGateway {
       throw const GatewayFailure('ai_not_set_up', '');
 
   @override
-  Future<void> share(String text) async {}
+  Future<void> share(String text) async => shared.add(text);
 
   @override
   Future<bool> speak(
@@ -170,6 +174,7 @@ class PreviewGateway implements AstationGateway {
   Completer<void>? repoBarrier;
   final talks = <({int id, AgentTarget target, TalkAbout about})>[];
   final talkCalls = <String>[];
+  final shared = <String>[];
   final talkStates = StreamController<TalkState>.broadcast();
   final awakeFor = <Object>{};
 
@@ -232,6 +237,85 @@ class PreviewGateway implements AstationGateway {
   Future<void> useTalkCanvas() async => talkCalls.add('use canvas');
   @override
   Future<void> leaveOutTalkCanvas() async => talkCalls.add('leave out');
+  @override
+  Future<void> addTalkPeople() async => talkCalls.add('add people');
+  @override
+  Future<void> turnTalkLinkOff() async => talkCalls.add('link off');
+  @override
+  Future<void> takeOutOfTalk(int person) async =>
+      talkCalls.add('take out $person');
+  @override
+  Future<void> hearInTalk(int? person) async =>
+      talkCalls.add('hear ${person ?? 'me'}');
+  @override
+  Future<void> refuseTalkWish(int person) async =>
+      talkCalls.add('not now $person');
+  @override
+  Future<void> shareTalkScreen() async => talkCalls.add('share screen');
+  @override
+  Future<void> stopTalkScreen() async => talkCalls.add('stop screen');
+  @override
+  Future<void> drawTogether() async => talkCalls.add('draw together');
+  @override
+  Future<void> drawAlone() async => talkCalls.add('draw alone');
+  final signaling = MadeUpSignaling();
+  @override
+  CanvasWire canvasWire() => signaling.wire();
+  @override
+  Future<void> bringVoiceAIBack() async => talkCalls.add('bring back');
+
+  /// The account's open session, why the Portal refuses, the sessions this
+  /// phone began, what was asked of them, and the pictures saved.
+  FoundSession? openSession;
+  GatewayFailure? sessionRefusal;
+  Completer<void>? sessionBarrier;
+  String? lastSessionName;
+  final sessions = <({int id, SessionDoor door, bool muted})>[];
+  final sessionCalls = <String>[];
+  final sessionStates = StreamController<SessionState>.broadcast();
+  final savedPictures = <(String, Uint8List)>[];
+
+  Future<void> _portal(String call) async {
+    sessionCalls.add(call);
+    await sessionBarrier?.future;
+    if (sessionRefusal case final refusal?) throw refusal;
+  }
+
+  @override
+  Future<FoundSession?> findSession() async {
+    await _portal('find');
+    return openSession;
+  }
+
+  @override
+  Future<void> endFoundSession(String session) => _portal('end $session');
+
+  @override
+  Future<String?> sessionName() async => lastSessionName;
+  @override
+  Future<void> startSession(
+    int id,
+    SessionDoor door, {
+    required bool muted,
+  }) async => sessions.add((id: id, door: door, muted: muted));
+  @override
+  Stream<SessionState> get session => sessionStates.stream;
+  @override
+  Future<void> inSession(int id, SessionAct act) async {
+    if (id != sessions.last.id) return;
+    sessionCalls.add([act.method, ...act.fields.values].join(' '));
+  }
+
+  @override
+  Widget sessionScreen(int person) => const ColoredBox(
+    key: ValueKey('screen'),
+    color: Color(0xFFFFFFFF),
+    child: SizedBox.expand(),
+  );
+  @override
+  Future<void> savePicture(String name, Uint8List picture) async =>
+      savedPictures.add((name, picture));
+
   @override
   Future<void> keepAwake(Object use, bool on) async =>
       on ? awakeFor.add(use) : awakeFor.remove(use);

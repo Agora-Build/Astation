@@ -4,6 +4,9 @@
     "state": "starting",
     "activity": "starting",
     "muted": false,
+    "people": [],
+    "inRoom": false,
+    "voiceAI": "here",
     "entries": [],
     "knownUpTo": 60000
   },
@@ -12,6 +15,9 @@
     "state": "on",
     "activity": "confirming",
     "muted": false,
+    "people": [],
+    "inRoom": false,
+    "voiceAI": "here",
     "startedAt": 1000000000,
     "knownUpTo": 60000,
     "entries": [
@@ -59,6 +65,9 @@
     "state": "on",
     "activity": "muted",
     "muted": true,
+    "people": [],
+    "inRoom": false,
+    "voiceAI": "here",
     "startedAt": 1000000000,
     "knownUpTo": 60000,
     "entries": [
@@ -108,8 +117,190 @@
     "why": "The discussion ended because it was quiet.",
     "activity": "listening",
     "muted": false,
+    "people": [],
+    "inRoom": false,
+    "voiceAI": "here",
     "startedAt": 1000000000,
     "knownUpTo": 60000,
     "entries": []
+  },
+  {
+    "agent": "Claude",
+    "firstAgent": "Claude",
+    "state": "on",
+    "activity": "listening",
+    "muted": false,
+    "people": [],
+    "inRoom": false,
+    "voiceAI": "here",
+    "startedAt": 1000000000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "user",
+        "text": "I want Mina and Tom to hear this."
+      },
+      {
+        "id": 1,
+        "kind": "invite"
+      }
+    ]
+  },
+  {
+    "agent": "Claude",
+    "firstAgent": "Claude",
+    "state": "on",
+    "activity": "listening",
+    "muted": false,
+    "people": [
+      {
+        "id": 1401,
+        "name": "Mina"
+      },
+      {
+        "id": 1301,
+        "name": "Tom"
+      }
+    ],
+    "inRoom": true,
+    "voiceAI": "here",
+    "hears": 1301,
+    "startedAt": 1000000000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "user",
+        "text": "I want Mina and Tom to hear this."
+      },
+      {
+        "id": 1,
+        "kind": "invite",
+        "link": "https://agora.build/stoa/j/1"
+      },
+      {
+        "id": 2,
+        "kind": "news",
+        "text": "Mina and Tom joined"
+      },
+      {
+        "id": 3,
+        "kind": "news",
+        "text": "The voice AI hears Tom now"
+      },
+      {
+        "id": 4,
+        "kind": "guest",
+        "name": "Tom",
+        "text": "Can Claude move it?"
+      },
+      {
+        "id": 5,
+        "kind": "card",
+        "text": "Move it under the button.",
+        "state": "open",
+        "note": "Tom asked for it. Only you can send it."
+      },
+      {
+        "id": 6,
+        "kind": "wish",
+        "person": 1401,
+        "name": "Mina"
+      }
+    ]
+  },
+  {
+    "agent": "Claude",
+    "firstAgent": "Claude",
+    "state": "on",
+    "activity": "talking",
+    "muted": false,
+    "people": [
+      {
+        "id": 1401,
+        "name": "Mina"
+      },
+      {
+        "id": 1301,
+        "name": "Tom"
+      }
+    ],
+    "inRoom": true,
+    "voiceAI": "gone",
+    "voiceAIWhy": "The voice AI left after 30 minutes.",
+    "startedAt": 1000000000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "user",
+        "text": "I want Mina and Tom to hear this."
+      },
+      {
+        "id": 1,
+        "kind": "invite",
+        "link": "https://agora.build/stoa/j/1"
+      },
+      {
+        "id": 2,
+        "kind": "news",
+        "text": "Mina and Tom joined"
+      },
+      {
+        "id": 3,
+        "kind": "news",
+        "text": "The voice AI hears Tom now"
+      },
+      {
+        "id": 4,
+        "kind": "guest",
+        "name": "Tom",
+        "text": "Can Claude move it?"
+      },
+      {
+        "id": 5,
+        "kind": "card",
+        "text": "Move it under the button.",
+        "state": "open",
+        "note": "Tom asked for it. Only you can send it."
+      }
+    ]
+  },
+  {
+    "agent": "Claude",
+    "firstAgent": "Claude",
+    "state": "on",
+    "activity": "listening",
+    "muted": false,
+    "people": [
+      {
+        "id": 1401,
+        "name": "Mina"
+      },
+      {
+        "id": 1301,
+        "name": "Tom"
+      }
+    ],
+    "inRoom": true,
+    "voiceAI": "here",
+    "hears": 1301,
+    "changing": true,
+    "startedAt": 1000000000,
+    "entries": [
+      {
+        "id": 0,
+        "kind": "user",
+        "text": "I want Mina and Tom to hear this."
+      },
+      {
+        "id": 1,
+        "kind": "invite",
+        "link": "https://agora.build/stoa/j/1"
+      },
+      {
+        "id": 2,
+        "kind": "news",
+        "text": "Mina and Tom joined"
+      }
+    ]
   }
 ]

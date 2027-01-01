@@ -56,7 +56,16 @@ void main() {
         '../native-remote/Tests/AstationRemoteTests/Fixtures/talk-state.json',
       ).readAsStringSync(),
     ) as List;
-    final [starting, on, muted, over] = [
+    final [
+      starting,
+      on,
+      muted,
+      over,
+      making,
+      together,
+      alone,
+      changing, //
+    ] = [
       for (final state in states)
         TalkState.fromJson({
           ...state as Map<String, Object?>,
@@ -68,8 +77,11 @@ void main() {
             'session': 'claude-session',
             'processGeneration': 'process-a',
           },
+          'sharing': true,
+          'screenTrouble': 'Why',
         }),
     ];
+    expect((on.sharesScreen, on.screenTrouble), (true, 'Why'));
     expect(starting.phase, TalkPhase.starting);
     expect(starting.startedAt, isNull);
     expect(starting.knownUpTo?.millisecondsSinceEpoch, 60000);
@@ -92,6 +104,31 @@ void main() {
     expect(muted.entries.last.problem, 'Another device controls this agent.');
     expect(over.phase, TalkPhase.over);
     expect(over.why, 'The discussion ended because it was quiet.');
+
+    expect(over.people, isEmpty);
+    expect((over.inRoom, over.voiceAI), (false, TalkVoiceAI.here));
+    expect(making.entries.last.kind, TalkEntryKind.invite);
+    expect(making.entries.last.link, isNull);
+    expect(together.inRoom, isTrue);
+    expect(together.people, const [
+      (id: 1401, name: 'Mina'),
+      (id: 1301, name: 'Tom'),
+    ]);
+    expect(together.entries[1].link, 'https://agora.build/stoa/j/1');
+    expect(together.entries[4].name, 'Tom');
+    expect(together.entries[5].note, 'Tom asked for it. Only you can send it.');
+    final wish = together.entries.last;
+    expect(
+      (wish.kind, wish.person, wish.name),
+      (TalkEntryKind.wish, 1401, 'Mina'),
+    );
+    expect(together.waiting, {5, 6});
+    expect((together.hears, together.isChanging), (1301, false));
+    expect((changing.hears, changing.isChanging), (1301, true));
+    expect((alone.hears, alone.isChanging), (null, false));
+    expect(alone.activity, TalkActivity.talking);
+    expect(alone.voiceAI, TalkVoiceAI.gone);
+    expect(alone.voiceAIWhy, 'The voice AI left after 30 minutes.');
   });
 
   test('a message still waiting keeps the chat of a host that is away', () {

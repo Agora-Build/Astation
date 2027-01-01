@@ -26,6 +26,12 @@ final class EarlierTalksTests: XCTestCase {
         XCTAssertEqual(Set(rounds.map(\.id)).count, 2)
     }
 
+    func testGuestsAreInItWithTheirNames() {
+        let lines: [EarlierTalk.Line] = [.guest("Mina", "Why is it red?"), .voice("It asks for a permission."), .guest("Tom", "Can Claude move it?"), .user("Do it."), .voice("I wrote it down.")]
+        XCTAssertEqual(EarlierTalk(at: Date(), length: 1, lines: lines).rounds.map(\.said), [RemoteTalkRound(user: "Mina: Why is it red?", voice: "It asks for a permission."),
+            RemoteTalkRound(user: "Tom: Can Claude move it? Do it.", voice: "I wrote it down.")])
+    }
+
     func testWhenItWasAndHowLong() {
         let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(60)
         for (length, words) in [(5.0, "1 min"), (240, "4 min"), (281, "5 min")] {
@@ -217,7 +223,7 @@ final class EarlierTalksTests: XCTestCase {
     func testMoreComesAboveWhatOneReads() throws {
         let rounds = EarlierRounds([talk(1, rounds: 12), talk(2, rounds: 13)])
         rounds.more()
-        let talk = ChatTalk(.init(refusal: { nil }, isAllowed: { true }, allow: {}, isSetUp: { true }, make: { throw AgentTalkChat.Refused() }, earlier: { ("Portal", rounds) }))
+        let talk = ChatTalk(.init(refusal: { nil }, isAllowed: { true }, allow: {}, isSetUp: { true }, make: { throw AgentTalkChat.Refused() }, mac: MadeUpTalk().mac, earlier: { ("Portal", rounds) }))
         talk.openEarlier()
         let window = window(TalkPanel(talk: talk, agent: "Claude"))
         defer { window.close() }
@@ -265,6 +271,9 @@ final class EarlierTalksTests: XCTestCase {
         for turn in 6...10 { pages.made.say("assistant", turn, "One check is left, and then it is done.") }
         wait(0.3)
         XCTAssertEqual(clip.bounds.minY, place, accuracy: 1)
+        pages.talk.addPeople()
+        wait(0.3)
+        XCTAssertEqual(fromEnd, 0, accuracy: 1, "but what the owner’s hand opens comes into sight")
     }
 
     func testHoldingTheWave() throws {

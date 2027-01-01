@@ -38,6 +38,12 @@ import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 /** What the owner is asked before Activity connects to a host whose agents aren't shown. */
 private const val READ_ACTIVITY = "Read this group's activity"
+/** So long a sign-out waits until the Portal knows that a discussion's room has ended. */
+private const val ROOM_ENDS = 3_000L
+/** What listens or shows the screen can always be stopped, also while the account changes. */
+private val HUSHING = setOf("endTalk", "muteTalk", "stopTalkScreen", "endSession", "leaveSession", "muteSession", "stopSessionScreen", "keepAwake")
+/** What the user called themselves last, as a guest. */
+private const val SESSION_NAME = "sessionName"
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var events: EventChannel.EventSink? = null
@@ -67,12 +73,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
     private val filePickerActivity = MobileActivityResult(this)
+    private val screenActivity = MobileActivityResult(this)
     private val filePicker by lazy { MobileChatFilePicker(this, filePickerActivity, ::requestScanPermission) }
     private val fileRows by lazy { MobileChatFileRows({ filePicker.pictures.original(it) != null }, filePicker.pictures::path) }
     /** The files in the message boxes, by their ID. */
     private val pickedFiles = mutableMapOf<String, MobileChatFile>()
     private var fileEvents: EventChannel.EventSink? = null
     private var talkAsks: MethodChannel? = null
+    private var signaling: MobileSignaling? = null
     private val fileSender by lazy {
         val fetcher = MobileChatFileFetcher(filePicker.pictures, filePicker.pieceBytes, android.os.SystemClock::elapsedRealtime) { id, percent ->
             fileEvents?.success(mapOf("fileId" to id, "percent" to percent))
@@ -122,6 +130,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             updatePresencePolling()
         }
     })
+    private val meeting = MobileSessionBridge(accountScope) { MobileTalkService.stop(this) }
     private val commands = MobileCommands(accountScope, android.os.SystemClock::elapsedRealtime, sign = ::signCommand)
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
@@ -190,6 +199,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onCreate(savedInstanceState: Bundle?) {
         // FlutterActivity configures the engine inside onCreate.
         restored = savedInstanceState != null
+        // A session's link is opened once, not each time Android brings Astation back.
+        if (restored || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) intent?.data = null
         super.onCreate(savedInstanceState)
     }
 
@@ -215,15 +226,31 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override fun onCancel(arguments: Any?) { fileEvents = null }
         })
         EventChannel(messenger, "build.agora.astation/talk.v1").setStreamHandler(discussion)
+        EventChannel(messenger, "build.agora.astation/session.v1").setStreamHandler(meeting)
+        flutterEngine.platformViewsController.registry.registerViewFactory("build.agora.astation/screen", MobileScreenViews(meeting::picture))
         talkAsks = MethodChannel(messenger, "build.agora.astation/talk-asks.v1")
+        signaling = MobileSignaling(MethodChannel(messenger, "build.agora.astation/canvas.v1"), accountScope)
         EventChannel(messenger, "build.agora.astation/commands.v1").setStreamHandler(commands)
         accountScope.launch(Dispatchers.IO) { filePicker.removeLeftovers() }
         val active = account ?: return
         restoring = accountScope.launch {
-            try { active.restore() }
-            catch (error: Exception) { if (account === active) notice = safeError(error) }
-            if (account === active) publish(reset = true)
+            val failure = try { active.restore(); null } catch (error: Exception) { error }
+            if (account !== active) return@launch
+            notice = failure?.let(::safeError)
+            publish(reset = true)
+            // Not here: Flutter waits for this job before it shows anything.
+            if ((failure as? MobileLoginFailure)?.code == "unavailable") accountScope.launch { restoreOnceReached(active) }
         }
+    }
+
+    private suspend fun restoreOnceReached(active: MobileAccountAuth) {
+        val failure = try {
+            if (!onceReached({ account === active && active.subject == null }, { foreground && !active.authorizing }, active::restore)) return
+            null
+        } catch (error: Exception) { error }
+        if (account !== active || active.authorizing) return
+        notice = failure?.let(::safeError)
+        publish(reset = true)
     }
 
     private fun savedStation(environment: String) = getPreferences(MODE_PRIVATE).getString("station.$environment", null)
@@ -239,27 +266,33 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val next = MobileAccountAuth(this, MobileOAuthConfig(development, station))
         cancelPendingLogin()
         managerJob?.cancel()
-        try {
-            account?.signOut()
-            next.signOut()
-            filePicker.pictures.removeOriginals()
-            val edit = getPreferences(MODE_PRIVATE).edit().putString("environment", selected)
-            if (station == MobileOAuthConfig.builtInStation(development)) edit.remove("station.$selected")
-            else edit.putString("station.$selected", station)
-            if (!edit.commit()) throw MobileLoginFailure("storage")
-            account?.dispose()
-            environment = selected
-            account = next
-        } catch (error: Exception) {
-            next.dispose()
-            notice = safeError(error)
+        val active = account
+        accountScope.launch {
+            try {
+                discussion.finish(ROOM_ENDS)
+                meeting.accountLeaves(ROOM_ENDS)
+                if (account !== active) throw MobileLoginFailure("changed")
+                active?.signOut()
+                next.signOut()
+                filePicker.pictures.removeOriginals()
+                val edit = getPreferences(MODE_PRIVATE).edit().putString("environment", selected)
+                if (station == MobileOAuthConfig.builtInStation(development)) edit.remove("station.$selected")
+                else edit.putString("station.$selected", station)
+                if (!edit.commit()) throw MobileLoginFailure("storage")
+                active?.dispose()
+                environment = selected
+                account = next
+            } catch (error: Exception) {
+                next.dispose()
+                notice = safeError(error)
+                publish(reset = true)
+                result.error("account_error", notice, null)
+                return@launch
+            }
+            notice = null
             publish(reset = true)
-            result.error("account_error", notice, null)
-            return
+            result.success(null)
         }
-        notice = null
-        publish(reset = true)
-        result.success(null)
     }
 
     private fun snapshot(): Map<String, Any?> {
@@ -375,6 +408,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             deviceRoundJob?.cancel()
             deviceRoundHead = null
             discussion.end()
+            meeting.accountLeft()
             disconnectAgents()
             commands.forget()
             hostTasks.clear()
@@ -552,6 +586,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (pending && failure is MobileDeviceIdentityFailure && failure.reason == "recovery_pending") return@launch
+                // Without the network the verified list stays: its hosts are connected again under a newly read one.
+                if (current() && hostDirectory.isNotEmpty() && MobileEnrollmentTransportFailure.stationAway(failure)) return@launch
                 if (current()) {
                     // Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
                     val removed = failure is MobileDeviceIdentityFailure && failure.reason == "device_removed"
@@ -637,7 +673,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             result.success(null)
             return
         }
-        if (account?.authorizing == true) {
+        if (account?.authorizing == true && call.method !in HUSHING) {
             if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
             if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
                 result.error("busy", "Finish the current sign-in first.", null); return
@@ -657,6 +693,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 accountScope.launch {
                     try {
                         if (call.method == "switchAccount") {
+                            discussion.finish(ROOM_ENDS)
+                            meeting.accountLeaves(ROOM_ENDS)
                             directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
                             retireVerifierCheck()
                         }
@@ -681,7 +719,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "signOut" -> {
                 cancelPendingLogin()
-                accountOperation(result, reset = true) { it.signOut(); filePicker.pictures.removeOriginals(); null }
+                accountOperation(result, reset = true) { discussion.finish(ROOM_ENDS); meeting.accountLeaves(ROOM_ENDS); it.signOut(); filePicker.pictures.removeOriginals(); null }
             }
             "verifyLogin" -> {
                 if (!developmentBuild) result.notImplemented()
@@ -881,6 +919,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 try { startActivity(Intent.createChooser(send, null)); result.success(null) }
                 catch (_: RuntimeException) { result.error("share_unavailable", null, null) }
             }
+            "savePicture" -> accountScope.launch {
+                try { savePicture(requireNotNull(call.argument<String>("name")), requireNotNull(call.argument<ByteArray>("bytes"))); result.success(null) }
+                catch (_: Exception) { result.error("share_unavailable", null, null) }
+            }
             "pickFiles" -> accountScope.launch {
                 addFiles(call, result) {
                     check(!filePickerActivity.waiting)
@@ -935,6 +977,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "allowTalkChat" -> { discussion.allowChat(call.argument<Boolean>("allowed") == true); result.success(null) }
             "showCommands", "hideCommands", "typeCommand", "askCommand", "askInChat", "confirmCommand", "cancelCommand", "turnCommandsOff", "stopCommand",
             "commandAppeared", "commandMessage", "commandText" -> commands(call, result)
+            "addTalkPeople" -> { discussion.addPeople(); result.success(null) }
+            "hearInTalk" -> { discussion.letHear(call.argument<Number>("person")?.toLong()); result.success(null) }
+            "refuseTalkWish" -> { call.argument<Number>("person")?.let { discussion.notNow(it.toLong()) }; result.success(null) }
+            "takeOutOfTalk" -> { call.argument<Number>("person")?.let { discussion.takeOut(it.toLong()) }; result.success(null) }
+            "turnTalkLinkOff" -> { discussion.turnLinkOff(); result.success(null) }
+            "bringVoiceAIBack" -> { discussion.bringVoiceAIBack(); result.success(null) }
+            "drawTogether" -> { discussion.drawTogether(); result.success(null) }
+            "drawAlone" -> { discussion.drawAlone(); result.success(null) }
+            "shareTalkScreen" -> { discussion.shareScreen(); result.success(null) }
+            "stopTalkScreen" -> { discussion.stopScreen(); result.success(null) }
+            "sessionName" -> result.success(getPreferences(MODE_PRIVATE).getString(SESSION_NAME, null))
+            "findSession", "endFoundSession", "startSession" -> session(call, result)
+            "endSession", "leaveSession", "muteSession", "askInSession", "addSessionPeople", "turnSessionLinkOff", "takeOutOfSession", "shareSessionScreen",
+            "stopSessionScreen" -> { meeting.handle(call.method, call.arguments<Map<*, *>>().orEmpty()); result.success(null) }
             "folder" -> when (val name = call.argument<String>("name")) {
                 "speech", "earlier" -> result.success(File(noBackupFilesDir, name).apply { mkdirs() }.path)
                 else -> result.error("unavailable", null, null)
@@ -1153,18 +1209,55 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun startTalk(call: MethodCall, result: MethodChannel.Result) {
         if (!foreground) return result.error("talk_refused", MobileTalk.problem(""), null)
         try {
-            require(call.argument<String>("context") == contextId)
+            val context = contextId
+            require(call.argument<String>("context") == context)
             val active = requireNotNull(account)
             val owner = requireNotNull(active.subject)
             val target = requireNotNull(call.argument<Map<*, *>>("target"))
             val about = requireNotNull(call.argument<Map<*, *>>("about"))
             val workspace = requireNotNull(agentWorkspace(target))
             require(workspace.canSend(workspace.target(target)))
-            discussion.start(requireNotNull(call.argument<Int>("id")), discussed(target, about), call.argument<List<*>>("agents").orEmpty(),
-                MobileAgoraVoice(this), MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en")
-            if (discussion.isRunning) MobileTalkService.start(this, about["chat"] as? String ?: "", discussion::end)
+            val voice = MobileAgoraVoice(this, screenActivity::open)
+            discussion.start(requireNotNull(call.argument<Int>("id")), discussed(target, about), call.argument<List<*>>("agents").orEmpty(), voice, voice,
+                MobileTalkSocket(accountScope) { active.talkLine(owner, it) }, call.argument<String>("language") ?: "en",
+                active.talkRooms(owner, voice) { contextId == context && account === active })
+            if (discussion.isRunning) MobileTalkService.start(this, MobileTalkService.Kind.DISCUSSION, about["chat"] as? String, discussion::end)
             result.success(null)
         } catch (_: RuntimeException) { result.error("talk_refused", MobileAgentTalkChat.REFUSED, null) }
+    }
+
+    /** Where Android's own window says. */
+    private suspend fun savePicture(name: String, bytes: ByteArray) {
+        val place = screenActivity.open(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png")
+            .putExtra(Intent.EXTRA_TITLE, name))?.data ?: return
+        withContext(Dispatchers.IO) { checkNotNull(contentResolver.openOutputStream(place, "wt")).use { it.write(bytes) } }
+    }
+
+    /** A session without an agent. What becomes of it shows on its own channel. */
+    private fun session(call: MethodCall, result: MethodChannel.Result) {
+        val context = contextId
+        val active = account
+        accountScope.launch {
+            try {
+                if (active == null) throw MobileLoginFailure("sign_in_required")
+                fun owner() = active.subject ?: throw MobileLoginFailure("sign_in_required")
+                fun sessions() = active.sessions(owner()) { contextId == context && account === active }
+                result.success(when (call.method) {
+                    "findSession" -> sessions().open()?.let { mapOf("session" to it.id, "voiceAI" to it.voiceAI, "people" to it.people) }
+                    "endFoundSession" -> { sessions().end(requireNotNull(call.argument<String>("session"))); null }
+                    else -> {
+                        val door = requireNotNull(MobileSession.Door.of(call.argument<Map<*, *>>("door").orEmpty()))
+                        if (door is MobileSession.Door.Link) getPreferences(MODE_PRIVATE).edit().putString(SESSION_NAME, door.name).apply()
+                        askForHeadphones()
+                        val voice = MobileAgoraVoice(this@MainActivity, screenActivity::open)
+                        meeting.start(requireNotNull(call.argument<Int>("id")), door, call.argument<Boolean>("muted") == true,
+                            if (door is MobileSession.Door.Link) active.guestSessions() else sessions(), voice, voice, voice)
+                        if (meeting.isRunning) MobileTalkService.start(this@MainActivity, MobileTalkService.Kind.SESSION, null, meeting::close)
+                        null
+                    }
+                })
+            } catch (error: Exception) { result.error("session_refused", MobileRoomFailure.inSession(error), null) }
+        }
     }
 
     /** An agent's chat, and its canvas on Flutter's side, for a discussion about them. */
@@ -3380,6 +3473,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         super.onPostResume()
         managerActivity.onPostResume()
         filePickerActivity.onPostResume()
+        screenActivity.onPostResume()
         // Not in onActivityResult: before Android 13 it runs while this activity still counts as stopped.
         credentialAnswer?.let { approved ->
             credentialAnswer = null
@@ -3450,7 +3544,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (managerActivity.onResult(requestCode, resultCode, data) || filePickerActivity.onResult(requestCode, resultCode, data)) return
+        if (listOf(managerActivity, filePickerActivity, screenActivity).any { it.onResult(requestCode, resultCode, data) }) return
         if (requestCode == credentialRequest) {
             credentialAnswer = resultCode == RESULT_OK
             return
@@ -3471,9 +3565,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         events = null
         fileEvents = null
         discussion.end()
+        meeting.close()
+        signaling?.close()
         readAloud.close()
-        account?.dispose(); account = null
-        accountScope.cancel()
+        // Others may still have to be told.
+        accountScope.launch {
+            discussion.finish(ROOM_ENDS)
+            meeting.finish(ROOM_ENDS)
+            account?.dispose(); account = null
+            accountScope.cancel()
+        }
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null); loginResult = null
         super.cleanUpFlutterEngine(flutterEngine)
     }

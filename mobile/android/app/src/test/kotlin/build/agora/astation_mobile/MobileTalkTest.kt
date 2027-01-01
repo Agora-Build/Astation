@@ -18,7 +18,7 @@ import org.junit.Before
 import org.junit.Test
 
 internal class MadeUpVoice : MobileTalkVoice {
-    override var received: (ByteArray) -> Unit = {}
+    override var received: (Long, ByteArray) -> Unit = { _, _ -> }
     override var failed: (String) -> Unit = {}
     val did = mutableListOf<String>()
     override fun join(started: MobileTalkReply.Started) { did += "join ${started.channel}" }
@@ -29,8 +29,9 @@ internal class MadeUpVoice : MobileTalkVoice {
 internal class MadeUpLink : MobileTalkLink {
     override var heard: (MobileTalkReply) -> Unit = {}
     val sent = mutableListOf<MobileTalkRequest>()
-    override fun start(about: String, agent: String, chat: String, language: String, names: List<String>) {
-        sent += MobileTalkRequest.Start(about, agent, chat, language, names)
+    override fun start(about: String, agent: String, chat: String, language: String, names: List<String>, canvas: Boolean,
+        room: MobileTalkRequest.Room?) {
+        sent += MobileTalkRequest.Start(about, agent, chat, language, names, canvas, room)
     }
     override fun send(request: MobileTalkRequest) { sent += request }
     override fun stop() { sent += MobileTalkRequest.Stop }
@@ -118,6 +119,20 @@ internal class MadeUpChat : MobileTalkChat {
     fun add(message: MobileTalkContext.Message) { context = context.copy(messages = context.messages + message) }
 }
 
+/** JSON that can be compared. */
+internal fun plain(value: Any?): Any? = when (value) {
+    is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+    is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
+    is Number -> value.toLong()
+    else -> value
+}
+
+/** The panel gets what the shared fixture's [state] has. */
+internal fun shows(state: Int, talk: MobileTalk) {
+    val states = JSONArray(MobileTalk::class.java.getResource("/talk-state.json")!!.readText())
+    assertEquals(plain(states.get(state)), plain(JSONObject(talk.presentation)))
+}
+
 /** The twin of `RemoteTalkTests`. */
 class MobileTalkTest {
     private var now = 1_000_000_000L
@@ -138,8 +153,8 @@ class MobileTalkTest {
     }
     @After fun end() = talk.end()
 
-    private fun user(turn: Int, text: String) = said("user", turn, text).forEach(voice.received)
-    private fun ai(turn: Int, text: String) = said("assistant", turn, text).forEach(voice.received)
+    private fun user(turn: Int, text: String) = said("user", turn, text).forEach { voice.received(2, it) }
+    private fun ai(turn: Int, text: String) = said("assistant", turn, text).forEach { voice.received(2, it) }
 
     /** The call's result, or null while the host hasn't answered. */
     private fun call(tool: Tool): Outcome? {
@@ -188,13 +203,13 @@ class MobileTalkTest {
 
     @Test fun whatItDoesNow() {
         assertEquals(Activity.LISTENING, talk.activity)
-        chunks(mapOf("object" to "message.state", "state" to "speaking")).forEach(voice.received)
+        chunks(mapOf("object" to "message.state", "state" to "speaking")).forEach { voice.received(2, it) }
         assertEquals(Activity.SPEAKING, talk.activity)
         talk.mute(true)
         assertEquals(Activity.MUTED, talk.activity)
         talk.mute(false)
         assertEquals(Activity.SPEAKING, talk.activity)
-        chunks(mapOf("object" to "message.state", "state" to "listening")).forEach(voice.received)
+        chunks(mapOf("object" to "message.state", "state" to "listening")).forEach { voice.received(2, it) }
         call(Tool.AskAgent("Is it tested?"))
         assertEquals(Activity.ASKING, talk.activity)
         call(Tool.ShowMessage("Test it"))
@@ -673,7 +688,7 @@ class MobileTalkTest {
         link.heard(MadeUpLink.started)
     }
     private fun speaks(speaking: Boolean) =
-        chunks(mapOf("object" to "message.state", "state" to if (speaking) "speaking" else "listening")).forEach(voice.received)
+        chunks(mapOf("object" to "message.state", "state" to if (speaking) "speaking" else "listening")).forEach { voice.received(2, it) }
 
     @Test fun itKnowsTheOtherChats() {
         startWithOthers()
@@ -930,13 +945,6 @@ class MobileTalkTest {
         assertEquals(plain(JSONObject(javaClass.getResource("/talk-switch.json")!!.readText())), plain(JSONObject(talk.presentation)))
     }
 
-    private fun plain(value: Any?): Any? = when (value) {
-        is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
-        is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
-        is Number -> value.toLong()
-        else -> value
-    }
-
     @Test fun whatThePanelIsGivenOfACanvas() {
         canvas.drawn = 6
         canvas.leftOut = 1
@@ -948,8 +956,6 @@ class MobileTalkTest {
     }
 
     @Test fun whatThePanelIsGiven() {
-        val states = JSONArray(javaClass.getResource("/talk-state.json")!!.readText())
-        fun shows(state: Int, talk: MobileTalk) = assertEquals(plain(states.get(state)), plain(JSONObject(talk.presentation)))
         val starting = talk(MadeUpVoice(), MadeUpLink())
         starting.start("en-US")
         shows(0, starting)
@@ -988,8 +994,8 @@ class MobileTalkTest {
         talk.start("en-US")
         fun changed(what: () -> Unit) = changes.let { before -> what(); changes > before }
         assertTrue(changed { link.heard(MadeUpLink.started) })
-        assertTrue(changed { said("user", 1, "Is it tested?").forEach(voice.received) })
-        assertFalse("the same words again", changed { said("user", 1, "Is it tested?").forEach(voice.received) })
+        assertTrue(changed { said("user", 1, "Is it tested?").forEach { voice.received(2, it) } })
+        assertFalse("the same words again", changed { said("user", 1, "Is it tested?").forEach { voice.received(2, it) } })
         assertTrue(changed { talk.mute(true) })
         assertTrue(changed { talk.end() })
     }

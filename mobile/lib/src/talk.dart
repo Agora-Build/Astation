@@ -4,8 +4,10 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'activity.dart';
+import 'canvas.dart' show Author, ChatCanvas;
 import 'canvas_card.dart';
 import 'canvas_page.dart';
 import 'controller.dart';
@@ -14,6 +16,8 @@ import 'earlier_talks.dart';
 import 'line_icon.dart';
 import 'models.dart';
 import 'reveal.dart';
+import 'session_page.dart';
+import 'shared_canvas.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 
@@ -72,6 +76,7 @@ String _doing(Discussion talk) =>
       TalkActivity.drawing => 'Drawing',
       TalkActivity.asking => 'Asking ${talk.agent}',
       TalkActivity.confirming => 'Say “send it”',
+      TalkActivity.talking => 'Talking',
     };
 
 /// The owner is asked whether the voice AI may read a chat.
@@ -160,7 +165,7 @@ class _TalkPanelState extends State<_TalkPanel> {
 
   void _changed() {
     if (_talk.shown) return setState(() => _page = _content());
-    // The menu of the chats goes with it.
+    // The menu of the chats goes with it, and the question for the screen.
     final panel = ModalRoute.of(context);
     Navigator.popUntil(
       context,
@@ -424,6 +429,12 @@ class _Handle extends StatelessWidget {
 }
 
 const _body = TextStyle(fontSize: 15, height: 1.45);
+const _small = TextStyle(fontSize: 12.5, height: 1.4, color: AppColors.muted);
+final _box = BoxDecoration(
+  color: AppColors.paper,
+  borderRadius: BorderRadius.circular(14),
+  border: Border.all(color: AppColors.line),
+);
 const _padding = EdgeInsets.fromLTRB(20, 14, 20, 14);
 
 class _Ask extends StatelessWidget {
@@ -451,8 +462,7 @@ class _Ask extends StatelessWidget {
           const Text('•  This chat'),
           const Text(
             'Credentials, vaults and memory are never shared. The voice AI '
-            'runs in the cloud and uses minutes of your Agora project. You are '
-            'asked once per repo.',
+            'runs in the cloud. You are asked once per repo.',
             style: TextStyle(color: AppColors.muted),
           ),
           Padding(
@@ -512,15 +522,35 @@ class _LiveState extends State<_Live> {
       )
       .lastOrNull;
 
+  /// The newest card or link, for the owner, who may be reading further up. A
+  /// guest's wish doesn't move the card that they write in.
+  int _newest(TalkState? state) => math.max(
+    _open(state)?.id ?? -1,
+    state?.entries
+            .where(
+              (entry) =>
+                  entry.kind == TalkEntryKind.invite ||
+                  entry.kind == TalkEntryKind.wish && _edited == null,
+            )
+            .lastOrNull
+            ?.id ??
+        -1,
+  );
+
   @override
   void didUpdateWidget(_Live old) {
     super.didUpdateWidget(old);
     final card = _open(widget.state)?.id;
     final written = _edited != null && _edited != card;
     if (written) _edited = null;
-    // The owner may be reading further up.
-    final asked = card != null && card != _open(old.state)?.id;
-    if (!written && !asked) return;
+    final trouble = widget.state?.screenTrouble;
+    if (!written &&
+        _newest(widget.state) <= _newest(old.state) &&
+        (trouble == null || trouble == old.state?.screenTrouble) &&
+        (widget.state?.sharesScreen != true ||
+            old.state?.sharesScreen == true)) {
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       unawaited(glide(_scroll.position, _scroll.position.maxScrollExtent));
@@ -595,34 +625,110 @@ class _LiveState extends State<_Live> {
           ),
         for (final entry in state?.entries ?? const <TalkEntry>[])
           KeyedSubtree(key: ValueKey(entry.id), child: _entry(entry)),
+        if (state?.screenTrouble case final trouble?)
+          _Line(Icons.error_outline_rounded, trouble),
       ],
     );
-    return LayoutBuilder(
-      builder: (context, space) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: _Lines(
-              widget.controller,
-              _scroll,
-              widget.rounds,
-              onTop: widget.rounds.isEmpty ? null : _talk.load,
-              // What comes under a card must not move it while the owner
-              // writes.
-              follows: _edited == null,
-              now: words,
-            ),
-          ),
-          const Divider(height: 1),
-          if (state?.phase == TalkPhase.over)
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: space.maxHeight * .7),
-              child: _Reason(state!.why),
-            )
-          else
-            _Bottom(_talk, state, onCanvas: _openCanvas),
-        ],
+    final isOver = state?.phase == TalkPhase.over;
+    // The keyboard is for the card, which needs the room.
+    final hasKeyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final showsPeople = state?.inRoom == true && !isOver && !hasKeyboard;
+    final people = showsPeople ? _People(_talk, state!) : null;
+    final hears =
+        showsPeople &&
+            state!.people.isNotEmpty &&
+            state.voiceAI == TalkVoiceAI.here
+        ? _hears(state)
+        : null;
+    final screen = state?.sharesScreen == true && !isOver
+        ? TalkStrip(
+            'The others see your screen',
+            action: 'Stop',
+            onPressed: _talk.stopScreen,
+            isLive: true,
+          )
+        : null;
+    final voiceAI = switch (state) {
+      TalkState(phase: TalkPhase.over) ||
+      TalkState(voiceAI: TalkVoiceAI.here) ||
+      null => null,
+      TalkState(voiceAI: TalkVoiceAI.coming) => const TalkStrip(
+        'The voice AI is coming back…',
       ),
+      TalkState(voiceAI: TalkVoiceAI.gone, :final voiceAIWhy) => TalkStrip(
+        voiceAIWhy,
+        action: 'Bring it back',
+        onPressed: _talk.bringVoiceAIBack,
+      ),
+    };
+    return LayoutBuilder(
+      builder: (context, space) {
+        // Then all but the last row goes along with the words.
+        final rows = [hears, voiceAI, screen].nonNulls.length;
+        final isTight =
+            space.maxHeight <
+            MediaQuery.textScalerOf(context).scale(220 + 40.0 * rows);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (people != null && !isTight) ...[
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: space.maxHeight * .35),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: people,
+                ),
+              ),
+              const Divider(height: 1),
+              if (hears != null) ...[hears, const Divider(height: 1)],
+            ],
+            Expanded(
+              child: _Lines(
+                widget.controller,
+                _scroll,
+                widget.rounds,
+                onTop: widget.rounds.isEmpty ? null : _talk.load,
+                // What comes under a card must not move it while the owner
+                // writes.
+                follows: _edited == null,
+                now: isTight
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 11,
+                        children: [?people, ?hears, words, ?voiceAI, ?screen],
+                      )
+                    : words,
+              ),
+            ),
+            const Divider(height: 1),
+            if (isOver)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: space.maxHeight * .7),
+                child: _Reason(state!.why),
+              )
+            else ...[
+              if (!isTight) ...[?voiceAI, ?screen],
+              _Bottom(_talk, state, onCanvas: _openCanvas),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  static TalkGuest? _heard(TalkState state) =>
+      state.people.where((person) => person.id == state.hears).firstOrNull;
+
+  /// Whom the voice AI hears, for a discussion with others.
+  Widget _hears(TalkState state) {
+    final guest = _heard(state);
+    final name = guest?.name ?? 'you';
+    return HearsLine(
+      state.isChanging
+          ? 'The voice AI is changing to $name…'
+          : 'The voice AI hears $name.',
+      action: guest == null ? null : 'Talk to It Myself',
+      onPressed: () => _talk.letHear(null),
     );
   }
 
@@ -635,7 +741,26 @@ class _LiveState extends State<_Live> {
     ),
     TalkEntryKind.drawing => _drawing(entry),
     TalkEntryKind.allow => _Allow(_talk, entry.chat),
-    _ => _Said(widget.controller, entry),
+    TalkEntryKind.wish => _Wish(
+      _talk,
+      entry,
+      heard: _heard(widget.state!)?.name ?? 'you',
+    ),
+    TalkEntryKind.invite => InviteCard(
+      entry.link,
+      about:
+          'Anyone with the link can join until this discussion ends. They '
+          'hear you and the voice AI, which answers from what it knows of this '
+          'chat. It hears one person at a time, and you choose whom. They can’t '
+          'send anything to ${_talk.agent}.',
+      onShare: _talk.shareLink,
+      onTurnOff: _talk.turnLinkOff,
+    ),
+    _ => _Said(
+      widget.controller,
+      entry,
+      isInRoom: widget.state?.inRoom == true,
+    ),
   };
 
   /// The newest one has the card, on the canvas of the chat it is about now.
@@ -844,9 +969,12 @@ class _Day extends StatelessWidget {
 
 /// A line that nothing can be done with any more.
 class _Said extends StatelessWidget {
-  const _Said(this.controller, this.entry, {super.key});
+  const _Said(this.controller, this.entry, {super.key, this.isInRoom = false});
   final WorkspaceController controller;
   final TalkEntry entry;
+
+  /// Among other people the voice AI has its name too.
+  final bool isInRoom;
 
   @override
   Widget build(BuildContext context) => switch (entry.kind) {
@@ -862,7 +990,14 @@ class _Said extends StatelessWidget {
         child: Text(entry.text, style: _body),
       ),
     ),
+    TalkEntryKind.voice when isInRoom => NamedWords('Voice AI', entry.text),
     TalkEntryKind.voice => Text(entry.text, style: _body),
+    TalkEntryKind.guest => Container(
+      margin: const EdgeInsets.only(right: 40),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: _box,
+      child: NamedWords(entry.name, entry.text),
+    ),
     TalkEntryKind.asked => _Line(Icons.send_outlined, entry.text),
     TalkEntryKind.news => _Line(Icons.check_rounded, entry.text),
     TalkEntryKind.trouble => _Line(Icons.error_outline_rounded, entry.text),
@@ -877,7 +1012,9 @@ class _Said extends StatelessWidget {
     ),
     TalkEntryKind.drawing => const CanvasLine('Drew on the canvas'),
     TalkEntryKind.card => _Card(controller, entry),
-    TalkEntryKind.allow => const SizedBox.shrink(),
+    TalkEntryKind.allow ||
+    TalkEntryKind.wish ||
+    TalkEntryKind.invite => const SizedBox.shrink(),
   };
 }
 
@@ -899,14 +1036,249 @@ class _Line extends StatelessWidget {
           color: AppColors.muted,
         ),
       ),
-      Expanded(
-        child: Text(
-          text,
-          style: const TextStyle(
-            fontSize: 12.5,
-            height: 1.4,
-            color: AppColors.muted,
+      Expanded(child: Text(text, style: _small)),
+    ],
+  );
+}
+
+/// Words with their speaker's name.
+class NamedWords extends StatelessWidget {
+  const NamedWords(this.name, this.words, {super.key});
+  final String name, words;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: _small.copyWith(fontWeight: FontWeight.w600),
+      ),
+      Text(words, style: _body),
+    ],
+  );
+}
+
+/// Who is there.
+class _People extends StatelessWidget {
+  const _People(this.talk, this.state);
+  final Discussion talk;
+  final TalkState state;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      const PersonName('You', isMe: true),
+      for (final guest in state.people) _guest(guest),
+      TextButton.icon(
+        onPressed: talk.addPeople,
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          minimumSize: const Size(0, 40),
+        ),
+        icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),
+        label: const Text('Add people', style: TextStyle(fontSize: 13)),
+      ),
+    ],
+  );
+
+  /// What the owner can do with a guest is behind their name.
+  Widget _guest(TalkGuest guest) {
+    final isHeard =
+        state.voiceAI == TalkVoiceAI.here && state.hears == guest.id;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: '${guest.name}: more',
+      position: PopupMenuPosition.under,
+      borderRadius: BorderRadius.circular(17),
+      color: AppColors.paper,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      onSelected: (act) => act(),
+      itemBuilder: (_) => [
+        if (state.voiceAI == TalkVoiceAI.here)
+          _item(
+            Icons.graphic_eq_rounded,
+            isHeard
+                ? 'Talk to It Myself'
+                : 'Let the Voice AI Hear ${guest.name}',
+            () => talk.letHear(isHeard ? null : guest.id),
           ),
+        _item(
+          Icons.close_rounded,
+          'Take ${guest.name} Out',
+          () => talk.takeOut(guest),
+        ),
+      ],
+      child: PersonName(guest.name, isHeard: isHeard),
+    );
+  }
+
+  static PopupMenuItem<VoidCallback> _item(
+    IconData icon,
+    String label,
+    VoidCallback act,
+  ) => PopupMenuItem(
+    value: act,
+    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+    child: Row(
+      spacing: 10,
+      children: [
+        Icon(icon, size: 17, applyTextScaling: true, color: AppColors.muted),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w400,
+              color: AppColors.ink,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Whom the voice AI hears, and what can be done about it.
+class HearsLine extends StatelessWidget {
+  const HearsLine(this.text, {super.key, this.action, this.onPressed});
+  final String text;
+  final String? action;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 2, 8, 2),
+    child: Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              const CircleAvatar(radius: 4, backgroundColor: AppColors.deep),
+              Flexible(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(text, style: const TextStyle(fontSize: 13)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (action case final action?)
+          TextButton(
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              minimumSize: const Size(0, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(action, style: const TextStyle(fontSize: 13)),
+          ),
+      ],
+    ),
+  );
+}
+
+/// Somebody who is there.
+class PersonName extends StatelessWidget {
+  const PersonName(
+    this.name, {
+    super.key,
+    this.dot,
+    this.isMe = false,
+    this.isHeard = false,
+    this.onTakenOut,
+  });
+  final String name;
+  final Widget? dot;
+
+  /// By the voice AI.
+  final bool isHeard;
+
+  /// The one who looks at it.
+  final bool isMe;
+  final VoidCallback? onTakenOut;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      // The button's touch size is higher than the name's shape.
+      Positioned.fill(
+        top: 6,
+        bottom: 6,
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: isMe
+                ? AppColors.deep
+                : isHeard
+                ? Color.alphaBlend(
+                    AppColors.deep.withValues(alpha: .17),
+                    AppColors.surface,
+                  )
+                : AppColors.sage,
+            shape: const StadiumBorder(),
+          ),
+        ),
+      ),
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 40),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isHeard)
+              const Padding(
+                padding: EdgeInsets.only(left: 11),
+                child: Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 14,
+                  applyTextScaling: true,
+                  color: AppColors.deep,
+                ),
+              )
+            else if (dot case final dot?)
+              Padding(padding: const EdgeInsets.only(left: 11), child: dot),
+            Flexible(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  dot == null && !isHeard ? 12 : 6,
+                  9,
+                  onTakenOut == null ? 12 : 0,
+                  9,
+                ),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: isMe ? Colors.white : AppColors.ink,
+                  ),
+                ),
+              ),
+            ),
+            if (onTakenOut != null)
+              IconButton(
+                tooltip: 'Take $name out',
+                onPressed: onTakenOut,
+                iconSize: 14,
+                color: AppColors.muted,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(36, 40),
+                  fixedSize: const Size(36, 40),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.close_rounded),
+              ),
+          ],
         ),
       ),
     ],
@@ -922,11 +1294,7 @@ class _Box extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-    decoration: BoxDecoration(
-      color: AppColors.paper,
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: AppColors.line),
-    ),
+    decoration: _box,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 7,
@@ -970,6 +1338,199 @@ class _Allow extends StatelessWidget {
   );
 }
 
+/// A guest wants the voice AI to hear them.
+class _Wish extends StatelessWidget {
+  const _Wish(this.talk, this.wish, {required this.heard});
+  final Discussion talk;
+  final TalkEntry wish;
+
+  /// Whom the voice AI hears until then.
+  final String heard;
+
+  @override
+  Widget build(BuildContext context) => _Box(
+    children: [
+      Row(
+        spacing: 7,
+        children: [
+          const Icon(
+            Icons.graphic_eq_rounded,
+            size: 16,
+            applyTextScaling: true,
+          ),
+          Expanded(
+            child: Text(
+              '${wish.name} wants to talk to the voice AI',
+              style: _body.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+      Text(
+        'It then hears ${wish.name} and not $heard, until ${wish.name} is '
+        'done or you talk to it yourself. Only you can send something to '
+        '${talk.agent}.',
+        style: _body,
+      ),
+      Wrap(
+        spacing: 8,
+        children: [
+          FilledButton(
+            onPressed: () => talk.letHear(wish.person),
+            child: const Text('Allow'),
+          ),
+          OutlinedButton(
+            onPressed: () => talk.notNow(wish.person!),
+            child: const Text('Not Now'),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+/// "Add people", with the [link] that lets them in.
+class InviteCard extends StatefulWidget {
+  const InviteCard(
+    this.link, {
+    super.key,
+    required this.about,
+    required this.onShare,
+    required this.onTurnOff,
+  });
+  final String? link;
+
+  /// Who can join, and what they can do.
+  final String about;
+  final ValueChanged<String> onShare;
+  final VoidCallback onTurnOff;
+  @override
+  State<InviteCard> createState() => _InviteCardState();
+}
+
+class _InviteCardState extends State<InviteCard> {
+  String? _copied;
+
+  @override
+  Widget build(BuildContext context) {
+    final link = widget.link;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+      decoration: _box,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Add people',
+            style: _body.copyWith(fontWeight: FontWeight.w600),
+          ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: AppColors.sage,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              link ?? 'Making a link…',
+              style: const TextStyle(fontFamily: 'PlexMono', fontSize: 13),
+            ),
+          ),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: link == null
+                          ? null
+                          : () {
+                              Clipboard.setData(ClipboardData(text: link));
+                              setState(() => _copied = link);
+                            },
+                      child: Text(
+                        link != null && _copied == link
+                            ? 'Copied'
+                            : 'Copy Link',
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: link == null
+                          ? null
+                          : () => widget.onShare(link),
+                      child: const Text('Share…'),
+                    ),
+                  ],
+                ),
+                TextButton(
+                  onPressed: link == null ? null : widget.onTurnOff,
+                  style: TextButton.styleFrom(foregroundColor: RoundButton.red),
+                  child: const Text('Turn link off'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(widget.about, style: _small),
+        ],
+      ),
+    );
+  }
+}
+
+/// Above the row with End.
+class TalkStrip extends StatelessWidget {
+  const TalkStrip(
+    this.text, {
+    super.key,
+    this.action,
+    this.onPressed,
+    this.isLive = false,
+  });
+  final String text;
+  final String? action;
+  final VoidCallback? onPressed;
+
+  /// In red: something of the owner's is seen right now.
+  final bool isLive;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minHeight: 40),
+    color: isLive ? RoundButton.red.withValues(alpha: .12) : AppColors.sage,
+    padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
+    child: Row(
+      children: [
+        if (isLive)
+          const Padding(
+            padding: EdgeInsets.only(right: 8),
+            child: CircleAvatar(radius: 4, backgroundColor: RoundButton.red),
+          ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(text, style: const TextStyle(fontSize: 13)),
+          ),
+        ),
+        if (action case final action?)
+          TextButton(
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              foregroundColor: isLive ? RoundButton.red : AppColors.deep,
+            ),
+            child: Text(action),
+          ),
+      ],
+    ),
+  );
+}
+
 /// What the voice AI wants to send. Nothing goes without the owner's yes.
 class _Card extends StatefulWidget {
   const _Card(this.controller, this.entry, {this.onEdit, this.onCanvas});
@@ -1001,7 +1562,7 @@ class _CardState extends State<_Card> {
 
   @override
   Widget build(BuildContext context) {
-    final TalkEntry(:text, :card, :problem) = widget.entry;
+    final TalkEntry(:text, :card, :note, :problem) = widget.entry;
     final agent = widget.entry.agent ?? widget.talk.agent;
     final (icon, title) = switch (card!) {
       TalkCardState.open => (Icons.send_outlined, 'Send this to $agent?'),
@@ -1059,10 +1620,11 @@ class _CardState extends State<_Card> {
               )
             else
               const CanvasLine('With the canvas'),
+          if (open && note != null) Text(note, style: _small),
           if (problem != null)
             Text(
               open ? problem : '$problem It waits in the chat.',
-              style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+              style: _small,
             ),
           if (open)
             Wrap(
@@ -1095,13 +1657,16 @@ class _Bottom extends StatelessWidget {
   final VoidCallback onCanvas;
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
-      child: Row(
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
+    child: LayoutBuilder(
+      builder: (context, space) => Row(
         children: [
-          ExcludeSemantics(child: _Bars(moving: talk.isLive)),
-          const SizedBox(width: 12),
+          // At 320 px the words need its room.
+          if (space.maxWidth >= 320) ...[
+            ExcludeSemantics(child: _Bars(moving: talk.isLive, count: 5)),
+            const SizedBox(width: 12),
+          ],
           Expanded(
             // The buttons leave little room for larger words.
             child: MediaQuery.withClampedTextScaling(
@@ -1109,32 +1674,92 @@ class _Bottom extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    _doing(talk),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      _doing(talk),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ),
                   _Time(state),
                 ],
               ),
             ),
           ),
-          _Round.canvas(onCanvas),
-          _Round.mute(talk),
-          _Round.end(talk),
+          // In the room it stands beside the names.
+          state?.inRoom == true
+              ? RoundButton(
+                  'Share your screen',
+                  state?.sharesScreen == true
+                      ? null
+                      : () =>
+                            unawaited(askForScreen(context, talk.shareScreen)),
+                  icon: Icons.present_to_all_rounded,
+                )
+              : RoundButton(
+                  'Add people',
+                  state?.phase == TalkPhase.on ? talk.addPeople : null,
+                  icon: Icons.person_add_alt_1_outlined,
+                ),
+          RoundButton.canvas(onCanvas),
+          _mute(talk),
+          _end(talk),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
+
+/// Before [share], what everybody would see.
+Future<void> askForScreen(BuildContext context, VoidCallback share) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      backgroundColor: AppColors.surface,
+      scrollable: true,
+      icon: const Icon(
+        Icons.present_to_all_rounded,
+        size: 32,
+        color: AppColors.deep,
+      ),
+      title: Text(
+        'Share your whole screen?',
+        textAlign: TextAlign.center,
+        style: _body.copyWith(fontWeight: FontWeight.w600),
+      ),
+      content: Text(
+        'The others see everything on it, also notifications, until you stop.',
+        textAlign: TextAlign.center,
+        style: _body.copyWith(color: AppColors.muted),
+      ),
+      actionsOverflowButtonSpacing: 4,
+      actions: [
+        for (final (button, label, answer) in [
+          (FilledButton.new, 'Share Screen', true),
+          (OutlinedButton.new, 'Cancel', false),
+        ])
+          SizedBox(
+            width: double.infinity,
+            child: button(
+              onPressed: () => Navigator.pop(context, answer),
+              child: Text(label),
+            ),
+          ),
+      ],
+    ),
+  );
+  if (yes == true) share();
 }
 
 /// How long it has been going on.
 class _Time extends StatelessWidget {
-  const _Time(this.state);
+  const _Time(this.state, {this.before = ''});
   final TalkState? state;
+  final String before;
 
   @override
   Widget build(BuildContext context) => switch (state?.startedAt) {
-    final since? => RunningClock(since),
+    final since? => RunningClock(since, before: before),
     null => const Text(
       '0:00',
       style: TextStyle(fontSize: 12.5, color: AppColors.muted),
@@ -1142,69 +1767,87 @@ class _Time extends StatelessWidget {
   };
 }
 
-/// A round button of a discussion. A [small] one is in a bar.
-class _Round extends StatelessWidget {
-  const _Round.canvas(this.onPressed)
-    : label = 'Canvas',
-      icon = null,
-      line = LineIcon.canvas,
-      isRed = false,
-      small = false;
-  const _Round.hide(this.onPressed)
-    : label = 'Hide',
-      icon = null,
-      line = LineIcon.hide,
-      isRed = false,
-      small = true;
-  const _Round.large(this.onPressed)
-    : label = 'Make it large',
-      icon = null,
-      line = LineIcon.large,
-      isRed = false,
-      small = true;
-  _Round.mute(Discussion talk, {this.small = false})
-    : label = talk.state?.muted == true ? 'Unmute' : 'Mute',
-      icon = talk.state?.muted == true
-          ? Icons.mic_off_rounded
-          : Icons.mic_none_rounded,
-      line = null,
-      isRed = false,
-      onPressed = talk.state?.phase == TalkPhase.on ? talk.mute : null;
-  _Round.end(Discussion talk, {this.small = false})
-    : label = talk.running.value ? 'End' : 'Close',
-      icon = Icons.close_rounded,
-      line = null,
-      isRed = talk.running.value,
-      onPressed = talk.close;
-
+/// A round button of a discussion or a session. A [small] one is in a bar, and
+/// a [named] one has its name under it.
+class RoundButton extends StatelessWidget {
+  const RoundButton(
+    this.label,
+    this.onPressed, {
+    super.key,
+    this.icon,
+    this.line,
+    this.isOn = false,
+    this.isRed = false,
+    this.small = false,
+    this.named = false,
+  });
+  const RoundButton.canvas(
+    VoidCallback? onPressed, {
+    Key? key,
+    bool isOn = false,
+    bool named = false,
+  }) : this(
+         'Canvas',
+         onPressed,
+         key: key,
+         line: LineIcon.canvas,
+         isOn: isOn,
+         named: named,
+       );
+  const RoundButton.large(VoidCallback? onPressed, {Key? key})
+    : this(
+        'Make it large',
+        onPressed,
+        key: key,
+        line: LineIcon.large,
+        small: true,
+      );
+  const RoundButton.mute(
+    VoidCallback? onPressed, {
+    Key? key,
+    required bool muted,
+    bool small = false,
+    bool named = false,
+  }) : this(
+         muted ? 'Unmute' : 'Mute',
+         onPressed,
+         key: key,
+         icon: muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
+         small: small,
+         named: named,
+       );
   final String label;
   final VoidCallback? onPressed;
 
   /// The design's own [line] when null.
   final IconData? icon;
   final Path Function()? line;
-  final bool isRed, small;
+
+  /// What it stands for shows now.
+  final bool isOn;
+  final bool isRed, small, named;
+
+  static const red = Color(0xFFD0302A);
 
   @override
   Widget build(BuildContext context) {
-    final ink = isRed ? Colors.white : AppColors.ink;
-    return IconButton(
-      tooltip: label,
-      onPressed: onPressed,
-      padding: EdgeInsets.zero,
-      style: small
-          ? IconButton.styleFrom(
-              fixedSize: const Size(40, 44),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            )
-          : null,
-      icon: Container(
+    final ink = isRed || isOn
+        ? Colors.white
+        : named
+        ? AppColors.muted
+        : AppColors.ink;
+    final circle = Opacity(
+      opacity: onPressed == null ? .45 : 1,
+      child: Container(
         width: small ? 31 : 40,
         height: small ? 31 : 40,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: isRed ? const Color(0xFFD0302A) : AppColors.sage,
+          color: isRed
+              ? red
+              : isOn
+              ? AppColors.deep
+              : AppColors.sage,
           shape: BoxShape.circle,
         ),
         child: switch (line) {
@@ -1216,8 +1859,58 @@ class _Round extends StatelessWidget {
         },
       ),
     );
+    if (!named) {
+      return IconButton(
+        tooltip: label,
+        isSelected: isOn ? true : null,
+        onPressed: onPressed,
+        padding: EdgeInsets.zero,
+        style: IconButton.styleFrom(
+          fixedSize: small ? const Size(40, 44) : const Size(46, 48),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: circle,
+      );
+    }
+    return Semantics(
+      selected: isOn,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: AppColors.muted,
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+          minimumSize: const Size(48, 48),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          textStyle: const TextStyle(fontFamily: 'PlexSans', fontSize: 12),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            circle,
+            FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
+          ],
+        ),
+      ),
+    );
   }
 }
+
+RoundButton _mute(Discussion talk, {bool small = false}) => RoundButton.mute(
+  talk.state?.phase == TalkPhase.on ? talk.mute : null,
+  muted: talk.state?.muted == true,
+  small: small,
+);
+
+RoundButton _end(Discussion talk, {bool small = false}) => RoundButton(
+  talk.running.value ? 'End' : 'Close',
+  talk.close,
+  icon: Icons.close_rounded,
+  isRed: talk.running.value,
+  small: small,
+);
 
 /// The discussion about a chat, over the chat's canvas.
 class TalkBar extends StatelessWidget {
@@ -1269,11 +1962,13 @@ class TalkBar extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Voice AI ',
-                      textScaler: _scaler(context),
-                      style: _style.copyWith(fontWeight: FontWeight.w600),
-                    ),
+                    // The people talk without it.
+                    if (activity != TalkActivity.talking)
+                      Text(
+                        'Voice AI ',
+                        textScaler: _scaler(context),
+                        style: _style.copyWith(fontWeight: FontWeight.w600),
+                      ),
                     Expanded(
                       // Of many words the last ones show.
                       child: ConstrainedBox(
@@ -1295,8 +1990,8 @@ class TalkBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              _Round.mute(talk, small: true),
-              _Round.end(talk, small: true),
+              _mute(talk, small: true),
+              _end(talk, small: true),
             ],
           ),
         );
@@ -1305,8 +2000,83 @@ class TalkBar extends StatelessWidget {
   );
 }
 
-/// The small bar of the discussion whose panel is away: a tap makes it large
-/// again, and its dash hides it. It takes no room while there is none.
+/// Who draws on the canvas of a discussion's chat: only the owner, or everybody.
+class TalkDrawers extends StatelessWidget {
+  const TalkDrawers(this.talk, this.canvas, {super.key});
+  final Discussion talk;
+  final ChatCanvas canvas;
+
+  @override
+  Widget build(BuildContext context) {
+    final scaler = TalkBar._scaler(context);
+    Widget words(String words) => Flexible(
+      child: Text(
+        words,
+        textScaler: scaler,
+        style: TalkBar._style.copyWith(color: AppColors.muted),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: TalkBar.height(context)),
+      child: ListenableBuilder(
+        listenable: Listenable.merge([talk, talk.shared, canvas]),
+        builder: (context, _) {
+          final state = talk.state, shared = talk.shared;
+          final together = state?.canvas != null;
+          Widget name(String name, Author by) =>
+              PersonName(name, dot: InkDot(by, shared, canvas));
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(width: 12),
+              if (together && shared.isRefused)
+                words(SharedCanvas.refusal)
+              else if (together)
+                // The button stays in sight, however many there are.
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      spacing: 6,
+                      children: [
+                        const PersonName('You', isMe: true),
+                        for (final (:id, name: who) in state!.people)
+                          name(who, Author.guest(id)),
+                        if (state.voiceAI == TalkVoiceAI.here)
+                          name('Voice AI', Author.voice),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                words(state?.canvasTrouble ?? 'Only you see this canvas'),
+              TextButton(
+                onPressed: together
+                    ? talk.drawAlone
+                    : state?.startsCanvas == true
+                    ? null
+                    : talk.drawTogether,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(
+                  together ? 'Draw Alone' : 'Draw Together',
+                  textScaler: scaler,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The small bar of the discussion or session whose page is away: a tap makes it
+/// large again. The dash hides a discussion, but not while the others see the
+/// screen. It takes no room while there is none.
 class TalkPill extends StatelessWidget {
   const TalkPill(this.controller, {super.key});
   final WorkspaceController controller;
@@ -1320,100 +2090,152 @@ class TalkPill extends StatelessWidget {
 
   /// What the first row of a chat leaves free for it.
   static double room(BuildContext context, WorkspaceController controller) =>
-      controller.talk.small.value ? height(context) - _gap : 0;
+      controller.hasSmallBar ? height(context) - _gap : 0;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller.talk,
-    builder: (context, _) => controller.talk.small.value
-        ? Padding(padding: const EdgeInsets.all(_gap), child: _bar(context))
+    listenable: Listenable.merge([controller.talk, controller.session]),
+    builder: (context, _) => controller.hasSmallBar
+        ? Padding(
+            padding: const EdgeInsets.all(_gap),
+            child: controller.talk.small.value
+                ? _discussion(context)
+                : _session(context),
+          )
         : const SizedBox.shrink(),
   );
 
-  Widget _bar(BuildContext context) {
-    final talk = controller.talk;
+  Widget _discussion(BuildContext context) {
+    final talk = controller.talk, state = talk.state;
     final over = !talk.running.value;
-    void large() => unawaited(showTalk(context, controller));
-    return Material(
-      key: const ValueKey('talk-pill'),
-      color: AppColors.surface,
-      elevation: 6,
-      shadowColor: AppColors.ink.withValues(alpha: .5),
-      shape: const StadiumBorder(side: BorderSide(color: AppColors.line)),
-      clipBehavior: Clip.antiAlias,
-      child: MediaQuery.withClampedTextScaling(
-        // As in the bar over the canvas.
-        maxScaleFactor: 1.5,
-        child: LayoutBuilder(
-          builder: (context, space) => Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  onTap: large,
-                  child: Container(
-                    constraints: BoxConstraints(
-                      minHeight: TalkBar.height(context),
-                    ),
-                    padding: const EdgeInsets.only(left: 15),
-                    child: Row(
-                      children: [
-                        ExcludeSemantics(
-                          child: _Bars(
-                            moving: talk.isLive,
-                            count: 5,
-                            height: 14,
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (over)
-                                Text(
-                                  'The discussion ended',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: _name,
-                                )
-                              else
-                                // At 320 px large words are a little smaller.
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    talk.state?.waiting.isNotEmpty == true
-                                        ? 'Waiting for you'
-                                        : 'Discussion',
-                                    style: _name,
-                                  ),
-                                ),
-                              if (!over) _Time(talk.state),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+    final shares = state?.sharesScreen == true;
+    return _bar(
+      context,
+      isLive: talk.isLive,
+      name: over
+          ? 'The discussion ended'
+          : state?.waiting.isNotEmpty == true
+          ? 'Waiting for you'
+          : _with(state?.people.length ?? 0) ?? 'Discussion',
+      over: over,
+      about: _Time(state, before: shares ? 'Sharing your screen · ' : ''),
+      onLarge: () => unawaited(showTalk(context, controller)),
+      buttons: [
+        _mute(talk, small: true),
+        if (!shares)
+          RoundButton('Hide', talk.hide, line: LineIcon.hide, small: true),
+      ],
+      end: _end(talk, small: true),
+    );
+  }
+
+  Widget _session(BuildContext context) {
+    final session = controller.session, state = session.state;
+    final over = !session.running.value;
+    return _bar(
+      context,
+      isLive: session.isOn && state?.muted != true,
+      name: over
+          ? 'The session ended'
+          : _with(state?.people.length ?? 0) ?? 'Session',
+      over: over,
+      about: state?.sharesScreen == true
+          ? const Text('Sharing your screen', style: _small)
+          : null,
+      onLarge: () => unawaited(showSession(context, controller)),
+      buttons: [
+        RoundButton.mute(
+          session.isOn ? session.mute : null,
+          muted: state?.muted == true,
+          small: true,
+        ),
+      ],
+      end: endButton(context, session, small: true),
+    );
+  }
+
+  static String? _with(int others) =>
+      others == 0 ? null : 'With $others other${others == 1 ? '' : 's'}';
+
+  /// One that is [over] has only its [name], and can be closed.
+  Widget _bar(
+    BuildContext context, {
+    required bool isLive,
+    required String name,
+    required bool over,
+    required Widget? about,
+    required VoidCallback onLarge,
+    required List<Widget> buttons,
+    required Widget end,
+  }) => Material(
+    key: const ValueKey('talk-pill'),
+    color: AppColors.surface,
+    elevation: 6,
+    shadowColor: AppColors.ink.withValues(alpha: .5),
+    shape: const StadiumBorder(side: BorderSide(color: AppColors.line)),
+    clipBehavior: Clip.antiAlias,
+    child: MediaQuery.withClampedTextScaling(
+      // As in the bar over the canvas.
+      maxScaleFactor: 1.5,
+      child: LayoutBuilder(
+        builder: (context, space) => Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: onLarge,
+                child: Container(
+                  constraints: BoxConstraints(
+                    minHeight: TalkBar.height(context),
+                  ),
+                  padding: const EdgeInsets.only(left: 15),
+                  child: Row(
+                    children: [
+                      ExcludeSemantics(
+                        child: _Bars(moving: isLive, count: 5, height: 14),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: over
+                            ? Text(
+                                name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: _name,
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // At 320 px large words are a little smaller.
+                                  for (final words in [
+                                    Text(name, style: _name),
+                                    ?about,
+                                  ])
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: words,
+                                    ),
+                                ],
+                              ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              if (!over) ...[
-                _Round.mute(talk, small: true),
-                _Round.hide(talk.hide),
-              ],
-              // A tap on the bar does that too.
-              if (over ||
-                  space.maxWidth >=
-                      214 + MediaQuery.textScalerOf(context).scale(96))
-                _Round.large(large),
-              _Round.end(talk, small: true),
-              const SizedBox(width: 3),
-            ],
-          ),
+            ),
+            if (!over) ...buttons,
+            // A tap on the bar does that too.
+            if (over ||
+                space.maxWidth >=
+                    214 + MediaQuery.textScalerOf(context).scale(96))
+              RoundButton.large(onLarge),
+            end,
+            const SizedBox(width: 3),
+          ],
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// They say that it is on, not how loud it is.

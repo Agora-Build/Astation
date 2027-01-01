@@ -209,6 +209,37 @@ void main() {
       expect(it.list(Author.voice), sameAs(row['listForTheVoice'], 0));
     });
 
+    for (final row in rows('people')) {
+      test('everybody in a session: ${row['about']}', () {
+        final it = canvas(row['start'] as List);
+        final taken = it.draw(
+          row['changes'] as List,
+          Author(row['by'] as String),
+        );
+        expect([for (final change in taken) change['id']], row['taken']);
+        expect(it.things.map(json).toList(), sameAs(row['after']));
+      });
+    }
+
+    test('a guest’s things', () {
+      final it = canvas([]), guest = Author.guest(1301);
+      Map<String, Object?> hi(String id) => {
+        'do': 'add',
+        'id': id,
+        'kind': 'words',
+        'x': 1,
+        'y': 1,
+        'words': 'Hi',
+      };
+      expect(it.draw([hi('1301-a'), 'no change'], guest), hasLength(1));
+      expect(it.get('1301-a')?.color, Ink.black);
+      expect(
+        (it.list()['things'] as List).single,
+        containsPair('by', 'a guest'),
+      );
+      expect(it.draw([hi('1301-b')], Author.voice), isEmpty);
+    });
+
     test('the file with many lines', () {
       final row = cases['manyLines'] as Map;
       final pen = ((cases['lines'] as Map)['pen'] as List).map(point);

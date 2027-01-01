@@ -53,7 +53,7 @@ public struct RemoteTalkContext: Equatable, Sendable {
     public var chat: String
     public var group: String?
     public var repo: String?
-    public var host: String
+    public var host: String?
     public var status: String
     /// Oldest first.
     public var messages: [Message]
@@ -62,7 +62,7 @@ public struct RemoteTalkContext: Equatable, Sendable {
     /// Of earlier discussions, oldest first.
     public var earlier: [RemoteTalkRound] = []
 
-    public init(agent: String, chat: String, group: String?, repo: String?, host: String, status: String, messages: [Message]) {
+    public init(agent: String, chat: String, group: String?, repo: String?, host: String?, status: String, messages: [Message]) {
         (self.agent, self.chat, self.group, self.repo) = (agent, chat, group, repo)
         (self.host, self.status, self.messages) = (host, status, messages)
     }

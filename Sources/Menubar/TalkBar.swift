@@ -27,17 +27,27 @@ final class TalkBarController {
         watch = talk.$isSmall.removeDuplicates().sink { [weak self] small in
             if small { self?.show() } else { self?.panel?.orderOut(nil) }
         }
+        talk.wholeScreen = { [weak self] in
+            let screen = self?.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            return .display(screen?.uint32Value ?? CGMainDisplayID(), bar: (self?.bar.windowNumber).flatMap(CGWindowID.init(exactly:)))
+        }
+    }
+
+    /// Made before it shows, so that a shared screen can leave it out from its start.
+    private var bar: NSPanel {
+        let bar = panel ?? make()
+        panel = bar
+        return bar
     }
 
     private func show() {
-        let panel = panel ?? make()
-        self.panel = panel
+        let panel = bar
         if !wasMoved || panel.screen == nil, let window { panel.setFrameOrigin(Self.origin(of: panel.frame.size, over: window.frame)) }
         panel.orderFrontRegardless()
     }
 
     private func make() -> NSPanel {
-        // Not deferred: a shared screen leaves it out by its window number, which it has from its start.
+        // Not deferred, so it has its window number from its start.
         let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -74,7 +84,7 @@ struct TalkBar: View {
 
     var body: some View {
         Group {
-            if case .talk(let live) = talk.page { LiveBar(talk: live, large: large, moved: moved, hide: talk.hide, end: talk.close) }
+            if case .talk(let live) = talk.page, let screen = talk.screen { LiveBar(talk: live, screen: screen, large: large, moved: moved, hide: talk.hide, end: talk.close) }
         }
         .fixedSize()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { sized($0) }
@@ -83,25 +93,33 @@ struct TalkBar: View {
 
 private struct LiveBar: View {
     @ObservedObject var talk: RemoteTalk
+    @ObservedObject var screen: TalkScreen
     let large: () -> Void
     let moved: () -> Void
     let hide: () -> Void
     let end: () -> Void
 
+    private var title: String {
+        if talk.isOver { return "The discussion ended" }
+        if talk.entries.contains(where: \.waits) { return "Waiting for you" }
+        let others = talk.guests.count
+        return others == 0 ? "Discussion" : "Discussion with \(others) other\(others == 1 ? "" : "s")"
+    }
+
     var body: some View {
         HStack(spacing: 9) {
             HStack(spacing: 9) {
-                TalkBars(isStill: talk.isMuted || talk.state != .on, count: 5, height: 14).accessibilityHidden(true)
+                TalkBars(isStill: talk.isStill, count: 5, height: 14).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).fontWeight(.semibold)
-                    if !talk.isOver { TalkTime(talk: talk) }
+                    if !talk.isOver { TalkTime(talk: talk, before: screen.shared == nil ? "" : "Sharing your screen · ") }
                 }
             }
             .overlay { BarGrip(tapped: large, moved: moved) }
             .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction(.default, large)
             if !talk.isOver {
                 MuteButton(talk: talk)
-                RoundButton(symbol: "minus", name: "Hide", action: hide)
+                if screen.shared == nil { RoundButton(symbol: "minus", name: "Hide", action: hide) }
             }
             RoundButton(symbol: "arrow.up.left.and.arrow.down.right", name: "Make it large", action: large)
             RoundButton(symbol: "xmark", name: talk.isOver ? "Close" : "End", isRed: !talk.isOver, action: end)
@@ -110,19 +128,14 @@ private struct LiveBar: View {
         .padding(EdgeInsets(top: 6, leading: 15, bottom: 6, trailing: 7))
         .background { Capsule().fill(Color(WindowLook.line)); Capsule().fill(Color(WindowLook.page)).padding(1) }
     }
-
-    private var title: String {
-        talk.isOver ? "The discussion ended" : talk.entries.contains(where: \.waits) ? "Waiting for you" : "Discussion"
-    }
 }
 
 struct TalkTime: View {
     @ObservedObject var talk: RemoteTalk
+    var before = ""
 
     var body: some View {
-        Group {
-            if let startedAt = talk.startedAt { Text(startedAt, style: .timer) } else { Text("0:00") }
-        }
+        (Text(before) + (talk.startedAt.map { Text($0, style: .timer) } ?? Text("0:00")))
         .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
     }
 }

@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 private final class MadeUpVoice: RemoteTalkVoice {
-    var received: (Data) -> Void = { _ in }
+    var received: (UInt32, Data) -> Void = { _, _ in }
     var failed: (String) -> Void = { _ in }
     var did: [String] = []
     func join(_ started: RemoteTalkReply.Started) { did.append("join \(started.channel)") }
@@ -16,8 +16,8 @@ private final class MadeUpVoice: RemoteTalkVoice {
 private final class MadeUpLink: RemoteTalkLink {
     var heard: (RemoteTalkReply) -> Void = { _ in }
     var sent: [RemoteTalkRequest] = []
-    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool) {
-        sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas))
+    func start(about: String, agent: String, chat: String, language: String, names: [String], canvas: Bool, room: RemoteTalkRequest.Room?) {
+        sent.append(.start(about: about, agent: agent, chat: chat, language: language, names: names, canvas: canvas, room: room))
     }
     func send(_ request: RemoteTalkRequest) { sent.append(request) }
     func stop() { sent.append(.stop) }
@@ -100,8 +100,8 @@ final class RemoteTalkTests: XCTestCase {
 
     override func tearDown() async throws { talk.end() }
 
-    private func user(_ turn: Int, _ text: String) { said("user", turn, text).forEach(voice.received) }
-    private func ai(_ turn: Int, _ text: String) { said("assistant", turn, text).forEach(voice.received) }
+    private func user(_ turn: Int, _ text: String) { said("user", turn, text).forEach { voice.received(2, $0) } }
+    private func ai(_ turn: Int, _ text: String) { said("assistant", turn, text).forEach { voice.received(2, $0) } }
 
     /// The call's result, or nothing while the host hasn't answered.
     @discardableResult private func call(_ tool: RemoteTalkReply.Tool) -> RemoteTalkRequest.Result? {
@@ -154,13 +154,13 @@ final class RemoteTalkTests: XCTestCase {
 
     func testWhatItDoesNow() {
         XCTAssertEqual(talk.activity, .listening)
-        chunks(["object": "message.state", "state": "speaking"]).forEach(voice.received)
+        chunks(["object": "message.state", "state": "speaking"]).forEach { voice.received(2, $0) }
         XCTAssertEqual(talk.activity, .speaking)
         talk.setMuted(true)
         XCTAssertEqual(talk.activity, .muted)
         talk.setMuted(false)
         XCTAssertEqual(talk.activity, .speaking)
-        chunks(["object": "message.state", "state": "listening"]).forEach(voice.received)
+        chunks(["object": "message.state", "state": "listening"]).forEach { voice.received(2, $0) }
         call(.askAgent("Is it tested?"))
         XCTAssertEqual(talk.activity, .asking)
         call(.showMessage("Test it"))
@@ -610,7 +610,7 @@ final class RemoteTalkTests: XCTestCase {
 
     func testItKnowsTheOtherChats() {
         startWithOthers()
-        guard case .start(let about, _, _, _, let names, _) = link.sent[0] else { return XCTFail() }
+        guard case .start(let about, _, _, _, let names, _, _) = link.sent[0] else { return XCTFail() }
         XCTAssertEqual(names, ["Atem", "Vox", "Vox"])
         XCTAssertTrue(about.contains("\n\nOther chats the user can switch to:\n- Atem, Codex on Truck\n- Vox, Claude on Genie\n- Vox, Claude on Genie (2)\n\n["), about)
         XCTAssertEqual(call(.switchChat("Portal")), .error("No other chat has this name. There are: Atem, Codex on Truck; Vox, Claude on Genie; Vox, Claude on Genie (2)"))
@@ -769,7 +769,7 @@ final class RemoteTalkTests: XCTestCase {
 
     // MARK: Hanging up
 
-    private func speaks(_ speaking: Bool) { chunks(["object": "message.state", "state": speaking ? "speaking" : "listening"]).forEach(voice.received) }
+    private func speaks(_ speaking: Bool) { chunks(["object": "message.state", "state": speaking ? "speaking" : "listening"]).forEach { voice.received(2, $0) } }
 
     func testItHangsUpAfterTheGoodbye() {
         XCTAssertEqual(call(.hangUp), .leaving)

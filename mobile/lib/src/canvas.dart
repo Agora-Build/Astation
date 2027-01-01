@@ -11,9 +11,17 @@ import 'models.dart';
 
 enum ThingKind { line, box, circle, arrow, words }
 
-/// Who drew a thing. The coding agent and the voice AI of a discussion each
-/// change only their own.
-enum Author { owner, agent, voice }
+/// Who drew a thing. The coding agent, the voice AI of a discussion and each
+/// guest change only their own, the owner everything.
+extension type const Author(String name) {
+  static const owner = Author('owner'),
+      agent = Author('agent'),
+      voice = Author('voice');
+  Author.guest(int uid) : name = '$uid';
+
+  bool get isGuest => RegExp(r'^\d+$').hasMatch(name);
+  bool get isAI => this == agent || this == voice;
+}
 
 enum Ink {
   black(Color(0xFF1D1D1F)),
@@ -29,6 +37,10 @@ enum Ink {
 
   const Ink(this.color);
   final Color color;
+
+  /// A guest's own in a session.
+  static Ink own(int place) => _people[place % _people.length];
+  static const _people = [green, orange, blue, pink, brown, red, gray];
 }
 
 enum LineWidth {
@@ -113,11 +125,12 @@ class Thing {
   final LineStyle dash;
   final ArrowForm form;
 
-  Ink get color => ink ?? (by == Author.owner ? Ink.black : Ink.purple);
+  Ink get color => ink ?? (by.isAI ? Ink.purple : Ink.black);
 
   bool isTiedTo(String? id) => id != null && (from == id || to == id);
 
   Thing copyWith({
+    int? at,
     int? took,
     Rect? place,
     List<Offset>? points,
@@ -133,7 +146,7 @@ class Thing {
     id,
     kind,
     by: by,
-    at: at,
+    at: at ?? this.at,
     took: took ?? this.took,
     place: place ?? this.place,
     points: points ?? this.points,
@@ -171,6 +184,16 @@ class Thing {
     };
   }
 
+  /// As it goes to the others in a session, which take no line with more than
+  /// 500 points.
+  Map<String, Object> get given {
+    var thing = this;
+    for (var far = 1.0; thing.points.length > 500; far *= 1.6) {
+      thing = copyWith(points: thin(thing.points, far));
+    }
+    return {...thing.fields(), 'by': by.name};
+  }
+
   Map<String, Object> toJson() => {
     ...fields(),
     'by': by.name,
@@ -190,7 +213,7 @@ class Thing {
     return Thing(
       json['id'] as String,
       ThingKind.values.byName(json['kind'] as String),
-      by: Author.values.byName(json['by'] as String),
+      by: Author(json['by'] as String),
       at: json['at'] as int? ?? 0,
       took: json['took'] as int? ?? 0,
       place: Rect.fromLTWH(number('x'), number('y'), number('w'), number('h')),
@@ -266,22 +289,81 @@ class _Sheet {
 /// didn't fit.
 typedef DrawnBlock = ({int things, int out});
 
+/// A canvas as it goes to the others in a session.
+typedef CanvasPaper = ({double height, double text, List<Object?> things});
+
 /// What a step changed.
 typedef _Step = Map<String, ({Thing? was, Thing? now})>;
 
-/// What the owner and the agent draw for one chat. The Mac has the same rules,
-/// and `canvas_cases.json` tests both.
+/// What the owner and the agent draw for one chat, and everybody in a session.
+/// The Mac has the same rules, and `canvas_cases.json` tests both.
 class ChatCanvas extends ChangeNotifier {
   ChatCanvas({
-    this.text = 40,
+    this._text = 40,
     this.measure = textWidth,
     this.now = DateTime.now,
     this._changed,
   });
 
+  /// Somebody else's. What doesn't keep to the rules is left out.
+  factory ChatCanvas.of(
+    CanvasPaper paper, {
+    double Function(String line, double size)? measure,
+  }) {
+    final canvas = ChatCanvas(text: paper.text, measure: measure ?? textWidth)
+      ..height = paper.height;
+    final order = <String>{}, arrows = <String, Map<String, Object?>>{};
+    bool take(String id, Map<String, Object?> fields) {
+      if (fields['by'] case final String by) {
+        final thing = canvas._shaped(fields, id, Author(by), 0);
+        if (thing != null) canvas.things.add(thing);
+        return thing != null;
+      }
+      return false;
+    }
+
+    for (final fields in paper.things.whereType<Map<String, Object?>>()) {
+      final id = _id(fields['id']);
+      if (id is! String || id.isEmpty || id.length > 40) continue;
+      if (canvas.get(id) != null) continue;
+      // An arrow can point to a thing that lies over it.
+      if (fields['kind'] == 'arrow') {
+        arrows.putIfAbsent(id, () => fields);
+      } else if (!take(id, fields)) {
+        continue;
+      }
+      order.add(id);
+    }
+    arrows.forEach(take);
+    final there = {for (final thing in canvas.things) thing.id: thing};
+    return canvas.._lay([for (final id in order) ?there[id]]);
+  }
+
+  ChatCanvas copy() => ChatCanvas(text: text, measure: measure)
+    ..height = height
+    .._lay([...things]);
+
+  /// As the others get it.
+  CanvasPaper get paper => (
+    height: height,
+    text: text,
+    things: [for (final thing in things) thing.given],
+  );
+
+  void _lay(List<Thing> things) {
+    _sheet.things
+      ..clear()
+      ..addAll(things);
+    _sheet.order
+      ..clear()
+      ..addAll({for (final (i, thing) in things.indexed) thing.id: i});
+    _sheet.next = things.length;
+  }
+
   /// The normal height of text. Everything else is as large as it is for this
   /// one.
-  final double text;
+  double get text => _text;
+  double _text;
   double get k => text / 22;
 
   /// How wide a line of text of a size is.
@@ -295,8 +377,30 @@ class ChatCanvas extends ChangeNotifier {
   /// It isn't as it was kept any more.
   final VoidCallback? _changed;
 
-  /// The paper's.
+  /// Somebody here or an AI changed its things.
+  void Function(Author by)? onChange;
+
+  /// The paper's, for everybody who draws on it while it [isShared].
   double height = 1000;
+  bool get isShared => _isShared;
+  bool _isShared = false;
+
+  /// Who draws here.
+  Author get me => _me;
+  var _me = Author.owner;
+
+  /// In a session, what the IDs of new things begin with, as nobody else may
+  /// take the same one.
+  String? _first;
+
+  /// Drawing waits: nobody takes what is drawn now, or it isn't here yet.
+  bool get isWaiting => _isWaiting;
+  bool _isWaiting = false;
+  set isWaiting(bool waits) {
+    if (waits == _isWaiting) return;
+    _isWaiting = waits;
+    notifyListeners();
+  }
 
   var _sheet = _Sheet();
   // The sheet before a Clear is a step too.
@@ -384,6 +488,14 @@ class ChatCanvas extends ChangeNotifier {
       lines.length * size * 28 / 22,
     );
   }
+
+  /// Where the name of who made a thing stands: at the end of a line or an
+  /// arrow, or at its right side.
+  Offset spot(Thing thing) => switch (thing.kind) {
+    ThingKind.line => thing.points.last,
+    ThingKind.arrow => route(thing).heads.last.$2,
+    _ => rect(thing).centerRight,
+  };
 
   /// How high the paper has to be. What an arrow's bow needs doesn't count.
   double get lowest {
@@ -585,6 +697,7 @@ class ChatCanvas extends ChangeNotifier {
   /// What an eraser touches there: of a box or circle its edge or its words.
   Thing? rubbed(Offset at, double far) {
     bool touches(Thing thing) {
+      if (!mayChange(thing)) return false;
       if (thing.kind != ThingKind.box && thing.kind != ThingKind.circle) {
         return true;
       }
@@ -707,16 +820,25 @@ class ChatCanvas extends ChangeNotifier {
   // What the owner does. Each is one step.
 
   String newId() {
+    String id;
     do {
-      _sheet.count++;
+      id = _first == null
+          ? '${++_sheet.count}'
+          : '$_first${math.Random().nextInt(1 << 32).toRadixString(36)}';
       // An agent may have taken a number.
-    } while (get('${_sheet.count}') != null);
-    return '${_sheet.count}';
+    } while (get(id) != null || _sheet.gone.containsKey(id));
+    return id;
   }
+
+  /// Somebody else took it away, also while a finger has it.
+  bool _isGone(Thing thing) =>
+      _sheet.gone.containsKey(thing.id) &&
+      things.every((one) => one.id != thing.id);
 
   /// Shows [thing] as it is for now.
   void hold(Thing? thing) {
     showAll();
+    if (thing != null && _isGone(thing)) thing = null;
     final there = things.any((one) => one.id == thing?.id);
     final was = things.any((one) => one.id == _held?.id);
     if (thing?.id != _held?.id && (there || was)) _version++;
@@ -739,7 +861,9 @@ class ChatCanvas extends ChangeNotifier {
   }
 
   /// Adds it, or puts it in place of the one with its ID.
-  void put(Thing thing) => _step(() => _put(thing));
+  void put(Thing thing) {
+    if (!_isGone(thing)) _step(() => _put(thing));
+  }
 
   /// Of what the eraser touches nothing shows any more. [erase] ends its stroke.
   void touch(Thing thing) {
@@ -768,7 +892,7 @@ class ChatCanvas extends ChangeNotifier {
     _steps.add(_sheet);
     _undone.clear();
     _sheet = _Sheet();
-    _change();
+    _change(me);
   }
 
   /// Not to before a Clear when an AI has drawn since: that would go.
@@ -786,13 +910,13 @@ class ChatCanvas extends ChangeNotifier {
       case final _Sheet other:
         to.add(_sheet);
         _sheet = other;
-        _change();
+        _change(me);
         // The agent may have written meanwhile.
         _follow();
       case final _Step step:
         to.add(_changes(() => _putBack(step)));
         _sheet.unseen = true;
-        _change();
+        _change(me);
     }
   }
 
@@ -804,7 +928,7 @@ class ChatCanvas extends ChangeNotifier {
       _undone.clear();
       _sheet.unseen = true;
     }
-    _change();
+    _change(me);
   }
 
   _Step _changes(VoidCallback change) {
@@ -871,10 +995,64 @@ class ChatCanvas extends ChangeNotifier {
     }
   }
 
-  void _change() {
+  /// [by] is who did it here.
+  void _change([Author? by]) {
     _version++;
+    if (isShared) height = math.max(height, lowest);
     _changed?.call();
+    if (by != null) onChange?.call(by);
     notifyListeners();
+  }
+
+  // Everybody in the discussion or the session.
+
+  /// From now on it has the same height for all, and what an AI was told still
+  /// fits.
+  void drawTogether() {
+    _isShared = true;
+    height = math.max(math.max(height, lowest), _sheet.told ?? 0);
+    notifyListeners();
+  }
+
+  void drawAlone() {
+    _isShared = _isWaiting = false;
+    notifyListeners();
+  }
+
+  /// From now on it is a session's canvas, and this phone has this uid.
+  void join(int uid, {required bool isOwner}) {
+    _first = '${isOwner ? 'o' : ''}$uid-';
+    _me = isOwner ? Author.owner : Author.guest(uid);
+  }
+
+  /// A guest only what is their own.
+  bool mayChange(Thing thing) => me == Author.owner || thing.by == me;
+
+  /// As another device keeps it, with what was drawn here on top.
+  void show(ChatCanvas sheet) {
+    final old = {for (final thing in things) thing.id: thing};
+    _sheet.gone.addAll({
+      for (final thing in things)
+        if (sheet.get(thing.id) == null) thing.id: _tenths(rect(thing).center),
+    });
+    _lay([
+      for (final thing in sheet.things)
+        // The others don't have these.
+        if (old[thing.id] case final was?)
+          thing.copyWith(at: was.at, took: was.took)
+        else
+          thing,
+    ]);
+    _isShared = true;
+    height = sheet.height;
+    _text = sheet.text;
+    _taken();
+  }
+
+  /// Others changed it.
+  void _taken() {
+    if (_held case final held? when _isGone(held)) hold(null);
+    _change();
   }
 
   // The agent.
@@ -1010,7 +1188,7 @@ class ChatCanvas extends ChangeNotifier {
     if (drew) {
       showAll();
       if (play) _play(before);
-      _change();
+      _change(Author.agent);
     } else if (told) {
       notifyListeners();
     }
@@ -1082,7 +1260,7 @@ class ChatCanvas extends ChangeNotifier {
           _count(done);
       }
     }
-    _change();
+    _change(Author.voice);
   }
 
   /// It has written all of them. How many were drawn since the last time, and
@@ -1095,7 +1273,7 @@ class ChatCanvas extends ChangeNotifier {
     _waiting.clear();
     _voices = (drawn: 0, out: 0);
     _voiceDraws = false;
-    _change();
+    _change(Author.voice);
     return done;
   }
 
@@ -1103,14 +1281,14 @@ class ChatCanvas extends ChangeNotifier {
       ? (drawn: _voices.drawn + 1, out: _voices.out)
       : (drawn: _voices.drawn, out: _voices.out + 1);
 
-  /// Draws one block of [by]'s answer. Null when it is broken and nothing is
-  /// drawn, else how many changes were drawn and how many left out.
-  ({int drawn, int out})? take(String block, [Author by = Author.agent]) {
+  /// Draws one block of the agent's answer. Null when it is broken and nothing
+  /// is drawn, else how many changes were drawn and how many left out.
+  ({int drawn, int out})? take(String block) {
     final changes = changesIn(block);
     if (changes == null) return null;
     var drawn = 0, out = math.max(0, changes.length - 50);
     bool one(Map<String, Object?> change) {
-      final done = _aiChange(change, by);
+      final done = _fits(change, Author.agent);
       if (done) drawn++;
       return done;
     }
@@ -1154,16 +1332,36 @@ class ChatCanvas extends ChangeNotifier {
   /// an arrow whose things may still come.
   bool? fromVoice(Object? change) {
     if (change is! Map<String, Object?>) return false;
-    if (_aiChange(change, Author.voice)) return true;
+    if (_fits(change, Author.voice)) return true;
     return change['do'] == 'add' && change['kind'] == 'arrow' ? null : false;
   }
 
-  bool _aiChange(Map<String, Object?> change, Author by) {
+  /// Draws one message of a session. What was taken, in the order that counts
+  /// for everybody.
+  List<Map<String, Object?>> draw(List<Object?> changes, Author by) {
+    final taken = [
+      for (final change in changes.take(50))
+        if (change is Map<String, Object?> && _fits(change, by)) change,
+    ];
+    if (taken.isNotEmpty) {
+      _sheet.unseen = true;
+      _taken();
+    }
+    return taken;
+  }
+
+  /// A guest's new things have the uid before their ID, and nobody else's.
+  static bool _mayName(Author by, String id) =>
+      by.isGuest ? id.startsWith('${by.name}-') : !_guestsId.hasMatch(id);
+  static final _guestsId = RegExp(r'^\d+-');
+
+  /// Makes one change, as far as the rules allow.
+  bool _fits(Map<String, Object?> change, Author by) {
     final id = _id(change['id']);
     if (id is! String || id.isEmpty || id.length > 40) return false;
     final old = things.where((thing) => thing.id == id).firstOrNull;
     if (change['do'] == 'add') {
-      if (old != null || drawnBy(by) >= 200) return false;
+      if (old != null || !_mayName(by, id) || drawnBy(by) >= 200) return false;
       final thing = _shaped(change, id, by, time);
       if (thing == null) return false;
       // A new one is on top, also with an ID that was there before.
@@ -1171,7 +1369,7 @@ class ChatCanvas extends ChangeNotifier {
       _put(thing);
       return true;
     }
-    if (old == null || old.by != by) return false;
+    if (old == null || old.by != by && by != Author.owner) return false;
     if (change['do'] == 'remove') {
       remove({id});
       return true;
@@ -1180,19 +1378,21 @@ class ChatCanvas extends ChangeNotifier {
     final thing = _shaped(
       {...old.fields(), ...change, 'kind': old.kind.name},
       id,
-      by,
+      old.by,
       old.at,
     );
     if (thing == null) return false;
-    _put(thing);
+    _put(thing.copyWith(took: old.took));
     return true;
   }
 
-  /// Checks what an AI wrote of a thing. Null when it doesn't fit.
+  /// Checks what an AI or a guest sent of a thing. Null when it doesn't fit.
   Thing? _shaped(Map<String, Object?> json, String id, Author by, int at) {
     double? number(Object? value) =>
         value is num && value.isFinite ? value.toDouble() : null;
-    final low = (_sheet.told ?? height) + 50;
+    // An AI may have been told of a higher one.
+    final told = by.isAI ? _sheet.told ?? 0 : 0;
+    final low = math.max(height, told) + 50;
     Offset? point(Object? x, Object? y) => switch ((number(x), number(y))) {
       (final x?, final y?) when x >= -50 && x <= 1050 && y >= -50 && y <= low =>
         Offset(x, y),
@@ -1310,6 +1510,7 @@ class ChatCanvas extends ChangeNotifier {
           Author.owner => 'the owner',
           Author.agent => 'the coding agent',
           Author.voice => 'the voice AI',
+          _ => 'a guest',
         },
       };
     }
@@ -1394,7 +1595,10 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
           }
           ..told = (saved['told'] as num?)?.toDouble()
           ..unseen = saved['unseen'] == true
-          ..last = Author.values.asNameMap()[saved['last']];
+          ..last = switch (saved['last']) {
+            final String by => Author(by),
+            _ => null,
+          };
         for (final MapEntry(:key, :value) in (saved['taken'] as Map).entries) {
           final [things as int, out as int] = value as List;
           sheet.taken[key as String] = (things: things, out: out);
@@ -1425,7 +1629,7 @@ Give new things ids of your own that begin with c and aren't taken. Change and r
     _undone.clear();
     _held = null;
     _erased.clear();
-    _change();
+    _change(me);
   }
 }
 

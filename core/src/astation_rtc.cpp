@@ -55,12 +55,16 @@ struct AStationRtcEngineImpl
     AStationRtcCallbacks callbacks{};
     void* callback_ctx{nullptr};
 
+    // Of 255. What is quieter is the room, not somebody who speaks.
+    static constexpr unsigned int kSpeaking = 30;
+
     // Guard for callback invocations from SDK threads
     std::mutex mtx;
 
     // Local state
     std::atomic<bool> joined{false};
     std::atomic<bool> mic_muted{false};
+    bool hears_only_listed{false};
     bool screen_sharing{false};
     std::atomic<bool> external_screen{false};
     std::atomic<bool> screen_audio{false};
@@ -381,6 +385,25 @@ struct AStationRtcEngineImpl
         }
     }
 
+    void onAudioVolumeIndication(const agora::rtc::AudioVolumeInfo* speakers, unsigned int count, int /*total*/) override {
+        // This user's own volume comes in a call of its own, as uid 0.
+        if (count == 1 && speakers && speakers[0].uid == 0) return;
+        std::vector<uint32_t> uids;
+        for (unsigned int i = 0; speakers && i < count; ++i) {
+            if (speakers[i].uid != 0 && speakers[i].volume > kSpeaking) uids.push_back(static_cast<uint32_t>(speakers[i].uid));
+        }
+        std::lock_guard<std::mutex> lock(mtx);
+        if (callbacks.on_speaking) callbacks.on_speaking(uids.data(), static_cast<int>(uids.size()), callback_ctx);
+    }
+
+    void onRemoteVideoStateChanged(agora::rtc::uid_t u, agora::rtc::REMOTE_VIDEO_STATE state,
+                                   agora::rtc::REMOTE_VIDEO_STATE_REASON /*reason*/, int /*elapsed*/) override {
+        const bool is_on = state == agora::rtc::REMOTE_VIDEO_STATE_DECODING;
+        if (!is_on && state != agora::rtc::REMOTE_VIDEO_STATE_STOPPED && state != agora::rtc::REMOTE_VIDEO_STATE_FAILED) return;
+        std::lock_guard<std::mutex> lock(mtx);
+        if (callbacks.on_user_picture) callbacks.on_user_picture(static_cast<uint32_t>(u), is_on ? 1 : 0, callback_ctx);
+    }
+
     void onTokenPrivilegeWillExpire(const char* /*token*/) override {
         if (callbacks.on_token_expiring) callbacks.on_token_expiring(callback_ctx);
     }
@@ -555,8 +578,8 @@ int astation_rtc_join(AStationRtcEngine* engine) {
             options.publishScreenTrack = impl->screen_sharing && !impl->external_screen;
             options.publishCustomVideoTrack = impl->screen_sharing && impl->external_screen;
             options.customVideoTrackId = impl->screen_video_track;
-            options.autoSubscribeAudio = true;
-            options.autoSubscribeVideo = true;
+            options.autoSubscribeAudio = !impl->hears_only_listed;
+            options.autoSubscribeVideo = !impl->hears_only_listed;
             return options;
         }());
 
@@ -567,6 +590,41 @@ int astation_rtc_join(AStationRtcEngine* engine) {
             ret, desc ? desc : "unknown");
     }
     return ret;
+}
+
+int astation_rtc_hear_only(AStationRtcEngine* engine, const uint32_t* uids, int count) {
+    if (!engine || count < 0 || (count > 0 && !uids)) return -2;
+    auto* impl = reinterpret_cast<AStationRtcEngineImpl*>(engine);
+    if (!impl->rtc_engine) return -7;
+    impl->hears_only_listed = true;
+    std::vector<agora::rtc::uid_t> list(uids, uids + count);
+    return impl->rtc_engine->setSubscribeAudioAllowlist(list.data(), count);
+}
+
+int astation_rtc_see_only(AStationRtcEngine* engine, const uint32_t* uids, int count) {
+    if (!engine || count < 0 || (count > 0 && !uids)) return -2;
+    auto* impl = reinterpret_cast<AStationRtcEngineImpl*>(engine);
+    if (!impl->rtc_engine) return -7;
+    std::vector<agora::rtc::uid_t> list(uids, uids + count);
+    return impl->rtc_engine->setSubscribeVideoAllowlist(list.data(), count);
+}
+
+int astation_rtc_report_speaking(AStationRtcEngine* engine) {
+    if (!engine) return -2;
+    auto* impl = reinterpret_cast<AStationRtcEngineImpl*>(engine);
+    return impl->rtc_engine ? impl->rtc_engine->enableAudioVolumeIndication(300, 3, false) : -7;
+}
+
+int astation_rtc_show_user(AStationRtcEngine* engine, uint32_t uid, void* view) {
+    if (!engine || uid == 0) return -2;
+    auto* impl = reinterpret_cast<AStationRtcEngineImpl*>(engine);
+    if (!impl->rtc_engine) return -7;
+    agora::rtc::VideoCanvas canvas;
+    canvas.uid = uid;
+    canvas.view = view;
+    canvas.renderMode = agora::media::base::RENDER_MODE_FIT;
+    canvas.mirrorMode = agora::rtc::VIDEO_MIRROR_MODE_DISABLED;
+    return impl->rtc_engine->setupRemoteVideo(canvas);
 }
 
 int astation_rtc_renew_token(AStationRtcEngine* engine, const char* token) {

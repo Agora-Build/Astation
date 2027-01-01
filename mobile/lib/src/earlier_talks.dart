@@ -20,8 +20,10 @@ class KeptTalk {
       for (final entry in state.entries)
         ?switch (entry.kind) {
           TalkEntryKind.user ||
+          TalkEntryKind.guest ||
           TalkEntryKind.voice when entry.text.trim().isEmpty => null,
           TalkEntryKind.user ||
+          TalkEntryKind.guest ||
           TalkEntryKind.voice ||
           TalkEntryKind.asked ||
           TalkEntryKind.news => entry,
@@ -43,10 +45,15 @@ class KeptTalk {
             '',
             chat: entry.chat,
           ),
-          TalkEntryKind.trouble || TalkEntryKind.allow => null,
+          TalkEntryKind.trouble ||
+          TalkEntryKind.allow ||
+          TalkEntryKind.wish ||
+          TalkEntryKind.invite => null,
         },
     ]);
-    return talk.rounds.isEmpty ? null : talk;
+    return talk.lines.any((line) => line.kind == TalkEntryKind.user)
+        ? talk
+        : null;
   }
 
   final DateTime startedAt;
@@ -68,18 +75,21 @@ class KeptTalk {
     'lines': [for (final line in lines) line.toJson()],
   };
 
-  /// The owner's words begin one, unless the voice AI hasn't answered yet.
+  /// The words of the owner or a guest begin one, unless the voice AI hasn't
+  /// answered yet.
   static List<KeptRound> _roundsOf(
     DateTime startedAt,
     Duration length,
     List<TalkEntry> lines,
   ) {
     final rounds = <List<TalkEntry>>[];
-    // What stands before the owner's first words shows with the first round.
+    // What stands before the first of them shows with the first round.
     final before = <TalkEntry>[];
     var isAnswered = true;
     for (final line in lines) {
-      if (line.kind == TalkEntryKind.user && isAnswered) {
+      if (isAnswered &&
+          (line.kind == TalkEntryKind.user ||
+              line.kind == TalkEntryKind.guest)) {
         rounds.add([]);
         isAnswered = false;
       }
@@ -98,25 +108,29 @@ class KeptRound {
   KeptRound(this.startedAt, this.length, List<TalkEntry> own, this.before)
     : lines = [...before, ...own],
       said = (
-        user: _words(own, TalkEntryKind.user),
-        voice: _words(own, TalkEntryKind.voice),
+        user: [
+          for (final line in own)
+            if (line.kind == TalkEntryKind.user)
+              line.text
+            else if (line.kind == TalkEntryKind.guest)
+              '${line.name}: ${line.text}',
+        ].join('\n'),
+        voice: [
+          for (final line in own)
+            if (line.kind == TalkEntryKind.voice) line.text,
+        ].join('\n'),
       );
 
   /// Those of its discussion.
   final DateTime startedAt;
   final Duration length;
 
-  /// What the voice AI said before the owner's first words.
+  /// What the voice AI said before anybody's first words.
   final List<TalkEntry> before;
   final List<TalkEntry> lines;
 
   /// What the voice AI hears of it.
   final TalkRound said;
-
-  static String _words(List<TalkEntry> lines, TalkEntryKind who) => [
-    for (final line in lines)
-      if (line.kind == who) line.text,
-  ].join('\n');
 }
 
 /// The rounds of a chat's earlier discussions, the newest ten first.

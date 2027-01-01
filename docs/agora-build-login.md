@@ -156,6 +156,7 @@ Source reviewed on 2026-10-23:
 | `GET /api/v1/connections` | `agora:projects` | `{agora:{ready,connect,connected,name?}}` |
 | `GET /api/v1/connections/agora/projects` | `agora:projects` | `{projects:[{projectId,appId,name,status}]}` |
 | `POST /api/v1/connections/agora/certificate`, JSON `{projectId}` | `agora:certificates` | `{projectId,appId,certificate}`; certificate can be null |
+| `/api/v1/stoa/discussions` and below it, for a discussion with other people | `stoa:rooms` | The room, its link, people and tokens |
 | `POST /api/v1/connections/agora/token` (optional server API, not used for native token creation) | `agora:tokens` | Signs RTC/RTM tokens with the same pinned Atem library; certificate stays on Portal |
 
 These APIs already accept bearer tokens. No new project API is requested.
@@ -198,7 +199,7 @@ The maintainers must confirm the **actual deployed** native registrations:
   loopback ports as documented by Auth, and `build.agora.astation.ios:/oauth/callback` and
   `build.agora.astation.android:/oauth/callback` for the phones.
 - Grants `authorization_code`, `refresh_token`; scopes `openid`, `profile`,
-  `offline_access`, `integrations:read`, `integrations:approve`, `agora:projects`, `agora:certificates`, and
+  `offline_access`, `integrations:read`, `integrations:approve`, `agora:projects`, `agora:certificates`, `stoa:rooms`, and
   `astation.remote` at a Station.
 - Resource equals the Portal origin (`https://dev.agora.build` for the current
   test environment), with those scopes allowed for Astation.

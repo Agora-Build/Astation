@@ -40,6 +40,7 @@ struct ChatCanvas: Codable, Equatable {
 
 /// The canvas of the open chat, also while its window is closed.
 final class OpenCanvas: ObservableObject {
+    typealias Ink = CanvasThing.Ink
     enum Tool { case select, pen, eraser, text }
     /// What one can drag from the row onto the paper.
     enum Shape: Equatable { case box, circle, arrow, text, emoji(String) }
@@ -69,11 +70,24 @@ final class OpenCanvas: ObservableObject {
         didSet {
             guard canvas != oldValue else { return }
             if canvas.things != oldValue.things { lowest = canvas.things.map(low).max() ?? 0 }
-            if let chat { store.keep(canvas, in: chat) }
+            if let height = sharedHeight, lowest > height { sharedHeight = lowest }
+            if let chat, !me.isGuest { store.keep(canvas, in: chat) }
         }
     }
     /// The height that its things need.
     private var lowest: CGFloat = 0
+    /// How high it is for everybody who draws on it. Nil while it is the owner's alone.
+    @Published private(set) var sharedHeight: CGFloat?
+    /// The normal size of text on somebody else's canvas.
+    @Published private var sharedText: CGFloat?
+    /// Who draws here.
+    private(set) var me = CanvasThing.Maker.owner
+    /// In a session, what the IDs of new things begin with, as nobody else may take the same one.
+    private var first: String?
+    /// Drawing waits: nobody takes what is drawn now, or it isn't here yet.
+    @Published var isWaiting = false
+    /// Somebody here or an AI changed its things.
+    var changed: (CanvasThing.Maker) -> Void = { _ in }
     @Published private(set) var isOpen = false
     /// The message in which the agent writes a block right now.
     @Published private var writing: String?
@@ -93,6 +107,8 @@ final class OpenCanvas: ObservableObject {
     @Published private(set) var ink = CanvasThing.Ink.black
     @Published private(set) var wide = CanvasThing.Wide.medium
     @Published private(set) var dash = CanvasThing.Dash.solid
+    /// Those in the row. A guest starts with one of their own.
+    private(set) var pens = Ink.pens
     /// The room for the paper in the window.
     var room = NSSize.zero
     weak var paperView: CanvasPaper?
@@ -127,9 +143,10 @@ final class OpenCanvas: ObservableObject {
         guard chat != self.chat else { return }
         close()
         paperView?.letGo()
-        self.chat = nil
+        (self.chat, sharedHeight) = (nil, nil)
         canvas = chat.map(store.canvas) ?? ChatCanvas()
         self.chat = chat
+        (sharedText, me, first, isWaiting, pens) = (nil, .owner, nil, false, Ink.pens)
         (steps, undone, taken, looked, isLive) = ([], [], Set(canvas.drawings.map(\.block)), [:], false)
         (writing, coming, voice, told) = (nil, [], nil, 0)
     }
@@ -137,7 +154,7 @@ final class OpenCanvas: ObservableObject {
     /// Goes on where another one was with the same chat.
     func goOn(from other: OpenCanvas) {
         show(other.chat)
-        (voice, told) = (other.voice, other.told)
+        (voice, told, sharedHeight) = (other.voice, other.told, other.sharedHeight)
         if paperView == nil { room = other.room }
     }
 
@@ -165,29 +182,87 @@ final class OpenCanvas: ObservableObject {
     /// Puts what is typed on the canvas now.
     func finish() { paperView?.finish() }
 
+    private func change(to new: ChatCanvas, by maker: CanvasThing.Maker) {
+        let old = canvas.things
+        canvas = new
+        if new.things != old { changed(maker) }
+    }
+
+    // MARK: - Everybody in the discussion
+
+    /// From now on it has the same height for all, and what an AI was told still fits.
+    func drawTogether() { sharedHeight = max(sheet.height, told, canvas.sent?.height ?? 0) }
+    func drawAlone() { (sharedHeight, isWaiting) = (nil, false) }
+
+    /// From now on it is a session's canvas, and this device has this uid.
+    func join(as uid: UInt32, isOwner: Bool, pen: Ink = .black) {
+        let first = (isOwner ? "o" : "") + "\(uid)-"
+        guard first != self.first else { return }
+        (self.first, me, ink, pens) = (first, isOwner ? .owner : .guest(uid), pen, Ink.pens.contains(pen) ? Ink.pens : [pen] + Ink.pens)
+    }
+
+    /// As another device keeps it, with what was drawn here on top.
+    func show(_ sheet: CanvasSheet) {
+        var new = canvas
+        let old = Dictionary(canvas.things.map { ($0.id, $0) }) { first, _ in first }
+        new.things = sheet.things.map { thing in
+            var thing = thing
+            // The others don't have these.
+            if let old = old[thing.id] { (thing.at, thing.took) = (old.at, old.took) }
+            return thing
+        }
+        (sharedHeight, sharedText) = (sheet.height, sheet.text)
+        canvas = new
+        if let selected, sheet[selected] == nil { self.selected = nil }
+    }
+
+    /// A guest only what is their own.
+    func mayChange(_ thing: CanvasThing) -> Bool { me == .owner || thing.by == me }
+
+    /// What somebody else drew, as far as the rules allow.
+    func draw(_ changes: [Any], by guest: CanvasThing.Maker) -> [[String: Any]] {
+        var sheet = sheet, new = canvas
+        let taken = sheet.draw(changes, by: guest, at: now)
+        guard !taken.isEmpty else { return [] }
+        new.things = sheet.things
+        new.sent?.isChanged = true
+        canvas = new
+        if let selected, sheet[selected] == nil { self.selected = nil }
+        used()
+        return taken
+    }
+
     // MARK: - The paper
 
     /// Where it lies. It has the room's width, and less only when a thing from a higher one would be out of sight.
     var paper: NSRect { paper(in: room) }
 
     func paper(in room: NSSize) -> NSRect {
+        if let sharedHeight {
+            let width = min(room.width, room.height * 1000 / sharedHeight)
+            return NSRect(x: (room.width - width) / 2, y: 0, width: width, height: width * sharedHeight / 1000)
+        }
         let width = min(room.width, room.height * 1000 / max(lowest - 1, 1))
         return NSRect(x: (room.width - width) / 2, y: 0, width: width, height: room.height)
     }
 
     /// An arrow on two things finds its way by itself.
     private func low(_ thing: CanvasThing) -> CGFloat {
-        let sheet = CanvasSheet(things: [], height: 0)
+        let sheet = CanvasSheet(things: [], height: 0, text: text)
         guard thing.kind == .arrow else { return sheet.rect(thing).maxY + (thing.kind == .words ? 0 : sheet.stroke(thing.wide) / 2) }
         return [thing.from, thing.to].map { if case .at(let place) = $0 { place.y } else { 0 } }.max() ?? 0
     }
 
     var sheet: CanvasSheet {
         let paper = paper
-        return CanvasSheet(things: canvas.things, height: paper.width > 0 ? paper.height * 1000 / paper.width : canvas.sent?.height ?? 650)
+        return CanvasSheet(things: canvas.things, height: sharedHeight ?? (paper.width > 0 ? paper.height * 1000 / paper.width : canvas.sent?.height ?? 650), text: text)
     }
 
-    // MARK: - The owner's steps
+    /// New things are as large as its text.
+    var text: CGFloat { sharedText ?? 22 }
+    var k: CGFloat { text / 22 }
+
+    // MARK: - The steps
 
     /// Does something as one step.
     private func step(_ change: (inout ChatCanvas) -> Void) {
@@ -202,7 +277,7 @@ final class OpenCanvas: ObservableObject {
         steps.append(Step(touched: touched, before: before, after: after))
         undone = []
         new.sent?.isChanged = true
-        canvas = new
+        self.change(to: new, by: me)
         if let selected, now[selected] == nil { self.selected = nil }
         takeKeyboard()
         used()
@@ -215,12 +290,17 @@ final class OpenCanvas: ObservableObject {
         }
     }
 
-    /// Puts a new thing on top, under the owner's next number.
+    /// Puts a new thing on top, under the next number or an ID that was never there.
     @discardableResult
     func add(_ thing: CanvasThing) -> String {
         var thing = thing
         step { canvas in
-            repeat { thing.id = String(canvas.next); canvas.next += 1 } while canvas.things.contains { $0.id == thing.id }
+            repeat {
+                if let first { thing.id = first + String(UInt32.random(in: 0...UInt32.max), radix: 36) } else {
+                    thing.id = String(canvas.next)
+                    canvas.next += 1
+                }
+            } while canvas.things.contains { $0.id == thing.id }
             canvas.things.append(thing)
         }
         return thing.id
@@ -292,7 +372,7 @@ final class OpenCanvas: ObservableObject {
             new.things[index].from = kept(new.things[index].from, ids, else: here?.from, old)
             new.things[index].to = kept(new.things[index].to, ids, else: here?.to, old)
         }
-        canvas = new
+        change(to: new, by: me)
         if let selected, !ids.contains(selected) { self.selected = nil }
         return step
     }
@@ -346,9 +426,9 @@ final class OpenCanvas: ObservableObject {
         put(thing)
     }
 
-    /// A new thing of the owner's, begun now and as the tools are set.
+    /// A new thing, begun now and as the tools are set.
     func new(_ kind: CanvasThing.Kind) -> CanvasThing {
-        var thing = CanvasThing(kind, id: Self.new)
+        var thing = CanvasThing(kind, id: Self.new, by: me)
         thing.at = now
         thing.ink = ink == .black ? nil : ink
         if kind != .words { (thing.wide, thing.dash) = (wide == .medium ? nil : wide, dash == .solid ? nil : dash) }
@@ -364,13 +444,13 @@ final class OpenCanvas: ObservableObject {
     /// A shape's thing around a place.
     func make(_ shape: Shape, at place: CGPoint) -> CanvasThing {
         var thing: CanvasThing
-        func side(_ far: CGFloat) -> CanvasThing.End { .at(CanvasSheet.tenth(CGPoint(x: place.x + far, y: place.y))) }
+        func side(_ far: CGFloat) -> CanvasThing.End { .at(CanvasSheet.tenth(CGPoint(x: place.x + far * k, y: place.y))) }
         switch shape {
-        case .box: thing = new(.box); (thing.w, thing.h) = (180, 100)
-        case .circle: thing = new(.circle); (thing.w, thing.h) = (160, 110)
+        case .box: thing = new(.box); (thing.w, thing.h) = (180 * k, 100 * k)
+        case .circle: thing = new(.circle); (thing.w, thing.h) = (160 * k, 110 * k)
         case .arrow: thing = new(.arrow); (thing.from, thing.to) = (side(-90), side(90))
-        case .text: thing = new(.words); (thing.words, thing.size) = ("Text", 26)
-        case .emoji(let emoji): thing = new(.words); (thing.words, thing.size) = (emoji, 72)
+        case .text: thing = new(.words); (thing.words, thing.size) = ("Text", 26 * k)
+        case .emoji(let emoji): thing = new(.words); (thing.words, thing.size) = (emoji, 72 * k)
         }
         guard shape != .arrow else { return thing }
         let size = sheet.rect(thing).size
@@ -382,13 +462,13 @@ final class OpenCanvas: ObservableObject {
     func press(_ shape: Shape) {
         guard shape != .text else { return use(.text) }
         finish()
-        let next = CGFloat(canvas.things.count % 6) * 22, sheet = sheet
+        let next = CGFloat(canvas.things.count % 6) * text, sheet = sheet
         addSelected(sheet.onPaper(make(shape, at: CGPoint(x: 470 + next, y: sheet.height / 2 - 35 + next))))
     }
 
     /// What the tools show: the selected thing's, or else what comes next.
     var shownInk: CanvasThing.Ink? {
-        if let selection { return selection.ink ?? (selection.by == .owner ? .black : .purple) }
+        if let selection { return selection.shownInk }
         return tool == .pen ? ink : nil
     }
     var shownWide: CanvasThing.Wide { lined.map { $0.wide ?? .medium } ?? wide }
@@ -423,15 +503,15 @@ final class OpenCanvas: ObservableObject {
         }
         self.voice = voice
         new.things = sheet.things
-        canvas = new
+        change(to: new, by: .voice)
         if let selected, sheet[selected] == nil { self.selected = nil }
     }
 
-    /// What it sees: the list of the things, and a picture where the owner drew by hand.
+    /// What it sees: the list of the things, and a picture where somebody drew by hand.
     @MainActor func see(_ then: @escaping @MainActor (String) -> Void) {
         let sheet = sheet, list = String(sheet.list(for: .voice).dropLast(2))
         told = sheet.height
-        guard sheet.things.contains(where: { $0.by == .owner && $0.kind == .line }) else { return then(list + "}") }
+        guard sheet.things.contains(where: { !$0.by.isAI && $0.kind == .line }) else { return then(list + "}") }
         Task.detached(priority: .userInitiated) {
             let sizes: [CGFloat] = [800, 400]
             let picture = sizes.lazy.compactMap { sheet.png(wide: $0)?.base64EncodedString() }.first { $0.utf8.count <= 160_000 }
@@ -494,7 +574,7 @@ final class OpenCanvas: ObservableObject {
         let old = Set(canvas.things.map(\.id))
         if isLive, !isStill() { bring(sheet.things.map(\.id).filter { !old.contains($0) }) }
         new.things = sheet.things
-        if new != canvas { canvas = new }
+        if new != canvas { change(to: new, by: .agent) }
         if let selected, sheet[selected] == nil { self.selected = nil }
         return writing
     }

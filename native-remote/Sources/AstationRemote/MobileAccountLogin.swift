@@ -245,6 +245,22 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         return RemoteTalkSocket(station: try RemoteRecoveryHTTP(relayURL: configuration.resource) { try await token.current() })
     }
 
+    /// The Portal's rooms, for a discussion with other people.
+    public func talkRooms(voice: RemoteRoomVoice) throws -> RemoteTalk.Rooms {
+        let portal = try sessions()
+        return RemoteTalk.Rooms(voice: voice, portal: { portal })
+    }
+
+    /// The same for the account's sessions.
+    public func sessions() throws -> RemoteRoomHTTP {
+        guard let owner = subject else { throw AccountLoginError.signInRequired }
+        let token = RemoteTalkToken(read: try portalToken(owner: owner))
+        return try RemoteRoomHTTP(origin: portalConfiguration.resource) { try await token.current() }
+    }
+
+    /// For somebody else's sessions, without an account.
+    public func guestSessions() throws -> RemoteRoomHTTP { try RemoteRoomHTTP(guestAt: portalConfiguration.resource) }
+
     private func station() throws -> RemoteRecoveryHTTP {
         guard let owner = subject else { throw AccountLoginError.signInRequired }
         let epoch = generation
@@ -267,10 +283,14 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     /// Agora Console through the Portal, read with this sign-in's Portal grant.
     public func agoraPortal(for owner: String) throws -> PortalAgoraHTTP {
+        try PortalAgoraHTTP(origin: portalConfiguration.resource, accessToken: portalToken(owner: owner))
+    }
+
+    private func portalToken(owner: String) throws -> @Sendable () async throws -> String {
         guard subject == owner else { throw AccountLoginError.changed }
         let epoch = generation
         let portalConfig = portalConfiguration
-        return try PortalAgoraHTTP(origin: portalConfig.resource) { [weak self] in
+        return { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
         }

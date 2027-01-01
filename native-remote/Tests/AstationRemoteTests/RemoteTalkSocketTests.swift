@@ -111,7 +111,7 @@ final class RemoteTalkSocketTests: XCTestCase {
         socket.heard = { [weak self] in self?.heard.append($0) }
     }
 
-    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN", names: ["Atem\n"], canvas: true) }
+    private func start() { socket.start(about: "Agent: Claude", agent: "Claude\n" + String(repeating: "x", count: 200), chat: "Portal", language: "zh-Hans-CN", names: ["Atem\n"], canvas: true, room: nil) }
 
     private func until(_ what: String, _ met: () -> Bool) async throws {
         for _ in 0..<400 where !met() { try await Task.sleep(for: .milliseconds(10)) }
@@ -227,6 +227,68 @@ final class RemoteTalkSocketTests: XCTestCase {
         try await until("told") { station.ops.last == "tell" }
         XCTAssertEqual(station.ops, ["start", "resume", "resume", "resume", "tell"])
         XCTAssertEqual(heard.count, 1)
+    }
+
+    func testARoomIsSaidAgainAfterADropUntilItIsAnswered() async throws {
+        try await connect()
+        let room = RemoteTalkRequest.Room(appID: "room-app", channel: "r-1", voice: .init(uid: 1203, token: "007v"), hears: 1201, people: [.init(uid: 1201, name: "Lee", owner: true)])
+        start()
+        try await until("started") { heard.count == 1 }
+        socket.send(.room(room))
+        try await until("said") { station.ops == ["start", "room"] }
+        let said = station.messages[1]
+        XCTAssertEqual(Set(said.keys), ["op", "app_id", "channel", "voice", "hears", "people"])
+        XCTAssertEqual([said["app_id"], said["channel"]] as? [String], ["room-app", "r-1"])
+        XCTAssertEqual((said["people"] as? [[String: Any]])?.first as NSDictionary?, ["uid": 1201, "name": "Lee", "owner": true])
+        XCTAssertEqual(said["voice"] as? NSDictionary, ["uid": 1203, "token": "007v"])
+        XCTAssertEqual(said["hears"] as? Int, 1201)
+        station.hangUp()
+        try await until("again") { station.ops == ["start", "room", "resume", "room"] }
+        station.send(#"{"op":"room","channel":"r-1","hears":1201}"#)
+        station.send(#"{"op":"call","call":"r1_a","tool":"show_message","arguments":{"text":"Run the tests"},"asked_by":"Tom"}"#)
+        try await until("answered") { heard.count == 3 }
+        XCTAssertEqual(Array(heard.dropFirst()), [.room(channel: "r-1", hears: 1201), .call(id: "r1_a", .showMessage("Run the tests"), askedBy: "Tom")])
+        station.hangUp()
+        try await until("resumed") { station.ops.count == 5 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(station.ops, ["start", "room", "resume", "room", "resume"])
+
+        // Of two in a row, the newer one counts.
+        socket.send(.room(room))
+        let mina = RemoteTalkRequest.Room(appID: "room-app", channel: "r-1", voice: room.voice, hears: 1401, people: room.people)
+        socket.send(.room(mina))
+        try await until("said") { station.ops.count == 7 }
+        station.send(#"{"op":"room","channel":"r-1","hears":1201}"#)
+        try await until("the older one's answer") { heard.count == 4 }
+        station.hangUp()
+        try await until("the newer one again") { station.ops.count == 9 }
+        XCTAssertEqual(station.messages.last?["hears"] as? Int, 1401)
+        station.send(#"{"op":"room","channel":"r-1","hears":null}"#)
+        try await until("it left by itself") { heard.last == .room(channel: "r-1", hears: nil) }
+    }
+
+    func testARoomComesAfterTheContextThatWaitedWithIt() async throws {
+        try await connect()
+        start()
+        socket.send(.context(about: "Agent: Claude"))
+        socket.send(.room(.init(appID: "room-app", channel: "r-1", voice: .init(uid: 1203, token: "007v"), hears: 1201, people: [])))
+        try await until("said") { station.ops == ["start", "context", "room"] }
+    }
+
+    func testItStartsAgainIntoARoom() async throws {
+        try await connect()
+        start()
+        try await until("started") { heard.count == 1 }
+        station.send(#"{"op":"ended","reason":"time_limit"}"#)
+        try await until("ended") { heard.count == 2 }
+        // The app has its own channel, uid and token from the Portal.
+        station.answer = { $0["op"] as? String == "start" ? [.text(#"{"op":"started","talk":"talk-2","minutes":30}"#), .text(#"{"op":"room","channel":"r-1","hears":1201}"#)] : [] }
+        socket.start(about: "Agent: Claude", agent: "Claude", chat: "Portal", language: "en", names: [], canvas: false, room: .init(appID: "room-app", channel: "r-1", voice: .init(uid: 1203, token: "007v"), hears: 1201, people: []))
+        try await until("back") { heard.count == 4 }
+        XCTAssertEqual(Array(heard.dropFirst(2)), [.started(.init(talk: "talk-2", appID: "", channel: "", uid: 0, token: "")), .room(channel: "r-1", hears: 1201)])
+        let first = try XCTUnwrap(station.messages.last), room = try XCTUnwrap(first["room"] as? [String: Any])
+        XCTAssertEqual(first["op"] as? String, "start")
+        XCTAssertEqual(Set(room.keys), ["app_id", "channel", "voice", "hears", "people"])
     }
 
     func testADeadLineIsNoticed() async throws {

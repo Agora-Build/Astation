@@ -166,14 +166,15 @@ jobs:
             fi
           done
 
-          # AgoraRtcKit links aosl transitively through its SwiftPM package.
-          AOSL_FRAMEWORK=".build/artifacts/agorainfra_macos/aosl/aosl.xcframework/$PLATFORM/aosl.framework"
-          if [ ! -d "$AOSL_FRAMEWORK" ]; then
-            echo "Missing SwiftPM artifact: $AOSL_FRAMEWORK" >&2
-            exit 1
-          fi
-          cp -R "$AOSL_FRAMEWORK" "$APP_DIR/Frameworks/"
-          echo "Bundled: aosl.framework"
+          # From SwiftPM: Signaling, and aosl, which it shares with AgoraRtcKit.
+          for FW_PATH in .build/artifacts/{agorainfra_macos/aosl/aosl,agorartm_macos/AgoraRtmKit/AgoraRtmKit}.xcframework/$PLATFORM/*.framework; do
+            if [ ! -d "$FW_PATH" ]; then
+              echo "Missing SwiftPM artifact: $FW_PATH" >&2
+              exit 1
+            fi
+            cp -R "$FW_PATH" "$APP_DIR/Frameworks/"
+            echo "Bundled: $(basename "$FW_PATH")"
+          done
 
           install_name_tool \
             -add_rpath "@executable_path/../Frameworks" \

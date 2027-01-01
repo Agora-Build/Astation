@@ -23,6 +23,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
             pairHost: { [weak self] in self?.pairRemoteAtem() },
             showConnections: { [weak self] in self?.settingsWindowController.showRequests(.connections) })
     }
+    private lazy var sessionWindowController = MainActor.assumeIsolated { SessionWindowController(session) }
+    private lazy var session = MainActor.assumeIsolated {
+        let session = OpenSession(.real(hubManager))
+        hubManager.session = session
+        return session
+    }
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager
@@ -403,6 +409,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
         pairRemoteItem.target = self
         statusMenu.addItem(pairRemoteItem)
 
+        let newSessionItem = NSMenuItem(title: "👥 New Session", action: #selector(newSession), keyEquivalent: "")
+        newSessionItem.target = self
+        statusMenu.addItem(newSessionItem)
+        let joinSessionItem = NSMenuItem(title: "🔗 Join Session…", action: #selector(joinSession), keyEquivalent: "")
+        joinSessionItem.target = self
+        statusMenu.addItem(joinSessionItem)
+
         statusMenu.addItem(NSMenuItem.separator())
 
         // Tools Section
@@ -510,6 +523,19 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     @MainActor @objc private func pairRemoteAtem() {
         pairingWindowController.showWindow()
+    }
+
+    @MainActor @objc private func newSession() {
+        _ = sessionWindowController
+        session.new()
+    }
+
+    @MainActor @objc private func joinSession() { join(link: nil) }
+
+    /// Somebody's link only fills in the form.
+    @MainActor func join(link: String?) {
+        _ = sessionWindowController
+        session.join(link)
     }
 
     @objc private func copyStationURL() {

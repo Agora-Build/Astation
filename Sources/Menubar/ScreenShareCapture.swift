@@ -51,16 +51,26 @@ struct ScreenCaptureLayout: Equatable {
             height: height
         )
     }
+
+    /// The whole of it, in no more pixels than Full HD has: Agora counts a larger picture at a higher price.
+    static func fullHD(_ points: CGSize, scale: CGFloat) throws -> ScreenCaptureLayout {
+        let pixels = points.width * scale * points.height * scale
+        guard pixels >= 4 else { throw ScreenShareCaptureError.invalidRegion }
+        let scale = scale * min(1, (1920 * 1080 / pixels).squareRoot())
+        return ScreenCaptureLayout(sourceRect: CGRect(origin: .zero, size: points), width: max(2, Int(points.width * scale) & ~1), height: max(2, Int(points.height * scale) & ~1))
+    }
 }
 
 enum ScreenShareCaptureError: LocalizedError {
     case displayUnavailable
+    case windowUnavailable
     case invalidRegion
     case publicationFailed(Int32)
 
     var errorDescription: String? {
         switch self {
         case .displayUnavailable: return "The selected display is no longer available."
+        case .windowUnavailable: return "The selected window is no longer open."
         case .invalidRegion: return "The selected capture region is outside the display."
         case .publicationFailed(let code): return "Agora could not publish the screen (code \(code))."
         }
@@ -84,12 +94,16 @@ final class ScreenShareCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var audioPacketizer = ScreenAudioPacketizer()
     private var reportedPushError = false
     private var statistics = Statistics()
+    private var last: (picture: CVPixelBuffer, at: Int64)?
+    private var repeats: DispatchSourceTimer?
+    private let shown: ((CMSampleBuffer) -> Void)?
     var onStop: ((Error) -> Void)?
 
     func snapshotStatistics() -> Statistics { queue.sync { statistics } }
 
-    init(engine: OpaquePointer) {
-        self.engine = engine
+    /// `shown` gets each picture too, for this Mac's own window.
+    init(engine: OpaquePointer, shown: ((CMSampleBuffer) -> Void)? = nil) {
+        (self.engine, self.shown) = (engine, shown)
     }
 
     @MainActor
@@ -108,12 +122,45 @@ final class ScreenShareCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         )
         let excluded = content.windows.filter { $0.owningApplication?.processID == getpid() }
         let filter = SCContentFilter(display: display, excludingWindows: excluded)
+        try await start(filter, layout: layout, region: layout.sourceRect, options: options, configurePublication: configurePublication)
+    }
+
+    /// For the people in a discussion: a window, or the whole display with Astation's own windows.
+    @MainActor
+    func start(_ place: TalkScreen.Place, options: ScreenShareOptions, configurePublication: (ScreenCaptureLayout) throws -> Void) async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard !invalidated else { throw CancellationError() }
+        let filter: SCContentFilter
+        switch place {
+        case .window(let id):
+            guard let window = content.windows.first(where: { $0.windowID == id }) else { throw ScreenShareCaptureError.windowUnavailable }
+            filter = SCContentFilter(desktopIndependentWindow: window)
+        case .display(let id, let bar):
+            guard let display = content.displays.first(where: { $0.displayID == id }) else { throw ScreenShareCaptureError.displayUnavailable }
+            filter = SCContentFilter(display: display, excludingWindows: content.windows.filter { $0.windowID == bar })
+        }
+        let layout = try ScreenCaptureLayout.fullHD(filter.contentRect.size, scale: CGFloat(filter.pointPixelScale))
+        // A still picture makes no frames, and who joins later would see nothing.
+        let repeats = DispatchSource.makeTimerSource(queue: queue)
+        repeats.schedule(deadline: .now() + 1, repeating: 1)
+        repeats.setEventHandler { [weak self] in self?.pushAgain() }
+        repeats.activate()
+        self.repeats = repeats
+        try await start(filter, layout: layout, region: nil, options: options, configurePublication: configurePublication)
+    }
+
+    @MainActor
+    private func start(_ filter: SCContentFilter, layout: ScreenCaptureLayout, region: CGRect?, options: ScreenShareOptions,
+                       configurePublication: (ScreenCaptureLayout) throws -> Void) async throws {
         let config = SCStreamConfiguration()
         config.width = layout.width
         config.height = layout.height
-        config.sourceRect = layout.sourceRect
+        if let region { config.sourceRect = region }
+        config.scalesToFit = region == nil
+        config.ignoreShadowsSingleWindow = true
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(options.frameRate))
-        config.queueDepth = 3
+        // One is kept to push it again.
+        config.queueDepth = repeats == nil ? 3 : 4
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.showsCursor = true
         config.capturesAudio = options.captureAudio
@@ -144,7 +191,8 @@ final class ScreenShareCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // Drain pending callbacks before the owning RTC engine is left or destroyed.
     func stop() {
         invalidated = true
-        queue.sync { acceptsFrames = false }
+        repeats?.cancel()
+        queue.sync { acceptsFrames = false; last = nil }
         if let stream {
             self.stream = nil
             Task { try? await stream.stopCapture() }
@@ -171,11 +219,9 @@ final class ScreenShareCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                   let status = attachments.first?[.status] as? Int,
                   status == SCFrameStatus.complete.rawValue,
                   let pixelBuffer = sampleBuffer.imageBuffer else { return }
-            result = astation_rtc_push_screen_video(
-                engine, Unmanaged.passUnretained(pixelBuffer).toOpaque(),
-                Int32(CVPixelBufferGetWidth(pixelBuffer)), Int32(CVPixelBufferGetHeight(pixelBuffer)),
-                Int64(timestamp)
-            )
+            result = push(pixelBuffer, at: Int64(timestamp))
+            shown?(sampleBuffer)
+            if repeats != nil { last = (pixelBuffer, Int64(timestamp)) }
             if result == 0 {
                 statistics.videoFrames += 1
                 statistics.width = CVPixelBufferGetWidth(pixelBuffer)
@@ -195,6 +241,19 @@ final class ScreenShareCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             reportedPushError = true
             Log.error("[ScreenShare] Agora rejected a captured frame: \(result)")
         }
+    }
+
+    private func push(_ picture: CVPixelBuffer, at time: Int64) -> Int32 {
+        astation_rtc_push_screen_video(engine, Unmanaged.passUnretained(picture).toOpaque(),
+            Int32(CVPixelBufferGetWidth(picture)), Int32(CVPixelBufferGetHeight(picture)), time)
+    }
+
+    private func pushAgain() {
+        guard acceptsFrames, let last else { return }
+        let now = astation_rtc_monotonic_time_ms(engine)
+        guard now - last.at >= 1_000 else { return }
+        _ = push(last.picture, at: now)
+        self.last?.at = now
     }
 }
 

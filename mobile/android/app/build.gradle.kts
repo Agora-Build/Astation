@@ -67,7 +67,13 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("io.agora.rtc:voice-rtc-basic:4.6.4")
+    // The smallest set of this version that Agora names for sharing a screen.
+    implementation("io.agora.rtc:full-rtc-basic:4.6.4")
+    implementation("io.agora.rtc:full-screen-sharing:4.6.4")
+    implementation("io.agora.rtc:screen-capture:4.6.4")
+    // Signaling, with the aosl of the voice library. `rtm-sdk` is only a shell around it that has the same namespace, which
+    // the build refuses, and io.agora:agora-rtm brings another aosl.
+    implementation("io.agora.rtm:rtm-sdk-lite:2.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     // Keep Flutter's integration_test runtime aligned with the device-test runner.

@@ -18,7 +18,10 @@ import AtemClient
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    workspace = MobileWorkspaceBridge(messenger: engineBridge.applicationRegistrar.messenger())
+    let workspace = MobileWorkspaceBridge(messenger: engineBridge.applicationRegistrar.messenger())
+    self.workspace = workspace
+    let screens = PhoneScreenViews { [weak workspace] in workspace?.meeting.picture(of: $0) }
+    engineBridge.applicationRegistrar.register(screens, withId: "build.agora.astation/screen")
   }
 }
 
@@ -115,7 +118,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var recentChatStore: PhoneRecentChats?
   private lazy var readAloud = PhoneReadAloud()
   let discussion = PhoneTalk()
+  let meeting = PhoneSession()
   private var talkAsks: FlutterMethodChannel?
+  private var canvasLine: PhoneCanvasLine?
   private lazy var commands = PhoneCommands { [weak self] request, asked, names in
     guard let self else { throw CancellationError() }
     return try await signCommand(request, asked, names)
@@ -174,7 +179,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     FlutterEventChannel(name: "build.agora.astation/workspace.v1", binaryMessenger: messenger).setStreamHandler(self)
     FlutterEventChannel(name: "build.agora.astation/files.v1", binaryMessenger: messenger).setStreamHandler(fileProgress)
     FlutterEventChannel(name: "build.agora.astation/talk.v1", binaryMessenger: messenger).setStreamHandler(discussion)
+    FlutterEventChannel(name: "build.agora.astation/session.v1", binaryMessenger: messenger).setStreamHandler(meeting)
     talkAsks = FlutterMethodChannel(name: "build.agora.astation/talk-asks.v1", binaryMessenger: messenger)
+    canvasLine = PhoneCanvasLine(messenger)
     FlutterEventChannel(name: "build.agora.astation/commands.v1", binaryMessenger: messenger).setStreamHandler(commands)
     Task.detached {
       PhoneChatFileCopies.removeLeftovers()
@@ -182,10 +189,27 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     restoring = Task { [weak self] in
       guard let self, let login = self.accountLogin else { return }
-      do { try await login.restore() }
-      catch { if self.accountLogin === login { self.notice = error.localizedDescription } }
-      if self.accountLogin === login { self.publish(reset: true) }
+      let failure: Error?
+      do { try await login.restore(); failure = nil } catch { failure = error }
+      guard self.accountLogin === login else { return }
+      self.restored(failure)
+      // Not here: Flutter waits for this task before it shows anything.
+      guard failure as? AccountLoginError == .unavailable else { return }
+      Task { [weak self] in
+        let failure: Error?
+        do {
+          guard try await onceReached(wanted: { self?.accountLogin === login && login.subject == nil }, free: { !login.authorizing },
+            restore: login.restore) else { return }
+          failure = nil
+        } catch { failure = error }
+        if let self, self.accountLogin === login, !login.authorizing { self.restored(failure) }
+      }
     }
+  }
+
+  private func restored(_ failure: Error?) {
+    notice = failure?.localizedDescription
+    publish(reset: true)
   }
 
   private func savedStation(for environment: String) -> String {
@@ -209,6 +233,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     Task {
       defer { changingServer = false }
       do {
+        await discussion.finish(within: .seconds(3))
+        await meeting.accountLeaves()
         try await accountLogin?.signOut()
         // A previously selected destination may still have a saved grant. Require fresh consent.
         try await next.signOut()
@@ -471,6 +497,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if reset || (homeOwner != nil && homeOwner != accountLogin?.subject) {
       suspendHome()
       discussion.end()
+      meeting.accountLeft()
       commands.forget()
       homeApplicant = nil
       homeOwner = nil
@@ -1001,6 +1028,66 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return try applicant.signCommand(request)
   }
 
+  /// iOS's own sheet, for text or a file.
+  private func share(_ item: Any, reply: @escaping FlutterResult) {
+    guard let presenter = foregroundPresenter() else {
+      reply(FlutterError(code: "share_unavailable", message: nil, details: nil)); return
+    }
+    let share = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+    // An iPad shows it as a popover, which needs a place.
+    share.popoverPresentationController?.sourceView = presenter.view
+    share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+      width: 0, height: 0)
+    share.popoverPresentationController?.permittedArrowDirections = []
+    presenter.present(share, animated: true) { reply(nil) }
+  }
+
+  /// What the user called themselves last, as a guest.
+  private static let sessionName = "mobile.sessionName"
+
+  /// A session without an agent. What becomes of it shows on its own channel.
+  private func sessionCall(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    func refuse(_ error: Error) { reply(FlutterError(code: "session_refused", message: RemoteRoomError.inSession(error), details: nil)) }
+    func ask(_ work: @escaping (MobileAccountLogin) async throws -> Any?) {
+      Task { [weak self] in
+        do {
+          guard let login = self?.accountLogin else { throw AccountLoginError.signInRequired }
+          reply(try await work(login))
+        } catch { refuse(error) }
+      }
+    }
+    switch method {
+    case "findSession":
+      ask { login in
+        guard let open = try await login.sessions().open() else { return nil }
+        return ["session": open.id, "voiceAI": open.voiceAI, "people": open.people]
+      }
+    case "endFoundSession":
+      let session = args["session"] as? String ?? ""
+      ask { login in
+        try await login.sessions().end(session)
+        return nil
+      }
+    case "startSession":
+      guard let id = args["id"] as? Int, let door = RemoteSession.Door(args["door"] as? [String: Any] ?? [:]) else {
+        reply(FlutterMethodNotImplemented); return
+      }
+      do {
+        guard let login = accountLogin else { throw AccountLoginError.signInRequired }
+        let portal: RemoteRoomHTTP
+        if case .link(_, let name) = door {
+          UserDefaults.standard.set(name, forKey: Self.sessionName)
+          portal = try login.guestSessions()
+        } else { portal = try login.sessions() }
+        meeting.start(id, door, muted: args["muted"] as? Bool == true, portal: portal, voice: PhoneTalkVoice())
+        reply(nil)
+      } catch { refuse(error) }
+    default:
+      meeting.handle(method, args)
+      reply(nil)
+    }
+  }
+
   /// The CMD tab and its switch. What becomes of a call shows on the commands' own channel.
   private func commandCall(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
     guard let host = args["host"] as? String else { reply(FlutterMethodNotImplemented); return }
@@ -1107,6 +1194,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return top
   }
 
+  /// What listens or shows the screen can always be stopped, also while the account changes.
+  private static let hushing: Set = ["endTalk", "muteTalk", "stopTalkScreen", "endSession", "leaveSession", "muteSession", "stopSessionScreen",
+    "keepAwake"]
+
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     if call.method == "takeOpenTarget" { reply(openTarget); openTarget = nil; return }
     let args = call.arguments as? [String: Any] ?? [:]
@@ -1118,10 +1209,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(nil)
       return
     }
-    if changingServer && call.method != "readState" {
+    let isHushing = Self.hushing.contains(call.method)
+    if changingServer && call.method != "readState" && !isHushing {
       reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return
     }
-    if accountLogin?.authorizing == true {
+    if accountLogin?.authorizing == true && !isHushing {
       if call.method == "setForeground" || call.method == "refresh" { reply(nil); return }
       if !["readState", "signOut", "selectEnvironment", "selectStation"].contains(call.method) {
         reply(FlutterError(code: "busy", message: "Finish the current sign-in first.", details: nil)); return
@@ -1311,14 +1403,24 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         homeApplicant = nil
         homeOwner = nil
       }
-      accountOperation(reply: reply, reset: true, accountSelection: choosing) { login in
+      accountOperation(reply: reply, reset: true, accountSelection: choosing) { [discussion, meeting] login in
+        if choosing {
+          await discussion.finish(within: .seconds(3))
+          await meeting.accountLeaves()
+        }
         try await login.signIn(selectAccount: choosing)
         return nil
       }
     case "signOut":
       suspendHome()
       enrollment?.accountChanged()
-      accountOperation(reply: reply, reset: true) { try await $0.signOut(); ChatPictures.removeOriginals(); return nil }
+      accountOperation(reply: reply, reset: true) { [discussion, meeting] login in
+        await discussion.finish(within: .seconds(3))
+        await meeting.accountLeaves()
+        try await login.signOut()
+        ChatPictures.removeOriginals()
+        return nil
+      }
     case "verifyLogin":
       guard developmentBuild else { reply(FlutterMethodNotImplemented); return }
       accountOperation(reply: reply) { try await $0.verifyLogin() }
@@ -1920,8 +2022,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       guard !isAway else { reply(FlutterError(code: "talk_refused", message: RemoteTalk.problem(""), details: nil)); return }
       do {
-        discussion.start(id, about: try discussed(target, about), agents: args["agents"] as? [[String: Any]] ?? [], voice: PhoneTalkVoice(),
-          link: try login.talkLink(), language: args["language"] as? String ?? "en")
+        let voice = PhoneTalkVoice()
+        discussion.start(id, about: try discussed(target, about), agents: args["agents"] as? [[String: Any]] ?? [], voice: voice, pictures: voice,
+          link: try login.talkLink(), rooms: try login.talkRooms(voice: voice), language: args["language"] as? String ?? "en")
         reply(nil)
       } catch { refuseTalk(error, reply: reply) }
     case "showCommands", "hideCommands", "typeCommand", "askCommand", "askInChat", "confirmCommand", "cancelCommand", "turnCommandsOff",
@@ -1960,6 +2063,40 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "allowTalkChat":
       discussion.allowChat(args["allowed"] as? Bool == true)
       reply(nil)
+    case "addTalkPeople":
+      discussion.addPeople()
+      reply(nil)
+    case "takeOutOfTalk":
+      if let person = args["person"] as? Int { discussion.takeOut(person) }
+      reply(nil)
+    case "hearInTalk":
+      discussion.letHear(args["person"] as? Int)
+      reply(nil)
+    case "refuseTalkWish":
+      if let person = args["person"] as? Int { discussion.notNow(person) }
+      reply(nil)
+    case "turnTalkLinkOff":
+      discussion.turnLinkOff()
+      reply(nil)
+    case "bringVoiceAIBack":
+      discussion.bringVoiceAIBack()
+      reply(nil)
+    case "drawTogether":
+      discussion.drawTogether()
+      reply(nil)
+    case "drawAlone":
+      discussion.drawAlone()
+      reply(nil)
+    case "shareTalkScreen":
+      discussion.shareScreen()
+      reply(nil)
+    case "stopTalkScreen":
+      discussion.stopScreen()
+      reply(nil)
+    case "sessionName": reply(UserDefaults.standard.string(forKey: Self.sessionName))
+    case "findSession", "endFoundSession", "startSession", "endSession", "leaveSession", "muteSession", "addSessionPeople",
+         "turnSessionLinkOff", "takeOutOfSession", "askInSession", "shareSessionScreen", "stopSessionScreen":
+      sessionCall(call.method, args, reply: reply)
     case "pickFiles":
       let context = contextID
       guard args["context"] as? String == context, let source = args["source"] as? String, let presenter = foregroundPresenter() else {
@@ -2013,16 +2150,15 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "share":
-      guard let text = args["text"] as? String, let presenter = foregroundPresenter() else {
+      guard let text = args["text"] as? String else { reply(nil); return }
+      share(text, reply: reply)
+    case "savePicture":
+      guard let bytes = args["bytes"] as? FlutterStandardTypedData, let name = args["name"] as? String else { reply(nil); return }
+      let file = FileManager.default.temporaryDirectory.appendingPathComponent((name as NSString).lastPathComponent)
+      do { try bytes.data.write(to: file) } catch {
         reply(FlutterError(code: "share_unavailable", message: nil, details: nil)); return
       }
-      let share = UIActivityViewController(activityItems: [text], applicationActivities: nil)
-      // An iPad shows it as a popover, which needs a place.
-      share.popoverPresentationController?.sourceView = presenter.view
-      share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
-        width: 0, height: 0)
-      share.popoverPresentationController?.permittedArrowDirections = []
-      presenter.present(share, animated: true) { reply(nil) }
+      share(file, reply: reply)
     case "speak":
       guard let text = args["text"] as? String, let language = args["language"] as? String, let speed = args["speed"] as? Double else {
         reply(FlutterError(code: "unavailable", message: nil, details: nil)); return

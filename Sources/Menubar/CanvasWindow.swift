@@ -88,15 +88,12 @@ struct CanvasView: View {
         let agent = AgentAuthText.provider(terminal.opened?.kind ?? "the agent")
         VStack(spacing: 0) {
             line
+            CanvasPeople(talk: terminal.talk, shared: terminal.sharedCanvas, canvas: canvas)
             if let drawer = canvas.drawer {
                 drew(drawer, drawer == .voice ? "The voice AI" : agent)
                 line
             }
-            CanvasArea(canvas: canvas)
-                .overlay {
-                    if let thing = canvas.selection, !canvas.isBusy { BarPlace(thing: thing, canvas: canvas) { CanvasBar(canvas: canvas, thing: thing) } }
-                }
-                .overlay(alignment: .bottom) { panel.padding(.bottom, 6) }
+            CanvasBoard(canvas: canvas) { CanvasNames(talk: terminal.talk, shared: terminal.sharedCanvas, canvas: canvas, agent: agent) }
                 .frame(minWidth: 540, minHeight: 240)
             line
             CanvasTools(canvas: canvas).padding(.top, 9).padding(.bottom, 3)
@@ -136,6 +133,21 @@ struct CanvasView: View {
         .font(.system(size: 12))
         .frame(height: 36)
     }
+}
+
+/// The paper with everything that stands on it.
+struct CanvasBoard<Names: View>: View {
+    @ObservedObject var canvas: OpenCanvas
+    @ViewBuilder let names: () -> Names
+
+    var body: some View {
+        CanvasArea(canvas: canvas)
+            .overlay(content: names)
+            .overlay {
+                if let thing = canvas.selection, !canvas.isBusy, !canvas.isWaiting { BarPlace(thing: thing, canvas: canvas) { CanvasBar(canvas: canvas, thing: thing) } }
+            }
+            .overlay(alignment: .bottom) { panel.padding(.bottom, 6) }
+    }
 
     @ViewBuilder private var panel: some View {
         switch canvas.panel {
@@ -158,14 +170,21 @@ private struct CanvasArea: NSViewRepresentable {
 
 // MARK: - The row under the paper
 
-private struct CanvasTools: View {
+struct CanvasTools: View {
     @ObservedObject var canvas: OpenCanvas
+    /// In a session, whose window has no other place for these: the steps come first and this last.
+    var save: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 9) {
+            if save != nil {
+                tool("One step back", isOn: false, action: canvas.stepBack) { Image(systemName: "arrow.uturn.backward") }.disabled(!canvas.canStepBack)
+                tool("One step forward", isOn: false, action: canvas.stepForward) { Image(systemName: "arrow.uturn.forward") }.disabled(!canvas.canStepForward)
+                line
+            }
             tool("Select, move and resize", isOn: canvas.tool == .select) { canvas.use(.select) } label: { Image(systemName: "cursorarrow") }
-            ForEach(CanvasThing.Ink.pens, id: \.self) { ink in
+            ForEach(canvas.pens, id: \.self) { ink in
                 tool("\(ink.rawValue.capitalized) pen", isOn: canvas.shownInk == ink) { canvas.use(ink) } label: {
                     // The black one would be lost on a dark window.
                     Circle().fill(Color(ink.color))
@@ -176,16 +195,25 @@ private struct CanvasTools: View {
             tool("Line", isOn: canvas.panel == .line) { toggle(.line) } label: { LineSample(wide: canvas.shownWide, dash: canvas.shownDash) }
                 .accessibilityValue("\(canvas.shownWide.rawValue), \(canvas.shownDash.rawValue)")
             tool("Eraser", isOn: canvas.tool == .eraser) { canvas.use(.eraser) } label: { Image(systemName: "eraser") }
-            tool("Clear", isOn: false, action: canvas.clear) { Image(systemName: "trash") }.disabled(canvas.canvas.things.isEmpty)
-            Color(WindowLook.line).frame(width: 1, height: 18).padding(.horizontal, 3)
+            if canvas.me == .owner {
+                tool("Clear", isOn: false, action: canvas.clear) { Image(systemName: "trash") }.disabled(canvas.canvas.things.isEmpty)
+            }
+            line
             shape("Rectangle", .box, "rectangle")
             shape("Circle", .circle, "oval")
             shape("Arrow", .arrow, "arrow.up.right")
             shape("Text", .text, "textformat", isOn: canvas.tool == .text)
             tool("Emoji", isOn: canvas.panel == .emoji) { toggle(.emoji) } label: { Image(systemName: "face.smiling") }
+            if let save {
+                line
+                tool("Save as a picture", isOn: false, action: save) { Image(systemName: "square.and.arrow.down") }.disabled(canvas.canvas.things.isEmpty)
+            }
         }
         .font(.system(size: 14))
+        .disabled(canvas.isWaiting)
     }
+
+    private var line: some View { Color(WindowLook.line).frame(width: 1, height: 18).padding(.horizontal, 3) }
 
     private func toggle(_ panel: OpenCanvas.Panel) {
         canvas.finish()
