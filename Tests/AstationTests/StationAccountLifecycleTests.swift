@@ -340,6 +340,39 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         try await waitUntil { fixture.hub.stationAccountSignInRequired }
         XCTAssertFalse(fixture.hub.isSignedOut)
         XCTAssertFalse(socket.cancelled)
+
+        // The next refusal is Agora.Build's.
+        try fixture.portalStorage.write(nil)
+        _ = try? await fixture.hub.portalAuth?.accessToken()
+        try await waitUntil { fixture.hub.isSignedOut }
+        XCTAssertTrue(fixture.hub.signInEnded)
+    }
+
+    func testSettingsShowsOnlyTheCardOnTheAccountsPagesWhileSignedOut() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture), grants = try grants(fixture)
+        socket.emit(#"{"type":"relayAccountState","data_account":"mac","devices":[{"astation_id":"phone","label":"Wraith","data_account":"mac","registered_at":1,"last_seen_at":1,"online":true}]}"#)
+        try await waitUntil { fixture.hub.relayAccountDevices.map(\.label) == ["Wraith"] }
+
+        let settings = settings(fixture)
+        let items = ["general", "connections", "integrations", "security"].map { NSTabViewItem(identifier: $0) }
+        let views = items.map { _ in NSView() }
+        for (item, view) in zip(items, views) { item.view = view }
+        settings.coverAccountPages(items)
+        XCTAssertTrue(items[0].view === views[0], "the servers need no account")
+        let pages = try items.dropFirst().map { try XCTUnwrap($0.viewController as? AccountPage) }
+        for (page, view) in zip(pages, views.dropFirst()) { XCTAssertEqual(page.view.subviews, [view]) }
+
+        try await fixture.hub.signOutAccount()
+        XCTAssertEqual(fixture.hub.relayAccountDevices, [])
+        for (page, view) in zip(pages, views.dropFirst()) {
+            XCTAssertNil(view.superview)
+            XCTAssertEqual(page.view.subviews.count, 1)
+        }
+
+        fixture.authorizeBoth = { grants }
+        try await fixture.hub.signInAccount()
+        for (page, view) in zip(pages, views.dropFirst()) { XCTAssertEqual(page.view.subviews, [view]) }
     }
 
     func testTheAgentsWindowShowsOnlyTheCardWhileSignedOut() async throws {

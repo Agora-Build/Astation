@@ -225,10 +225,11 @@ struct ConnectionsView: View {
     }
 }
 
-/// All that the Agents window shows while this Mac is signed out.
+/// All that the Agents window and a page of Settings about the account show while this Mac is signed out.
 struct SignedOutCard: View {
     static let title = "You’re signed out"
     let isSigningIn: Bool
+    var sees = "your hosts and agents"
     let onSignIn: () -> Void
 
     var body: some View {
@@ -236,7 +237,7 @@ struct SignedOutCard: View {
             Image(systemName: "person.crop.circle.badge.exclamationmark").font(.system(size: 34)).foregroundStyle(.orange)
                 .accessibilityHidden(true)
             Text(Self.title).font(.system(size: 16, weight: .semibold)).padding(.top, 12).accessibilityAddTraits(.isHeader)
-            Text(isSigningIn ? "Finish signing in in your browser." : "Sign in to see your hosts and agents.")
+            Text(isSigningIn ? "Finish signing in in your browser." : "Sign in to see \(sees).")
                 .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 5)
             Button(isSigningIn ? "Signing in…" : "Sign In", action: onSignIn)
                 .buttonStyle(.borderedProminent).controlSize(.large).disabled(isSigningIn).padding(.top, 18)

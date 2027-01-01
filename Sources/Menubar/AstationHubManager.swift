@@ -1689,7 +1689,7 @@ class AstationHubManager: ObservableObject {
             name: .credentialsChanged,
             object: nil
         )
-        NotificationCenter.default.addObserver(self, selector: #selector(accountSignInRefused),
+        NotificationCenter.default.addObserver(self, selector: #selector(accountSignInRefused(_:)),
                                                name: .accountSignInRefused, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(stationServerChanged),
             name: .serverInfoChanged, object: nil)
@@ -1897,13 +1897,17 @@ class AstationHubManager: ObservableObject {
             accountDefaults.removeObject(forKey: signedInKey)
             closeStationChannels()
             pauseIdentityRelay()
+            relayAccountDevices = []; relayAccountStatusMessage = nil
+            NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
         } else if identityRelayWanted { startIdentityRelay() }
     }
 
     /// Agora.Build refused the saved sign-in, whatever asked for it. Reading it again says whether it's gone.
-    @objc private func accountSignInRefused() {
+    @objc private func accountSignInRefused(_ notification: Notification) {
+        let refused = notification.object as? AstationAccountAuth
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.needsAccountSignIn else { return }
+            // The Station's own refusal is known once it was read, and comes again with every request.
+            guard let self, !self.accountSignInRequired, !self.stationAccountSignInRequired || refused === self.portalAuth else { return }
             self.loadProjects()
         }
     }
