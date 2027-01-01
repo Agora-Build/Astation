@@ -340,6 +340,9 @@ final class CanvasAnswerTests: XCTestCase {
         let text = "Step 1:\n\n```bash\ngh auth status\n```\n\n1. Then\n\n   ~~~\n   one\n     two\n\n   ```\n   ~~~\nDone."
         XCTAssertEqual(CodeBlocks.split(text), [.words("Step 1:"), .code("gh auth status"), .words("1. Then"), .code("one\n  two\n\n```"), .words("Done.")])
         XCTAssertEqual(CodeBlocks.split("Look:\n```\nstill being wri"), [.words("Look:"), .code("still being wri")])
+        XCTAssertEqual(CodeBlocks.split("1. ```sh\n   echo ok\n   ```\n- ```\n  two\n  ```\nDone."), [.words("1. "), .code("echo ok"), .words("- "), .code("two"), .words("Done.")])
+        XCTAssertEqual(CodeBlocks.split("```\nbefore\n    ```\nafter\n```\nDone."), [.code("before\n    ```\nafter"), .words("Done.")])
+        XCTAssertEqual(CodeBlocks.split("```sh\r\necho ok\r\n```\r\nDone").last, .words("Done"))
         for plain in ["No `code` here\n\n", "", "```inline``` is no block", "```\n\n```"] { XCTAssertEqual(CodeBlocks.split(plain), [.words(plain)]) }
     }
 

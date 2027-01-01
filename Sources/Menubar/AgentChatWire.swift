@@ -365,24 +365,28 @@ extension AgentChatPart {
 /// The line that begins a code block.
 private struct Fence {
     let language: String
+    /// The list's mark it stands behind, as in `1. ```sh`.
+    let lead: String
     let indent: Int
     private let mark: Character, count: Int
 
     init?(_ line: String) {
-        let (indent, mark, count, rest) = Self.read(line)
+        lead = line.range(of: #"^\s*([-*+]|\d{1,9}[.)])[ \t]+"#, options: .regularExpression).map { String(line[$0]) } ?? ""
+        let (indent, mark, count, rest) = Self.read(String(line.dropFirst(lead.count)))
         guard mark == "`" || mark == "~", count >= 3, !rest.contains("`") else { return nil }
-        (self.indent, self.mark, self.count) = (indent, mark, count)
+        (self.indent, self.mark, self.count) = (lead.count + indent, mark, count)
         language = rest.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
     }
 
     func ends(at line: String) -> Bool {
-        let (_, mark, count, rest) = Self.read(line)
-        return mark == self.mark && count >= self.count && rest.isEmpty
+        let (indent, mark, count, rest) = Self.read(line)
+        // Four blanks further in it's a line of the code.
+        return mark == self.mark && count >= self.count && rest.isEmpty && indent < self.indent + 4
     }
 
     private static func read(_ line: String) -> (indent: Int, mark: Character, count: Int, rest: String) {
         let start = line.drop { $0 == " " || $0 == "\t" }, mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
-        return (line.count - start.count, mark, count, start.dropFirst(count).trimmingCharacters(in: .whitespaces))
+        return (line.count - start.count, mark, count, start.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 
@@ -402,7 +406,11 @@ enum CodeBlocks {
                 if fence.ends(at: line) { end(); open = nil }
                 // In a list the whole block is further in.
                 else { lines.append(String(line.dropFirst(min(fence.indent, line.prefix { $0 == " " || $0 == "\t" }.count)))) }
-            } else if let fence = Fence(line) { end(); open = fence } else { lines.append(line) }
+            } else if let fence = Fence(line) {
+                if !fence.lead.isEmpty { lines.append(fence.lead) }
+                end()
+                open = fence
+            } else { lines.append(line) }
         }
         if pieces.isEmpty, open == nil { return [.words(markdown)] }
         end()
