@@ -1,9 +1,17 @@
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/talk.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 import 'preview_gateway.dart';
 
 /// The time of the chat's newest message in [talked], 8:48 AM.
 final knownUpTo = DateTime(2026, 12, 30, 8, 48);
+
+/// With its name under it, or behind a long press where the room is low.
+Finder roundButton(String name) => find.byWidgetPredicate(
+  (widget) => widget is RoundButton && widget.label == name,
+  description: 'round button "$name"',
+);
 
 /// The words of the design.
 const talked = [

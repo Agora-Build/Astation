@@ -109,7 +109,7 @@ private struct LiveBar: View {
     var body: some View {
         HStack(spacing: 9) {
             HStack(spacing: 9) {
-                TalkBars(isStill: talk.isStill, count: 5, height: 14).accessibilityHidden(true)
+                TalkBars(isStill: talk.isStill, height: 14).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).fontWeight(.semibold)
                     if !talk.isOver { TalkTime(talk: talk, before: screen.shared == nil ? "" : "Sharing your screen · ") }

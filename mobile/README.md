@@ -504,18 +504,19 @@ hand switches. A room needs a fresh engine, since it is on another Agora
 project. Signing out waits up to three seconds until the Portal knows that it
 ended.
 
-In a room "Share your screen" shows the others the whole screen, over the
-connection of the owner's voice, without the phone's sound and with at most as
-many pixels as Full HD. The phone asks the owner each time. On Android that is
-the system's question, and `MobileTalkService` has the type `mediaProjection`
-only while the screen is shared; Agora's own question and service are taken out
-of the manifest. On the iPhone it is iOS's own sheet. iOS gives the pictures only
-to an extension, `ios/Screen`, where Agora's handler passes them on to Astation on
-the phone; there is no app group. It has its own bundle ID,
-`build.agora.astation.ios.Screen`, so signing for a phone needs a second profile.
-The sharing ends when somebody is taken out of the room, because the talk then
-moves to a new connection and the system's yes is good for one. The bar says that
-the screen is shared and can't be hidden until that ends.
+"Share Screen" stands beside "Add People" from the start, and offers to add
+people while nobody else is there. In a room it shows the others the whole
+screen, over the connection of the owner's voice, without the phone's sound and
+with at most as many pixels as Full HD. The phone asks the owner each time. On
+Android that is the system's question, and `MobileTalkService` has the type
+`mediaProjection` only while the screen is shared; Agora's own question and
+service are taken out of the manifest. On the iPhone it is iOS's own sheet. iOS
+gives the pictures only to an extension, `ios/Screen`, where Agora's handler
+passes them on to Astation on the phone; there is no app group. It has its own
+bundle ID, `build.agora.astation.ios.Screen`, so signing for a phone needs a
+second profile. The sharing ends when somebody is taken out of the room, because
+the talk then moves to a new connection and the system's yes is good for one.
+The bar says that the screen is shared and can't be hidden until that ends.
 
 ## Messages that wait
 

@@ -71,9 +71,11 @@ void main() {
   // The test font's letters are twice as wide as the app's.
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    await (FontLoader(
-      'PlexSans',
-    )..addFont(rootBundle.load('assets/fonts/PlexSans.ttf'))).load();
+    for (final font in ['PlexSans', 'PlexSerif', 'PlexMono']) {
+      await (FontLoader(
+        font,
+      )..addFont(rootBundle.load('assets/fonts/$font.ttf'))).load();
+    }
   });
 
   const claude = PreviewGateway.claude, codex = PreviewGateway.codex;
@@ -239,12 +241,12 @@ void main() {
       ..repo = null;
     await start(tester, gateway);
     expect(gateway.talks.single.about.repo, 'Relay reliability');
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
     await tester.tap(wave);
     await pump(tester);
     expect(allow, findsNothing);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
 
     gateway.repo = 'Relay reliability';
@@ -291,7 +293,7 @@ void main() {
     ));
     expect(find.text('Starting…'), findsOneWidget);
     expect(find.text('0:00'), findsOneWidget);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
     expect(gateway.talkCalls, ['end']);
     expect(title, findsNothing);
@@ -698,7 +700,7 @@ void main() {
 
     await tester.tap(wave);
     await tester.pumpAndSettle();
-    final add = find.byTooltip('Add people');
+    final add = roundButton('Add People');
     expect(add, findsNothing);
     await tester.tap(allow);
     await pump(tester);
@@ -712,9 +714,11 @@ void main() {
 
     await tell([...talked, const TalkEntry(8, TalkEntryKind.invite, '')]);
     expect(find.text('Making a link…'), findsOneWidget);
-    // It stands beside the names now, and over the link.
-    expect(add, findsNothing);
-    expect(find.text('Add people'), findsNWidgets(2));
+    // Only over the link: the button stays in its row, not beside the names.
+    expect(find.text('Add people'), findsOneWidget);
+    await tester.tap(add);
+    expect(gateway.talkCalls, ['add people', 'add people']);
+    gateway.talkCalls.removeLast();
     for (final button in ['Copy Link', 'Share…', 'Turn link off']) {
       await tester.tap(find.text(button));
     }
@@ -806,7 +810,7 @@ void main() {
     await tester.tap(find.byTooltip('Make it large'));
     await pump(tester);
     expect(find.text(why), findsOneWidget);
-    expect(find.text('Add people'), findsNothing);
+    expect(roundButton('Add People'), findsNothing);
     await close(tester, gateway);
   });
 
@@ -1032,8 +1036,7 @@ void main() {
   ) async {
     final gateway = await open(tester);
     await start(tester, gateway);
-    final share = find.byTooltip('Share your screen');
-    expect(share, findsNothing, reason: 'nobody could see it');
+    final share = roundButton('Share Screen');
     Future<void> tell({bool shares = false, String? trouble}) async {
       gateway.tell(
         people: const [mina, tom],
@@ -1045,13 +1048,16 @@ void main() {
     }
 
     await tell();
-    for (final answer in ['Cancel', 'Share Screen']) {
+    for (final answer in [
+      find.text('Cancel'),
+      find.widgetWithText(FilledButton, 'Share Screen'),
+    ]) {
       expect(gateway.talkCalls, isEmpty);
       await tester.tap(share);
       await pump(tester);
       expect(find.text('Share your whole screen?'), findsOneWidget);
       expect(find.textContaining('also notifications'), findsOneWidget);
-      await tester.tap(find.text(answer));
+      await tester.tap(answer);
       await pump(tester);
       expect(find.text('Share your whole screen?'), findsNothing);
     }
@@ -1085,6 +1091,107 @@ void main() {
     expect(find.text(trouble).hitTestable(), findsOneWidget);
     await close(tester, gateway);
   });
+
+  testWidgets(
+    'before anybody is there, sharing the screen offers to add people',
+    (tester) async {
+      final gateway = await open(tester);
+      await tester.tap(wave);
+      await tester.pumpAndSettle();
+      await tester.tap(allow);
+      await pump(tester);
+      final share = find.text('Share Screen');
+      const nobody = 'Nobody else is here yet';
+      await tester.tap(share);
+      await pump(tester);
+      expect(find.text(nobody), findsNothing, reason: 'it has not begun');
+
+      gateway.tell();
+      await pump(tester);
+      for (final (answer, calls) in [
+        (find.text('Cancel'), isEmpty),
+        (find.widgetWithText(FilledButton, 'Add People'), ['add people']),
+      ]) {
+        await tester.tap(share);
+        await pump(tester);
+        expect(find.text(nobody), findsOneWidget);
+        expect(
+          find.text('Add people first. Then they can see your screen.'),
+          findsOneWidget,
+        );
+        await tester.tap(answer);
+        await pump(tester);
+        expect(find.text(nobody), findsNothing);
+        expect(gateway.talkCalls, calls);
+      }
+      await close(tester, gateway);
+    },
+  );
+
+  for (final size in const [
+    Size(320, 568),
+    Size(360, 640),
+    Size(390, 844),
+    Size(430, 932),
+    Size(667, 375),
+    Size(844, 390),
+  ]) {
+    testWidgets('the five buttons fit at '
+        '${size.width.round()}×${size.height.round()}', (tester) async {
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final gateway = await open(
+        tester,
+        setUp: (gateway) => gateway.claudeActivity = AgentActivity.ready,
+      );
+      await start(tester, gateway);
+      tester.view.physicalSize = size;
+      const names = ['Add People', 'Share Screen', 'Canvas', 'Mute', 'End'];
+      // ×2 is too much for the list of chats that stands behind it at 844.
+      for (final text in [1.0, 1.3, if (size.width < 800) 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = text;
+        for (final people in const [
+          <TalkGuest>[],
+          [mina, tom],
+        ]) {
+          for (final keyboard in [0.0, if (size.height > 800) 336.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+            gateway.tell(people: people, activity: TalkActivity.asking);
+            await pump(tester);
+            final why = '×$text, ${people.length} others, keyboard $keyboard';
+            expect(tester.takeException(), isNull, reason: why);
+            final places = [
+              for (final name in names)
+                tester.getRect(roundButton(name).hitTestable()),
+            ];
+            for (final (i, place) in places.indexed) {
+              expect(place.width, greaterThanOrEqualTo(44), reason: why);
+              expect(place.left, greaterThanOrEqualTo(0), reason: why);
+              expect(place.right, lessThanOrEqualTo(size.width), reason: why);
+              expect(place.top, closeTo(places.first.top, .1), reason: why);
+              if (i > 0) {
+                expect(place.left, greaterThan(places[i - 1].right - 1));
+              }
+            }
+            final doing = tester.getRect(find.text('Asking Claude'));
+            expect(doing.left, greaterThanOrEqualTo(0), reason: why);
+            final named = size.height > size.width && keyboard == 0;
+            if (named && text == 1) {
+              for (final name in names) {
+                expect(find.text(name), findsOneWidget, reason: why);
+              }
+              expect(doing.bottom, lessThan(places.first.top), reason: why);
+            }
+            if (!named) {
+              expect(find.text('Share Screen'), findsNothing, reason: why);
+              expect(find.byTooltip('Share Screen'), findsOneWidget);
+            }
+          }
+        }
+      }
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await close(tester, gateway);
+    });
+  }
 
   testWidgets('a shared screen has its sign, always', (tester) async {
     final gateway = await open(tester);
@@ -1125,7 +1232,7 @@ void main() {
     await start(tester, gateway);
     gateway.tell(people: const [mina, tom]);
     await pump(tester);
-    await tester.tap(find.byTooltip('Share your screen'));
+    await tester.tap(roundButton('Share Screen'));
     await pump(tester);
     gateway.tell(phase: TalkPhase.over);
     await tester.pumpAndSettle();
@@ -1144,11 +1251,11 @@ void main() {
     await pump(tester);
     // The chat's times may be 1:20 AM.
     expect(find.textContaining(RegExp(r'^1:2\d$')), findsOneWidget);
-    await tester.tap(find.byTooltip('Mute'));
+    await tester.tap(roundButton('Mute'));
     gateway.tell(activity: TalkActivity.muted);
     await pump(tester);
     expect(find.text('Muted'), findsOneWidget);
-    await tester.tap(find.byTooltip('Unmute'));
+    await tester.tap(roundButton('Unmute'));
     expect(gateway.talkCalls, ['mute true', 'mute false']);
     await close(tester, gateway);
   });
@@ -1167,10 +1274,10 @@ void main() {
     Finder there(Finder what) => find.descendant(of: bar, matching: what);
     expect(there(find.text('Discussion')), findsOneWidget);
     expect(there(find.textContaining('1:2')), findsOneWidget);
-    await tester.tap(there(find.byTooltip('Mute')));
+    await tester.tap(there(roundButton('Mute')));
     gateway.tell(activity: TalkActivity.muted);
     await pump(tester);
-    expect(there(find.byTooltip('Unmute')), findsOneWidget);
+    expect(there(roundButton('Unmute')), findsOneWidget);
 
     // The same words as before.
     await tester.tap(there(find.byTooltip('Make it large')));
@@ -1179,7 +1286,7 @@ void main() {
     expect(find.text('那先测恢复，缓存放到后面。'), findsOneWidget);
     await tester.tap(find.byTooltip('Make it small'));
     await pump(tester);
-    await tester.tap(there(find.byTooltip('End')));
+    await tester.tap(there(roundButton('End')));
     await pump(tester);
     expect(bar, findsNothing);
     expect(gateway.talkCalls, ['mute true', 'end']);
@@ -1269,7 +1376,7 @@ void main() {
       expect(under.right, tester.getRect(page).right, reason: tab);
       expect(under.bottom, greaterThan(tester.getRect(bar).bottom));
     }
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await pump(tester);
     expect(above(), 0);
     await close(tester, gateway);
@@ -1355,7 +1462,7 @@ void main() {
       gateway.tell(phase: TalkPhase.over, why: why);
       await tester.pumpAndSettle();
       expect(find.text(why), findsOneWidget);
-      expect(find.byTooltip('Mute'), findsNothing);
+      expect(roundButton('Mute'), findsNothing);
       // What was said is still there to read.
       expect(find.text('那先测恢复，缓存放到后面。'), findsOneWidget);
       expect(gateway.awakeFor, isEmpty);
@@ -1392,7 +1499,7 @@ void main() {
     comeBack(tester);
     await pump(tester);
     expect(find.text('I read the chat again.'), findsOneWidget);
-    expect(find.byTooltip('End'), findsOneWidget);
+    expect(roundButton('End'), findsOneWidget);
     expect(gateway.talks, hasLength(1));
     expect(gateway.talkCalls, isEmpty);
     await close(tester, gateway);
@@ -1418,7 +1525,7 @@ void main() {
   testWidgets('it doesn’t start once Astation was left', (tester) async {
     final gateway = await open(tester);
     await start(tester, gateway);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
     final repo = gateway.repoBarrier = Completer<void>();
     await tester.tap(wave);
@@ -1450,7 +1557,7 @@ void main() {
       comeBack(tester);
       await tester.pumpAndSettle();
       expect(find.text('The discussion ended'), findsOneWidget);
-      expect(find.byTooltip('Mute'), findsNothing);
+      expect(roundButton('Mute'), findsNothing);
       expect(colour(tester, wave), AppColors.sage);
       expect(gateway.awakeFor, isEmpty);
       await tester.tap(find.byTooltip(way));
@@ -1495,7 +1602,7 @@ void main() {
   testWidgets('an older one’s late words are dropped', (tester) async {
     final gateway = await open(tester);
     await start(tester, gateway);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
     gateway.tell(phase: TalkPhase.over, why: 'Late');
     await tester.pumpAndSettle();
@@ -1573,7 +1680,7 @@ void main() {
             await pump(tester);
             await tester.pump(const Duration(seconds: 1));
             expect(tester.takeException(), isNull, reason: '×$text');
-            final end = find.byTooltip('End').hitTestable();
+            final end = roundButton('End').hitTestable();
             expect(tester.getRect(end).bottom, lessThanOrEqualTo(size.height));
             if (shares) {
               expect(find.text('Stop').hitTestable(), findsOneWidget);
@@ -1700,14 +1807,14 @@ void main() {
           expect(tester.takeException(), isNull);
           final bottom = size.height - keyboard;
           expect(
-            tester.getRect(find.byTooltip('End')).bottom,
+            tester.getRect(roundButton('End')).bottom,
             lessThanOrEqualTo(bottom),
           );
           if (text == 1) {
             final buttons = tester.getRect(find.text('Send'));
             expect(
               buttons.bottom,
-              lessThanOrEqualTo(tester.getRect(find.byTooltip('End')).top),
+              lessThanOrEqualTo(tester.getRect(roundButton('End')).top),
             );
           }
           tester.view.viewInsets = FakeViewPadding.zero;

@@ -160,6 +160,48 @@ final class TalkScreenTests: XCTestCase {
         XCTAssertTrue(talk.isRunning)
     }
 
+    func testBeforeAnybodyIsThereItSaysSo() async throws {
+        let pages = try TalkPages()
+        defer { pages.close() }
+        try await pages.start()
+        pages.made.windows = [page]
+        let screen = try XCTUnwrap(pages.controller.talk.screen)
+        let panel = HostedPage(TalkPanel(talk: pages.controller.talk, agent: "Claude"), width: 352, height: 700)
+        defer { panel.close() }
+        let says = { panel.texts.contains("Nobody else is here yet. Add people first, then they can see your screen.") }
+        XCTAssertFalse(says())
+        try panel.press("Share your screen")
+        await panel.wait(says)
+        XCTAssertTrue(says())
+        XCTAssertNil(screen.list)
+        XCTAssertFalse(pages.talk.isInRoom)
+
+        try panel.press("Add people")
+        await panel.wait { pages.talk.isInRoom && !says() }
+        XCTAssertTrue(pages.talk.isInRoom)
+        XCTAssertFalse(says())
+        try panel.press("Share your screen")
+        await panel.wait { screen.list != nil }
+        XCTAssertEqual(screen.list?.map(\.title), ["Sign-in page", "Whole screen"])
+        XCTAssertFalse(says())
+    }
+
+    func testWhatItSaysAboutTheOthersGoesWithTheDiscussion() async throws {
+        let pages = try TalkPages()
+        defer { pages.close() }
+        try await pages.start()
+        let panel = HostedPage(TalkPanel(talk: pages.controller.talk, agent: "Claude"), width: 352, height: 700)
+        defer { panel.close() }
+        let says = { panel.texts.contains { $0.hasPrefix("Nobody else is here yet.") } }
+        try panel.press("Share your screen")
+        await panel.wait(says)
+        XCTAssertTrue(says())
+        pages.talk.end("The discussion ended.")
+        await panel.wait { panel.texts.contains("The discussion ended.") && !says() }
+        XCTAssertTrue(panel.texts.contains("The discussion ended."))
+        XCTAssertFalse(says())
+    }
+
     /// macOS answers this one without a permission.
     func testWhichWindowsAreOpen() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)

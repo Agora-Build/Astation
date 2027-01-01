@@ -665,9 +665,14 @@ class _LiveState extends State<_Live> {
       builder: (context, space) {
         // Then all but the last row goes along with the words.
         final rows = [hears, voiceAI, screen].nonNulls.length;
-        final isTight =
-            space.maxHeight <
-            MediaQuery.textScalerOf(context).scale(220 + 40.0 * rows);
+        final scaler = MediaQuery.textScalerOf(context);
+        final isTight = space.maxHeight < scaler.scale(220 + 40.0 * rows);
+        // The words need the room more than the buttons' names do.
+        final isLow =
+            isTight ||
+            hasKeyboard ||
+            space.maxHeight - NamedButtons.height(context) <
+                scaler.scale(180 + 40.0 * rows);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -708,7 +713,7 @@ class _LiveState extends State<_Live> {
               )
             else ...[
               if (!isTight) ...[?voiceAI, ?screen],
-              _Bottom(_talk, state, onCanvas: _openCanvas),
+              _Bottom(_talk, state, isLow: isLow, onCanvas: _openCanvas),
             ],
           ],
         );
@@ -1074,15 +1079,6 @@ class _People extends StatelessWidget {
     children: [
       const PersonName('You', isMe: true),
       for (final guest in state.people) _guest(guest),
-      TextButton.icon(
-        onPressed: talk.addPeople,
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          minimumSize: const Size(0, 40),
-        ),
-        icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),
-        label: const Text('Add people', style: TextStyle(fontSize: 13)),
-      ),
     ],
   );
 
@@ -1651,68 +1647,152 @@ class _CardState extends State<_Card> {
 }
 
 class _Bottom extends StatelessWidget {
-  const _Bottom(this.talk, this.state, {required this.onCanvas});
+  const _Bottom(
+    this.talk,
+    this.state, {
+    required this.isLow,
+    required this.onCanvas,
+  });
   final Discussion talk;
   final TalkState? state;
+
+  /// Then it is one row, without the buttons' names.
+  final bool isLow;
   final VoidCallback onCanvas;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
-    child: LayoutBuilder(
-      builder: (context, space) => Row(
-        children: [
-          // At 320 px the words need its room.
-          if (space.maxWidth >= 320) ...[
-            ExcludeSemantics(child: _Bars(moving: talk.isLive, count: 5)),
-            const SizedBox(width: 12),
-          ],
-          Expanded(
-            // The buttons leave little room for larger words.
-            child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: 1.5,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      _doing(talk),
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  _Time(state),
-                ],
-              ),
+  Widget build(BuildContext context) => isLow
+      ? Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
+          child: LayoutBuilder(
+            builder: (context, space) => Row(
+              children: [
+                // On an upright phone the words need the bars' room.
+                ..._doingNow(hasBars: space.maxWidth >= 366),
+                ..._buttons(context),
+              ],
             ),
           ),
-          // In the room it stands beside the names.
-          state?.inRoom == true
-              ? RoundButton(
-                  'Share your screen',
-                  state?.sharesScreen == true
-                      ? null
-                      : () =>
-                            unawaited(askForScreen(context, talk.shareScreen)),
-                  icon: Icons.present_to_all_rounded,
-                )
-              : RoundButton(
-                  'Add people',
-                  state?.phase == TalkPhase.on ? talk.addPeople : null,
-                  icon: Icons.person_add_alt_1_outlined,
-                ),
-          RoundButton.canvas(onCanvas),
-          _mute(talk),
-          _end(talk),
-        ],
+        )
+      : Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
+              child: Row(children: _doingNow()),
+            ),
+            NamedButtons(_buttons(context, named: true)),
+          ],
+        );
+
+  List<Widget> _doingNow({bool hasBars = true}) => [
+    if (hasBars) ...[
+      ExcludeSemantics(child: _Bars(moving: talk.isLive, count: 5)),
+      const SizedBox(width: 12),
+    ],
+    Expanded(
+      // The buttons leave little room for larger words.
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _doing(talk),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            _Time(state),
+          ],
+        ),
+      ),
+    ),
+  ];
+
+  List<Widget> _buttons(BuildContext context, {bool named = false}) {
+    final isOn = state?.phase == TalkPhase.on;
+    return [
+      RoundButton(
+        'Add People',
+        isOn ? talk.addPeople : null,
+        icon: Icons.person_add_alt_1_outlined,
+        named: named,
+      ),
+      RoundButton(
+        'Share Screen',
+        isOn && !state!.sharesScreen ? () => _share(context) : null,
+        icon: Icons.present_to_all_rounded,
+        named: named,
+      ),
+      RoundButton.canvas(onCanvas, named: named),
+      _mute(talk, named: named),
+      _end(talk, named: named),
+    ];
+  }
+
+  void _share(BuildContext context) => unawaited(
+    state!.inRoom
+        ? askForScreen(context, talk.shareScreen)
+        : _askAboutScreen(
+            context,
+            title: 'Nobody else is here yet',
+            text: 'Add people first. Then they can see your screen.',
+            yes: 'Add People',
+            act: talk.addPeople,
+          ),
+  );
+}
+
+/// Round buttons with their names under them, evenly over the width.
+class NamedButtons extends StatelessWidget {
+  const NamedButtons(this.buttons, {super.key});
+  final List<Widget> buttons;
+
+  static double height(BuildContext context) =>
+      62 +
+      MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5).scale(12) *
+          1.5;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: height(context),
+    child: MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.5,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Center(
+          child: Row(
+            // A name that has to shrink leaves its circle in line.
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [for (final button in buttons) Expanded(child: button)],
+          ),
+        ),
       ),
     ),
   );
 }
 
 /// Before [share], what everybody would see.
-Future<void> askForScreen(BuildContext context, VoidCallback share) async {
-  final yes = await showDialog<bool>(
+Future<void> askForScreen(BuildContext context, VoidCallback share) =>
+    _askAboutScreen(
+      context,
+      title: 'Share your whole screen?',
+      text:
+          'The others see everything on it, also notifications, until you '
+          'stop.',
+      yes: 'Share Screen',
+      act: share,
+    );
+
+Future<void> _askAboutScreen(
+  BuildContext context, {
+  required String title,
+  required String text,
+  required String yes,
+  required VoidCallback act,
+}) async {
+  final answer = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       backgroundColor: AppColors.surface,
@@ -1723,19 +1803,19 @@ Future<void> askForScreen(BuildContext context, VoidCallback share) async {
         color: AppColors.deep,
       ),
       title: Text(
-        'Share your whole screen?',
+        title,
         textAlign: TextAlign.center,
         style: _body.copyWith(fontWeight: FontWeight.w600),
       ),
       content: Text(
-        'The others see everything on it, also notifications, until you stop.',
+        text,
         textAlign: TextAlign.center,
         style: _body.copyWith(color: AppColors.muted),
       ),
       actionsOverflowButtonSpacing: 4,
       actions: [
         for (final (button, label, answer) in [
-          (FilledButton.new, 'Share Screen', true),
+          (FilledButton.new, yes, true),
           (OutlinedButton.new, 'Cancel', false),
         ])
           SizedBox(
@@ -1748,7 +1828,7 @@ Future<void> askForScreen(BuildContext context, VoidCallback share) async {
       ],
     ),
   );
-  if (yes == true) share();
+  if (answer == true) act();
 }
 
 /// How long it has been going on.
@@ -1898,19 +1978,23 @@ class RoundButton extends StatelessWidget {
   }
 }
 
-RoundButton _mute(Discussion talk, {bool small = false}) => RoundButton.mute(
-  talk.state?.phase == TalkPhase.on ? talk.mute : null,
-  muted: talk.state?.muted == true,
-  small: small,
-);
+RoundButton _mute(Discussion talk, {bool small = false, bool named = false}) =>
+    RoundButton.mute(
+      talk.state?.phase == TalkPhase.on ? talk.mute : null,
+      muted: talk.state?.muted == true,
+      small: small,
+      named: named,
+    );
 
-RoundButton _end(Discussion talk, {bool small = false}) => RoundButton(
-  talk.running.value ? 'End' : 'Close',
-  talk.close,
-  icon: Icons.close_rounded,
-  isRed: talk.running.value,
-  small: small,
-);
+RoundButton _end(Discussion talk, {bool small = false, bool named = false}) =>
+    RoundButton(
+      talk.running.value ? 'End' : 'Close',
+      talk.close,
+      icon: Icons.close_rounded,
+      isRed: talk.running.value,
+      small: small,
+      named: named,
+    );
 
 /// The discussion about a chat, over the chat's canvas.
 class TalkBar extends StatelessWidget {

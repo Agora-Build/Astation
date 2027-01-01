@@ -699,7 +699,7 @@ final class CanvasTests: XCTestCase {
         canvas = pages.controller.canvas
         window.setContentSize(NSSize(width: 352, height: 900))
         show(TalkPanel(talk: talk, agent: "Claude"))
-        XCTAssertEqual(try named().map(\.name).suffix(3), ["Canvas", "Mute", "End"])
+        XCTAssertEqual(try named().map(\.name).suffix(5), ["Add people", "Share your screen", "Canvas", "Mute", "End"])
         try click("Canvas")
         XCTAssertTrue(canvas.isOpen)
         XCTAssertTrue(talk.isRunning)

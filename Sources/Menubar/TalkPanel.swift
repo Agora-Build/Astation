@@ -157,6 +157,8 @@ private struct LiveTalk: View {
     @ObservedObject var chats: TalkChats
     @ObservedObject var screen: TalkScreen
     let end: () -> Void
+    /// The screen was to be shared before anybody else came.
+    @State private var isAlone = false
 
     private var canvas: OpenCanvas { chats.canvas(of: chats.about.chat) }
     /// The newest entry of its kind.
@@ -164,7 +166,7 @@ private struct LiveTalk: View {
     /// What the owner's hand opened at the end, and why nothing is shared any more.
     private var asked: AnyHashable? {
         let invite = newest { if case .invite = $0 { true } else { false } }
-        return screen.list.map(AnyHashable.init) ?? invite.map(AnyHashable.init) ?? screen.trouble.map(AnyHashable.init)
+        return screen.list.map(AnyHashable.init) ?? invite.map(AnyHashable.init) ?? screen.trouble.map(AnyHashable.init) ?? (isAlone ? AnyHashable("alone") : nil)
     }
     /// There is a choice only while somebody else is in.
     private var heard: String? {
@@ -180,7 +182,7 @@ private struct LiveTalk: View {
         TalkChatRow(talk: talk, chats: chats, hub: chats.hub)
         TalkLine()
         if talk.isInRoom, !talk.isOver {
-            TalkPeople(talk: talk) { screen.closeList(); talk.addPeople() }
+            TalkPeople(talk: talk, add: addPeople)
             TalkLine()
             if let heard {
                 HearsLine(text: heard, action: talk.hears == nil || talk.isChanging ? nil : "Talk to It Myself") { talk.letHear(nil) }
@@ -201,6 +203,7 @@ private struct LiveTalk: View {
             }
             if let list = screen.list { TalkWindows(list: list, share: screen.share) }
             if let trouble = screen.trouble { TalkNote("exclamationmark.circle", trouble) }
+            if isAlone, !talk.isInRoom, !talk.isOver { TalkNote("exclamationmark.circle", "Nobody else is here yet. Add people first, then they can see your screen.") }
         }
         TalkLine()
         if case .over(let why) = talk.state {
@@ -248,27 +251,35 @@ private struct LiveTalk: View {
     }
 
     private var live: some View {
-        HStack(spacing: 11) {
-            TalkBars(isStill: talk.isStill || asks, count: talk.isInRoom ? 5 : 7).id(talk.isInRoom).accessibilityHidden(true)
+        HStack(spacing: 9) {
+            TalkBars(isStill: talk.isStill || asks).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(doing).fontWeight(.semibold)
                 TalkTime(talk: talk)
             }
-            Spacer(minLength: 0)
-            if talk.isInRoom {
-                RoundButton(symbol: "dock.arrow.up.rectangle", name: "Share your screen") {
-                    talk.closeInvite()
-                    Task { await screen.choose() }
-                }
-                .disabled(screen.shared != nil)
-            } else {
-                RoundButton(symbol: "person.badge.plus", name: "Add people", action: talk.addPeople).disabled(!talk.canAddPeople)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Close together, so that "Waiting for you" fits on one line.
+            HStack(spacing: 5) {
+                RoundButton(symbol: "person.badge.plus", name: "Add people", action: addPeople).disabled(!talk.canAddPeople)
+                RoundButton(symbol: "dock.arrow.up.rectangle", name: "Share your screen", action: shareScreen).disabled(talk.state != .on || screen.shared != nil)
+                RoundButton(symbol: "scribble", name: "Canvas", action: canvas.open)
+                MuteButton(talk: talk)
+                RoundButton(symbol: "xmark", name: "End", isRed: true, action: end)
             }
-            RoundButton(symbol: "scribble", name: "Canvas", action: canvas.open)
-            MuteButton(talk: talk)
-            RoundButton(symbol: "xmark", name: "End", isRed: true, action: end)
         }
         .padding(EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16))
+    }
+
+    private func addPeople() {
+        isAlone = false
+        screen.closeList()
+        talk.addPeople()
+    }
+
+    private func shareScreen() {
+        guard talk.isInRoom else { return isAlone = true }
+        talk.closeInvite()
+        Task { await screen.choose() }
     }
 
     private var doing: String {
@@ -719,7 +730,7 @@ private struct TalkCard: View {
 
 struct TalkBars: NSViewRepresentable {
     let isStill: Bool
-    var count = 7
+    var count = 5
     var height: CGFloat = 18
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 

@@ -376,7 +376,7 @@ void main() {
     await pump(tester);
     tell(4, codex);
     await pump(tester);
-    await tester.tap(find.byTooltip('End'));
+    await tester.tap(roundButton('End'));
     await tester.pumpAndSettle();
     for (final chat in [claude, codex]) {
       expect(kept(chat), 4);
@@ -412,6 +412,8 @@ void main() {
       isA<OutlinedButton>().having((it) => it.onPressed, 'pressed', isNull),
     );
     gateway.tell();
+    await pump(tester);
+    await tester.ensureVisible(load);
     await pump(tester);
     await tester.tap(load);
     await pump(tester);
@@ -492,6 +494,8 @@ void main() {
     unawaited(gateway.talkAsks!.open(codex, allowed: true));
     await pump(tester);
     gateway.tell(target: codex);
+    await pump(tester);
+    await tester.ensureVisible(load);
     await pump(tester);
     await tester.tap(load);
     await pump(tester);
