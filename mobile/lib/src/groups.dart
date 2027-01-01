@@ -86,6 +86,7 @@ class _GroupsPageState extends State<GroupsPage> {
     super.initState();
     _reviewed = controller.snapshot!;
     unawaited(controller.readGroups());
+    unawaited(controller.readRepos());
   }
 
   Future<String?> _save(AccountGroups loaded, _Change change) async {
@@ -487,11 +488,15 @@ class _GroupsPageState extends State<GroupsPage> {
         onChange: !_idle
             ? null
             : () => _sheet(
-                _ReposSheet(
-                  group: group,
-                  seen: loaded.repos,
-                  repoKey: controller.gateway.repoKey,
-                  onSave: (edit) => _set(loaded, edit),
+                _withRepos(
+                  controller,
+                  loaded,
+                  (seen) => _ReposSheet(
+                    group: group,
+                    seen: seen,
+                    repoKey: controller.gateway.repoKey,
+                    onSave: (edit) => _set(loaded, edit),
+                  ),
                 ),
                 'Repos saved.',
               ),
@@ -572,32 +577,49 @@ Future<void> newGroup(
 ) async {
   final reviewed = controller.snapshot!, loaded = controller.accountGroups!;
   String? created;
+  unawaited(controller.readRepos());
   await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _AddGroupSheet(
-      hosts: reviewed.hosts,
-      loaded: loaded,
-      repoKey: controller.gateway.repoKey,
-      onSave: (edit) async {
-        if (!managesAccount(controller, reviewed)) {
-          return 'Go back and open New group again.';
-        }
-        final failure = await _saveGroups(
-          context,
-          controller,
-          title,
-          loaded,
-          _setting(controller, edit),
-        );
-        if (failure == null) created = edit.group!.id;
-        return failure;
-      },
+    builder: (_) => _withRepos(
+      controller,
+      loaded,
+      (seen) => _AddGroupSheet(
+        hosts: reviewed.hosts,
+        loaded: loaded,
+        seen: seen,
+        repoKey: controller.gateway.repoKey,
+        onSave: (edit) async {
+          if (!managesAccount(controller, reviewed)) {
+            return 'Go back and open New group again.';
+          }
+          final failure = await _saveGroups(
+            context,
+            controller,
+            title,
+            loaded,
+            _setting(controller, edit),
+          );
+          if (failure == null) created = edit.group!.id;
+          return failure;
+        },
+      ),
     ),
   );
   if (created case final id?) controller.openGroup(id);
 }
+
+/// A sheet with the repos seen on the hosts, also those a host names while it
+/// is open.
+Widget _withRepos(
+  WorkspaceController controller,
+  AccountGroups loaded,
+  Widget Function(List<String> seen) sheet,
+) => ListenableBuilder(
+  listenable: controller,
+  builder: (_, _) => sheet((controller.accountGroups ?? loaded).repos),
+);
 
 class _Status extends StatelessWidget {
   const _Status(this.status);
@@ -687,11 +709,13 @@ class _AddGroupSheet extends StatefulWidget {
   const _AddGroupSheet({
     required this.hosts,
     required this.loaded,
+    required this.seen,
     required this.repoKey,
     required this.onSave,
   });
   final List<HostSummary> hosts;
   final AccountGroups loaded;
+  final List<String> seen;
   final _RepoKey repoKey;
   final Future<String?> Function(GroupEdit) onSave;
 
@@ -755,7 +779,7 @@ class _AddGroupSheetState extends State<_AddGroupSheet> with SheetSaving {
         ),
       ],
       sheetLabel('Git repos'),
-      for (final repo in widget.loaded.repos)
+      for (final repo in widget.seen)
         SheetTick(
           key: ValueKey('tick-repo-$repo'),
           title: AccountGroup.shortName(repo),
