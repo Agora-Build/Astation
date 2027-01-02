@@ -51,7 +51,8 @@ impl Availability {
         self.cursor == cursor && self.caught_up && self.complete
     }
 
-    pub(super) fn advance(&mut self, from: u64, to: u64, changes: &[Change]) -> Result<(), ()> {
+    /// `last_from` is where the last page of the read began.
+    pub(super) fn advance(&mut self, from: u64, last_from: u64, to: u64, changes: &[Change]) -> Result<(), ()> {
         // The exact checkpoint can be ahead of the ordinary paged feed. Its
         // prefix is already represented, and a skipped suffix needs a new cut.
         if from > self.cursor {
@@ -85,7 +86,7 @@ impl Availability {
                 self.complete = change.kind == "accounts_baseline";
             }
         }
-        self.caught_up = !super::may_have_another_page(from, to) && to >= self.cursor;
+        self.caught_up = !super::may_have_another_page(last_from, to) && to >= self.cursor;
         self.cursor = self.cursor.max(to);
         Ok(())
     }

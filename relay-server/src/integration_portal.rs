@@ -334,6 +334,24 @@ impl PortalReportClient {
         result.map(|_| ())
     }
 
+    /// The page at `cursor` or, `to_the_end`, all of them as one. Also when its last request
+    /// began, and whether more may follow.
+    async fn read(&self, store: &PolicyStore, cursor: u64, to_the_end: bool) -> Result<(FeedPage, i64, bool), PortalError> {
+        let mut from = cursor;
+        let mut started_ms = chrono::Utc::now().timestamp_millis();
+        let mut page = self.changes(from).await?;
+        while to_the_end && may_have_another_page(from, page.cursor) {
+            while !store.claim_poll(&self.binding).await.map_err(|_| PortalError::Unavailable)? {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            from = page.cursor;
+            started_ms = chrono::Utc::now().timestamp_millis();
+            page.append(self.changes(from).await?).map_err(|_| PortalError::Contract)?;
+        }
+        let full = may_have_another_page(from, page.cursor);
+        Ok((page, started_ms, full))
+    }
+
     /// Durable policy and cursor are updated together before callers may use
     /// them. Transport errors never refresh the previous policy's freshness.
     pub async fn poll(&self, store: &PolicyStore, reconcile: bool) -> Result<bool, PortalError> {
@@ -346,15 +364,16 @@ impl PortalReportClient {
         } else {
             old.cursor
         };
-        let read_started_ms = chrono::Utc::now().timestamp_millis();
-        match self.changes(cursor).await {
-            Ok(page) => {
-                let full = may_have_another_page(cursor, page.cursor);
+        // A process that starts reads everything again, while the other replicas admit hosts on
+        // the stored policy. It is replaced in one piece: its first page alone would stop them.
+        let again = cursor == 0 && old.cursor != 0 && !old.denied;
+        match self.read(store, cursor, again).await {
+            Ok((page, read_started_ms, full)) => {
                 let received = chrono::Utc::now();
                 let mut next = old
                     .apply(cursor, page, received.timestamp())
                     .map_err(|_| PortalError::Contract)?;
-                if !full && !old.denied && (cursor != 0 || old.cursor == 0) {
+                if !full && !old.denied && next.cursor >= old.cursor {
                     next.record_completed_read(read_started_ms, received.timestamp_millis());
                 }
                 store
@@ -396,6 +415,7 @@ pub(crate) mod tests {
     pub(crate) struct Fixture {
         pub binding: FeedBinding,
         pub key: Option<StationReportKey>,
+        pkcs8: Vec<u8>,
         pub shared: Arc<Shared>,
         task: JoinHandle<()>,
     }
@@ -409,6 +429,8 @@ pub(crate) mod tests {
         pub report_hold: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
         pub report_started: tokio::sync::Notify,
         pub feed: Mutex<Option<Value>>,
+        /// Answers by the cursor asked for, before `feed`.
+        pub pages: Mutex<std::collections::BTreeMap<u64, Value>>,
         pub checkpoint: Mutex<Option<Value>>,
         pub cursors: Mutex<Vec<u64>>,
     }
@@ -438,6 +460,7 @@ pub(crate) mod tests {
                 report_hold: Mutex::new(None),
                 report_started: tokio::sync::Notify::new(),
                 feed: Mutex::new(None),
+                pages: Mutex::new(Default::default()),
                 checkpoint: Mutex::new(None),
                 cursors: Mutex::new(vec![]),
             });
@@ -459,9 +482,14 @@ pub(crate) mod tests {
                     report_client_id: "s-01234567890123456789012345".into(),
                 },
                 key: Some(key),
+                pkcs8: bytes.as_ref().to_vec(),
                 shared,
                 task,
             }
+        }
+        /// The same report key for another replica.
+        pub(crate) fn replica_key(&self) -> StationReportKey {
+            StationReportKey::from_pkcs8(&self.pkcs8).unwrap()
         }
         pub(crate) fn client(&mut self) -> PortalReportClient {
             PortalReportClient::new(self.binding.clone(), self.key.take().unwrap()).unwrap()
@@ -507,9 +535,9 @@ pub(crate) mod tests {
     ) -> axum::response::Response {
         assert_eq!(headers["authorization"], "Bearer test-report-token");
         shared.feeds.fetch_add(1, Ordering::SeqCst);
-        let checkpoint = if let Some(cursor) = query.get("cursor") {
+        let answer = if let Some(cursor) = query.get("cursor") {
             shared.cursors.lock().await.push(*cursor);
-            None
+            shared.pages.lock().await.get(cursor).cloned()
         } else {
             assert_eq!(query.get("checkpoint"), Some(&1));
             shared.checkpoint.lock().await.clone()
@@ -518,7 +546,7 @@ pub(crate) mod tests {
         (
             StatusCode::from_u16(code).unwrap(),
             Json(
-                checkpoint.or(shared.feed.lock().await.clone())
+                answer.or(shared.feed.lock().await.clone())
                     .unwrap_or_else(|| json!({"changes":[],"cursor":0,"integrations":[]})),
             ),
         )

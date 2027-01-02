@@ -31,6 +31,7 @@ use crate::cluster::limits::{client_ip, WsConnLimiter, WsPermit, DEFAULT_WS_MAX_
 use crate::cluster::local::{LocalSockets, SocketOutbox, SocketRole, PROBE_PING};
 use crate::cluster::ratelimit::{NoopRateLimiter, SharedRateLimiter};
 use crate::cluster::{ConnRef, StoreError, SINGLE_REPLICA_ID};
+use crate::remote_api::recovery::{HostBinding, HostRouteError, RecoveryStore};
 use crate::account_store::{
     AccountError, AccountStore, MergeMode, FRESH_SIGN_IN_SECS, ONLINE_WINDOW_SECS,
 };
@@ -67,6 +68,9 @@ pub(crate) const HOST_COPY_PROBE_WAIT: Duration = Duration::from_secs(if cfg!(te
 // Atem retires an unanswered route proof after 35s, then waits 30s before
 // answering a new challenge on the same owner-present relay connection.
 const HOST_ROUTE_RETRY_DELAY: Duration = Duration::from_secs(65);
+/// How often a proof without a verdict is tried again until that challenge.
+const HOST_READMISSION_PACE: Duration = Duration::from_secs(2);
+const HOST_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// An Astation must answer the relay-auth challenge within this window.
 pub(crate) const RELAY_AUTH_TIMEOUT_SECS: u64 = 10;
@@ -2895,6 +2899,9 @@ async fn handle_ws(
     let mut host_deadline = Instant::now() + hub.auth_timeout();
     let mut host_retry_at = None;
     let mut retry_nonce = None;
+    // A task of its own: a reader that pauses an admission could wait for the locks it holds.
+    let mut readmission = tokio::task::JoinSet::new();
+    let mut readmitted = None;
     let owner_present = if host_challenge.is_some() {
         matches!(hub.room(&code).await, Ok(Some(room)) if room.owner.is_some())
     } else {
@@ -3022,6 +3029,16 @@ async fn handle_ws(
                     }
                 }
             }
+            Some(Ok(Ok((proof, challenge, verdict)))) = readmission.join_next() => {
+                // Once the next challenge is out, only its own proof counts.
+                if host_retry_at.take().is_none() {
+                    continue;
+                }
+                host_challenge = Some(challenge);
+                host_deadline = Instant::now() + hub.auth_timeout();
+                readmitted = Some(verdict);
+                Ok(Some(Ok(Message::Text(proof))))
+            }
             next = tokio::time::timeout(wait, async {
                 if let Some(retry_at) = host_retry_at {
                     tokio::select! {
@@ -3118,17 +3135,21 @@ async fn handle_ws(
                                 break;
                             }
                         }
-                        let admitted = tokio::time::timeout(
-                            Duration::from_secs(3),
-                            recovery.admit_host(
-                                &text,
-                                challenge.nonce,
-                                &code,
-                                &atem_id,
-                                hub.me(&connection_id),
-                            ),
-                        )
-                        .await;
+                        let admitted = if let Some(verdict) = readmitted.take() {
+                            Ok(verdict)
+                        } else {
+                            tokio::time::timeout(
+                                HOST_ADMISSION_TIMEOUT,
+                                recovery.admit_host(
+                                    &text,
+                                    challenge.nonce,
+                                    &code,
+                                    &atem_id,
+                                    hub.me(&connection_id),
+                                ),
+                            )
+                            .await
+                        };
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
@@ -3204,8 +3225,13 @@ async fn handle_ws(
                                     flush_writer = true;
                                     break;
                                 }
-                                tracing::debug!(connection = %connection_id, "Deferring host route proof while admission is unavailable");
-                                host_retry_at = Some(Instant::now() + HOST_ROUTE_RETRY_DELAY);
+                                tracing::info!("No verdict yet for a host's route proof, admission is unavailable: code={}", mask_code(&code));
+                                let due = Instant::now() + HOST_ROUTE_RETRY_DELAY;
+                                host_retry_at = Some(due);
+                                readmission = tokio::task::JoinSet::new();
+                                readmission.spawn(tokio::time::timeout_at(due, readmit_host(
+                                    hub.clone(), recovery.clone(), text, challenge, atem_id.clone(), hub.me(&connection_id),
+                                )));
                             }
                         }
                         continue;
@@ -3460,6 +3486,7 @@ async fn handle_ws(
         }
     }
 
+    drop(readmission);
     // Stop queue admission before dropping the local binding fence, including
     // while directory cleanup is awaiting another replica or an unavailable store.
     local.evict(&connection_id);
@@ -3493,7 +3520,32 @@ async fn handle_ws(
     // Drop our sender: the writer flushes what is queued and closes the socket.
     local.evict(&connection_id);
     write_task.abort();
-    tracing::info!("WS disconnected: role={} code={}", role, mask_code(&code));
+    let closed = reader_close.borrow().as_ref().map(|(code, reason)| format!(" closed: {code} {reason}"));
+    tracing::info!("WS disconnected: role={} code={}{}", role, mask_code(&code), closed.unwrap_or_default());
+}
+
+/// Tries a host's proof again, with the checks of a first admission, until there is a verdict.
+/// The proof stays good as long as its connection is the host's.
+async fn readmit_host(
+    hub: RelayHub,
+    recovery: Arc<RecoveryStore>,
+    proof: String,
+    challenge: atem_client::host_route::HostChallenge,
+    atem_id: String,
+    connection: ConnRef,
+) -> (String, atem_client::host_route::HostChallenge, Result<(HostBinding, serde_json::Value), HostRouteError>) {
+    loop {
+        tokio::time::sleep(HOST_READMISSION_PACE).await;
+        match tokio::time::timeout(IDENTITY_STORE_TIMEOUT, hub.room(&challenge.room)).await {
+            Ok(Ok(Some(room))) if room.owner.is_some() && room.atems.get(&atem_id) == Some(&connection) => {}
+            _ => continue,
+        }
+        let admission = recovery.admit_host(&proof, challenge.nonce, &challenge.room, &atem_id, connection.clone());
+        match tokio::time::timeout(HOST_ADMISSION_TIMEOUT, admission).await {
+            Err(_) | Ok(Err(HostRouteError::Unavailable)) => {}
+            Ok(verdict) => return (proof, challenge, verdict),
+        }
+    }
 }
 
 /// Takes this socket's Atem out of its room and tells the room's Astation. Does

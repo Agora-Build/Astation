@@ -97,7 +97,9 @@ report credential rotation and restart. Delivery follows route closure.
 For a bound list, live service signing also requires a completed ordinary
 feed read that began less than 60 seconds ago. Station saves its start time
 with the applied feed page. A full page, cursor reset or denial removes that
-evidence. A failed HTTP request cannot extend it. The active built-in
+evidence. A failed HTTP request cannot extend it. The read from zero at startup
+is a completed read, not a reset, when it reaches the stored cursor; the account
+view then takes the changes after its own cursor. The active built-in
 Station targets a read every 20 seconds and polls on a nudge. Slow signing
 or reporting runs in a separate worker. Route dispatch and closure must
 check their own evidence before the same bound can apply to live sockets.
@@ -435,7 +437,10 @@ for operator diagnostics rather than retried under a new ID.
 
 When a host answers its relay challenge on an owner-present connection and
 Station storage is temporarily unavailable, the native channel can continue
-pairing and reconciling. Station waits 65 seconds before sending a fresh
+pairing and reconciling. Station keeps the proof and tries it again every two
+seconds while the owner and this connection are in the room, with the checks of
+a first admission, and sends the host the first verdict. Without one after 65
+seconds it stops, never answers that proof, and sends a fresh
 challenge on that socket. Atem's agreed window allows 35 seconds for the
 previous verdict and another 30 seconds before the next proof. The replacement
 has its own nonce and the ordinary proof deadline. Station checks that the host

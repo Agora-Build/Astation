@@ -221,6 +221,7 @@ async fn owner_present_bootstrap_without_a_membership_pin_keeps_carrier_a() {
 #[tokio::test]
 #[ignore = "requires RECOVERY_TEST_DATABASE_URL"]
 async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_returns() {
+    use futures_util::StreamExt;
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
     let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
@@ -262,10 +263,6 @@ async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_r
             .fetch_one(&db.pool)
     };
     assert_eq!(stored_connection().await.unwrap(), None);
-    sqlx::query("ALTER TABLE remote_recovery_roots DROP CONSTRAINT recovering")
-        .execute(&db.pool)
-        .await
-        .unwrap();
 
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(60)).await;
@@ -282,6 +279,12 @@ async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_r
         HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
     assert_eq!(retry.room, initial.room);
     assert_ne!(retry.nonce, initial.nonce);
+    sqlx::query("ALTER TABLE remote_recovery_roots DROP CONSTRAINT recovering")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // No verdict for the first proof comes after the next challenge.
+    assert!(tokio::time::timeout(Duration::from_secs(5), host.next()).await.is_err());
     send_json(&mut host, original).await;
     send_json(
         &mut host,
@@ -297,6 +300,54 @@ async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_r
     send_json(&mut host, fresh).await;
     assert_eq!(next_client_json(&mut host).await["op"], "host_route_ok");
     assert_eq!(stored_connection().await.unwrap(), Some(connection));
+    server.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires RECOVERY_TEST_DATABASE_URL"]
+async fn postgres_owner_present_host_gets_the_verdict_for_its_proof_once_the_store_returns() {
+    use futures_util::StreamExt;
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    f.publish(&store).await;
+    let app = state(store);
+    let (base, server) = spawn_relay(app.clone()).await;
+    let mut owner = crate::relay::tests::verified_astation(&base, "phone", &crate::relay::tests::TestKey::generate(), "registered").await;
+    let mut host = connect_atem(&base, "phone", "host-a").await;
+    let challenge =
+        HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
+    assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
+    let link = app.relay.room("phone").await.unwrap().unwrap().atems["host-a"].clone();
+
+    sqlx::query(
+        "ALTER TABLE remote_recovery_roots ADD CONSTRAINT recovering CHECK (false) NOT VALID",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    send_json(&mut host, proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a")).await;
+    // The Mac and the host work on while the Station tries again.
+    for nonce in (0..30).map(|n| n.to_string()) {
+        send_json(&mut host, json!({"type":"auth_request","nonce":nonce})).await;
+        assert_eq!(next_client_json(&mut owner).await["payload"]["nonce"], nonce);
+        assert!(tokio::time::timeout(Duration::from_millis(100), host.next()).await.is_err());
+    }
+
+    // A proof does not count while another socket is the host's.
+    let peer = ConnRef { replica: "peer".into(), conn: "new".into() };
+    app.relay.directory().join_atem("phone", "host-a", &peer).await.unwrap();
+    sqlx::query("ALTER TABLE remote_recovery_roots DROP CONSTRAINT recovering")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(5), host.next()).await.is_err());
+    app.relay.directory().join_atem("phone", "host-a", &link).await.unwrap();
+
+    let verdict = tokio::time::timeout(Duration::from_secs(5), host.next()).await.unwrap().unwrap().unwrap();
+    let verdict: Value = serde_json::from_str(verdict.to_text().unwrap()).unwrap();
+    assert_eq!(verdict["op"], "host_route_ok", "{verdict}");
     server.abort();
     db.cleanup().await;
 }
