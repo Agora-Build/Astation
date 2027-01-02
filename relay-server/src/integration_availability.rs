@@ -58,6 +58,11 @@ impl Availability {
         if from > self.cursor {
             return Err(());
         }
+        let is_end = !super::may_have_another_page(last_from, to);
+        // Everything from zero to the end, and less than this view has seen: the feed was reset.
+        if from == 0 && is_end && to < self.cursor {
+            return Err(());
+        }
         for change in changes.iter().filter(|c| c.id > self.cursor) {
             let account_change = match change.kind.as_str() {
                 "account_disabled" | "account_enabled" => true,
@@ -86,7 +91,7 @@ impl Availability {
                 self.complete = change.kind == "accounts_baseline";
             }
         }
-        self.caught_up = !super::may_have_another_page(last_from, to) && to >= self.cursor;
+        self.caught_up = is_end && to >= self.cursor;
         self.cursor = self.cursor.max(to);
         Ok(())
     }

@@ -539,6 +539,7 @@ async fn postgres_background_poll_nudge_restart_and_closed_readiness() {
 /// One Station replica on the shared Postgres and Redis, as `main` starts it.
 struct Replica {
     runtime: Arc<StationIntegrations>,
+    pool: sqlx::PgPool,
     cluster: crate::cluster::redis::RedisCluster,
     url: String,
     server: tokio::task::JoinHandle<()>,
@@ -548,14 +549,15 @@ impl Replica {
     async fn start(db: &crate::test_database::TestDatabase, portal: &crate::integration_portal::tests::Fixture,
         shared: &AppState) -> Self {
         use crate::cluster::redis::{connect_cluster, test_support::test_url};
-        let store = RecoveryStore::postgres(db.reconnect(5).await);
+        let pool = db.reconnect(5).await;
+        let store = RecoveryStore::postgres(pool.clone());
         store.configure_delegated(&portal.binding.station_origin, 1).await.unwrap();
         let cluster = connect_cluster(&test_url(), shared.identity.clone(), Duration::from_secs(10)).await.unwrap();
         let app = AppState { recovery: store, relay: cluster.relay.clone(), ..shared.clone() };
         let runtime = StationIntegrations::new(app.clone(), portal.binding.clone(),
             ServiceKeyVault::new(&[42; 32], "operator-test").unwrap(), portal.replica_key()).unwrap();
         let (url, server) = crate::relay::tests::spawn_relay(app).await;
-        Self { runtime, cluster, url, server }
+        Self { runtime, pool, cluster, url, server }
     }
 }
 
@@ -621,9 +623,13 @@ impl RollingUpdate {
         self.other.runtime.policies.load(&self.portal.binding).await.unwrap().revision
     }
 
-    async fn end(self) {
-        self.other.server.abort();
-        self.new.server.abort();
+    async fn end(self, worker: tokio::task::JoinHandle<()>) {
+        worker.abort();
+        let _ = worker.await;
+        for replica in [self.other, self.new] {
+            replica.server.abort();
+            replica.pool.close().await;
+        }
         self.db.cleanup().await;
     }
 }
@@ -654,8 +660,7 @@ async fn postgres_delegated_a_replica_that_starts_leaves_the_others_hosts_connec
         }
         let asked = update.portal.shared.cursors.lock().await[asked..].to_vec();
         assert!(asked.starts_with(&(0..end).step_by(500).collect::<Vec<_>>()), "{asked:?}");
-        worker.abort();
-        update.end().await;
+        update.end(worker).await;
     }
 }
 
@@ -675,8 +680,7 @@ async fn postgres_delegated_a_replica_that_starts_admits_a_host_at_its_first_pro
         crate::remote_api::host_route_tests::prove(
             &mut host, &update.f.keys, &update.f.host_key, &update.f.log, "host-a").await;
         assert_eq!(next_client_json(&mut host).await["op"], "heads");
-        worker.abort();
-        update.end().await;
+        update.end(worker).await;
     }
 }
 
@@ -700,8 +704,7 @@ async fn postgres_delegated_a_replica_that_starts_reads_from_zero_again_after_a_
         }
     }).await.unwrap();
     assert_eq!(cursors.lock().await[asked..], [0, 1200, 500, 1000, 0, 500, 1000]);
-    worker.abort();
-    update.end().await;
+    update.end(worker).await;
 }
 
 pub(super) async fn signed_action(runtime: &StationIntegrations, f: &Fixture, action: atem_client::membership::Action) {

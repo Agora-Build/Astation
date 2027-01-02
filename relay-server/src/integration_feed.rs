@@ -1382,6 +1382,14 @@ mod tests {
         restored.append(part(500, 900)).unwrap();
         let next = saved.apply(0, restored, 100).unwrap();
         assert_eq!((next.cursor, next.route_account_disabled(None)), (900, None));
+
+        // The view can be ahead of the stored cursor. It goes too when the feed ends before it.
+        saved.cursor = 1000;
+        let mut restored = part(0, 500);
+        restored.append(part(500, 1000)).unwrap();
+        restored.append(part(1000, 1200)).unwrap();
+        let next = saved.apply(0, restored, 100).unwrap();
+        assert_eq!((next.cursor, next.availability.is_some()), (1200, false));
     }
 
     #[test]
