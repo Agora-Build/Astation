@@ -1,5 +1,6 @@
 //! A talk with other people. Lee owns it, and Agora's voice has the uid 1203.
 use super::{drawing::{begin, boxes, give, halfway, heard, paper, stop}, *};
+use crate::cluster::StoreError;
 
 const PROJECT: &str = "fedcba9876543210fedcba9876543210";
 pub(crate) const LEE: u32 = 1201;
@@ -514,6 +515,36 @@ fn hello_in(room: Value) -> Value {
     let mut start = hello();
     start["room"] = room;
     start
+}
+
+/// A store that is out of reach while `down`.
+#[derive(Default)]
+struct Shaky(InMemoryTalkStore, std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl TalkStore for Shaky {
+    async fn get(&self, who: &str) -> Result<Option<Talk>, StoreError> { self.0.get(who).await }
+    async fn replace(&self, who: &str, talk: &Talk) -> Result<Option<Talk>, StoreError> { self.0.replace(who, talk).await }
+    async fn swap(&self, who: &str, was: &Talk, now: Option<&Talk>) -> Result<bool, StoreError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) { return Err(StoreError::Unavailable("down".into())) }
+        self.0.swap(who, was, now).await
+    }
+    async fn count(&self, who: &str, day: i64, more: i64) -> Result<i64, StoreError> { self.0.count(who, day, more).await }
+}
+
+#[tokio::test]
+async fn a_room_the_store_did_not_take_is_entered_again() {
+    let cloud = Cloud::new(vec![says("Hi.")]).await;
+    let store = Arc::new(Shaky::default());
+    let station = station(Some(cloud.talks(store.clone()))).await;
+    let (mut app, _) = start(&station.ws, "owner").await;
+    cloud.asked();
+    store.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    send_json(&mut app, room("room-1", LEE, BOTH)).await;
+    assert_eq!(next(&mut app).await, refused(), "as when Agora refuses, which the app tries again");
+    assert_eq!(cloud.whats(), ["join 1201 in room-1", "leave voice2"]);
+    store.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    enter(&mut app, room("room-1", LEE, BOTH)).await;
 }
 
 #[tokio::test]

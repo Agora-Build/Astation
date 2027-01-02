@@ -411,13 +411,23 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     /// What the Station's AI writes. A `RemoteStationRefusal` says why there is nothing.
     public func askAI(_ ask: RemoteAIAsk) async throws -> String {
-        guard let origin = URL(string: stationOrigin) else { throw RemoteChannelError.invalidInput }
-        let (_, data) = try await perform(url: origin.appendingPathComponent("api/remote/v1/message-ai"), method: "POST",
-            body: Self.encode(JSONSerialization.jsonObject(with: JSONEncoder().encode(ask))), refusals: true, timeout: 30)
-        guard let text = try Self.dictionary(data)["text"] as? String, !text.isEmpty else {
+        guard let text = try Self.dictionary(await aiAnswer(ask, timeout: 30))["text"] as? String, !text.isEmpty else {
             throw RemoteRecoveryTransportError.invalidResponse
         }
         return text
+    }
+
+    /// What the Station's AI finds in a task. It is sent without the check when there is no answer in time.
+    public func checkTask(_ task: String, language: String) async throws -> RemoteTaskCheck {
+        let answer = try await aiAnswer(RemoteAIAsk(.check, task, language: language), timeout: 10)
+        guard let check = try? JSONDecoder().decode(RemoteTaskCheck.self, from: answer) else { throw RemoteRecoveryTransportError.invalidResponse }
+        return check
+    }
+
+    private func aiAnswer(_ ask: RemoteAIAsk, timeout: TimeInterval) async throws -> Data {
+        guard let origin = URL(string: stationOrigin) else { throw RemoteChannelError.invalidInput }
+        return try await perform(url: origin.appendingPathComponent("api/remote/v1/message-ai"), method: "POST",
+            body: Self.encode(JSONSerialization.jsonObject(with: JSONEncoder().encode(ask))), refusals: true, timeout: timeout).1
     }
 
     /// A real-time discussion's socket, not yet resumed.

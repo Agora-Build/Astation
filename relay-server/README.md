@@ -402,8 +402,8 @@ Portal's policy stay. An app asking for an earlier list gets
 ### AI for chat messages
 
 `POST /api/remote/v1/message-ai` with the account's access token:
-`{"action":"reply"|"explain"|"polish"|"translate","message":"…","language":"en-US"}` →
-`{"text":"…"}`. `reply` drafts the owner's answer to an agent's message;
+`{"action":"reply"|"explain"|"polish"|"translate"|"check","message":"…","language":"en-US"}` →
+`{"text":"…"}`, or for `check` what it found. `reply` drafts the owner's answer to an agent's message;
 `explain` says in plain words, in `language`, what the message means; `polish`
 tidies words spoken into a phone; `translate` puts the message into `language`.
 Optional:
@@ -414,18 +414,40 @@ Optional:
 | `words` | `explain` | The selected part to explain |
 | `question` | `explain` | The next question about the message |
 | `asked` | `reply`, `explain` with `question` | Up to 50 earlier rounds: `[{"question":"…","answer":"…"}]` |
+| `every_hours` | `check` | The task repeats this often, 1 to 720 |
 
-The app sends these only when its owner chooses the action. That text leaves
-the encrypted chat: the Station passes it to the AI set with `STATION_AI_*`
-and neither stores nor logs it. An account gets 200 answers a
-day from each replica.
+`check` reads a task before it is sent: is it a task, and are its goal and its
+result clear? It never holds a task back: the app offers the ready texts, and the
+owner can send the task as it is.
+
+```json
+{"verdict":"result","question":"A report of what is wrong, or a fix?","texts":["Look into the login tests. Tell me which ones fail and why. Change nothing."]}
+```
+
+| `verdict` | What |
+|---|---|
+| `pass` | Nothing is missing |
+| `chat` | A greeting or a question, which belongs in the chat |
+| `goal` | What to find, change or make is missing |
+| `result` | What to hand back is missing |
+| `once` | Only with `every_hours`: it makes no sense in every run |
+
+The last three come with a `question` and up to 2 `texts`, whole tasks ready to
+send, in the task's language. Without an answer in 10 seconds the app sends the
+task unchecked.
+
+The app sends `reply`, `explain`, `polish` and `translate` only when its owner
+chooses the action, and `check` when they send a task, unless they switched it
+off. That text leaves the encrypted chat: the Station passes it to the AI set
+with `STATION_AI_*` and neither stores nor logs it. An account gets 200 answers
+and 200 checks a day from each replica.
 
 | Status | Code | When |
 |---|---|---|
 | 400 | `invalid_message` | Empty text, not a language tag, or a field its action doesn't take |
 | 413 | `message_too_long` | Over 100,000 bytes in all |
 | 429 | `ai_daily_limit` | The account's day is used up |
-| 502 | `ai_no_answer` | The AI refused or stopped early |
+| 502 | `ai_no_answer` | The AI refused or stopped early, or its check can't be read |
 | 502 | `ai_unavailable` | It couldn't be reached or answered with an error |
 | 503 | `ai_not_set_up` | `STATION_AI_*` isn't set |
 
