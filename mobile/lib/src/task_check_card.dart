@@ -3,38 +3,52 @@ import 'package:flutter/material.dart';
 import 'gateway.dart';
 import 'theme.dart';
 
-/// What the Station's AI asks about a task before it is sent.
+/// What the Station's AI asks about a task before it is sent or repeated.
 class TaskCheckCard extends StatelessWidget {
   const TaskCheckCard({
     super.key,
     required this.found,
     required this.agent,
     required this.onTake,
-    required this.onSendInChat,
+    this.onSendInChat,
+    this.onSendOnce,
     required this.onEdit,
     required this.onSendAnyway,
+    this.anyway = 'Send Anyway',
+    this.margin = const EdgeInsets.fromLTRB(12, 6, 12, 4),
   });
   final TaskCheck found;
 
   /// What the agent is called.
   final String agent;
   final ValueChanged<String> onTake;
-  final VoidCallback onSendInChat, onEdit;
+  final VoidCallback onEdit;
+
+  /// Null where it can't go that way: then there is no such button.
+  final VoidCallback? onSendInChat, onSendOnce;
 
   /// Null while no task can be sent.
   final VoidCallback? onSendAnyway;
+  final String anyway;
+  final EdgeInsets margin;
 
   static const _border = Color(0xFFEAD9B2);
 
   @override
   Widget build(BuildContext context) {
     final chat = found.verdict == TaskVerdict.chat;
+    final once = found.verdict == TaskVerdict.once;
     final text = chat
         ? '$agent can answer it in the chat. A task is for work with a result.'
+        : once && found.question.isEmpty
+        ? 'What should each run do?'
         : found.question;
+    final (instead, onInstead) = chat
+        ? ('Send in Chat', onSendInChat)
+        : ('Send It Once', once ? onSendOnce : null);
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      margin: margin,
       padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
       decoration: BoxDecoration(
         color: const Color(0xFFFBF8EF),
@@ -51,6 +65,7 @@ class TaskCheckCard extends StatelessWidget {
               switch (found.verdict) {
                 TaskVerdict.chat => 'This looks like a chat message',
                 TaskVerdict.goal => 'What should be done?',
+                TaskVerdict.once => 'Done after the first run',
                 _ => 'What should come back?',
               },
               style: const TextStyle(
@@ -95,13 +110,13 @@ class TaskCheckCard extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 12),
-          if (chat) ...[
+          if (onInstead != null) ...[
             FilledButton(
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(44),
               ),
-              onPressed: onSendInChat,
-              child: const Text('Send in Chat'),
+              onPressed: onInstead,
+              child: Text(instead),
             ),
             const SizedBox(height: 8),
           ],
@@ -110,7 +125,7 @@ class TaskCheckCard extends StatelessWidget {
             runSpacing: 8,
             children: [
               _button('Edit My Text', onEdit),
-              _button('Send Anyway', onSendAnyway),
+              _button(anyway, onSendAnyway),
             ],
           ),
         ],

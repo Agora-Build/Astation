@@ -18,6 +18,8 @@ import uniffi.atem_client_ffi.MachineLoad
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.PrincipalKind
+import uniffi.atem_client_ffi.ScheduleSession
+import uniffi.atem_client_ffi.ScheduleTiming
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
@@ -88,9 +90,10 @@ internal object MobileAgentLimit {
         if (connected.size < HOSTS) null else connected.first { it !in chats }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [needs], [repos],
- * [commands] and [files] outlive it. */
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks], [schedules],
+ * [needs], [repos], [commands] and [files] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, override val host: String, val trust: Long, private val tasks: MobileHostTasks,
+    private val schedules: MobileHostSchedules,
     private val needs: MobileAgentNeeds, private val repos: MobileHostRepos, private val commands: MobileSessionCommands,
     private val files: MobileChatFileSender, private val fileRows: MobileChatFileRows,
     private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel, MobileTalkHost {
@@ -192,12 +195,14 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 tasks.opened(device)
                 val manages = "manage" in log.member(device)?.roles.orEmpty()
                 val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
-                    relay::frame, tasks, manages && "host.activity" in info.features, ::changed, listener::needsChanged, agentNeeds = needs)
+                    relay::frame, tasks, manages && "host.activity" in info.features, ::changed, listener::needsChanged, agentNeeds = needs,
+                    schedules = schedules)
                 this.items = items
                 commands.connected(commandLink, info.runtimeGen, "host.commands" in info.features && "control" in info.permissions, manages)
                 changed()
                 coroutineScope {
                     launch { items.follow() }
+                    if (takesSchedules) launch { items.readSchedules() }
                     if (manages) launch { repos.ask(host) { readWorkspaces(null) } }
                     launch {
                         while (true) {
@@ -486,6 +491,40 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
         return requireNotNull(items).send(target, text, deadline)
     }
 
+    private val takesSchedules get() = access == "control" && welcome?.features?.contains("host.schedules") == true
+
+    /** The host repeats tasks, and this device may say so now. */
+    val canSchedule get() = online && takesSchedules
+
+    /** One with its whole text and its last runs, as the gateway hands it over. */
+    suspend fun schedule(id: String): Map<String, Any> {
+        check(canSchedule)
+        val (schedule, detail) = requireNotNull(items).schedule(id)
+        return MobileHostSchedules.presentation(detail) + ("schedule" to MobileHostSchedules.presentation(schedule))
+    }
+
+    /** A new one for the agent `target` names, or a change to the one `id` names, for the gateway's `saveSchedule`. */
+    suspend fun saveSchedule(input: Map<*, *>): Map<String, Any> {
+        fun number(name: String, row: Map<*, *> = input) = (row[name] as Number).toLong()
+        val text = input["text"] as String
+        val timing = (input["timing"] as? Map<*, *>)?.let { row ->
+            ScheduleTiming(number("every", row).toULong(), number("length", row).toULong(), (row["firstAt"] as? Number)?.toLong()?.toULong())
+        }
+        val id = input["id"] as? String
+        return change(if (id == null) {
+            val agent = checkTarget(input["target"] as Map<*, *>)
+            MobileHostSchedules.Change.Add(ScheduleSession(agent.sessionId, agent.processGen), text, number("run"), requireNotNull(timing))
+        } else MobileHostSchedules.Change.Edit(id, number("rev"), text, number("run"), timing))
+    }
+
+    suspend fun actOnSchedule(id: String, rev: Long, act: String) =
+        change(MobileHostSchedules.Change.Act(id, rev, MobileHostSchedules.act(act)))
+
+    private suspend fun change(change: MobileHostSchedules.Change): Map<String, Any> {
+        check(canSchedule)
+        return MobileHostSchedules.presentation(requireNotNull(items).send(change))
+    }
+
     /** This phone stops showing a finished task. */
     fun removeTask(input: Map<*, *>, task: String) {
         checkTarget(input)
@@ -617,6 +656,8 @@ internal class MobileAgentWorkspace(val owner: String, override val host: String
                 }
                 event.family == "session" && event.op == "activity_changed" ->
                     if (items?.receiveChange(event.json) == true) { activityChanges++; update = true }
+                event.family == "session" && event.op == "schedule_changed" ->
+                    if (items?.receiveSchedule(event.json) == true) update = true
                 event.family == "session" && event.op == "host_work_result" -> {
                     if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
                         launchProfiles?.receive(event.json) == true) update = true

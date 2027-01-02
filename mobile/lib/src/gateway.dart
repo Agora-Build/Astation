@@ -123,9 +123,9 @@ class AiAsk {
 }
 
 /// What the Station's AI says about a task before it is sent: that nothing is
-/// missing, that it belongs in the chat, or that it doesn't say what to do or
-/// what to hand back.
-enum TaskVerdict { pass, chat, goal, result }
+/// missing, that it belongs in the chat, that it doesn't say what to do or what
+/// to hand back, or that one that repeats is done after its first run.
+enum TaskVerdict { pass, chat, goal, result, once }
 
 class TaskCheck {
   const TaskCheck(this.verdict, {this.question = '', this.texts = const []});
@@ -223,16 +223,54 @@ abstract class AstationGateway {
     required Duration deadline,
   });
 
+  /// One of [host]'s schedules as it is now. A refusal's code says what to do:
+  /// after `stale_target` and `invalid_request` it is read again, and after
+  /// `forbidden` it is gone. So with the three below.
+  Future<ScheduleDetail> schedule(
+    String context,
+    String account,
+    String host,
+    String id,
+  );
+
+  /// Repeats a task for [target]. Each run may take [run].
+  Future<void> startSchedule(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration run,
+    required ScheduleTiming timing,
+  });
+
+  /// Without [timing] its times stay. With it the schedule starts anew.
+  Future<void> changeSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    String text, {
+    required Duration run,
+    ScheduleTiming? timing,
+  });
+  Future<void> actOnSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    ScheduleAct act,
+  );
+
   /// What the Station's AI writes about one chat message. A failure's code
   /// says why there is nothing.
   Future<String> askAi(String context, AiAsk ask);
 
-  /// What the Station's AI says about [task] before it is sent. Fails as
-  /// [askAi] does.
+  /// What the Station's AI says about [task] before it is sent, or repeated
+  /// every [everyHours]. Fails as [askAi] does.
   Future<TaskCheck> checkTask(
     String context,
     String task, {
     required String language,
+    int? everyHours,
   });
 
   /// Opens the phone's share window with [text].
@@ -1481,16 +1519,96 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'ask': ask.toJson(),
       }))!;
+
+  @override
+  Future<ScheduleDetail> schedule(
+    String context,
+    String account,
+    String host,
+    String id,
+  ) async => ScheduleDetail.fromJson(
+    Map<String, Object?>.from(
+      await _invoke<Map<Object?, Object?>>('schedule', {
+            'context': context,
+            'account': account,
+            'host': host,
+            'id': id,
+          }) ??
+          const {},
+    ),
+  );
+
+  static Map<String, Object?> _times(ScheduleTiming timing) => {
+    'every': timing.every.inMilliseconds,
+    'length': timing.length.inMilliseconds,
+    'firstAt': ?timing.firstAt?.millisecondsSinceEpoch,
+  };
+
+  @override
+  Future<void> startSchedule(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration run,
+    required ScheduleTiming timing,
+  }) => _invoke<void>('saveSchedule', {
+    'context': context,
+    'account': target.account,
+    'host': target.host,
+    'target': target.toJson(),
+    'text': text,
+    'run': run.inMilliseconds,
+    'timing': _times(timing),
+  });
+
+  @override
+  Future<void> changeSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    String text, {
+    required Duration run,
+    ScheduleTiming? timing,
+  }) => _invoke<void>('saveSchedule', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'id': schedule.id,
+    'rev': schedule.rev,
+    'text': text,
+    'run': run.inMilliseconds,
+    if (timing != null) 'timing': _times(timing),
+  });
+
+  @override
+  Future<void> actOnSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    ScheduleAct act,
+  ) => _invoke<void>('actOnSchedule', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'id': schedule.id,
+    'rev': schedule.rev,
+    'act': act.wire,
+  });
+
   @override
   Future<TaskCheck> checkTask(
     String context,
     String task, {
     required String language,
+    int? everyHours,
   }) async => TaskCheck.fromJson(
     await _invoke<Map<Object?, Object?>>('checkTask', {
       'context': context,
       'task': task,
       'language': language,
+      'everyHours': ?everyHours,
     }),
   );
   @override

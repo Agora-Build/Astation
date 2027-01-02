@@ -21,6 +21,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
     private var pausedTasks: AnyCancellable?
+    private var scheduleNotices: AnyCancellable?
     private var signInEnded: AnyCancellable?
     private var managerRequestWatcher: ManagerRequestWatcher?
     private var certificateSync: CertificateSync?
@@ -192,6 +193,12 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 guard let hubManager else { return }
                 notifications?.pausedTasksChanged(tasks, name: hubManager.activityName)
             }
+        scheduleNotices = hubManager.schedules.$notices.removeDuplicates().sink { [weak notifications, weak hubManager] notices in
+            guard let hubManager else { return }
+            notifications?.scheduleNoticesChanged(notices) { hubManager.activityName("host:" + $0) }
+        }
+        notifications.dismissSchedule = { [weak hubManager] in hubManager?.schedules.dismiss($0) }
+        notifications.openSchedule = { [weak self] in self?.statusBarController.show($0) }
         notifications.signIn = { [weak self] in self?.statusBarController.signIn() }
         signInEnded = hubManager.$signInEnded.removeDuplicates().sink { [weak notifications] ended in
             MainActor.assumeIsolated { notifications?.signInEnded(ended) }

@@ -17,6 +17,7 @@ struct AgentPageView: View {
     @ObservedObject var recall: ChatRecall
     @ObservedObject var talk: ChatTalk
     @ObservedObject var commands: AtemSessionCommands
+    @ObservedObject var schedules: SchedulePanel
     let opened: AgentTerminalController.Opened
     /// Wide enough for a panel to stand beside the chat. In a narrower window it covers a part of it.
     @State private var isWide = true
@@ -27,7 +28,8 @@ struct AgentPageView: View {
     private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
     private var list: ChatCommand? { tab == .chat ? recall.list : nil }
     /// Taken from the header and the chat, not from the terminal behind them, which keeps its size.
-    private var beside: CGFloat { (explanation != nil || list != nil || talk.isShown) && isWide ? ExplainPanel.width : 0 }
+    private var beside: CGFloat { (explanation != nil || list != nil || hasSchedulePanel || talk.isShown) && isWide ? ExplainPanel.width : 0 }
+    private var hasSchedulePanel: Bool { tab == .tasks && schedules.isShown }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -41,7 +43,10 @@ struct AgentPageView: View {
 
     private var tabs: [AgentPageTab] { AgentPageTab.allCases.filter { $0 != .cmd || commands.on == true } }
 
-    private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
+    /// The runs of a schedule are on its page.
+    private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) && $0.schedule == nil } }
+
+    private var host: String? { hub.hostID(clientID: opened.clientID) }
 
     /// The chat stays while its host is away.
     private var chatSession: AgentTerminalController.OpenSession? {
@@ -66,12 +71,16 @@ struct AgentPageView: View {
                 if tab != .terminal {
                     VStack(spacing: 0) {
                         if tab == .tasks {
-                            AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target,
-                                tasks: tasks)
+                            let own = host.map { schedules.store.all($0, session: opened.agentID) } ?? []
+                            AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target, tasks: tasks,
+                                schedules: own.isEmpty ? nil : ScheduleCards(schedules: own, host: host ?? "", terminal: terminal, store: schedules.store))
                             let takesTasks = terminal.session.map { hub.canSendTask(clientID: $0.clientID, to: $0.target) } == true
                             if takesTasks || terminal.composer.waits {
                                 Divider()
-                                TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), isConnected: takesTasks, sendInChat: terminal.sendTaskInChat)
+                                TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), isConnected: takesTasks,
+                                    hasForm: schedules.form?.box === terminal.tasks,
+                                    repeatTask: host.flatMap { host in schedules.store.offers(host) ? { schedules.repeatTask(host) } : nil },
+                                    sendInChat: { terminal.sendInChat(terminal.tasks) })
                                     .layoutPriority(1)
                             }
                         } else if tab == .cmd {
@@ -124,6 +133,7 @@ struct AgentPageView: View {
                 EarlierPanel(recall, list: list, agent: opened.kind,
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)
             }
+            if hasSchedulePanel { SchedulePanelView(hub: hub, terminal: terminal) }
         }
         .overlay { if tab == .chat { ChatDropArea(box: terminal.files, isOn: terminal.composer.canSend) } }
         .onGeometryChange(for: Bool.self) { $0.size.width >= ExplainPanel.width + 380 } action: { isWide = $0 }

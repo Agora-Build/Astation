@@ -201,7 +201,8 @@ final class RemoteAgentChannelTests: XCTestCase {
             .activityList(group: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
             .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m"), .commandsSet(on: nil), .commandOpen(session: "s"),
             .commandRun(CredSigned(statement: Data(), signature: Data())), .commandStop(session: "s", run: "r"),
-            .commandRead(session: "s", run: "r", from: 0)]
+            .commandRead(session: "s", run: "r", from: 0), .scheduleList, .scheduleGet(id: "i"),
+            .schedulePut(id: "i", request: "r", rev: 1, text: "t", run: 1, timing: nil, session: nil), .scheduleAct(id: "i", request: "r", rev: 1, act: .end)]
         for operation in refused {
             XCTAssertThrowsError(try h.channel.perform(operation), "\(operation)") {
                 XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly)

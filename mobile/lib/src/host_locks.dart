@@ -68,15 +68,8 @@ class HostLocks extends ChangeNotifier {
   String name(HostSummary host) => hostTitle(host, _hosts);
 
   /// A manager device as a sentence names it. Null without a name.
-  String? deviceName(String? id) {
-    final state = controller.snapshot;
-    if (id == null || state == null) return null;
-    if (id == state.deviceId) return 'this phone';
-    for (final device in state.trustedDevices) {
-      if (device.device == id && device.name.isNotEmpty) return device.name;
-    }
-    return null;
-  }
+  String? deviceName(String? id) =>
+      id == null ? null : controller.snapshot?.nameOf(id);
 
   /// The paired hosts whose unlock waits for the owner.
   List<HostSummary> get asking => [

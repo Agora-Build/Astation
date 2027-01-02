@@ -38,6 +38,7 @@
 		A41D7C2E58B64F0E9C3D2B14 /* PhoneTalk.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */; };
 		A41D7C2E58B64F0E9C3D2B16 /* PhoneCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */; };
 		5E3B9C1F7A2D4E60B8C4D108 /* PhoneSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */; };
+		B52E8D3F69C75A1FAD4E3C28 /* PhoneSchedules.swift in Sources */ = {isa = PBXBuildFile; fileRef = B52E8D3F69C75A1FAD4E3C29 /* PhoneSchedules.swift */; };
 		A41D7C2E58B64F0E9C3D2B18 /* PhoneTalkScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */; };
 		A41D7C2E58B64F0E9C3D2BC0 /* PhoneCanvasLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */; };
 		A41D7C2E58B64F0E9C3D2B20 /* ScreenHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41D7C2E58B64F0E9C3D2B21 /* ScreenHandler.swift */; };
@@ -127,6 +128,7 @@
 		A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTalk.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCommands.swift; sourceTree = "<group>"; };
 		5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSession.swift; sourceTree = "<group>"; };
+		B52E8D3F69C75A1FAD4E3C29 /* PhoneSchedules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSchedules.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTalkScreen.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCanvasLine.swift; sourceTree = "<group>"; };
 		A41D7C2E58B64F0E9C3D2B21 /* ScreenHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenHandler.swift; sourceTree = "<group>"; };
@@ -255,6 +257,7 @@
 				A41D7C2E58B64F0E9C3D2B15 /* PhoneTalk.swift */,
 				A41D7C2E58B64F0E9C3D2B17 /* PhoneCommands.swift */,
 				5E3B9C1F7A2D4E60B8C4D109 /* PhoneSession.swift */,
+				B52E8D3F69C75A1FAD4E3C29 /* PhoneSchedules.swift */,
 				A41D7C2E58B64F0E9C3D2B19 /* PhoneTalkScreen.swift */,
 				A41D7C2E58B64F0E9C3D2BC1 /* PhoneCanvasLine.swift */,
 				F12A006D91873445ABF1E701 /* PhoneChatFiles.swift */,
@@ -474,6 +477,7 @@
 				A41D7C2E58B64F0E9C3D2B14 /* PhoneTalk.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B16 /* PhoneCommands.swift in Sources */,
 				5E3B9C1F7A2D4E60B8C4D108 /* PhoneSession.swift in Sources */,
+				B52E8D3F69C75A1FAD4E3C28 /* PhoneSchedules.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2B18 /* PhoneTalkScreen.swift in Sources */,
 				A41D7C2E58B64F0E9C3D2BC0 /* PhoneCanvasLine.swift in Sources */,
 				F12A006D91873445ABF1E702 /* PhoneChatFiles.swift in Sources */,

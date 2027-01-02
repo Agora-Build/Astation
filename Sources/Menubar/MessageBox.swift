@@ -5,13 +5,14 @@ enum MessageBoxKey: Equatable {
     case up(onFirstLine: Bool), down(onLastLine: Bool), enter, escape
 }
 
-/// Return sends, Shift-Return starts a new line, and the box grows with the lines.
+/// Return sends, Shift-Return starts a new line, and the box grows with the lines. In a form, where nothing sends, Return
+/// starts a new line too.
 /// An AppKit text view, because in SwiftUI's field a word that macOS suggests takes Shift-Return, and the page
 /// decides how many of the lines show.
 struct MessageBox: View {
     let placeholder: String
     @Binding var text: String
-    let send: () -> Void
+    let send: (() -> Void)?
     /// Takes the files or the picture one pastes, where a message can have some.
     var pasteFiles: ((NSPasteboard) -> Bool)?
     /// Asked first. False leaves the key to the box.
@@ -48,7 +49,7 @@ struct MessageBox: View {
                     shape.inset(by: -1).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).allowsHitTesting(false)
                 }
             }
-            .help("Return \(isCommand ? "runs it" : "sends"). Shift-Return starts a new line.")
+            .help(send == nil ? "" : "Return \(isCommand ? "runs it" : "sends"). Shift-Return starts a new line.")
     }
 }
 
@@ -60,7 +61,7 @@ private struct MessageEditor: NSViewRepresentable {
 
     @Binding var text: String
     @Binding var focused: Bool
-    let send: () -> Void
+    let send: (() -> Void)?
     let pasteFiles: ((NSPasteboard) -> Bool)?
     let press: ((MessageBoxKey) -> Bool)?
     let focus: Int
@@ -159,8 +160,9 @@ private struct MessageEditor: NSViewRepresentable {
 
         func textView(_ editor: NSTextView, doCommandBy selector: Selector) -> Bool {
             if let press = box.press, let key = key(selector, in: editor), press(key) { return true }
+            let isShifted = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
             switch selector {
-            case #selector(NSResponder.insertNewline(_:)) where NSApp.currentEvent?.modifierFlags.contains(.shift) != true: box.send()
+            case #selector(NSResponder.insertNewline(_:)) where box.send != nil && !isShifted: box.send?()
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)): editor.insertNewlineIgnoringFieldEditor(nil)
             case #selector(NSResponder.insertTab(_:)): editor.window?.selectNextKeyView(nil)
             case #selector(NSResponder.insertBacktab(_:)): editor.window?.selectPreviousKeyView(nil)

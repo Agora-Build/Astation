@@ -236,6 +236,9 @@ class Earlier extends ChangeNotifier {
   /// before this was there would switch it off.
   bool? _checksTasks;
 
+  /// The ended schedules deleted on this phone, by host: it still lists them.
+  final _deletedSchedules = <String, Set<String>>{};
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -297,6 +300,13 @@ class Earlier extends ChangeNotifier {
         _checksTasks ??= on;
         notifyListeners();
       }
+      if (await _saved(_deleted) case final Map hosts when owner == _owner) {
+        for (final MapEntry(:key, :value) in hosts.entries) {
+          if (value is! List) continue;
+          (_deletedSchedules['$key'] ??= {}).addAll(value.whereType());
+        }
+        notifyListeners();
+      }
       if (await _saved(_drafts) case final Map drafts when owner == _owner) {
         for (final MapEntry(:key, :value) in drafts.entries) {
           // What was typed meanwhile is newer.
@@ -322,6 +332,7 @@ class Earlier extends ChangeNotifier {
       ..add(AiAction.polish);
     _switched.clear();
     _checksTasks = null;
+    _deletedSchedules.clear();
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -347,7 +358,8 @@ class Earlier extends ChangeNotifier {
   static const _shown = 'rewrites',
       _checked = 'task-check',
       _drawn = 'canvas',
-      _said = 'discussions';
+      _said = 'discussions',
+      _deleted = 'deleted-schedules';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -390,6 +402,42 @@ class Earlier extends ChangeNotifier {
       } on Exception catch (_) {}
     });
   }
+
+  static String _scheduleKey(String host, String id) =>
+      _hash('$host\nschedule\n$id');
+
+  /// What the owner typed in the form of a schedule and didn't send.
+  String typedSchedule(String host, String id) =>
+      _typed[_scheduleKey(host, id)] ?? '';
+  void typeSchedule(String host, String id, String text) {
+    final key = _scheduleKey(host, id);
+    if ((_typed[key] ?? '') == text) return;
+    _typed[key] = text;
+    _saveSoon();
+  }
+
+  bool deletedSchedule(String host, String id) =>
+      _deletedSchedules[host]?.contains(id) ?? false;
+  void deleteSchedule(String host, String id) {
+    if (!(_deletedSchedules[host] ??= {}).add(id)) return;
+    _keepDeletedSchedules();
+  }
+
+  /// [host] lists only these [ids]: of any other, nothing needs to be kept.
+  void listedSchedules(String host, Set<String> ids) {
+    final deleted = _deletedSchedules[host];
+    if (deleted == null || ids.containsAll(deleted)) return;
+    deleted.retainAll(ids);
+    _keepDeletedSchedules();
+  }
+
+  void _keepDeletedSchedules() => _keep(
+    _deleted,
+    () => {
+      for (final MapEntry(:key, :value) in _deletedSchedules.entries)
+        if (value.isNotEmpty) key: value.toList(),
+    },
+  );
 
   /// What the owner typed in the chat's box and didn't send.
   String typed(AgentTarget target) => _typed[_key(target)] ?? '';

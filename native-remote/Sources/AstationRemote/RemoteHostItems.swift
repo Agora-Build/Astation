@@ -3,7 +3,8 @@ import Foundation
 
 /// A host channel's messages and tasks (Atem's messages-and-tasks contract): pages of its activity list (section
 /// 12), the changes it sends after one, a new task, a message, and a person's decisions on an item (sections 9 and
-/// 10). An agent's requests for access and their answers go the same way (its credentials contract).
+/// 10). An agent's requests for access and their answers go the same way (its credentials contract), and so do the
+/// host's schedules (section 16).
 ///
 /// All but the new task are the shared core's typed requests. The connection hands over only a result that answers
 /// its request and closes the channel on any other, so a result is matched here by its `re`.
@@ -16,12 +17,16 @@ public final class RemoteHostItems {
     public var onChanged: ((ActivityEntry) -> Void)?
     /// `readAll` reached the end of the list.
     public var onReadAll: (() -> Void)?
+    /// A schedule as it is now, sent for each change once a `schedule_list` was answered here.
+    public var onSchedule: ((ScheduleInfo) -> Void)?
 
     private enum Reader {
         case page(group: String?, Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
         case requests(Answer<[CredRequest]>)
         case answered(request: String, Answer<CredAnswerOutcome>)
+        case schedules(Answer<[ScheduleInfo]>)
+        case schedule(id: String, Answer<(ScheduleInfo, ScheduleDetail?)>)
 
         func fail(_ error: RemoteHostReadError) {
             switch self {
@@ -29,6 +34,8 @@ public final class RemoteHostItems {
             case .item(_, let answer): answer(.failure(error))
             case .requests(let answer): answer(.failure(error))
             case .answered(_, let answer): answer(.failure(error))
+            case .schedules(let answer): answer(.failure(error))
+            case .schedule(_, let answer): answer(.failure(error))
             }
         }
     }
@@ -47,6 +54,9 @@ public final class RemoteHostItems {
     /// answers the same task again with its status: another task with the same words would run twice. They outlive the
     /// channel, which is often why there was no answer.
     private static var unanswered: [[String]: NewTask] = [:]
+    private struct ScheduleChange: Hashable { let host: [String], request: ScheduleRequest }
+    /// The same for schedules: a change the host didn't answer goes again under the same IDs, and counts once.
+    private static var unansweredSchedules: [ScheduleChange: (schedule: String, request: String)] = [:]
     private var pending: [String: (sent: UInt64, reader: Reader)] = [:]
     private var isReadingAll = false
     /// The `seq` the list of every group was read up to.
@@ -127,7 +137,7 @@ public final class RemoteHostItems {
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else { return nil }
         let wire = String(decoding: bytes, as: UTF8.self)
         guard hostWorkRequestValid(messageJson: wire) else { return nil }
-        let entry = ActivityEntry(seq: 0, id: task, kind: .task, groupId: nil,
+        let entry = ActivityEntry(seq: 0, id: task, kind: .task, groupId: nil, scheduleId: nil,
             from: ActivityFrom(sender: "member:" + device, session: nil),
             to: .host(hostId: host.atem_device_id, sessions: [session]), status: .sent, reason: nil, n: 0,
             createdAt: now, changedAt: now)
@@ -201,6 +211,47 @@ public final class RemoteHostItems {
         try await answer { send(.credAnswer(request: request, answer: value), .answered(request: request, $0)) }
     }
 
+    /// `schedule_list`: the host's schedules, in the order they were made.
+    public func schedules() async throws -> [ScheduleInfo] {
+        try await answer { send(.scheduleList, .schedules($0)) }
+    }
+
+    /// `schedule_get`: one with its whole text and its last runs, newest first.
+    public func schedule(_ id: String) async throws -> (schedule: ScheduleInfo, detail: ScheduleDetail) {
+        let (schedule, detail) = try await answer { send(.scheduleGet(id: id), .schedule(id: id, $0)) }
+        guard let detail else { throw RemoteHostReadError.unavailable }
+        return (schedule, detail)
+    }
+
+    /// `schedule_put` or `schedule_act`. Returns the schedule as it is then.
+    public func send(_ request: ScheduleRequest) async throws -> ScheduleInfo {
+        let change = ScheduleChange(host: [host.account_id, host.atem_device_id, String(host.host_trust_gen)], request: request)
+        let schedule: String
+        switch request {
+        case .add: schedule = Self.unansweredSchedules[change]?.schedule ?? makeID()
+        case .change(let id, _, _, _, _), .act(let id, _, _): schedule = id
+        }
+        let id = Self.unansweredSchedules[change]?.request ?? makeID()
+        let operation: RemoteAgentOperation
+        switch request {
+        case .add(let session, let text, let run, let timing):
+            operation = .schedulePut(id: schedule, request: id, rev: 0, text: text, run: run, timing: timing, session: session)
+        case .change(_, let rev, let text, let run, let timing):
+            operation = .schedulePut(id: schedule, request: id, rev: rev, text: text, run: run, timing: timing, session: nil)
+        case .act(_, let rev, let act): operation = .scheduleAct(id: schedule, request: id, rev: rev, act: act)
+        }
+        do {
+            let (now, _) = try await answer { send(operation, .schedule(id: schedule, $0)) }
+            Self.unansweredSchedules[change] = nil
+            return now
+        } catch {
+            if case .refused? = error as? RemoteHostReadError { Self.unansweredSchedules[change] = nil } else {
+                Self.unansweredSchedules[change] = (schedule, id)
+            }
+            throw error
+        }
+    }
+
     private func answer<Value>(_ start: (@escaping Answer<Value>) -> Void) async throws -> Value {
         try await withCheckedThrowingContinuation { waiting in start { waiting.resume(with: $0) } }
     }
@@ -215,6 +266,9 @@ public final class RemoteHostItems {
                 onChanged?(changed.entry)
             }
             return true
+        case .family("session", "schedule_changed", let json):
+            if let changed = try? scheduleChangedRead(messageJson: json) { onSchedule?(changed.schedule) }
+            return true
         case .family("session", "host_work_result", let json):
             let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
             guard let re = (root?["data"] as? [String: Any])?["re"] as? String, let reader = pending[re]?.reader else { return false }
@@ -226,6 +280,9 @@ public final class RemoteHostItems {
                 answer(.success(page))
                 if group != nil { readAll() }
             case (.item(let id, let answer), .item(let item)) where item.id == id: answer(.success(item))
+            case (.schedules(let answer), .schedules(let schedules)): answer(.success(schedules))
+            case (.schedule(let id, let answer), .schedule(let schedule, let detail)) where schedule.scheduleId == id:
+                answer(.success((schedule, detail)))
             default: reader.fail(.unavailable)
             }
             return true
@@ -307,7 +364,8 @@ extension ItemStatus {
 
 extension ActivityEntry {
     /// The entry for the Flutter bridge: the status by its wire name and the reason's text, as the host gave them.
-    /// `createdAt` is in milliseconds. An item for the people in Astation has no `host`.
+    /// `createdAt` is in milliseconds. An item for the people in Astation has no `host`, and only a schedule's run has a
+    /// `schedule`.
     public var presentation: [String: Any] {
         var row: [String: Any] = ["id": id, "from": from.sender, "status": itemStatusInfo(status: status).name, "n": n,
             "createdAt": createdAt]
@@ -318,6 +376,7 @@ extension ActivityEntry {
         if case .host(let host, _) = to { row["host"] = host }
         row["group"] = groupId
         row["reason"] = reason?.text
+        row["schedule"] = scheduleId
         return row
     }
 }

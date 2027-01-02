@@ -19,12 +19,12 @@ class MobileMessageAITest {
     }
 
     private fun found(reply: String): Map<String, Any> =
-        runBlocking { MobileMessageAI.checkTask("Look into it", "en-US") { _, _ -> JSONObject(reply) } }
+        runBlocking { MobileMessageAI.checkTask("Look into it", "en-US", null) { _, _ -> JSONObject(reply) } }
 
     @Test fun `a task is checked within 10 seconds`() {
         var sent: Pair<String, Int>? = null
         runBlocking {
-            MobileMessageAI.checkTask("Look into it", "de") { ask, timeout ->
+            MobileMessageAI.checkTask("Look into it", "de", null) { ask, timeout ->
                 sent = ask.toString() to timeout
                 JSONObject("""{"verdict":"pass"}""")
             }
@@ -33,6 +33,18 @@ class MobileMessageAITest {
         val ask = JSONObject(sent!!.first)
         assertEquals(setOf("action", "message", "language"), ask.keys().asSequence().toSet())
         assertEquals(listOf("check", "Look into it", "de"), listOf("action", "message", "language").map(ask::getString))
+    }
+
+    @Test fun `the check of a repeated task says how often it runs`() {
+        var sent: JSONObject? = null
+        val found = runBlocking {
+            MobileMessageAI.checkTask("Fix the login page", "en-US", 4) { ask, _ ->
+                sent = ask
+                JSONObject("""{"verdict":"once","question":"What should each run do?"}""")
+            }
+        }
+        assertEquals(4, sent!!.getInt("every_hours"))
+        assertEquals("once", found["verdict"])
     }
 
     @Test fun `Flutter gets what the check found`() {

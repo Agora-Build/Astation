@@ -73,6 +73,10 @@ const openHosts = 5;
 /// The tabs of an agent's chat, from left to right.
 enum ChatTab { chat, tasks, commands }
 
+/// Why a request about a schedule failed, null once it is through, and the
+/// schedule as it was read again after that.
+typedef ScheduleAnswer = ({String? problem, ScheduleDetail? now});
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -738,12 +742,21 @@ class WorkspaceController extends ChangeNotifier {
     String language,
   ) => _askStation(AiAsk(action, words, language: language));
 
-  /// What the Station's AI says about [task]. Without an answer, [note] says
-  /// why it goes unchecked, unless this Station has no AI.
-  Future<({TaskCheck? check, String? note})> checkTask(String task) async {
+  /// What the Station's AI says about [task], which may repeat [every] so
+  /// long. Without an answer, [note] says why it goes unchecked, unless this
+  /// Station has no AI.
+  Future<({TaskCheck? check, String? note})> checkTask(
+    String task, {
+    Duration? every,
+  }) async {
     try {
       final check = await gateway
-          .checkTask(snapshot?.context ?? '', task, language: language)
+          .checkTask(
+            snapshot?.context ?? '',
+            task,
+            language: language,
+            everyHours: every == null ? null : (every.inMinutes / 60).ceil(),
+          )
           .timeout(const Duration(seconds: 10));
       return (check: check, note: null);
     } catch (failure) {
@@ -1008,6 +1021,17 @@ class WorkspaceController extends ChangeNotifier {
             (now) => now.host == old.host && now.session == old.session,
           )) {
         earlier.ended(old);
+      }
+    }
+    for (final machine in next.hosts) {
+      if (!machine.schedulesRead) continue;
+      final listed = {for (final schedule in machine.schedules) schedule.id};
+      earlier.listedSchedules(machine.id, listed);
+      final before = previous?.hosts.where((host) => host.id == machine.id);
+      for (final old in before?.firstOrNull?.schedules ?? const <Schedule>[]) {
+        if (!listed.contains(old.id)) {
+          earlier.typeSchedule(machine.id, old.id, '');
+        }
       }
     }
     if (!next.enrolled) talk.close();
@@ -2142,6 +2166,174 @@ class WorkspaceController extends ChangeNotifier {
           gateway.sendTask(snapshot!.context, target, text, deadline: deadline),
     );
     return _generation == generation ? id : null;
+  }
+
+  /// What was in the box of [target]'s Tasks tab is a schedule's text now.
+  void taskSent(AgentTarget target) {
+    _emptyBox(target);
+    notifyListeners();
+  }
+
+  /// Sends [words] as one task in place of a schedule.
+  Future<String?> sendTaskOnce(
+    AgentTarget target,
+    String words,
+    Duration deadline,
+  ) async => canSendTask(target) ? _sendTask(target, words, deadline) : null;
+
+  /// [host]'s schedules, without the ended ones deleted on this phone.
+  List<Schedule> _schedules(String host) => [
+    for (final schedule in this.host(host)?.schedules ?? const <Schedule>[])
+      if (!earlier.deletedSchedule(host, schedule.id)) schedule,
+  ];
+  Schedule? schedule(String host, String id) =>
+      _schedules(host).where((schedule) => schedule.id == id).firstOrNull;
+
+  /// Those whose runs go to [target], first the ones that ask something.
+  List<Schedule> schedulesOf(AgentTarget target) {
+    final own = [
+      for (final schedule in _schedules(target.host))
+        if (schedule.session == target.session) schedule,
+    ];
+    return [
+      for (final asks in const [true, false])
+        for (final schedule in own)
+          if (schedule.asks == asks) schedule,
+    ];
+  }
+
+  /// Those of [host] that no open agent has.
+  List<Schedule> waitingSchedules(String host) => [
+    for (final schedule in _schedules(host))
+      if (schedule.session == null && schedule.state != ScheduleState.ended)
+        schedule,
+  ];
+
+  /// The running agent that [schedule]'s runs go to.
+  AgentTarget? scheduledAgent(String host, Schedule schedule) => snapshot
+      ?.agents
+      .where(
+        (agent) =>
+            agent.target.host == host &&
+            agent.target.session == schedule.session,
+      )
+      .firstOrNull
+      ?.target;
+
+  /// [target]'s host repeats tasks, and can take one now.
+  bool canRepeat(AgentTarget target) =>
+      (conversation(target)?.canSendTask ?? false) &&
+      host(target.host)?.canSchedule == true;
+  bool canSchedule(String host) =>
+      foreground && !busy && this.host(host)?.canSchedule == true;
+
+  /// The whole text and the last runs. Null without an answer.
+  Future<ScheduleDetail?> readSchedule(String host, String id) async {
+    final state = snapshot, account = state?.account?.id;
+    if (state == null || account == null) return null;
+    try {
+      return await gateway.schedule(state.context, account, host, id);
+    } on Exception catch (_) {
+      return null;
+    }
+  }
+
+  Future<ScheduleAnswer> startSchedule(
+    AgentTarget target,
+    String text, {
+    required Duration run,
+    required ScheduleTiming timing,
+  }) => _askSchedule(
+    target.host,
+    (context, _) =>
+        gateway.startSchedule(context, target, text, run: run, timing: timing),
+  );
+
+  Future<ScheduleAnswer> changeSchedule(
+    String host,
+    Schedule schedule,
+    String text, {
+    required Duration run,
+    ScheduleTiming? timing,
+  }) => _askSchedule(
+    host,
+    id: schedule.id,
+    (context, account) => gateway.changeSchedule(
+      context,
+      account,
+      host,
+      schedule,
+      text,
+      run: run,
+      timing: timing,
+    ),
+  );
+
+  Future<ScheduleAnswer> actOnSchedule(
+    String host,
+    Schedule schedule,
+    ScheduleAct act,
+  ) => _askSchedule(
+    host,
+    id: schedule.id,
+    (context, account) =>
+        gateway.actOnSchedule(context, account, host, schedule, act),
+  );
+
+  /// One decision on a run that is Paused with its turn over.
+  Future<ScheduleAnswer> decideRun(
+    String host,
+    ScheduleRun run,
+    MessageAction action,
+  ) => _askSchedule(
+    host,
+    (context, account) => gateway.sendWorkRequest(
+      context,
+      account,
+      host,
+      run.task.id,
+      action.request,
+    ),
+  );
+
+  /// This phone stops showing an ended schedule.
+  void deleteSchedule(String host, Schedule schedule) {
+    earlier
+      ..deleteSchedule(host, schedule.id)
+      ..typeSchedule(host, schedule.id, '');
+    notifyListeners();
+  }
+
+  /// One request about a schedule of [host], the one with [id] if there is one
+  /// already.
+  Future<ScheduleAnswer> _askSchedule(
+    String host,
+    Future<void> Function(String context, String account) request, {
+    String? id,
+  }) async {
+    final state = snapshot, account = state?.account?.id;
+    if (state == null || account == null || !canSchedule(host)) {
+      return (problem: 'The request wasn’t sent. Try again.', now: null);
+    }
+    String? problem;
+    ScheduleDetail? now;
+    await _perform(() async {
+      try {
+        await request(state.context, account);
+      } catch (failure) {
+        problem = _message(failure);
+        if (id != null &&
+            failure is GatewayFailure &&
+            const {'stale_target', 'invalid_request'}.contains(failure.code)) {
+          now = await readSchedule(host, id);
+        }
+      }
+      try {
+        // The buttons are for what the host has now.
+        _accept(await gateway.readState());
+      } on Exception catch (_) {}
+    });
+    return (problem: problem, now: now);
   }
 
   ActivityEntry? _task(AgentTarget target, String id) =>

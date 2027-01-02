@@ -36,6 +36,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var shownTask: ActivityEntry?
     /// Paused tasks the owner was told about, each by its row and status number.
     private var toldTasks: Set<String> = []
+    private var scheduleBanner: NSPanel?
+    private var shownSchedule: ScheduleNotice?
     private var controlBanner: NSPanel?
     private var controlBannerGeneration = UUID()
     private var controlBannerOrigin: String?
@@ -46,6 +48,10 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     var signIn: () -> Void = {}
     /// Opens a paused task on its agent's page.
     var openTask: ((ActivityEntry) -> Void)?
+    /// Opens a schedule's page.
+    var openSchedule: @MainActor (ScheduleNotice) -> Void = { _ in }
+    /// The owner looked at it, or sent it away.
+    var dismissSchedule: @MainActor (ScheduleNotice) -> Void = { _ in }
     /// Opens an agent's chat at the card with its question or plan.
     var openChat: (ApprovalInboxEntry) -> Void = { _ in }
     /// Agents' requests for a credential or a connection, listed with the approvals.
@@ -252,7 +258,9 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     }
 
     /// `tasks` wait for the owner's decision, newest first. Each is told once, and its banner goes once it is decided.
-    @MainActor func pausedTasksChanged(_ tasks: [ActivityEntry], name: (String) -> String) {
+    /// A schedule's run has a notice of its own.
+    @MainActor func pausedTasksChanged(_ paused: [ActivityEntry], name: (String) -> String) {
+        let tasks = paused.filter { $0.schedule == nil }
         if let shownTask, !tasks.contains(shownTask) { clearTaskBanner() }
         guard inAppEnabled else { return }
         let new = tasks.filter { toldTasks.insert("\($0.row) \($0.n)").inserted }
@@ -276,6 +284,30 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             if self?.shownTask == task { self?.clearTaskBanner() }
         }
+    }
+
+    /// What the owner wasn't told yet about schedules. The first stays until they act, here or on another device.
+    @MainActor func scheduleNoticesChanged(_ notices: [ScheduleNotice], host name: (String) -> String) {
+        guard notices.first != shownSchedule else { return }
+        scheduleBanner?.orderOut(nil)
+        (scheduleBanner, shownSchedule) = (nil, nil)
+        guard inAppEnabled, let notice = notices.first else { return }
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.identifier = NSUserInterfaceItemIdentifier("scheduleBanner")
+        panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear
+        panel.hasShadow = true; panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let content = NSHostingView(rootView: ScheduleBannerView(title: notice.title, text: notice.text(host: name(notice.host)), review: { [weak self] in
+            self?.dismissSchedule(notice)
+            self?.openSchedule(notice)
+        }, dismiss: { [weak self] in self?.dismissSchedule(notice) }))
+        panel.contentView = content
+        if let frame = NSScreen.main?.visibleFrame {
+            let height = content.fittingSize.height
+            panel.setFrame(NSRect(x: frame.maxX - 384, y: frame.maxY - 16 - height, width: 368, height: height), display: true)
+        }
+        (scheduleBanner, shownSchedule) = (panel, notice)
+        panel.orderFrontRegardless()
     }
 
     @MainActor func controlReviewsChanged(_ notice: AstationHubManager.ControlReviewNotice, hub: AstationHubManager) {
@@ -454,6 +486,28 @@ struct SignInBannerView: View {
             HStack { Spacer(); Button("Sign In", action: signIn).buttonStyle(.borderedProminent) }
         }.padding(16).frame(width: 368, alignment: .topLeading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private struct ScheduleBannerView: View {
+    let title: String
+    let text: String
+    let review: () -> Void
+    let dismiss: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "repeat.circle.fill").foregroundStyle(.orange)
+                Text(title).font(.headline)
+                Spacer()
+                Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss alert")
+            }
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Review", action: review).buttonStyle(.borderedProminent) }
+        }.padding(16).frame(width: 368, alignment: .topLeading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: review)
     }
 }
 

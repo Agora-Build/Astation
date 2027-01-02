@@ -48,6 +48,8 @@ final class AstationR9Connection {
     /// The host's messages and tasks, from its welcome until the channel closes.
     private(set) var items: RemoteHostItems?
     private let activityChanged: (AtemClient.ActivityEntry) -> Void
+    private var offersSchedules = false
+    private let scheduleChanged: (ScheduleInfo) -> Void
     /// The host's shell commands, which outlive this connection.
     private let commands: () -> AtemSessionCommands?
 
@@ -67,6 +69,7 @@ final class AstationR9Connection {
          credChanged: @escaping () -> Void = {},
          loadChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
+         scheduleChanged: @escaping (ScheduleInfo) -> Void = { _ in },
          commands: @escaping () -> AtemSessionCommands? = { nil },
          generation: UUID = UUID()) {
         self.context = context
@@ -84,6 +87,7 @@ final class AstationR9Connection {
         self.credChanged = credChanged
         self.loadChanged = loadChanged
         self.activityChanged = activityChanged
+        self.scheduleChanged = scheduleChanged
         self.commands = commands
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
@@ -213,6 +217,9 @@ final class AstationR9Connection {
     /// Agents' requests, on a host whose welcome lists `host.creds`.
     var requestItems: RemoteHostItems? { isCurrent && channel?.advertises("host.creds") == true ? items : nil }
 
+    /// While the host has schedules for this Mac.
+    var scheduleItems: RemoteHostItems? { isCurrent && offersSchedules ? items : nil }
+
     /// Ends the item requests the host hasn't answered.
     func tick() { items?.tick() }
 
@@ -264,6 +271,8 @@ final class AstationR9Connection {
                 return try channel.perform(operation)
             }
             items.onChanged = activityChanged
+            items.onSchedule = scheduleChanged
+            offersSchedules = info.features.contains("host.schedules") && info.permissions.contains("control")
             self.items = items
             let device = String(info.principal.dropFirst("member:".count))
             // Before the session client, which asks for receipts at once.

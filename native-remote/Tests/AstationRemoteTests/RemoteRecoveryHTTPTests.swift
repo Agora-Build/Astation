@@ -217,6 +217,12 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         }
         XCTAssertEqual(try canonicalJson(json: String(decoding: JSONEncoder().encode(RemoteAIAsk(.check, "Look into it", language: "en-US")), as: UTF8.self)),
             #"{"action":"check","language":"en-US","message":"Look into it"}"#)
+        // One that repeats.
+        answer = #"{"verdict":"once","question":"What should each run do?"}"#
+        let once = try await http.checkTask("Fix the login test", language: "en-US", everyHours: 4)
+        XCTAssertEqual(once, RemoteTaskCheck(.once, question: "What should each run do?"))
+        XCTAssertEqual(try canonicalJson(json: String(decoding: JSONEncoder().encode(RemoteAIAsk(.check, "Fix it", language: "en-US", everyHours: 4)), as: UTF8.self)),
+            #"{"action":"check","every_hours":4,"language":"en-US","message":"Fix it"}"#)
         answer = #"{"verdict":"unsafe"}"#
         do { _ = try await http.checkTask("Look into it", language: "en-US"); XCTFail("an answer no app knows") }
         catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse) }

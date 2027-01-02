@@ -252,7 +252,7 @@ public final class RemoteAgentRequests {
         let host = message.host.atem_device_id
         needs[host, default: Needs()].starts[message.messageID] = message.text
         if needs[host]?.entries[message.messageID] == nil {
-            needs[host]?.entries[message.messageID] = ActivityEntry(seq: 0, id: message.messageID, kind: .message, groupId: nil,
+            needs[host]?.entries[message.messageID] = ActivityEntry(seq: 0, id: message.messageID, kind: .message, groupId: nil, scheduleId: nil,
                 from: ActivityFrom(sender: "host:" + host, session: session), to: .astation, status: .sent, reason: nil, n: 0,
                 createdAt: message.createdAt, changedAt: message.createdAt)
         }

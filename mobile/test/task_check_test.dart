@@ -45,6 +45,7 @@ class _Station extends PreviewGateway {
     String context,
     String task, {
     required String language,
+    int? everyHours,
   }) {
     asked.add((task, language));
     return answer.future;
@@ -661,7 +662,7 @@ void main() {
     Matcher fails(String code) => throwsA(
       isA<GatewayFailure>().having((failure) => failure.code, 'code', code),
     );
-    answer = {'verdict': 'once'};
+    answer = {'verdict': 'twice'};
     await expectLater(check(), fails('invalid_response'));
     answer = null;
     await expectLater(check(), fails('invalid_response'));

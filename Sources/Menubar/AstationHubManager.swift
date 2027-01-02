@@ -84,7 +84,7 @@ class AstationHubManager: ObservableObject {
             verifierReportTask?.cancel()
             deviceRound?.cancel()
             MainActor.assumeIsolated {
-                activity.clear(); hostLocks.forget()
+                activity.clear(); schedules.clear(); hostLocks.forget()
                 hostCommands.values.forEach { $0.forget() }; hostCommands = [:]
                 seenRepos = RemoteSeenRepos(); reposAsked = [:]; RepoLabels.shared.byKey = [:]
             }
@@ -566,8 +566,9 @@ class AstationHubManager: ObservableObject {
     /// What the Station's AI writes about a chat's message.
     @MainActor func askAI(_ ask: RemoteAIAsk) async throws -> String { try await stationAI().askAI(ask) }
 
-    @MainActor func checkTask(_ task: String) async throws -> RemoteTaskCheck {
-        try await stationAI().checkTask(task, language: ChatHelp.language)
+    /// `everyHours`: between the runs of a schedule.
+    @MainActor func checkTask(_ task: String, everyHours: Int? = nil) async throws -> RemoteTaskCheck {
+        try await stationAI().checkTask(task, language: ChatHelp.language, everyHours: everyHours)
     }
 
     /// Whether the Station has the voice AI for a real-time discussion.
@@ -2728,6 +2729,14 @@ class AstationHubManager: ObservableObject {
     /// owner's decision.
     @MainActor private(set) lazy var activity = ActivityModel(group: nil, hosts: [], reading: activityReading)
 
+    /// The schedules of every host this Mac has a channel to, and as they were while a host is away.
+    @MainActor private(set) lazy var schedules = HostSchedules(defaults: accountDefaults, account: { [weak self] in self?.signedInAccount },
+        items: { [weak self] host in
+            guard let self else { return nil }
+            return r9Connections.values.first { $0.context.device == host && $0.context.account == self.e2eDataAccount && $0.scheduleItems != nil }?
+                .scheduleItems
+        })
+
     /// Reads on in what the reached hosts list.
     @MainActor func readActivity() async {
         activity.hosts = activityHosts.sorted()
@@ -2760,7 +2769,7 @@ class AstationHubManager: ObservableObject {
 
     /// The tasks a host's agents have or had, newest first.
     @MainActor func tasks(clientID: String) -> [ActivityEntry] {
-        guard let host = StationHostSessions.host(clientID: clientID) ?? client(withId: clientID)?.atemId else { return [] }
+        guard let host = hostID(clientID: clientID) else { return [] }
         return activity.list.entries.filter { $0.kind == .task && $0.host == host }
     }
 
@@ -2777,6 +2786,9 @@ class AstationHubManager: ObservableObject {
         guard principal.hasPrefix("host:") else { return GroupActivityView.name(principal, names: [:]) }
         return lockHost(String(principal.dropFirst("host:".count))).name
     }
+
+    /// The host behind a row, also while it is away.
+    @MainActor func hostID(clientID: String) -> String? { client(withId: clientID)?.atemId ?? AtemClientListModel.host(clientID: clientID) }
 
     /// The client ID of a host's row: its own link's, else its Station session's.
     func clientID(host: String) -> String {
@@ -3016,7 +3028,11 @@ class AstationHubManager: ObservableObject {
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
                     self?.stationHostChannels.linkWelcomed()
-                    if context.account == self?.e2eDataAccount { self?.atemCustody.requests()?.channelReady(context.device) }
+                    if let self, context.account == self.e2eDataAccount {
+                        self.atemCustody.requests()?.channelReady(context.device)
+                        let items = self.r9Connections[context.route.clientId]?.scheduleItems
+                        Task { await self.schedules.welcomed(context.device, items) }
+                    }
                     Task { await self?.readActivity() }
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
@@ -3061,6 +3077,9 @@ class AstationHubManager: ObservableObject {
                     let entry = ActivityEntry(entry)
                     self.activity.take(entry, from: context.device)
                     self.activityChanges.send((entry, context.device))
+                }, scheduleChanged: { [weak self] schedule in
+                    guard let self, context.account == self.e2eDataAccount else { return }
+                    self.schedules.take(schedule, from: context.device)
                 }, commands: { [weak self] in self?.commands(clientID: context.route.clientId) },
                 generation: generation)
             r9Connections[context.route.clientId] = link

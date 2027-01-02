@@ -172,6 +172,9 @@ class HostSummary {
     this.machineProof,
     this.activityChanges = 0,
     this.load,
+    this.schedules = const [],
+    this.schedulesRead = false,
+    this.canSchedule = false,
   });
   final String id;
   final String name;
@@ -205,6 +208,15 @@ class HostSummary {
 
   /// Null while the host isn't connected, or hasn't said yet.
   final HostLoad? load;
+
+  /// The tasks it repeats, in the order they were made, as it last said.
+  final List<Schedule> schedules;
+
+  /// It listed them in this run of the app.
+  final bool schedulesRead;
+
+  /// It repeats tasks, and this phone may change that now.
+  final bool canSchedule;
 
   /// The host as a sentence names it: its own name, else the one it paired
   /// under.
@@ -258,6 +270,9 @@ class HostSummary {
     load: json['load'] == null
         ? null
         : HostLoad.fromJson(_object(json['load'])),
+    schedules: _list(json['schedules'] ?? [], Schedule.fromJson, maximum: 64),
+    schedulesRead: json['schedulesRead'] == true,
+    canSchedule: json['canSchedule'] == true,
   );
 }
 
@@ -1632,6 +1647,262 @@ class AgentTask {
   );
 }
 
+enum ScheduleState { active, paused, ended }
+
+/// What a person decides about a schedule.
+enum ScheduleAct {
+  pause('pause'),
+  resume('resume'),
+  renew('renew'),
+  letEnd('let_end'),
+  end('end');
+
+  const ScheduleAct(this.wire);
+  final String wire;
+}
+
+/// Why a due run waits, or was missed.
+enum ScheduleReason {
+  noAgentRunning('no agent is running', 'No agent was running'),
+  agentNotReady('the agent isn’t ready', 'The agent wasn’t ready'),
+  agentWorking('the agent is working', 'The agent was working'),
+  hostNotReady('the host isn’t ready', 'The host wasn’t ready'),
+  runNotOver('the earlier run isn’t over', 'The earlier run wasn’t over'),
+  byOwner('it was paused or changed', 'It was paused or changed');
+
+  const ScheduleReason(this.waits, this.missed);
+  final String waits, missed;
+
+  static ScheduleReason parse(Object? wire) => values.firstWhere(
+    (reason) =>
+        reason.name.replaceAllMapped(
+          RegExp('[A-Z]'),
+          (letter) => '_${letter[0]!.toLowerCase()}',
+        ) ==
+        wire,
+    orElse: () => throw const FormatException('Invalid native reason.'),
+  );
+}
+
+/// A due run without a task: it waits, or it was missed.
+typedef ScheduleDue = ({DateTime at, ScheduleReason reason});
+
+/// How often a task runs and for how long, from [firstAt] or, without it, from
+/// now.
+typedef ScheduleTiming = ({Duration every, Duration length, DateTime? firstAt});
+
+/// One run of a schedule: a task of its own.
+@immutable
+class ScheduleRun {
+  const ScheduleRun(this.task, {required this.at, this.answer});
+
+  /// As an item of the host's activity list, made when it was due.
+  final ActivityEntry task;
+
+  /// When it last changed.
+  final DateTime at;
+
+  /// The start of a completed run's answer.
+  final String? answer;
+
+  factory ScheduleRun.fromJson(Map<String, Object?> json, String sender) =>
+      ScheduleRun(
+        ActivityEntry.fromJson({
+          ...json,
+          'kind': MessageKind.task.name,
+          'from': sender,
+          'n': 1,
+          'createdAt': json['dueAt'],
+        }),
+        at: _time(json, 'at'),
+        answer: json['answer'] as String?,
+      );
+}
+
+/// A task its host runs again and again (Atem's messages and tasks contract,
+/// section 16).
+@immutable
+class Schedule {
+  const Schedule({
+    required this.id,
+    required this.rev,
+    required this.provider,
+    required this.folder,
+    this.session,
+    required this.text,
+    required this.every,
+    required this.length,
+    required this.run,
+    required this.startsAt,
+    required this.endsAt,
+    this.state = ScheduleState.active,
+    this.senderRemoved = false,
+    this.asksRenewal = false,
+    this.mayRenew = false,
+    this.nextAt,
+    this.waits,
+    this.done = 0,
+    this.failed = 0,
+    this.missed = 0,
+    this.failures = 0,
+    this.last,
+    this.lastMissed,
+    this.endedAt,
+    this.endedBy,
+  });
+
+  /// Atem's limits.
+  static const shortestInterval = Duration(hours: 1),
+      longestInterval = Duration(days: 30),
+      shortestLength = Duration(days: 1),
+      longestLength = Duration(days: 90),
+      longestWait = Duration(days: 30);
+
+  final String id;
+
+  /// A change names the one last read. The host can change most of the rest
+  /// under the same one.
+  final int rev;
+
+  /// Of the agent it was made for, as [folder] is.
+  final String provider;
+  final String folder;
+
+  /// The one a run would go to now. Null while no agent matches.
+  final String? session;
+
+  /// The start of its text.
+  final String text;
+  final Duration every, length;
+
+  /// How long one run may take.
+  final Duration run;
+  final DateTime startsAt, endsAt;
+  final ScheduleState state;
+
+  /// Paused by its host, since the device that made it was removed.
+  final bool senderRemoved;
+  final bool asksRenewal, mayRenew;
+  final DateTime? nextAt;
+  final ScheduleDue? waits;
+  final int done, failed, missed;
+
+  /// How many of its last runs in a row failed.
+  final int failures;
+  final ScheduleRun? last;
+  final ScheduleDue? lastMissed;
+
+  /// When its host ended it, null before that.
+  final DateTime? endedAt;
+
+  /// The device it was ended on, null when its time came.
+  final String? endedBy;
+
+  String get shownText => cut(text);
+
+  /// A text as its host gave it, which may be only the start: it cuts one at 256
+  /// bytes, before a character that doesn't fit.
+  static String cut(String text) =>
+      utf8.encode(text).length > 252 ? '$text…' : text;
+
+  /// It waits for the owner's word.
+  bool get asks => asksRenewal || senderRemoved;
+
+  factory Schedule.fromJson(Map<String, Object?> json) {
+    final sender = _string(json, 'sender');
+    Duration span(String key) => Duration(milliseconds: _integer(json, key));
+    ScheduleDue? due(String key) => switch (json[key]) {
+      null => null,
+      final row => (
+        at: _time(_object(row), 'dueAt'),
+        reason: ScheduleReason.parse(_object(row)['reason']),
+      ),
+    };
+    return Schedule(
+      id: _string(json, 'id'),
+      rev: _integer(json, 'rev'),
+      provider: _string(json, 'provider'),
+      folder: _string(json, 'cwd', empty: true),
+      session: json['session'] as String?,
+      text: _string(json, 'text'),
+      every: span('every'),
+      length: span('length'),
+      run: span('run'),
+      startsAt: _time(json, 'startsAt'),
+      endsAt: _time(json, 'endsAt'),
+      state: _enum(json, 'state', ScheduleState.values),
+      senderRemoved: json['reason'] == 'sender_removed',
+      asksRenewal: _bool(json, 'asksRenewal'),
+      mayRenew: _bool(json, 'mayRenew'),
+      nextAt: json['nextAt'] == null ? null : _time(json, 'nextAt'),
+      waits: due('waits'),
+      done: _integer(json, 'done'),
+      failed: _integer(json, 'failed'),
+      missed: _integer(json, 'missed'),
+      failures: _integer(json, 'failures'),
+      last: json['last'] == null
+          ? null
+          : ScheduleRun.fromJson(_object(json['last']), sender),
+      lastMissed: due('lastMissed'),
+      endedAt: json['endedAt'] == null ? null : _time(json, 'endedAt'),
+      endedBy: json['endedBy'] as String?,
+    );
+  }
+
+  /// A page reads the runs again when one of these is another.
+  List<Object?> get _state => [
+    rev,
+    session,
+    text,
+    endsAt,
+    state,
+    asksRenewal,
+    mayRenew,
+    nextAt,
+    waits,
+    done,
+    failed,
+    missed,
+    failures,
+    last?.task.id,
+    last?.task.status,
+    last?.task.reason,
+    last?.at,
+    last?.answer,
+    lastMissed,
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      other is Schedule && id == other.id && listEquals(_state, other._state);
+
+  @override
+  int get hashCode => Object.hash(id, Object.hashAll(_state));
+}
+
+/// A schedule as its host has it now, with its whole text and its last runs,
+/// newest first.
+@immutable
+class ScheduleDetail {
+  const ScheduleDetail(this.schedule, this.text, this.runs);
+  final Schedule schedule;
+  final String text;
+  final List<ScheduleRun> runs;
+
+  factory ScheduleDetail.fromJson(Map<String, Object?> json) {
+    final schedule = _object(json['schedule']);
+    return ScheduleDetail(
+      Schedule.fromJson(schedule),
+      _string(json, 'text', maximum: 32768),
+      _list(
+        json['runs'],
+        (run) => ScheduleRun.fromJson(run, _string(schedule, 'sender')),
+        maximum: 64,
+      ),
+    );
+  }
+}
+
 /// What stands above the oldest message the chat shows.
 enum EarlierMessages { none, available, loading, failed }
 
@@ -2877,6 +3148,14 @@ class WorkspaceSnapshot {
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
 
+  /// A device as a sentence names it. Null when this phone has no name for it.
+  String? nameOf(String id) => id == deviceId
+      ? 'this phone'
+      : trustedDevices
+            .where((device) => device.device == id && device.name.isNotEmpty)
+            .firstOrNull
+            ?.name;
+
   /// Null unless this enrolled phone manages the device list.
   final KeyStatus? keyStatus;
 
@@ -3202,6 +3481,10 @@ T _enum<T extends Enum>(
   (value) => value.name == json[key],
   orElse: () => throw FormatException('Invalid native $key.'),
 );
+
+/// In milliseconds.
+DateTime _time(Map<String, Object?> json, String key) =>
+    DateTime.fromMillisecondsSinceEpoch(_integer(json, key));
 DateTime _date(Object? value) => value is String
     ? DateTime.parse(value).toUtc()
     : throw const FormatException('Invalid native date.');

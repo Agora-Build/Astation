@@ -417,9 +417,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return text
     }
 
-    /// What the Station's AI finds in a task. It is sent without the check when there is no answer in time.
-    public func checkTask(_ task: String, language: String) async throws -> RemoteTaskCheck {
-        let answer = try await aiAnswer(RemoteAIAsk(.check, task, language: language), timeout: 10)
+    /// What the Station's AI finds in a task, one that repeats with `everyHours`. It is sent without the check when there is
+    /// no answer in time.
+    public func checkTask(_ task: String, language: String, everyHours: Int? = nil) async throws -> RemoteTaskCheck {
+        let answer = try await aiAnswer(RemoteAIAsk(.check, task, language: language, everyHours: everyHours), timeout: 10)
         guard let check = try? JSONDecoder().decode(RemoteTaskCheck.self, from: answer) else { throw RemoteRecoveryTransportError.invalidResponse }
         return check
     }
