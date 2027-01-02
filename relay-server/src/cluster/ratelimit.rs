@@ -17,6 +17,9 @@ use super::StoreError;
 use crate::relay::RelayHub;
 
 pub const GENERAL_LIMIT_PER_MINUTE: u64 = 600;
+/// Requests at once from one address. An owner's hosts, Mac and phones often share one
+/// address and all come back together after a Station update: about 75 requests.
+pub const GENERAL_BURST: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateDecision {
@@ -151,7 +154,7 @@ mod tests {
             hub: RelayHub::with_rate_limiter(limiter),
             bucket: "general",
             limit: GENERAL_LIMIT_PER_MINUTE,
-            burst: 20,
+            burst: GENERAL_BURST.into(),
         };
         Router::new()
             .route("/limited", get(|| async { "ok" }))
@@ -175,7 +178,7 @@ mod tests {
         let response = call(app(Arc::new(AlwaysLimited))).await;
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(response.headers()["x-ratelimit-after"], "7");
-        assert_eq!(response.headers()["x-ratelimit-limit"], "20");
+        assert_eq!(response.headers()["x-ratelimit-limit"], "100");
         assert_eq!(response.headers()["x-ratelimit-remaining"], "0");
         assert!(response.headers().get("retry-after").is_none());
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();

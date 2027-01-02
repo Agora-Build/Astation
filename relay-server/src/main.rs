@@ -40,7 +40,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_LIMIT_PER_MINUTE};
+use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_BURST, GENERAL_LIMIT_PER_MINUTE};
 use relay::RelayHub;
 use rtc_session::RtcSessionStore;
 use std::net::SocketAddr;
@@ -461,7 +461,7 @@ fn router(state: AppState) -> Router {
     let governor_conf_general = Arc::new(
         GovernorConfigBuilder::default()
             .per_millisecond(100) // 10 per second / 600 per minute
-            .burst_size(20)
+            .burst_size(GENERAL_BURST)
             .key_extractor(SmartIpKeyExtractor)
             .use_headers()
             .finish()
@@ -548,7 +548,7 @@ fn router(state: AppState) -> Router {
                 hub: state.relay.clone(),
                 bucket: "general",
                 limit: GENERAL_LIMIT_PER_MINUTE,
-            burst: 20,
+                burst: GENERAL_BURST.into(),
             },
             shared_rate_limit,
         ));
@@ -901,7 +901,7 @@ async fn serve() {
     let app = router(state);
 
     tracing::info!("Rate limiting configured:");
-    tracing::info!("  - General API: 600 requests/min per IP (burst: 20)");
+    tracing::info!("  - General API: 600 requests/min per IP (burst: {GENERAL_BURST})");
 
     // Read port from PORT env var (default 3000)
     let port: u16 = std::env::var("PORT")
