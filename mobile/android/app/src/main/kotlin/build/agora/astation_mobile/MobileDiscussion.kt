@@ -280,7 +280,7 @@ internal class MobileAgoraVoice(private val activity: FlutterActivity,
             })
             this.engine = engine
             engine.enableAudio()
-            engine.muteLocalAudioStream(muted)
+            mute()
             hearing?.let {
                 hear(it)
                 engine.enableAudioVolumeIndication(300, 3, false)
@@ -328,6 +328,12 @@ internal class MobileAgoraVoice(private val activity: FlutterActivity,
             MobileTalkService.listen()
             engine?.enableLocalAudio(true)
         }
+        mute()
+    }
+
+    /** A channel's options say that the microphone is published, whatever Agora's mute says. So its sound goes away too. */
+    private fun mute() {
+        engine?.muteRecordingSignal(muted)
         engine?.muteLocalAudioStream(muted)
     }
 
@@ -385,7 +391,7 @@ internal class MobileAgoraVoice(private val activity: FlutterActivity,
         muted = true
         deaf = true
         interrupted = false
-        engine?.muteLocalAudioStream(true)
+        mute()
         engine?.enableLocalAudio(false)
         lost("This phone couldn’t listen, so you’re muted now.")
     }
