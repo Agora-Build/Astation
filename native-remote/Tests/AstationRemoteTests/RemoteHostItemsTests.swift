@@ -109,6 +109,7 @@ final class RemoteHostItemsTests: XCTestCase {
             switch try itemResultRead(messageJson: wire).result {
             case .activity(let expected): XCTAssertEqual(try page?.get(), expected, name)
             case .item(let expected): XCTAssertEqual(try status?.get(), expected, name)
+            case .schedules, .schedule: XCTFail(name)
             }
             XCTAssertFalse(f.items.receive(event), "An answer is taken once: \(name)")
             read += 1
@@ -451,11 +452,12 @@ final class RemoteHostItemsTests: XCTestCase {
             expected["host"] = (wire["to"] as? [String: Any])?["host_id"]
             expected["group"] = wire["group_id"]
             expected["reason"] = wire["reason"]
+            expected["schedule"] = wire["schedule_id"]
             expected["createdAt"] = wire["created_at"]
             XCTAssertEqual(try activityEntryRead(entryJson: json(wire)).presentation as NSDictionary, expected as NSDictionary, name)
             read += 1
         }
-        XCTAssertEqual(read, 11)
+        XCTAssertEqual(read, 12)
 
         XCTAssertEqual(try entry("a task this host sent, its target offline").presentation as NSDictionary,
             ["id": "aaaaaaaa-0000-4000-8000-000000000004", "kind": "task", "from": "host:host-a", "host": "host-b",

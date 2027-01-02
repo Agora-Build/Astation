@@ -36,9 +36,11 @@ public struct RemoteAIAsk: Codable, Equatable, Sendable {
     public var words: String?
     public var asked: [Asked]?
     public var question: String?
+    /// How often the task to check repeats.
+    public var every_hours: Int?
 
     public init(_ action: Action, _ message: String, language: String, before: [Said]? = nil, words: String? = nil,
-        asked: [Asked]? = nil, question: String? = nil) {
+        asked: [Asked]? = nil, question: String? = nil, everyHours: Int? = nil) {
         self.action = action
         self.message = message
         self.language = language
@@ -46,6 +48,7 @@ public struct RemoteAIAsk: Codable, Equatable, Sendable {
         self.words = words
         self.asked = asked
         self.question = question
+        every_hours = everyHours
     }
 }
 
@@ -59,6 +62,8 @@ public struct RemoteTaskCheck: Decodable, Equatable, Sendable {
         case goal
         /// What to hand back is missing.
         case result
+        /// It repeats, and is done after the first run.
+        case once
     }
 
     public var verdict: Verdict

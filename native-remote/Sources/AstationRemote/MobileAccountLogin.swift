@@ -225,8 +225,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     public func askAI(_ ask: RemoteAIAsk) async throws -> String { try await asked { try await $0.askAI(ask) } }
 
     /// As `askAI`.
-    public func checkTask(_ task: String, language: String) async throws -> RemoteTaskCheck {
-        try await asked { try await $0.checkTask(task, language: language) }
+    public func checkTask(_ task: String, language: String, everyHours: Int? = nil) async throws -> RemoteTaskCheck {
+        try await asked { try await $0.checkTask(task, language: language, everyHours: everyHours) }
     }
 
     private func asked<T>(_ ask: (RemoteRecoveryHTTP) async throws -> T) async throws -> T {

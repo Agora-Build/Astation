@@ -78,6 +78,12 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case workQuery(task: String)
     /// `host.messages`: a message's status, and one to Astation with its content.
     case messageQuery(id: String)
+    /// `host.schedules`: every schedule of the host. It then sends this channel `schedule_changed`.
+    case scheduleList
+    case scheduleGet(id: String)
+    /// `host.schedules`: a new one with `rev` 0, for `session`, or a change.
+    case schedulePut(id: String, request: String, rev: UInt64, text: String, run: UInt64, timing: ScheduleTiming?, session: ScheduleSession?)
+    case scheduleAct(id: String, request: String, rev: UInt64, act: ScheduleAct)
     /// `host.commands`: the switch, on with the owner's signature and off without one, answered by `commands`.
     case commandsSet(on: CredSigned?)
     /// `host.commands`: a session's runs, answered by `command_runs`. The host then sends this channel their changes,
@@ -441,6 +447,12 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
         case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
         case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
+        case .scheduleList: return try connection.sendScheduleList(nowMs: now)
+        case let .scheduleGet(id): return try connection.sendScheduleGet(scheduleId: id, nowMs: now)
+        case let .schedulePut(id, request, rev, text, run, timing, session):
+            return try connection.sendSchedulePut(scheduleId: id, requestId: request, rev: rev, text: text, runMs: run, timing: timing, session: session, nowMs: now)
+        case let .scheduleAct(id, request, rev, act):
+            return try connection.sendScheduleAct(scheduleId: id, requestId: request, rev: rev, act: act, nowMs: now)
         case let .commandsSet(signed): return try connection.sendCommandsSet(on: signed, nowMs: now)
         case let .commandOpen(session): return try connection.sendCommandOpen(sessionId: session, nowMs: now)
         case let .commandRun(signed): return try connection.sendCommandRun(command: signed, nowMs: now)

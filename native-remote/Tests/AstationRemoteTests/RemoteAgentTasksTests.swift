@@ -23,7 +23,7 @@ final class RemoteAgentTasksTests: XCTestCase {
     private func entry(_ id: String, seq: UInt64 = 1, kind: ItemKind = .task, from: String = "host:host-b",
                        to: ActivityTo = .host(hostId: "host-a", sessions: ["ses-1"]), status: ItemStatus = .delivered,
                        n: UInt64 = 1, created: UInt64 = 100) -> ActivityEntry {
-        ActivityEntry(seq: seq, id: id, kind: kind, groupId: nil, from: ActivityFrom(sender: from, session: nil), to: to,
+        ActivityEntry(seq: seq, id: id, kind: kind, groupId: nil, scheduleId: nil, from: ActivityFrom(sender: from, session: nil), to: to,
             status: status, reason: nil, n: n, createdAt: created, changedAt: created)
     }
 
