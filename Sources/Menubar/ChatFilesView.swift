@@ -522,7 +522,7 @@ private struct WaitingRows: View, Equatable {
     }
 
     private enum Choice: String {
-        case again = "Try Again", takeOver = "Take Over and Send", closeMenu = "Close Menu and Send", anyway = "Send Anyway", terminal = "Open Terminal",
+        case again = "Try Again", takeOver = "Take Over and Send", closeMenu = "Close Menu and Send", anyway = "Send Anyway", terminal = "Open Screen",
              cancel = "Cancel"
     }
 

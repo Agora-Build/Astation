@@ -566,6 +566,10 @@ class AstationHubManager: ObservableObject {
     /// What the Station's AI writes about a chat's message.
     @MainActor func askAI(_ ask: RemoteAIAsk) async throws -> String { try await stationAI().askAI(ask) }
 
+    @MainActor func checkTask(_ task: String) async throws -> RemoteTaskCheck {
+        try await stationAI().checkTask(task, language: ChatHelp.language)
+    }
+
     /// Whether the Station has the voice AI for a real-time discussion.
     @MainActor func offersTalk() async throws -> Bool { try await stationAI().offersTalk() }
 
@@ -2735,13 +2739,20 @@ class AstationHubManager: ObservableObject {
         sessionClient(for: clientID, at: target)?.canSendTask(target) == true
     }
 
-    /// Gives an agent a task with 24 hours, the longest Atem takes. Returns once its host has it.
-    @MainActor func sendTask(_ text: String, clientID: String, to target: AtemSessionTarget) async throws {
+    /// Whether the Station's AI checks a task before it is sent from the Tasks tab.
+    var checksTasks: Bool {
+        get { accountDefaults.object(forKey: Self.checksTasksKey) as? Bool ?? true }
+        set { accountDefaults.set(newValue, forKey: Self.checksTasksKey) }
+    }
+    private static let checksTasksKey = "astationChecksTasks"
+
+    /// Gives an agent a task. Returns once its host has it.
+    @MainActor func sendTask(_ text: String, hours: Int, clientID: String, to target: AtemSessionTarget) async throws {
         guard canSendTask(clientID: clientID, to: target), let items = r9Connections[clientID]?.items else {
             throw ActivityFailure.notSent
         }
         let entry: AtemClient.ActivityEntry = try await withCheckedThrowingContinuation { reply in
-            items.enqueue(session: target.session_id, process: target.process_gen, prompt: text, deadline: 86_400_000,
+            items.enqueue(session: target.session_id, process: target.process_gen, prompt: text, deadline: UInt64(hours) * 3_600_000,
                 device: AstationIdentity.shared.id) { reply.resume(with: $0.mapError(ActivityFailure.init)) }
         }
         activity.sent(ActivityEntry(entry), words: text, to: target.atem_device_id)
@@ -3445,7 +3456,7 @@ class AstationHubManager: ObservableObject {
     // MARK: - Dev Console Command Dispatch
 
     func sendCommandToClient(_ command: String, action: String, clientId: String) -> Bool {
-        remoteInputStatusMessage = "Remote console commands were removed. Open the agent in the Agents window and take control in its Terminal."
+        remoteInputStatusMessage = "Remote console commands were removed. Open the agent in the Agents window and take control on its Screen tab."
         return false
     }
 

@@ -33,8 +33,8 @@ page addresses its own original session.
    a paused task, or the host itself asking to be unlocked. **Pair Host…**, under
    the list, adds a host.
 2. Click its agent. The agent's page opens in the same window, with **Chat**,
-   **Tasks** and **Terminal**. The back button returns to the host's agents.
-3. Choose **Terminal**. It shows the agent's current screen without taking
+   **Tasks** and **Screen**. The back button returns to the host's agents.
+3. Choose **Screen**. It shows the agent's current screen without taking
    control. Opening another agent releases control of the previous one.
    **View** retries or reloads the terminal when needed.
 4. Click **Take Control** to type, paste, send Enter/Escape/Ctrl-C or operate
@@ -50,8 +50,15 @@ the session, Send asks before taking over. **Tasks** lists the
 agent's tasks as its host does, each with its status and the decisions that
 apply: **Try Again** for a failed one, **Resume** or **Mark Done** for one that
 needs a decision, and **Cancel** until it is done. The field at the bottom gives
-the agent a task, which it has 24 hours to finish. The terminal keeps running
-behind the other two.
+the agent a task, and the menu beside it how long it has for that: 1, 4 or 24
+hours. The terminal keeps running behind the other two.
+
+Before a task is sent, the Station's AI reads it and asks when something is
+missing: what should be done, or what should come back. It can offer ready texts
+to choose, and **Send Anyway** sends yours as it is. A greeting or a question can
+go to the chat with **Send in Chat**. Without an answer in 10 seconds the task
+goes unchecked. **Check tasks before sending** in Settings, Account, switches
+this off.
 
 A task that waits for your decision also shows on its host's page, with
 **Review**, and in its group's Activity. In-app alerts tell you once about

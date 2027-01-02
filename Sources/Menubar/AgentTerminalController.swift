@@ -40,12 +40,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
                 // Nothing opens once the chat is out of sight.
                 hubManager.chatFiles.fetcher.stop()
             }
+            if tab != .tasks { MainActor.assumeIsolated { tasks.leave() } }
         }
     }
     @Published private(set) var composer = Composer()
     @Published private(set) var canStop = false
     @Published private(set) var session: OpenSession?
-    /// What the Terminal tab shows, kept while an agent is open.
+    /// What the Screen tab shows, kept while an agent is open.
     @Published private(set) var terminalView: NSView?
     @Published var prompt = "" {
         didSet {
@@ -94,7 +95,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
             if chat != oldValue { canvasRead = nil; place.reset() }
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
-            if let chat, chat != oldValue, task.isEmpty { task = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
+            if let chat, chat != oldValue { MainActor.assumeIsolated {
+                if tasks.text.isEmpty { tasks.text = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
+            } }
         }
     }
     /// The open chat while the owner is in this app. A message that goes out later mustn't leave this Mac in control.
@@ -102,10 +105,12 @@ final class AgentTerminalController: NSObject, ObservableObject {
         isOpen && appIsActive() && terminalView?.window?.isMiniaturized != true ? session?.target : nil
     }
     var appIsActive = { NSApp.isActive }
-    /// The Tasks tab's field, and why its last task wasn't sent.
-    @Published var task = "" { didSet { if let chat { hubManager.earlierMessages.keep(task, in: .init(chat), .task) } } }
-    @Published private(set) var taskFailure: String?
-    @Published private(set) var sendingTask = false
+    /// The Tasks tab's field.
+    @MainActor private(set) lazy var tasks = TaskBox(isOn: { [hubManager] in hubManager.checksTasks }, check: { [hubManager] in try await hubManager.checkTask($0) },
+        give: { [weak self] in try await self?.giveTask($0, hours: $1) }, changed: { [weak self] in
+            guard let self, let chat else { return }
+            hubManager.earlierMessages.keep($0, in: .init(chat), .task)
+        })
 
     private let hubManager: AstationHubManager
     private var isOpen = false
@@ -233,7 +238,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
         chat = nil
         recall.reset()
         prompt = ""
-        (task, taskFailure) = ("", nil)
+        MainActor.assumeIsolated {
+            tasks.text = ""
+            tasks.open(agent.map { clientId + "/" + $0.agentID })
+        }
         targetClientId = clientId
         targetAtemId = hubManager.client(withId: clientId)?.atemId
         agentID = agent?.agentID
@@ -321,6 +329,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         chat = nil
         recall.reset()
         opened = nil
+        MainActor.assumeIsolated { tasks.open(nil) }
         terminal.close()
         terminal.render = nil
         sessions.releaseAll()
@@ -394,7 +403,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let supportsPrompts = descriptor?.capabilities.contains("chat-v1") == true
         var composer = Composer(canSend: promptTarget.map(sessions.takesMessages) == true,
             placeholder: supportsPrompts || terminal.session == nil ? "Message " + (opened?.kind ?? "this agent")
-                : "This agent takes input in its terminal only",
+                : "This agent takes input on its Screen tab only",
             receipt: sessions.status == AtemSessionClient.viewing ? "" : sessions.status)
         if let receipt = sessions.latestReceipt, receipt.target.session_id == terminal.session?.terminalId,
            receipt.target.process_gen == terminal.session?.generation {
@@ -619,18 +628,22 @@ final class AgentTerminalController: NSObject, ObservableObject {
         return talk
     }
 
-    /// Gives the open agent the Tasks tab's task. The text stays in the field until the host has it.
-    @MainActor func sendTask() async {
-        let text = task, agent = opened
-        guard !sendingTask, let session, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        (sendingTask, taskFailure) = (true, nil)
-        defer { sendingTask = false }
-        do {
-            try await hubManager.sendTask(text, clientID: session.clientID, to: session.target)
-            if task == text { task = "" }
-        } catch {
-            if opened == agent { taskFailure = error.localizedDescription }
-        }
+    /// Gives the open agent a task. Its text stays in the field until the host has it.
+    @MainActor private func giveTask(_ text: String, hours: Int) async throws {
+        guard let session else { throw ActivityFailure.notSent }
+        try await hubManager.sendTask(text, hours: hours, clientID: session.clientID, to: session.target)
+        // Another agent may be open by now.
+        let store = hubManager.earlierMessages, chat = EarlierMessages.ChatID(session.target)
+        if store.unsentText(in: chat, .task) == text { store.keep("", in: chat, .task) }
+    }
+
+    /// A question is no task: it goes to the agent's chat, where it waits when something is in the message box.
+    @MainActor func sendTaskInChat() {
+        let isFree = prompt.allSatisfy(\.isWhitespace) && files.drafts.isEmpty && files.reading == 0
+        prompt = isFree ? tasks.text : prompt + "\n" + tasks.text
+        tasks.text = ""
+        tab = .chat
+        if isFree { send() }
     }
 
     @objc private func selectSession() {

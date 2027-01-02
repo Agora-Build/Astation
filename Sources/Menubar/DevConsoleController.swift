@@ -237,7 +237,7 @@ class DevConsoleController: NSObject, NSWindowDelegate {
         }
 
         guard hubManager.sendCommandToClient(command, action: action, clientId: targetId) else {
-            appendLog(hubManager.remoteInputStatusMessage ?? "Open an agent's Terminal in the Agents window to control a session.")
+            appendLog(hubManager.remoteInputStatusMessage ?? "Open an agent's Screen tab in the Agents window to control a session.")
             return
         }
         appendLog("Sent [\(action)] to \(targetId.prefix(8))...: \(command.prefix(80))")

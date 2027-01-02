@@ -4918,11 +4918,11 @@ final class ChatFilesViewTests: XCTestCase {
             XCTAssertEqual(texts.suffix(3), ["Also the linter", "Waits on Genie: \(why) · ", "Cancel"])
         }
         try status("typing")
-        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Terminal", " · ", "Cancel"])
+        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Screen", " · ", "Cancel"])
         try waits(another, "And the tests", reason: "typing", anyway: true, n: 2)
         XCTAssertEqual(texts.suffix(10), ["Also the linter", "Waits on Genie: text is typed in the terminal · ", "Cancel", "And the tests",
-            "Waits on Genie: text is typed in the terminal · ", "Send Anyway", " · ", "Open Terminal", " · ", "Cancel"], "what sends them all stands once")
-        try press("Open Terminal")
+            "Waits on Genie: text is typed in the terminal · ", "Send Anyway", " · ", "Open Screen", " · ", "Cancel"], "what sends them all stands once")
+        try press("Open Screen")
         XCTAssertEqual(terminals, 1)
 
         // The first one goes to the working agent.
@@ -5063,7 +5063,7 @@ final class ChatFilesViewTests: XCTestCase {
         XCTAssertEqual(asked.map(\.op), ["send_anyway"])
         XCTAssertEqual(asked.last?.binding?.target, f.target)
         XCTAssertNil(asked.last?.requestId)
-        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Terminal", " · ", "Cancel"], "asked once")
+        XCTAssertEqual(texts.suffix(4), ["Waits on Genie: text is typed in the terminal · ", "Open Screen", " · ", "Cancel"], "asked once")
         try event("send_anyway_result", ["outcome": "not_possible"]); settle()
         XCTAssertEqual(box.notes, ["The text in the terminal couldn’t be set aside, so your message still waits."])
         XCTAssertTrue(texts.contains("Send Anyway"))
