@@ -372,21 +372,37 @@ private struct Fence {
 
     init?(_ line: String) {
         lead = line.range(of: #"^\s*([-*+]|\d{1,9}[.)])[ \t]+"#, options: .regularExpression).map { String(line[$0]) } ?? ""
-        let (indent, mark, count, rest) = Self.read(String(line.dropFirst(lead.count)))
+        let (indent, mark, count, rest) = Self.read(line.dropFirst(lead.count), from: Self.column(after: lead))
         guard mark == "`" || mark == "~", count >= 3, !rest.contains("`") else { return nil }
-        (self.indent, self.mark, self.count) = (lead.count + indent, mark, count)
+        (self.indent, self.mark, self.count) = (indent, mark, count)
         language = rest.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
     }
 
     func ends(at line: String) -> Bool {
-        let (indent, mark, count, rest) = Self.read(line)
+        let (indent, mark, count, rest) = Self.read(line[...])
         // Four blanks further in it's a line of the code.
         return mark == self.mark && count >= self.count && rest.isEmpty && indent < self.indent + 4
     }
 
-    private static func read(_ line: String) -> (indent: Int, mark: Character, count: Int, rest: String) {
-        let start = line.drop { $0 == " " || $0 == "\t" }, mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
-        return (line.count - start.count, mark, count, start.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines))
+    /// A line of the code. In a list the whole block is further in.
+    func code(_ line: String) -> String {
+        var column = 0, rest = line[...]
+        while column < indent, let blank = rest.first, blank == " " || blank == "\t" {
+            column = Self.column(after: String(blank), from: column)
+            rest = rest.dropFirst()
+        }
+        return String(repeating: " ", count: max(0, column - indent)) + rest
+    }
+
+    private static func read(_ line: Substring, from column: Int = 0) -> (indent: Int, mark: Character, count: Int, rest: String) {
+        let blanks = line.prefix { $0 == " " || $0 == "\t" }, start = line[blanks.endIndex...]
+        let mark = start.first ?? " ", count = start.prefix { $0 == mark }.count
+        return (Self.column(after: blanks, from: column), mark, count, start.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// A tab goes to the next multiple of four.
+    private static func column(after text: some StringProtocol, from column: Int = 0) -> Int {
+        text.reduce(column) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
     }
 }
 
@@ -403,9 +419,7 @@ enum CodeBlocks {
         }
         for line in markdown.components(separatedBy: "\n") {
             if let fence = open {
-                if fence.ends(at: line) { end(); open = nil }
-                // In a list the whole block is further in.
-                else { lines.append(String(line.dropFirst(min(fence.indent, line.prefix { $0 == " " || $0 == "\t" }.count)))) }
+                if fence.ends(at: line) { end(); open = nil } else { lines.append(fence.code(line)) }
             } else if let fence = Fence(line) {
                 if !fence.lead.isEmpty { lines.append(fence.lead) }
                 end()
