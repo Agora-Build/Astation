@@ -560,6 +560,12 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         MobileMessageAI.read(stationJSON(owner, "/api/remote/v1/message-ai", ask, current, readTimeout = 30_000,
             checkStatus = MobileMessageAI::check))
 
+    /** What it says about a task [owner] is about to send. */
+    suspend fun checkTask(owner: String, task: String, language: String, current: () -> Boolean): Map<String, Any> =
+        MobileMessageAI.checkTask(task, language) { ask, timeout ->
+            stationJSON(owner, "/api/remote/v1/message-ai", ask, current, readTimeout = timeout, checkStatus = MobileMessageAI::check)
+        }
+
     /** Whether the Station has the voice AI of a real-time discussion. */
     suspend fun offersTalk(owner: String, current: () -> Boolean): Boolean {
         val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current) { status, _ ->

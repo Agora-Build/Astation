@@ -122,6 +122,31 @@ class AiAsk {
   };
 }
 
+/// What the Station's AI says about a task before it is sent: that nothing is
+/// missing, that it belongs in the chat, or that it doesn't say what to do or
+/// what to hand back.
+enum TaskVerdict { pass, chat, goal, result }
+
+class TaskCheck {
+  const TaskCheck(this.verdict, {this.question = '', this.texts = const []});
+  factory TaskCheck.fromJson(Map<Object?, Object?>? json) {
+    final verdict = TaskVerdict.values.asNameMap()[json?['verdict']];
+    if (verdict == null) throw const GatewayFailure('invalid_response', '');
+    return TaskCheck(
+      verdict,
+      question: json!['question'] as String? ?? '',
+      texts: (json['texts'] as List? ?? const []).cast(),
+    );
+  }
+  final TaskVerdict verdict;
+
+  /// Asks for what is missing. Empty for `pass` and `chat`.
+  final String question;
+
+  /// Up to two whole tasks, ready to send.
+  final List<String> texts;
+}
+
 /// Where the files for a message come from: one of the phone's own windows, the
 /// app's canvas, or what was copied.
 enum FileSource { photos, camera, files, canvas, paste }
@@ -201,6 +226,14 @@ abstract class AstationGateway {
   /// What the Station's AI writes about one chat message. A failure's code
   /// says why there is nothing.
   Future<String> askAi(String context, AiAsk ask);
+
+  /// What the Station's AI says about [task] before it is sent. Fails as
+  /// [askAi] does.
+  Future<TaskCheck> checkTask(
+    String context,
+    String task, {
+    required String language,
+  });
 
   /// Opens the phone's share window with [text].
   Future<void> share(String text);
@@ -1448,6 +1481,18 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'ask': ask.toJson(),
       }))!;
+  @override
+  Future<TaskCheck> checkTask(
+    String context,
+    String task, {
+    required String language,
+  }) async => TaskCheck.fromJson(
+    await _invoke<Map<Object?, Object?>>('checkTask', {
+      'context': context,
+      'task': task,
+      'language': language,
+    }),
+  );
   @override
   Future<void> share(String text) => _invoke<void>('share', {'text': text});
   @override

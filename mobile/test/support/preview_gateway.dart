@@ -147,6 +147,13 @@ class PreviewGateway implements AstationGateway {
       throw const GatewayFailure('ai_not_set_up', '');
 
   @override
+  Future<TaskCheck> checkTask(
+    String context,
+    String task, {
+    required String language,
+  }) async => throw const GatewayFailure('ai_not_set_up', '');
+
+  @override
   Future<void> share(String text) async => shared.add(text);
 
   @override
@@ -1262,7 +1269,7 @@ class PreviewGateway implements AstationGateway {
   Future<CommandResult> Function()? onAnswer;
 
   /// This phone may write to Claude.
-  bool writes = true;
+  bool writes = true, codexControl = true;
   Uri? lastExternal;
 
   /// What stands above Codex's messages, and the older ones already loaded.
@@ -1503,7 +1510,7 @@ class PreviewGateway implements AstationGateway {
                     ? 'The layout is in place. Ready to run the mobile tests.'
                     : '',
                 connected: true,
-                canControl: true,
+                canControl: codexControl,
               ),
             AgentSummary(
               target: claude,

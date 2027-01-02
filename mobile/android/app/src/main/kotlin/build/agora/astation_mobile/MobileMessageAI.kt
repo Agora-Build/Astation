@@ -12,6 +12,16 @@ internal object MobileMessageAI {
     fun read(reply: JSONObject): String =
         (reply.opt("text") as? String)?.takeIf(String::isNotEmpty) ?: throw MobileLoginFailure("invalid_response")
 
+    /** What the AI says about [task] before it is sent, as Flutter reads it. It goes unchecked without an answer in time. */
+    suspend fun checkTask(task: String, language: String, send: suspend (ask: JSONObject, timeout: Int) -> JSONObject): Map<String, Any> {
+        val reply = send(JSONObject().put("action", "check").put("message", task).put("language", language), 10_000)
+        val texts = reply.optJSONArray("texts")
+        return mapOf(
+            "verdict" to ((reply.opt("verdict") as? String) ?: throw MobileLoginFailure("invalid_response")),
+            "question" to (reply.opt("question") as? String).orEmpty(),
+            "texts" to List(texts?.length() ?: 0) { texts!!.opt(it) as? String ?: throw MobileLoginFailure("invalid_response") })
+    }
+
     /** The code the chat explains. */
     fun code(error: Exception): String = when {
         error is MobileStationRefusal && error.reason.isNotEmpty() -> error.reason

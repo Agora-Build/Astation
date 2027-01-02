@@ -2007,6 +2007,16 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
         }
       }
+    case "checkTask":
+      guard args["context"] as? String == contextID, let login = accountLogin, let task = args["task"] as? String,
+            let language = args["language"] as? String else {
+        reply(FlutterError(code: "context_changed", message: nil, details: nil)); return
+      }
+      Task {
+        do { reply(try await login.checkTask(task, language: language).row) } catch {
+          reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
+        }
+      }
     case "talkRepo":
       reply((args["host"] as? String).flatMap { host in
         (args["folder"] as? String).flatMap { accountLogin?.seenRepos.repo(of: $0, on: host) }
@@ -2753,4 +2763,9 @@ private final class PhoneSetupNavigationController: UINavigationController, UINa
       finished?()
     }
   }
+}
+
+extension RemoteTaskCheck {
+  /// As Flutter reads it.
+  var row: [String: Any] { ["verdict": verdict.rawValue, "question": question ?? "", "texts": texts] }
 }

@@ -3108,6 +3108,30 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
               ]),
             ),
+            ListenableBuilder(
+              listenable: controller.earlier,
+              builder: (_, _) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(
+                  Icons.fact_check_outlined,
+                  size: 20,
+                  color: AppColors.muted,
+                ),
+                title: const Text(
+                  'Check tasks before sending',
+                  style: TextStyle(fontSize: 13),
+                ),
+                subtitle: const Text(
+                  'The Station’s AI reads the task’s text and asks if something is missing.',
+                  style: TextStyle(fontSize: 11),
+                ),
+                trailing: RowSwitch(
+                  label: 'Check tasks before sending',
+                  value: controller.earlier.checksTasks,
+                  onChanged: (on) => controller.earlier.checksTasks = on,
+                ),
+              ),
+            ),
             _setting(
               'Station',
               Icons.hub_outlined,

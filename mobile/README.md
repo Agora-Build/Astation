@@ -379,6 +379,14 @@ or deleted, which only hides it on this phone. The agent's answer is in its chat
 Phones save no task text: a task's words are shown when this phone sent it since
 the app started, or when the chat has them.
 
+Before a task goes from the box, the Station's AI reads it
+(`task_check.dart`). If its goal or its result is missing, or if it belongs in
+the chat, a card above the box asks, with texts ready to use, and **Send Anyway**
+sends it as it is. Leaving the Tasks page before the answer sends nothing. Without
+an answer in 10 seconds the task goes unchecked, and a line by the box says so.
+**Account → Check tasks before sending** switches it off on this phone. **Send
+again** isn't checked.
+
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
 and, on a phone that manages the account, in its group's **Activity** in

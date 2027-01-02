@@ -913,6 +913,23 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
             }
+            "checkTask" -> {
+                val active = account
+                val owner = active?.subject
+                val task = call.argument<String>("task")
+                val language = call.argument<String>("language")
+                val context = contextId
+                if (call.argument<String>("context") != context || active == null || owner == null || task == null || language == null) {
+                    result.error("context_changed", null, null); return
+                }
+                accountScope.launch {
+                    try {
+                        result.success(active.checkTask(owner, task, language) { account === active && contextId == context })
+                    } catch (error: Exception) {
+                        result.error(MobileMessageAI.code(error), null, null)
+                    }
+                }
+            }
             "share" -> {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, call.argument<String>("text"))
                 // Android takes a megabyte at most.
