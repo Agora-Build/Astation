@@ -268,7 +268,7 @@ final class PhoneTalkVoice: NSObject, RemoteSessionVoice, PhoneTalkPictures, Pho
     let engine = AgoraRtcEngineKit.sharedEngine(with: config, delegate: self)
     self.engine = engine
     engine.enableAudio()
-    engine.muteLocalAudioStream(muted)
+    mute()
     if let uids {
       hear(uids)
       engine.enableAudioVolumeIndication(300, smooth: 3, reportVad: false)
@@ -315,6 +315,12 @@ final class PhoneTalkVoice: NSObject, RemoteSessionVoice, PhoneTalkPictures, Pho
       deaf = false
       engine?.enableLocalAudio(true)
     }
+    mute()
+  }
+
+  /// A channel's options say that the microphone is published, whatever Agora's mute says. So its sound goes away too.
+  private func mute() {
+    engine?.muteRecordingSignal(muted)
     engine?.muteLocalAudioStream(muted)
   }
 
@@ -341,6 +347,7 @@ final class PhoneTalkVoice: NSObject, RemoteSessionVoice, PhoneTalkPictures, Pho
   private func publishScreen(_ on: Bool) {
     options.publishScreenCaptureVideo = on
     engine?.updateChannel(with: options)
+    mute()
   }
 
   /// The picture ended by itself.
@@ -390,7 +397,7 @@ final class PhoneTalkVoice: NSObject, RemoteSessionVoice, PhoneTalkPictures, Pho
     Task {
       guard let engine, !muted else { return }
       (muted, deaf, interrupted) = (true, true, false)
-      engine.muteLocalAudioStream(true)
+      mute()
       engine.enableLocalAudio(false)
       lostMicrophone("This phone couldn’t listen, so you’re muted now.")
     }
