@@ -174,12 +174,13 @@ struct ConnectionsView: View {
                 } else if let opened {
                     AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
                         groups: groups, help: terminal.help, recall: terminal.recall, talk: terminal.talk,
-                        commands: hubManager.commands(clientID: opened.clientID), opened: opened)
+                        commands: hubManager.commands(clientID: opened.clientID), schedules: terminal.schedules, opened: opened)
                 } else {
                     AgentListPanel(hubManager: hubManager, activity: hubManager.activity, groups: groups,
-                        clientId: selectedClientId,
+                        schedules: terminal.schedules, clientId: selectedClientId,
                         onOpenAgent: { client, agent, tab in terminal.open(clientId: client, agent: agent, tab: tab) },
                         onShowGroup: { terminal.selectedGroup = $0 })
+                        .modifier(BesideSchedules(hub: hubManager, terminal: terminal, panel: terminal.schedules))
                 }
             }
                 .frame(minWidth: 520, maxWidth: .infinity)

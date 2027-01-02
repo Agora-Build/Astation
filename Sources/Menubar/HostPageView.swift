@@ -1,4 +1,5 @@
 import AstationRemote
+import AtemClient
 import SwiftUI
 
 /// What the host page shows in place of the host's agents, with at most one button.
@@ -78,6 +79,7 @@ struct AgentListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var activity: ActivityModel
     @ObservedObject var groups: AccountGroups
+    @ObservedObject var schedules: SchedulePanel
     let clientId: String?
     let onOpenAgent: (String, AtemAgentInfo, AgentPageTab) -> Void
     var onShowGroup: (String) -> Void = { _ in }
@@ -239,11 +241,31 @@ struct AgentListPanel: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let agent { Button("Review") { onOpenAgent(id, agent, .tasks) }.controlSize(.small) }
+            if let agent {
+                Button("Review") {
+                    onOpenAgent(id, agent, .tasks)
+                    if let schedule = task.schedule, let hostID { schedules.show(schedule, hostID) }
+                }
+                .controlSize(.small)
+            }
             else { ActivityActions(model: activity, entry: task) }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func waitingSchedules(_ waiting: [ScheduleInfo], _ host: String) -> some View {
+        Button {
+            if waiting.count == 1 { schedules.show(waiting[0].scheduleId, host) } else { schedules.showWaiting(host) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "repeat").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(ScheduleText.waitForAgents(waiting.count)).frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .padding(12).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).card()
     }
 
     @ViewBuilder private var content: some View {
@@ -253,13 +275,14 @@ struct AgentListPanel: View {
                 blocked: accessBlockReason) {
                 noticeView(notice, id)
             } else {
-                let paused = hubManager.pausedTasks(clientID: id)
-                if agents.isEmpty, paused.isEmpty {
+                let paused = hubManager.pausedTasks(clientID: id), waiting = hostID.map(schedules.store.waiting) ?? []
+                if agents.isEmpty, paused.isEmpty, waiting.isEmpty {
                     centered(symbol: "cpu", text: HostPage.noAgents)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 14) {
                             ForEach(paused, id: \.row) { pausedTask($0, id) }
+                            if let hostID, !waiting.isEmpty { waitingSchedules(waiting, hostID) }
                             VStack(spacing: 0) {
                                 ForEach(agents) { agent in
                                     if agent.id != agents.first?.id { Divider() }

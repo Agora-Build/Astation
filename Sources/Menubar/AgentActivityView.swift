@@ -705,6 +705,8 @@ struct AgentTasksView: View {
     /// The agent's process, once its host lists it.
     let target: AtemSessionTarget?
     let tasks: [ActivityEntry]
+    /// Nil where this agent has none.
+    var schedules: ScheduleCards?
 
     private var client: AtemSessionClient? { target.flatMap { hub.sessionClient(for: clientID, at: $0) } }
 
@@ -712,6 +714,14 @@ struct AgentTasksView: View {
         let words = Dictionary(target.flatMap { client?.activitySnapshot($0) }?.messages.compactMap(\.framed).map { ($0.taskID, $0.prompt) } ?? [],
             uniquingKeysWith: { first, _ in first })
         ScrollView {
+            if let schedules {
+                VStack(alignment: .leading, spacing: 8) {
+                    heading("Schedules")
+                    schedules
+                    heading("Tasks").padding(.top, 10)
+                }
+                .padding(.horizontal, 22).padding(.top, 4)
+            }
             VStack(spacing: 0) {
                 if tasks.isEmpty { Text(Self.none).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(12) }
                 ForEach(tasks, id: \.row) { task in
@@ -723,6 +733,10 @@ struct AgentTasksView: View {
             .padding(.horizontal, 22).padding(.vertical, 4)
         }
         .task(id: client?.welcome?.attachment_gen) { if let target { _ = client?.readChat(target) } }
+    }
+
+    private func heading(_ name: String) -> some View {
+        Text(name).font(.headline).frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ task: ActivityEntry, words: String?) -> some View {

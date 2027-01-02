@@ -1,5 +1,6 @@
 import AppKit
 import AstationRemote
+import AtemClient
 import Combine
 import SwiftUI
 
@@ -29,9 +30,22 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
 
     /// The host list's selected row, by its client ID.
-    @Published var selectedClientId: String? { didSet { if selectedClientId != opened?.clientID { talkStays() } } }
+    @Published var selectedClientId: String? {
+        didSet {
+            if selectedClientId != opened?.clientID { talkStays() }
+            MainActor.assumeIsolated {
+                if schedules.isShown, selectedClientId.flatMap(hubManager.hostID(clientID:)) != schedules.host { schedules.closeAll() }
+            }
+        }
+    }
     /// The group whose page shows in place of the host's, by its ID.
-    @Published var selectedGroup: String? { didSet { if selectedGroup != nil { talkStays() } } }
+    @Published var selectedGroup: String? {
+        didSet {
+            guard selectedGroup != nil else { return }
+            talkStays()
+            MainActor.assumeIsolated { schedules.closeAll() }
+        }
+    }
     @Published private(set) var opened: Opened?
     /// The open agent's tab.
     @Published var tab = AgentPageTab.chat {
@@ -42,7 +56,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
                 // Nothing opens once the chat is out of sight.
                 hubManager.chatFiles.fetcher.stop()
             }
-            if tab != .tasks { MainActor.assumeIsolated { tasks.leave() } }
+            if tab != .tasks { MainActor.assumeIsolated { tasks.leave(); schedules.form?.box.leave() } }
         }
     }
     @Published private(set) var composer = Composer()
@@ -109,11 +123,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
     var appIsActive = { NSApp.isActive }
     /// The Tasks tab's field.
-    @MainActor private(set) lazy var tasks = TaskBox(isOn: { [hubManager] in hubManager.checksTasks }, check: { [hubManager] in try await hubManager.checkTask($0) },
+    @MainActor private(set) lazy var tasks = TaskBox(isOn: { [hubManager] in hubManager.checksTasks }, check: { [hubManager] in try await hubManager.checkTask($0, everyHours: $1) },
         give: { [weak self] in try await self?.giveTask($0, hours: $1) }, changed: { [weak self] in
             guard let self, let chat else { return }
             hubManager.earlierMessages.keep($0, in: .init(chat), .task)
         })
+    /// Beside the Tasks tab, or the host's page.
+    @MainActor private(set) lazy var schedules = makeSchedules()
 
     private let hubManager: AstationHubManager
     private var isOpen = false
@@ -216,11 +232,13 @@ final class AgentTerminalController: NSObject, ObservableObject {
         }
         accountChange = hubManager.$signedInAccount.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.closeTalk()
+            MainActor.assumeIsolated { self?.schedules.closeAll() }
             self?.canvas.show(nil)
             self?.otherCanvas.show(nil)
         }
         signedOut = hubManager.$isSignedOut.removeDuplicates().filter { $0 }.sink { [weak self] _ in
             self?.closeTalk()
+            MainActor.assumeIsolated { self?.schedules.closeAll() }
             self?.close()
             self?.selectedGroup = nil
         }
@@ -260,6 +278,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         recall.reset()
         prompt = ""
         MainActor.assumeIsolated {
+            schedules.closeAll()
             tasks.text = ""
             tasks.open(agent.map { clientId + "/" + $0.agentID })
         }
@@ -350,7 +369,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         chat = nil
         recall.reset()
         opened = nil
-        MainActor.assumeIsolated { tasks.open(nil) }
+        MainActor.assumeIsolated { schedules.closeAll(); tasks.open(nil) }
         terminal.close()
         terminal.render = nil
         sessions.releaseAll()
@@ -645,6 +664,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         talk.willOpen = { [weak self] in
             self?.help.closeExplanation()
             self?.recall.close()
+            self?.schedules.closeAll()
         }
         return talk
     }
@@ -653,18 +673,78 @@ final class AgentTerminalController: NSObject, ObservableObject {
     @MainActor private func giveTask(_ text: String, hours: Int) async throws {
         guard let session else { throw ActivityFailure.notSent }
         try await hubManager.sendTask(text, hours: hours, clientID: session.clientID, to: session.target)
-        // Another agent may be open by now.
-        let store = hubManager.earlierMessages, chat = EarlierMessages.ChatID(session.target)
+        given(text, .init(session.target))
+    }
+
+    /// The host has the text of the Tasks tab's field. Another agent may be open by now.
+    private func given(_ text: String, _ chat: EarlierMessages.ChatID) {
+        let store = hubManager.earlierMessages
         if store.unsentText(in: chat, .task) == text { store.keep("", in: chat, .task) }
     }
 
     /// A question is no task: it goes to the agent's chat, where it waits when something is in the message box.
-    @MainActor func sendTaskInChat() {
-        let isFree = prompt.allSatisfy(\.isWhitespace) && files.drafts.isEmpty && files.reading == 0
-        prompt = isFree ? tasks.text : prompt + "\n" + tasks.text
-        tasks.text = ""
+    @MainActor func sendInChat(_ box: TaskBox) {
+        let words = box.text, isFree = prompt.allSatisfy(\.isWhitespace) && files.drafts.isEmpty && files.reading == 0
+        prompt = isFree ? words : prompt + "\n" + words
+        box.text = ""
+        schedules.closeAll()
         tab = .chat
         if isFree { send() }
+    }
+
+    @MainActor private func makeSchedules() -> SchedulePanel {
+        let panel = SchedulePanel(store: hubManager.schedules) { [weak self] in self?.scheduleForm($0, $1, $2) }
+        panel.willOpen = { [weak self] in self?.talk.giveWay() }
+        return panel
+    }
+
+    @MainActor private func scheduleForm(_ kind: ScheduleForm.Kind, _ schedule: ScheduleInfo?, _ host: String) -> ScheduleForm? {
+        let messages = hubManager.earlierMessages, store = hubManager.schedules
+        let session = { [weak self] in
+            self?.session.flatMap { $0.target.atem_device_id == host ? ScheduleSession(sessionId: $0.target.session_id, processGen: $0.target.process_gen) : nil }
+        }
+        guard let schedule else {
+            guard let chat = chat.map(EarlierMessages.ChatID.init) else { return nil }
+            let form = ScheduleForm(.new, host: host, box: tasks, store: store, session: session)
+            form.sent = { [weak self] in self?.given($0, chat) }
+            return form
+        }
+        // What is typed in the Tasks tab's field stays there.
+        let draft = EarlierMessages.ChatID(host: host, session: schedule.scheduleId)
+        weak var form: ScheduleForm?
+        let box = TaskBox(isOn: { [hubManager] in hubManager.checksTasks }, check: { [hubManager] in try await hubManager.checkTask($0, everyHours: $1) },
+            give: { [weak self] in try await self?.giveTask($0, hours: $1) }, changed: { form?.textChanged($0) })
+        box.text = messages.unsentText(in: draft, .schedule)
+        box.open("schedule/" + schedule.scheduleId)
+        let new = ScheduleForm(kind, schedule, host: host, box: box, store: store, session: session)
+        new.keep = { messages.keep($0, in: draft, .schedule) }
+        form = new
+        return new
+    }
+
+    /// The host has what the form asked for. Its note, when it has a text of its own, stands at the tasks' field.
+    @MainActor func finished(_ form: ScheduleForm) {
+        if form.box !== tasks, let note = form.box.note { tasks.say(note) }
+        schedules.finished(form)
+    }
+
+    @MainActor func actions(_ schedule: ScheduleInfo, _ host: String) -> ScheduleActions {
+        let panel = schedules
+        return ScheduleActions(isOn: panel.store.items(host) != nil, canStart: session?.target.atem_device_id == host,
+            open: { panel.show(schedule.scheduleId, host) }, change: { panel.change(schedule, host) },
+            startAgain: { panel.startAgain(schedule, host) }, hide: { panel.hide(schedule, host) })
+    }
+
+    /// A schedule's page, beside its agent's tasks. Without that agent, beside its host's page.
+    @MainActor func show(schedule id: String, host: String) {
+        let session = hubManager.schedules.schedule(id, host)?.agent.session?.sessionId
+        if let opened, opened.agentID == session, hubManager.hostID(clientID: opened.clientID) == host { tab = .tasks } else {
+            let client = hubManager.clientID(host: host)
+            select(client: client)
+            if let agent = hubManager.agentsByClientId[client]?.first(where: { $0.id == session }) { open(clientId: client, agent: agent, tab: .tasks) }
+            else { close() }
+        }
+        schedules.show(id, host)
     }
 
     @objc private func selectSession() {

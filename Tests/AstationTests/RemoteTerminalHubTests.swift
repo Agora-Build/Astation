@@ -220,11 +220,14 @@ final class RemoteTerminalHubTests: XCTestCase {
         let suite = "paused-tasks-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let notifications = ApprovalNotifications(defaults: defaults, platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
-        func task(_ id: String, n: UInt64 = 4) -> ActivityEntry {
-            ActivityEntry(seq: 1, id: id, kind: .task, from: "host:truck", host: "genie", status: .paused, n: n, createdAt: Date(timeIntervalSince1970: 1))
+        func task(_ id: String, n: UInt64 = 4, schedule: String? = nil) -> ActivityEntry {
+            ActivityEntry(seq: 1, id: id, kind: .task, from: "host:truck", host: "genie", status: .paused, n: n, createdAt: Date(timeIntervalSince1970: 1),
+                schedule: schedule)
         }
         func update(_ tasks: [ActivityEntry]) { notifications.pausedTasksChanged(tasks) { $0 } }
         let first = task("t1"), second = task("t2")
+        update([task("t0", schedule: "s1")])
+        XCTAssertNil(NSApplication.shared.windows.first { $0.identifier?.rawValue == "pausedTaskBanner" && $0.isVisible }, "a schedule's run has its own")
         update([first, second])
         let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.identifier?.rawValue == "pausedTaskBanner" && $0.isVisible })
         defer { panel.orderOut(nil) }

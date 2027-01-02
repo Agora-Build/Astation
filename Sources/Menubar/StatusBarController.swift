@@ -903,6 +903,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func openRecordingSettings() { showRecordingSettings() }
     @objc private func openSecuritySettings() { settingsWindowController.showSecurity(.thisMac) }
     @MainActor func showTask(_ task: ActivityEntry) { agentsWindowController.show(task) }
+    @MainActor func show(_ notice: ScheduleNotice) { agentsWindowController.show(notice) }
     @MainActor func showChat(_ entry: ApprovalInboxEntry) { agentsWindowController.show(entry) }
     @MainActor func showManagerRequests() { settingsWindowController.openManagerRequests() }
     func showRequests(_ page: AgentRequests.Page) { settingsWindowController.showRequests(page) }

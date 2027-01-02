@@ -649,12 +649,13 @@ final class ActivityListTests: XCTestCase {
             XCTAssertEqual(read.status, itemStatusRead(name: try XCTUnwrap(wire["status"] as? String)), name)
             XCTAssertEqual(read.reason?.text, wire["reason"] as? String, name)
             XCTAssertEqual(read.n, wire["n"] as? UInt64, name)
+            XCTAssertEqual(read.schedule, wire["schedule_id"] as? String, name)
             XCTAssertEqual(read.createdAt, Date(timeIntervalSince1970: 1_793_264_005), name)
             lines.append(read.line)
         }
         XCTAssertEqual(lines, ["Working", "Delivered · taken by 1 of 3 agents", "Sent", "Relayed · host-b is offline", "Consumed",
             "Delivered · agent working", "Paused · needs a decision", "Cancelled · by sender", "Completed", "Cancelled · expired",
-            "Delivered · queued behind a backup"])
+            "Delivered · queued behind a backup", "Working"])
 
         let offline = ActivityEntry(try activityEntryRead(entryJson: json(vector("entries", "a task this host sent, its target offline")["entry"]!)))
         XCTAssertEqual(offline.shownReason(name: name), "Wraith is offline")

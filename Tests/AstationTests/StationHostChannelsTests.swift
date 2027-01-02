@@ -1103,7 +1103,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         defer { controller.close() }
         controller.open(clientId: id, agent: agents[0], tab: .tasks)
         controller.tasks.text = "How does the login work?"
-        controller.sendTaskInChat()
+        controller.sendInChat(controller.tasks)
         XCTAssertEqual(controller.tab, .chat)
         XCTAssertEqual(f.hub.chatFiles.messages.map(\.text), ["How does the login work?"])
         XCTAssertEqual([controller.prompt, controller.tasks.text], ["", ""])
@@ -1111,7 +1111,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(store.unsentText(in: .init(target), .task), "")
 
         (controller.prompt, controller.tab, controller.tasks.text) = ("half a thought", .tasks, "And the logout?")
-        controller.sendTaskInChat()
+        controller.sendInChat(controller.tasks)
         XCTAssertEqual(controller.prompt, "half a thought\nAnd the logout?", "the owner sends what they were writing")
         XCTAssertEqual(f.hub.chatFiles.messages.count, 1)
     }
@@ -1180,7 +1180,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         }
         let page = HostedPage(AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
             groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
-            commands: f.hub.commands(clientID: own), opened: try XCTUnwrap(controller.opened)), width: 1000, height: 600)
+            commands: f.hub.commands(clientID: own), schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)), width: 1000, height: 600)
         defer { page.close() }
         func notice() -> String? { page.texts.first { $0.hasPrefix("Connection to") || $0.hasPrefix("Couldn’t reconnect") } }
         XCTAssertNil(notice())
@@ -1236,6 +1236,266 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(controller.selectedClientId, "relay-other")
     }
 
+    /// The agent's page with a made-up host's schedules.
+    private func schedules(_ made: ScheduleHost, on f: TerminalHubFixture, client: String) throws -> (AgentTerminalController, HostedPage) {
+        let controller = AgentTerminalController(hubManager: f.hub), store = f.hub.schedules
+        f.hub.earlierMessages.use(account: "owner")
+        store.items = { [host, weak f] in $0 == host && f?.hub.sessionStatusByClientId.values.contains { $0.phase == .ready } == true ? made.items : nil }
+        made.items.onSchedule = { [host] in store.take($0, from: host) }
+        controller.select(client: client)
+        controller.open(clientId: client, agent: try XCTUnwrap(f.hub.agentsByClientId[client]?.first), tab: .tasks)
+        return (controller, HostedPage(AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
+            commands: f.hub.commands(clientID: client), schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)), width: 1100, height: 900))
+    }
+
+    func testATaskIsRepeatedFromItsField() async throws {
+        let (f, _, _) = try hub(), made = ScheduleHost(), store = f.hub.schedules
+        _ = try welcomed(f)
+        let (controller, page) = try schedules(made, on: f, client: id)
+        defer { page.close(); controller.close() }
+        await page.wait { page.texts.contains("Send") }
+        XCTAssertFalse(page.texts.contains("Repeat…"), "this host has no schedules")
+        XCTAssertFalse(page.texts.contains("Schedules"))
+        await store.welcomed(host, made.items)
+        await page.wait { page.texts.contains("Repeat…") }
+
+        controller.tasks.text = "Run the tests."
+        controller.tasks.hours = 4
+        try page.press("Repeat…")
+        await page.wait { page.texts.contains("Repeat this task") }
+        let form = try XCTUnwrap(controller.schedules.form)
+        for text in ["Every 4 hours", "30 days", "Now", "4 hours", "180 runs over 30 days. You’re asked about renewing 3 days before the end.", "Start Schedule"] {
+            XCTAssertTrue(page.texts.contains(text), "\(text): \(page.texts)")
+        }
+        form.plan.interval = ScheduleText.day
+        await page.wait { page.texts.contains { $0.hasPrefix("30 runs over 30 days.") } }
+        XCTAssertTrue(page.texts.contains { $0.hasPrefix("30 runs over 30 days.") })
+
+        // Left and back again, it is as it was. Cancelled, its text stays in the field.
+        controller.tab = .chat
+        await page.wait { !page.texts.contains("Repeat this task") }
+        controller.tab = .tasks
+        await page.wait { page.texts.contains("Repeat this task") }
+        XCTAssertTrue(controller.schedules.form === form)
+        try page.press("Cancel")
+        await page.wait { !page.texts.contains("Repeat this task") }
+        XCTAssertEqual(controller.tasks.text, "Run the tests.")
+        try page.press("Repeat…")
+        await page.wait { page.texts.contains("Start Schedule") }
+
+        made.refusal = "busy"
+        try page.press("Start Schedule")
+        await page.wait { page.texts.contains("This host has 20 schedules. End one first.") }
+        XCTAssertEqual(page.texts.filter { $0 == "This host has 20 schedules. End one first." }.isEmpty, false)
+        XCTAssertEqual(controller.tasks.text, "Run the tests.", "nothing is lost")
+        made.refusal = nil
+        try page.press("Start Schedule")
+        await page.wait { !page.texts.contains("Repeat this task") }
+        guard case .schedulePut(let schedule, _, 0, "Run the tests.", 14_400_000, let timing, let session)? = made.sent.last else { return XCTFail("\(made.sent)") }
+        XCTAssertEqual(timing, ScheduleTiming(everyMs: 14_400_000, lengthMs: 2_592_000_000, firstAt: nil))
+        XCTAssertEqual(session, ScheduleSession(sessionId: ScheduleHost.session, processGen: ScheduleHost.process))
+        XCTAssertEqual([controller.tasks.text, controller.tasks.note], ["", "Sent without the check. The AI didn’t answer."])
+        XCTAssertEqual(f.hub.earlierMessages.unsentText(in: .init(try XCTUnwrap(controller.chat)), .task), "")
+        await page.wait { page.texts.contains("Schedules") }
+        // A card's button reads as its words.
+        for text in ["Schedules", "Tasks", "Run the tests.", "Every 4 hours"] { XCTAssertTrue(page.texts.contains { $0.contains(text) }, "\(text): \(page.texts)") }
+
+        // Its runs are on its page, not among the tasks.
+        f.hub.activity.hosts = [host]
+        for (id, schedule) in [("t1", nil), ("t2", schedule)] {
+            f.hub.activity.take(ActivityEntry(seq: 1, id: id, kind: .task, from: "host:truck", host: host, status: .working, n: 3, createdAt: Date(),
+                sessions: [ScheduleHost.session], schedule: schedule), from: host)
+        }
+        await page.wait { page.texts.contains("Tasks (1)") }
+        XCTAssertTrue(page.texts.contains("Tasks (1)"), "\(page.texts)")
+
+        try page.press("Pause")
+        await page.wait { page.texts.contains("Resume") }
+        XCTAssertTrue(page.texts.contains { $0.hasPrefix("Paused, Ends ") }, "\(page.texts)")
+        controller.schedules.show(schedule, host)
+        await page.wait { page.texts.contains("End Schedule") }
+        for text in ["Schedule", "None while paused", "Every 4 hours, 4 hours each", "0 done, 0 failed, 0 missed"] {
+            XCTAssertTrue(page.texts.contains(text), "\(text): \(page.texts)")
+        }
+        XCTAssertEqual(made.sent.last, .scheduleGet(id: schedule))
+    }
+
+    func testAScheduleStaysInSightWhileItsHostIsAway() async throws {
+        let (f, _, _) = try hub(), made = ScheduleHost([ScheduleHost.row()]), store = f.hub.schedules, schedule = ScheduleHost.made(1)
+        let text = String(repeating: "Run the tests. ", count: 20)
+        made.change(schedule, ["text": text])
+        try await f.start()
+        try f.selectHost(host)
+        try await f.authenticate()
+        let own = f.clientId
+        _ = try welcomed(f, XCTUnwrap(f.hub.sessionClient(for: own)))
+        let (controller, page) = try schedules(made, on: f, client: own)
+        defer { page.close(); controller.close() }
+        await store.welcomed(host, made.items)
+        await page.wait { page.texts.contains("Change…") }
+        controller.tasks.text = "Something else"
+        try page.press("Change…")
+        await page.wait { controller.schedules.form?.hasText == true }
+        let form = try XCTUnwrap(controller.schedules.form)
+        XCTAssertEqual(form.box.text, text, "all of it")
+        XCTAssertTrue(form.canStart)
+        form.box.text += "Twice."
+        form.plan.run = 4 * ScheduleText.hour
+        func follow() {
+            controller.follow(row: AtemClientListModel.selected(controller.selectedClientId, online: f.hub.supportedAtemClients, listed: [host], pinned: nil))
+        }
+
+        f.socket.fail()
+        await f.drain()
+        follow()
+        XCTAssertNil(store.items(host))
+        await page.wait { page.texts.contains { $0.hasPrefix("Connection to") } }
+        XCTAssertTrue(controller.schedules.form === form)
+        XCTAssertTrue(page.texts.contains("Change this schedule"))
+        XCTAssertTrue(page.texts.contains { $0.hasPrefix("Every 4 hours") }, "\(page.texts)")
+        try page.press("Save")
+        XCTAssertFalse(made.sent.contains { if case .schedulePut = $0 { true } else { false } }, "nothing goes out")
+        XCTAssertEqual(form.box.text, text + "Twice.")
+
+        // It comes back by another connection.
+        _ = try welcomed(f)
+        follow()
+        XCTAssertEqual(controller.selectedClientId, id)
+        XCTAssertTrue(controller.schedules.form === form)
+        await page.wait { page.texts.contains { $0.hasPrefix("Connection to") } == false }
+        f.hub.schedules.objectWillChange.send()
+        for _ in 0..<50 where store.schedule(schedule, host)?.rev == 1 {
+            try page.press("Save")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard case .schedulePut(schedule, _, 1, text + "Twice.", 14_400_000, nil, nil)? = made.sent.last else { return XCTFail("\(made.sent)") }
+        await page.wait { !page.texts.contains("Change this schedule") }
+        XCTAssertFalse(controller.schedules.isShown)
+        XCTAssertEqual(controller.tasks.text, "Something else", "the field has its own text")
+
+        // Another host's page has nothing of it.
+        controller.schedules.show(schedule, host)
+        XCTAssertTrue(controller.schedules.isShown)
+        controller.select(client: "relay-other")
+        XCTAssertFalse(controller.schedules.isShown)
+    }
+
+    func testAChangesTextWaitsUntilItIsSentOrDropped() async throws {
+        let (f, _, _) = try hub(), made = ScheduleHost([ScheduleHost.row()]), store = f.hub.schedules, schedule = ScheduleHost.made(1)
+        _ = try welcomed(f)
+        let (controller, page) = try schedules(made, on: f, client: id)
+        defer { page.close(); controller.close() }
+        await store.welcomed(host, made.items)
+        func change() async throws -> ScheduleForm {
+            controller.schedules.change(try XCTUnwrap(store.schedule(schedule, host)), host)
+            let form = try XCTUnwrap(controller.schedules.form)
+            await form.read()
+            return form
+        }
+        func draft() -> String { f.hub.earlierMessages.unsentText(in: .init(host: host, session: schedule), .schedule) }
+        var form = try await change()
+        XCTAssertEqual([form.box.text, draft()], ["Run the tests.", ""])
+        form.box.text = "Run all tests."
+        XCTAssertEqual(draft(), "Run all tests.")
+        controller.close()
+        controller.open(clientId: id, agent: try XCTUnwrap(f.hub.agentsByClientId[id]?.first), tab: .tasks)
+        XCTAssertFalse(controller.schedules.isShown)
+        form = try await change()
+        XCTAssertEqual(form.box.text, "Run all tests.")
+
+        // Changed on another device meanwhile. What is typed stays.
+        made.change(schedule, ["rev": 2, "text": "Run some tests."], tells: false)
+        var isDone = await form.start(anyway: true)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual([form.box.failure, form.box.text, form.whole], ["This schedule has changed. Look at it again.", "Run all tests.", "Run some tests."])
+        isDone = await form.start(anyway: true)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(draft(), "")
+        XCTAssertEqual(store.schedule(schedule, host)?.text, "Run all tests.")
+        controller.finished(form)
+        XCTAssertFalse(controller.schedules.isShown)
+
+        // Dropped.
+        form = try await change()
+        form.box.text = "No"
+        controller.schedules.cancel()
+        XCTAssertEqual(draft(), "")
+
+        // An ended one starts again as a new one.
+        made.change(schedule, ["state": "ended", "next_at": NSNull()])
+        controller.schedules.startAgain(try XCTUnwrap(store.schedule(schedule, host)), host)
+        form = try XCTUnwrap(controller.schedules.form)
+        await form.read()
+        XCTAssertEqual([form.title, form.button, form.box.text], ["Repeat this task", "Start Schedule", "Run all tests."])
+        isDone = await form.start(anyway: true)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(store.all(host).map(\.stage), [.ended, .active])
+    }
+
+    func testANoticeOpensTheSchedulesPage() async throws {
+        let (f, _, _) = try hub(), none: [String: Any] = ["provider": "claude", "cwd_label": "Vox"], store = f.hub.schedules
+        let made = ScheduleHost([ScheduleHost.row(), ScheduleHost.row(ScheduleHost.made(2), ["agent": none, "asks_renewal": true])])
+        _ = try welcomed(f)
+        let controller = AgentTerminalController(hubManager: f.hub), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        defer { controller.close() }
+        store.items = { _ in made.items }
+        await store.welcomed(host, made.items)
+        XCTAssertEqual(store.notices.map(\.schedule), [ScheduleHost.made(2)])
+        func page() -> String? { if case .schedule(let id)? = controller.schedules.pages.last { id } else { nil } }
+
+        controller.show(schedule: ScheduleHost.made(1), host: host)
+        XCTAssertEqual([controller.opened?.agentID, controller.tab.rawValue, page()], [agents[0].id, "Tasks", ScheduleHost.made(1)])
+        controller.tasks.text = "half a task"
+        controller.tab = .chat
+        controller.show(schedule: ScheduleHost.made(1), host: host)
+        XCTAssertEqual([controller.tab.rawValue, controller.tasks.text, page()], ["Tasks", "half a task", ScheduleHost.made(1)], "the page was open")
+        // Its agent isn't there: beside the host's page.
+        controller.show(schedule: ScheduleHost.made(2), host: host)
+        XCTAssertNil(controller.opened)
+        XCTAssertEqual([controller.selectedClientId, page()], [id, ScheduleHost.made(2)])
+        XCTAssertEqual(store.notices, [], "the owner looks at it")
+
+        // One thing at a time stands there.
+        controller.talk.willOpen()
+        XCTAssertFalse(controller.schedules.isShown)
+        controller.show(schedule: ScheduleHost.made(2), host: host)
+        controller.selectedGroup = "group"
+        XCTAssertFalse(controller.schedules.isShown)
+    }
+
+    func testAHostsPageNamesTheSchedulesWithoutAnAgent() async throws {
+        let (f, _, _) = try hub(), none: [String: Any] = ["provider": "claude", "cwd_label": "Vox"], store = f.hub.schedules
+        let made = ScheduleHost([ScheduleHost.row(), ScheduleHost.row(ScheduleHost.made(2), ["agent": none, "text": "Look for new issues.",
+            "waits": ["due_at": ScheduleHost.ms(2027, 1, 7, 9), "reason": "no agent running"] as [String: Any]])])
+        _ = try welcomed(f)
+        let controller = AgentTerminalController(hubManager: f.hub)
+        controller.select(client: id)
+        store.items = { _ in made.items }
+        made.items.onSchedule = { [host] in store.take($0, from: host) }
+        await store.welcomed(host, made.items)
+        let page = HostedPage(AgentListPanel(hubManager: f.hub, activity: f.hub.activity, groups: f.hub.accountGroups, schedules: controller.schedules,
+            clientId: id, onOpenAgent: { _, _, _ in }).modifier(BesideSchedules(hub: f.hub, terminal: controller, panel: controller.schedules)), width: 900, height: 900)
+        defer { page.close() }
+        await page.wait { page.texts.contains("1 schedule waits for its agent") }
+        try page.press("1 schedule waits for its agent")
+        await page.wait { page.texts.contains("End Schedule") }
+        for text in ["Look for new issues.", "No agent is running"] { XCTAssertTrue(page.texts.contains(text), "\(text): \(page.texts)") }
+        controller.schedules.closeAll()
+
+        made.change(ScheduleHost.made(3), ["agent": none, "text": "Look for updates."])
+        await page.wait { page.texts.contains("2 schedules wait for their agents") }
+        try page.press("2 schedules wait for their agents")
+        func lists(_ text: String) -> Bool { page.texts.contains { $0.contains(text) } }
+        await page.wait { lists("Look for updates.") }
+        XCTAssertTrue(lists("Look for updates."))
+        controller.schedules.show(ScheduleHost.made(3), host)
+        await page.wait { page.texts.contains("End Schedule") }
+        try page.press("Close")
+        await page.wait { !page.texts.contains("End Schedule") }
+        XCTAssertTrue(lists("Look for updates."), "back at the list")
+    }
+
     func testAMessageTheHostGivesBackWaitsForItsOwnChat() async throws {
         let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
         let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
@@ -1279,7 +1539,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         defer { controller.close() }
         let hosting = NSHostingView(rootView: AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
             groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
-            commands: f.hub.commands(clientID: id), opened: try XCTUnwrap(controller.opened)))
+            commands: f.hub.commands(clientID: id), schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = hosting; window.orderBack(nil)
         defer { window.close() }

@@ -54,7 +54,7 @@ final class CommandsPageTests: XCTestCase {
         let commands = hub.commands(clientID: fixture.clientId)
         XCTAssertTrue(commands === hub.commands(clientID: fixture.clientId))
         let page = try await show(AgentPageView(hub: hub, terminal: controller, inbox: hub.approvalInbox, activity: hub.activity, groups: hub.accountGroups,
-            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, opened: try XCTUnwrap(controller.opened)))
+            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)))
         func check(_ tabs: [String], _ why: String = "", line: UInt = #line) async throws {
             try await settle()
             let picker = try XCTUnwrap(descendants(page).compactMap { $0 as? NSSegmentedControl }.first)
@@ -234,7 +234,7 @@ final class CommandsPageTests: XCTestCase {
         controller.open(clientId: fixture.clientId, agent: try agent())
         defer { controller.close() }
         let page = HostedPage(AgentPageView(hub: hub, terminal: controller, inbox: hub.approvalInbox, activity: hub.activity, groups: hub.accountGroups,
-            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, opened: try XCTUnwrap(controller.opened)), height: 600)
+            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)), height: 600)
         defer { page.close() }
         let host = hub.hostName(clientID: fixture.clientId, device: nil), line = "Shell command on \(host), run by Claude"
         func check(_ typed: String, says: Bool, isFixedWidth: Bool, file: StaticString = #filePath, at place: UInt = #line) async throws {
@@ -301,7 +301,7 @@ final class CommandsPageTests: XCTestCase {
         controller.open(clientId: fixture.clientId, agent: try agent())
         defer { controller.close() }
         let page = try await show(AgentPageView(hub: hub, terminal: controller, inbox: hub.approvalInbox, activity: hub.activity, groups: hub.accountGroups,
-            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, opened: try XCTUnwrap(controller.opened)))
+            help: controller.help, recall: controller.recall, talk: controller.talk, commands: commands, schedules: controller.schedules, opened: try XCTUnwrap(controller.opened)))
         commands.connected(link, runtime: "r", offered: true, manages: true)
         commands.receive(.commands(re: nil, on: true))
         controller.prompt = "Why?"

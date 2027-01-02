@@ -71,6 +71,8 @@ struct ActivityEntry: Equatable {
     var group: String? = nil
     /// The agents the item reached on its target host.
     var sessions: [String] = []
+    /// The schedule it is a run of.
+    var schedule: String? = nil
 
     /// The row an entry belongs to: its item on its target.
     var row: String { "\(id) \(host ?? "astation")" }
@@ -144,7 +146,7 @@ extension ActivityEntry {
         if case .host(let id, let reached) = entry.to { (host, sessions) = (id, reached) }
         self.init(seq: entry.seq, id: entry.id, kind: entry.kind, from: entry.from.sender, host: host, status: entry.status,
             reason: entry.reason, n: entry.n, createdAt: Date(timeIntervalSince1970: TimeInterval(entry.createdAt) / 1000),
-            group: entry.groupId, sessions: sessions)
+            group: entry.groupId, sessions: sessions, schedule: entry.scheduleId)
     }
 }
 

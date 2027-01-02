@@ -62,6 +62,11 @@ class AgentsWindowController: NSWindowController {
         else { terminal?.close() }
     }
 
+    @MainActor func show(_ notice: ScheduleNotice) {
+        showAndFocus()
+        terminal?.show(schedule: notice.schedule, host: notice.host)
+    }
+
     /// A question or a plan, at its card in the agent's chat.
     @MainActor func show(_ entry: ApprovalInboxEntry) {
         showAndFocus()

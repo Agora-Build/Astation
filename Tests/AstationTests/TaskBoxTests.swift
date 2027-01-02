@@ -9,6 +9,7 @@ final class TaskBoxTests: XCTestCase {
     private final class Host {
         var isOn = true
         var checked: [String] = [], given: [String] = [], kept: [String] = []
+        var every: Int?
         var found: Result<RemoteTaskCheck, Error> = .success(.init(.pass))
         var refusal: Error?
         let checking = HeldSave(), sending = HeldSave()
@@ -21,6 +22,7 @@ final class TaskBoxTests: XCTestCase {
         let host = Host()
         let box = TaskBox(isOn: { host.isOn }, check: {
             host.checked.append($0)
+            host.every = $1
             if host.holdsCheck { await host.checking.hold() }
             return try host.found.get()
         }, give: {
@@ -212,6 +214,43 @@ final class TaskBoxTests: XCTestCase {
         box.text = "Tidy up"
         await box.send()
         XCTAssertEqual(host.given, ["Tidy up 24"])
+    }
+
+    /// The form has the same text, and shows what comes of its own button.
+    func testAScheduleGoesFromTheForm() async {
+        let (box, host) = make(), once = RemoteTaskCheck(.once, question: "What should each run do?", texts: ["Look for new ones."])
+        var started: [String] = []
+        func start(anyway: Bool = false) async -> Bool { await box.start(every: 4, isChecked: anyway) { started.append($0) } }
+        host.found = .success(once)
+        box.text = "Merge the pull request"
+        var isDone = await start()
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(box.found, once)
+        XCTAssertEqual([host.every, box.isInForm ? 1 : 0], [4, 1])
+        box.leaveForm()
+        XCTAssertNil(box.found, "the field has no part in it")
+        XCTAssertEqual(box.text, "Merge the pull request")
+
+        isDone = await start()
+        box.use("Look for new ones.")
+        XCTAssertEqual([box.formFocus, box.focus], [1, 0], "the form's box takes the keyboard")
+        // What is meant again and again was not checked as one task.
+        host.found = .success(.init(.pass))
+        await box.send()
+        XCTAssertEqual(host.checked.count, 3)
+        XCTAssertEqual([host.every, box.isInForm ? 1 : 0], [nil, 0])
+
+        host.found = .success(once)
+        box.text = "Merge the pull request"
+        isDone = await start()
+        isDone = await box.sendOnce(hours: 4)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual([host.given.last, box.text], ["Merge the pull request 4", ""])
+        XCTAssertEqual(started, [])
+        box.text = "Merge the pull request"
+        isDone = await start(anyway: true)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual([started, [box.text]], [["Merge the pull request"], [""]])
     }
 
     func testWhatTheFieldShows() async throws {

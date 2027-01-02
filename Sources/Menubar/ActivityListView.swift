@@ -234,8 +234,12 @@ struct MessageStatusBar: View {
         }
     }
 
-    private var color: Color {
-        switch tone {
+    private var color: Color { tone.color }
+}
+
+extension ActivityEntry.Tone {
+    var color: Color {
+        switch self {
         case .plain: return .accentColor
         case .waiting: return .orange
         case .bad: return .red
