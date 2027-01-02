@@ -125,8 +125,10 @@ owner mismatch and expiry. A caller must still require the appropriate
 state/operation and current host-verified R9 authority before dispatch.
 
 An unsigned `{cursor}` nudge is only a coalesced request to poll. It must
-never set a cursor, owner, policy, readiness or trusted log head. The POST nudge route wakes the background worker. Startup reconciles from zero;
-normal polling is once per minute. Full pages and conflicts drain promptly,
+never set a cursor, owner, policy, readiness or trusted log head. The POST nudge route wakes the background worker. Startup reconciles from zero.
+The stored policy stays in use until that read has reached the feed's end and
+then changes in one commit, because the other replicas admit hosts on it.
+Normal polling is once per minute. Full pages and conflicts drain promptly,
 with an atomic Postgres claim limiting the whole replica fleet to one feed
 request per second. Only the exact authenticated `cursor_ahead` response clears
 the cursor through a durable denial fence; an unrelated 409 does not. After a

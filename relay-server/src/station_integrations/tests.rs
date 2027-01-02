@@ -536,6 +536,177 @@ async fn postgres_background_poll_nudge_restart_and_closed_readiness() {
     db.cleanup().await;
 }
 
+/// One Station replica on the shared Postgres and Redis, as `main` starts it.
+struct Replica {
+    runtime: Arc<StationIntegrations>,
+    pool: sqlx::PgPool,
+    cluster: crate::cluster::redis::RedisCluster,
+    url: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Replica {
+    async fn start(db: &crate::test_database::TestDatabase, portal: &crate::integration_portal::tests::Fixture,
+        shared: &AppState) -> Self {
+        use crate::cluster::redis::{connect_cluster, test_support::test_url};
+        let pool = db.reconnect(5).await;
+        let store = RecoveryStore::postgres(pool.clone());
+        store.configure_delegated(&portal.binding.station_origin, 1).await.unwrap();
+        let cluster = connect_cluster(&test_url(), shared.identity.clone(), Duration::from_secs(10)).await.unwrap();
+        let app = AppState { recovery: store, relay: cluster.relay.clone(), ..shared.clone() };
+        let runtime = StationIntegrations::new(app.clone(), portal.binding.clone(),
+            ServiceKeyVault::new(&[42; 32], "operator-test").unwrap(), portal.replica_key()).unwrap();
+        let (url, server) = crate::relay::tests::spawn_relay(app).await;
+        Self { runtime, pool, cluster, url, server }
+    }
+}
+
+/// A rolling update up to the start of the new replica: the host's replica has stopped and the
+/// host has proved its route on the other one.
+struct RollingUpdate {
+    db: crate::test_database::TestDatabase,
+    f: Fixture,
+    portal: crate::integration_portal::tests::Fixture,
+    other: Replica,
+    new: Replica,
+    host: crate::relay::tests::TestSocket,
+    _mac: crate::relay::tests::TestSocket,
+}
+
+impl RollingUpdate {
+    /// `end`: the cursor of the newest change at Portal.
+    async fn at(end: u64) -> Self {
+        use crate::relay::tests::{connect_atem, verified_astation, TestKey};
+        use crate::remote_api::host_route_tests::prove;
+        crate::cluster::redis::test_support::flush().await;
+        let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 5).await;
+        let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+        let mut portal = crate::integration_portal::tests::Fixture::new().await;
+        portal.binding.station_origin = "https://station-dev.agora.build".into();
+        {
+            let mut pages = portal.shared.pages.lock().await;
+            for from in (0..end).step_by(500).chain([end]) {
+                let to = end.min(from + 500);
+                let changes: Vec<_> = (from + 1..=to).map(|id| json!({"id":id,"kind":"noop"})).collect();
+                pages.insert(from, json!({"changes":changes,"cursor":to}));
+            }
+            pages.get_mut(&0).unwrap()["integrations"] = json!([]);
+        }
+        *portal.shared.checkpoint.lock().await = Some(json!({"changes":[],"cursor":end,"checkpoint":{
+            "at":"2026-11-24T10:00:00.000Z","integrations":[],"pendingReleases":[],
+            "accounts":{"complete":true,"disabled":[]},
+            "bindings":[{"account":OWNER,"accountId":f.log.account_id(),"genesisHash":f.log.genesis_hash().to_hex(),
+                "bindingId":"bind-1","version":1,"bindingState":"bound"}]}}));
+
+        let shared = crate::tests::test_state();
+        let old = Replica::start(&db, &portal, &shared).await;
+        let other = Replica::start(&db, &portal, &shared).await;
+        f.publish(&old.runtime.app.recovery).await;
+        // The replicas have read the whole feed and this minute's checkpoint.
+        while old.runtime.portal.poll(&old.runtime.policies, false).await.unwrap() {}
+        old.runtime.policies.claim_poll(&portal.binding).await.unwrap();
+        old.runtime.collect_portal_checkpoint_if_due().await;
+        assert_eq!(old.runtime.portal.poll(&old.runtime.policies, false).await, Ok(false));
+
+        let _mac = verified_astation(&other.url, "phone", &TestKey::generate(), "registered").await;
+        let mut host = connect_atem(&old.url, "phone", "host-a").await;
+        prove(&mut host, &f.keys, &f.host_key, &f.log, "host-a").await;
+        old.cluster.relay.drain(Duration::from_secs(5)).await;
+        old.server.abort();
+        let mut host = connect_atem(&other.url, "phone", "host-a").await;
+        prove(&mut host, &f.keys, &f.host_key, &f.log, "host-a").await;
+        let new = Replica::start(&db, &portal, &shared).await;
+        Self { db, f, portal, other, new, host, _mac }
+    }
+
+    async fn revision(&self) -> u64 {
+        self.other.runtime.policies.load(&self.portal.binding).await.unwrap().revision
+    }
+
+    async fn end(self, worker: tokio::task::JoinHandle<()>) {
+        worker.abort();
+        let _ = worker.await;
+        for replica in [self.other, self.new] {
+            replica.server.abort();
+            replica.pool.close().await;
+        }
+        self.db.cleanup().await;
+    }
+}
+
+// A feed of one page, one that takes three pages to read from zero, and one whose last page is full.
+const FEEDS: [u64; 3] = [47, 1200, 1000];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated Postgres and Redis"]
+async fn postgres_delegated_a_replica_that_starts_leaves_the_others_hosts_connected() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let _redis = crate::cluster::redis::test_support::REDIS_LOCK.lock().await;
+    for end in FEEDS {
+        let mut update = RollingUpdate::at(end).await;
+        let (before, asked) = (update.revision().await, update.portal.shared.cursors.lock().await.len());
+        let worker = tokio::spawn(update.new.runtime.clone().run());
+        // The host works on while the new replica reads the feed from zero, and a second after.
+        let mut left = 20;
+        while left > 0 {
+            crate::relay::tests::send_json(&mut update.host,
+                json!({"type":"statusUpdate","data":{"status":"idle","data":{}}})).await;
+            match tokio::time::timeout(Duration::from_millis(50), update.host.next()).await {
+                Err(_) | Ok(Some(Ok(Message::Text(_) | Message::Ping(_)))) => {}
+                Ok(closed) => panic!("the start of a replica closed a host's link (feed of {end}): {closed:?}"),
+            }
+            left -= i32::from(update.revision().await > before);
+        }
+        let asked = update.portal.shared.cursors.lock().await[asked..].to_vec();
+        assert!(asked.starts_with(&(0..end).step_by(500).collect::<Vec<_>>()), "{asked:?}");
+        update.end(worker).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated Postgres and Redis"]
+async fn postgres_delegated_a_replica_that_starts_admits_a_host_at_its_first_proof() {
+    use crate::relay::tests::{connect_atem, next_client_json};
+    let _redis = crate::cluster::redis::test_support::REDIS_LOCK.lock().await;
+    for end in FEEDS {
+        let update = RollingUpdate::at(end).await;
+        let before = update.revision().await;
+        let worker = tokio::spawn(update.new.runtime.clone().run());
+        while update.revision().await == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut host = connect_atem(&update.new.url, "phone", "host-a").await;
+        crate::remote_api::host_route_tests::prove(
+            &mut host, &update.f.keys, &update.f.host_key, &update.f.log, "host-a").await;
+        assert_eq!(next_client_json(&mut host).await["op"], "heads");
+        update.end(worker).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated Postgres and Redis"]
+async fn postgres_delegated_a_replica_that_starts_reads_from_zero_again_after_a_conflict() {
+    let _redis = crate::cluster::redis::test_support::REDIS_LOCK.lock().await;
+    let update = RollingUpdate::at(1200).await;
+    let cursors = &update.portal.shared.cursors;
+    let asked = cursors.lock().await.len();
+    let worker = tokio::spawn(update.new.runtime.clone().run());
+    while cursors.lock().await.len() == asked {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let other = &update.other.runtime;
+    assert_eq!(other.portal.poll(&other.policies, false).await, Ok(false));
+    let before = update.revision().await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while update.revision().await == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(cursors.lock().await[asked..], [0, 1200, 500, 1000, 0, 500, 1000]);
+    update.end(worker).await;
+}
+
 pub(super) async fn signed_action(runtime: &StationIntegrations, f: &Fixture, action: atem_client::membership::Action) {
     let log = runtime.recovery_log(&f.log.genesis_hash().to_hex(), OWNER).await.unwrap();
     let body = log.draft("phone", chrono::Utc::now().timestamp_millis() as u64, &action);

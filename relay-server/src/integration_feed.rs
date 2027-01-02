@@ -299,14 +299,32 @@ pub(crate) struct FeedPage {
     pub changes: Vec<Change>,
     pub cursor: u64,
     pub integrations: Option<Vec<InitialIntegration>>,
+    /// Where the last of several pages began.
+    #[serde(skip)]
+    last_from: Option<u64>,
 }
 
 impl FeedPage {
+    /// Add the page that Portal answered at this one's cursor.
+    pub(crate) fn append(&mut self, next: Self) -> Result<(), ()> {
+        if next.integrations.is_some() || next.cursor < self.cursor
+            || self.changes.last().is_some_and(|change| change.id > self.cursor)
+            || next.changes.first().is_some_and(|change| change.id <= self.cursor)
+        {
+            return Err(());
+        }
+        self.last_from = Some(self.cursor);
+        self.changes.extend(next.changes);
+        self.cursor = next.cursor;
+        Ok(())
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, ()> {
         let value = atem_client::canonical::StrictValue::parse(
             bytes, crate::integration_checkpoint::MAX_CHECKPOINT_BYTES,
         ).map_err(|_| ())?;
-        serde_json::from_value(value.value().clone()).map_err(|_| ())
+        let page: Self = serde_json::from_value(value.value().clone()).map_err(|_| ())?;
+        (page.changes.len() <= PAGE_LIMIT).then_some(page).ok_or(())
     }
 }
 
@@ -374,7 +392,6 @@ impl PolicyCheckpoint {
             || requested_cursor > MAX_SAFE_INTEGER
             || page.cursor > MAX_SAFE_INTEGER
             || (requested_cursor != 0 && requested_cursor != self.cursor)
-            || page.changes.len() > PAGE_LIMIT
             || (requested_cursor == 0) != page.integrations.is_some()
             || page.cursor < requested_cursor
         {
@@ -485,10 +502,12 @@ impl PolicyCheckpoint {
             return Err(());
         }
         // A reset or malformed availability change needs another exact checkpoint.
+        // A read from zero that ends before the stored cursor is a reset too.
         // Ordinary integration polling can still advance independently.
-        if self.denied || (requested_cursor == 0 && self.cursor != 0) ||
+        let last_from = page.last_from.unwrap_or(requested_cursor);
+        if self.denied || page.cursor < self.cursor ||
             next.availability.as_mut().is_some_and(|state|
-                state.advance(requested_cursor, page.cursor, &page.changes).is_err()) {
+                state.advance(requested_cursor, last_from, page.cursor, &page.changes).is_err()) {
             next.availability = None;
         }
         next.cursor = page.cursor;
@@ -1324,11 +1343,53 @@ mod tests {
         });
         let to = 10 + PAGE_LIMIT as u64;
         assert!(may_have_another_page(10, to));
-        availability.advance(10, to, &[]).unwrap();
+        availability.advance(10, 10, to, &[]).unwrap();
         assert!(!availability.enabled_at(to, OWNER));
         assert!(!may_have_another_page(to, to));
-        availability.advance(to, to, &[]).unwrap();
+        availability.advance(to, to, to, &[]).unwrap();
         assert!(availability.enabled_at(to, OWNER));
+    }
+
+    #[test]
+    fn a_read_from_zero_keeps_the_account_view_unless_it_ends_before_the_stored_cursor() {
+        let part = |from: u64, to: u64| -> FeedPage {
+            let changes: Vec<_> = (from + 1..=to).map(|id| json!({"id":id,"kind":"noop"})).collect();
+            let mut part = json!({"changes":changes,"cursor":to});
+            if from == 0 { part["integrations"] = json!([]); }
+            serde_json::from_value(part).unwrap()
+        };
+        let mut saved = PolicyCheckpoint::empty(binding()).unwrap();
+        saved.cursor = 1495;
+        saved.denied = false;
+        saved.availability = Some(Availability::from_checkpoint(1495, &crate::integration_checkpoint::Accounts {
+            complete: true, disabled: vec![],
+        }));
+
+        let mut read = part(0, 500);
+        assert!(read.append(part(499, 1000)).is_err());
+        read.append(part(500, 1000)).unwrap();
+        read.append(part(1000, 1500)).unwrap();
+        let mut last = part(1500, 1510);
+        last.changes[4] = serde_json::from_value(json!({"id":1505,"kind":"account_disabled","account":OWNER,
+            "integrationId":null,"state":null,"reason":"agora_build"})).unwrap();
+        read.append(last).unwrap();
+        let next = saved.apply(0, read, 100).unwrap();
+        assert_eq!(next.cursor, 1510);
+        assert_eq!(next.route_account_disabled(Some(OWNER)), Some(true));
+        assert_eq!(next.route_account_disabled(None), Some(false));
+
+        let mut restored = part(0, 500);
+        restored.append(part(500, 900)).unwrap();
+        let next = saved.apply(0, restored, 100).unwrap();
+        assert_eq!((next.cursor, next.route_account_disabled(None)), (900, None));
+
+        // The view can be ahead of the stored cursor. It goes too when the feed ends before it.
+        saved.cursor = 1000;
+        let mut restored = part(0, 500);
+        restored.append(part(500, 1000)).unwrap();
+        restored.append(part(1000, 1200)).unwrap();
+        let next = saved.apply(0, restored, 100).unwrap();
+        assert_eq!((next.cursor, next.availability.is_some()), (1200, false));
     }
 
     #[test]

@@ -202,7 +202,12 @@ impl StationIntegrations {
                     self.after_poll(!full).await;
                 }
             }
-            reconcile = matches!(result, Err(PortalError::CursorAhead));
+            reconcile = match result {
+                Err(PortalError::CursorAhead) => true,
+                // Another replica committed meanwhile; the read from zero is still to be done.
+                Err(PortalError::Conflict) => reconcile,
+                _ => false,
+            };
             let immediate = matches!(
                 result,
                 Ok(true) | Err(PortalError::CursorAhead | PortalError::Conflict)

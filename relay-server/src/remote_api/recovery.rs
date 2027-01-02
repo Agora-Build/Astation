@@ -819,6 +819,9 @@ impl RecoveryStore {
         let root: Root = serde_json::from_value(state).ok()?;
         let log = valid(&root)?;
         let service = Self::route_service(&mut tx, policy.as_ref(), &principal, &root.account, genesis, room).await.ok()?;
+        if service == RouteService::Unavailable {
+            tracing::info!("The stored Agora.Build policy can't confirm a live host route now: code={}", crate::relay::mask_code(room));
+        }
         // No state changes: dropping the read transaction releases its locks.
         Some(action(&root, &log, service).await)
     }
