@@ -8,6 +8,7 @@ final class RemoteSchedulesTests: XCTestCase {
     private let host = RemoteWorkHost(account: "acct-test-1", device: "host-a", trust: 1)
     private var sent: [RemoteAgentOperation] = []
     private var ids = 0
+    private var time: UInt64 = 0
     private var changed: [ScheduleInfo] = []
     private let session = ScheduleSession(sessionId: "ses-aaaaaaaaaaaa", processGen: "c26b7a8f-9e0d-4c1b-9a2f-4e3d2c1b0a9f")
     private let daily = ScheduleTiming(everyMs: 86_400_000, lengthMs: 30 * 86_400_000, firstAt: nil)
@@ -19,7 +20,7 @@ final class RemoteSchedulesTests: XCTestCase {
     private static func made(_ n: Int) -> String { String(format: "11111111-0000-4000-8000-%012d", n) }
 
     private func items() -> RemoteHostItems {
-        let items = RemoteHostItems(host: host, makeID: { self.ids += 1; return Self.made(self.ids) }) { operation in
+        let items = RemoteHostItems(host: host, clock: { self.time }, makeID: { self.ids += 1; return Self.made(self.ids) }) { operation in
             self.sent.append(operation)
             return Self.request(self.sent.count)
         }
@@ -79,6 +80,23 @@ final class RemoteSchedulesTests: XCTestCase {
         XCTAssertEqual(list.rows.map(\.done), [3, 2])
         list.drop(rows[0].scheduleId)
         XCTAssertEqual(list.rows.map(\.scheduleId), ["1f3e4d5c-6b7a-4f8e-ad9c-1b0a9f8e7d6c"])
+    }
+
+    func testTheListIsAskedForAgainWithoutAnAnswer() async throws {
+        let items = items(), list = Task { try await items.schedules() }
+        for asked in 1...3 {
+            while sent.count < asked { await Task.yield() }
+            if asked < 3 { time += 15_000; items.tick() }
+        }
+        XCTAssertTrue(items.receive(try answer(["kind": "schedules", "schedules": [schedule()]])))
+        let rows = try await list.value
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(sent, Array(repeating: .scheduleList, count: 3))
+
+        // Not over a channel that closed.
+        do { _ = try await exchange(items, { nil }) { try await items.schedules() }; XCTFail("no answer") }
+        catch { XCTAssertEqual(error as? RemoteHostReadError, .disconnected) }
+        XCTAssertEqual(sent.count, 4)
     }
 
     func testOneIsReadWithItsWholeTextAndItsRuns() async throws {
