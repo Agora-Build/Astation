@@ -1200,6 +1200,13 @@ final class StationHostSessionRoutingTests: XCTestCase {
         controller.send()
         XCTAssertEqual(controller.prompt, "half a thought!", "nothing goes out")
         controller.prompt.removeLast()
+        // The task's field stays too, also when it is empty.
+        controller.tasks.text = ""
+        controller.tab = .tasks
+        await page.wait { page.texts.contains("Task deadline") }
+        XCTAssertTrue(page.texts.contains("Task deadline"))
+        controller.tasks.text = "Tidy up"
+        controller.tab = .chat
 
         // It is back.
         f.generation = UUID().uuidString
