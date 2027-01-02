@@ -127,9 +127,11 @@ final class PhoneAgentWorkspace {
   private var items: RemoteHostItems?
   /// Outlives this channel: what the phone sent shows for the app's whole run.
   private let tasks: RemoteAgentTasks
-  /// Outlives this channel too: files go on over the next one.
+  /// Outlives this channel too.
+  private let schedules: PhoneSchedules
+  /// And so do the files, which go on over the next one.
   private let files: ChatFileSender
-  /// And so do the host's shell commands.
+  /// And the host's shell commands.
   private let commands: AtemSessionCommands
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
@@ -167,8 +169,8 @@ final class PhoneAgentWorkspace {
     }, save: { if !PhoneLock.isLocked() { try store.write(JSONEncoder().encode($0)) } })
   }
 
-  init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, files: ChatFileSender,
-       commands: AtemSessionCommands, membership: @escaping () throws -> MembershipLog,
+  init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, schedules: PhoneSchedules,
+       files: ChatFileSender, commands: AtemSessionCommands, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
@@ -177,6 +179,7 @@ final class PhoneAgentWorkspace {
     self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
     self.tasks = tasks
+    self.schedules = schedules
     self.files = files
     self.commands = commands
     self.membership = membership
@@ -304,11 +307,16 @@ final class PhoneAgentWorkspace {
       }
       items.onChanged = { [weak self] entry in
         guard let self else { return }
-        tasks.take(entry)
+        // A schedule's runs are inside it, not among the agent's tasks.
+        if entry.scheduleId == nil { tasks.take(entry) }
         activityChanged?(entry)
         changed()
       }
       items.onReadAll = { [weak self] in self?.tasks.readAll() }
+      items.onSchedule = { [weak self] schedule in
+        self?.schedules.take(schedule)
+        self?.changed()
+      }
       self.items = items
       notice = "Loading agents..."
       do { try startSessionClientIfReady() }
@@ -411,6 +419,12 @@ final class PhoneAgentWorkspace {
     refreshProfiles()
     // A hint may have come while no channel was open.
     if readsTasks { items?.readAll() } else { tasks.unfinished.forEach(queryTask) }
+    if takesSchedules, let items {
+      Task { [weak self] in
+        await self?.schedules.read(over: items)
+        self?.changed()
+      }
+    }
     channelReady?()
     timer = Task { [weak self] in
       while !Task.isCancelled {
@@ -518,6 +532,23 @@ final class PhoneAgentWorkspace {
     tasks.sent(task, words: text)
     changed()
     return ["taskId": task.id]
+  }
+
+  private var takesSchedules: Bool {
+    welcome?.features.contains("host.schedules") == true && welcome?.permissions.contains("control") == true
+  }
+
+  /// The host repeats tasks, and this phone may say so now.
+  var canSchedule: Bool { online && takesSchedules }
+
+  /// Flutter's `schedule`, `saveSchedule` and `actOnSchedule`.
+  func schedule(_ method: String, _ args: [String: Any]) async throws -> [String: Any] {
+    guard canSchedule, let items, matches(try membership()) else { throw RemoteHostReadError.unavailable }
+    defer { changed() }
+    return try await schedules.answer(method, args, over: items) { target in
+      let agent = try checkedTarget(target)
+      return ScheduleSession(sessionId: agent.session_id, processGen: agent.process_gen)
+    }
   }
 
   /// Delete: this phone stops showing a task that is over.
@@ -791,7 +822,8 @@ final class PhoneAgentWorkspace {
     let target = AtemSessionTarget(account_id: host.account_id, atem_device_id: host.atem_device_id, host_trust_gen: host.host_trust_gen,
       session_id: session, process_gen: input["processGeneration"] as? String ?? "")
     return .init(target: target, client: online ? sessionClient : nil, sender: files, host: name,
-      hasTask: tasks.presentation(session: session, device: deviceID).contains { $0["status"] as? String == "working" })
+      hasTask: tasks.presentation(session: session, device: deviceID).contains { $0["status"] as? String == "working" }
+        || schedules.works(in: session))
   }
 
   private func canSend(to target: AtemSessionTarget) throws -> Bool {

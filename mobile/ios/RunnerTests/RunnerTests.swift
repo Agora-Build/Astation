@@ -14,8 +14,8 @@ private let genie = RemoteWorkHost(account: "account", device: "genie", trust: 3
 @MainActor
 private func workspace(_ sender: ChatFileSender = ChatFileSender(),
   openLink: @escaping PhoneAgentWorkspace.OpenLink = { _, _, _ in throw CocoaError(.featureUnsupported) }) -> PhoneAgentWorkspace {
-  PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), files: sender,
-    commands: AtemSessionCommands { _, _ in throw CancellationError() }, membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
+  PhoneAgentWorkspace(owner: "runner-tests", host: genie, deviceID: "phone", tasks: RemoteAgentTasks(host: genie), schedules: PhoneSchedules(),
+    files: sender, commands: AtemSessionCommands { _, _ in throw CancellationError() }, membership: { throw CocoaError(.featureUnsupported) }, openJournal: { _, _ in throw CocoaError(.featureUnsupported) },
     openLaunchStore: { throw CocoaError(.featureUnsupported) }, openLink: openLink,
     current: { true }, changed: {})
 }
@@ -138,6 +138,107 @@ final class BusyHostTests: XCTestCase {
     XCTAssertTrue(refused.failed)
     try await settle()
     XCTAssertEqual(tries.count, 2)
+  }
+}
+
+/// What Flutter asks of a host's schedules, with the values as its channel brings them.
+@MainActor
+final class PhoneSchedulesTests: XCTestCase {
+  private let session = ScheduleSession(sessionId: "ses-aaaaaaaaaaaa", processGen: "c26b7a8f-9e0d-4c1b-9a2f-4e3d2c1b0a9f")
+  private let id = "9f3e4d5c-6b7a-4f8e-ad9c-1b0a9f8e7d6c"
+  private let phone = PhoneSchedules()
+  private var sent: [RemoteAgentOperation] = []
+  private lazy var items = RemoteHostItems(host: genie) { [unowned self] operation in
+    sent.append(operation)
+    return Self.request(sent.count)
+  }
+
+  private static func request(_ n: Int) -> String { String(format: "00000000-0000-4000-8000-%012d", n) }
+
+  private func schedule(_ id: String, _ fields: [String: Any] = [:]) -> [String: Any] {
+    ["schedule_id": id, "rev": 1, "sender": "member:phone", "agent": ["provider": "claude", "cwd_label": "Vox",
+      "session": ["session_id": session.sessionId, "process_gen": session.processGen]], "text": "Run the tests.",
+     "every_ms": 14_400_000, "length_ms": 2_592_000_000, "run_ms": 3_600_000, "starts_at": 1_793_264_400_000, "ends_at": 1_795_856_400_000,
+     "state": "active", "asks_renewal": false, "may_renew": false, "next_at": 1_793_278_800_000, "done": 0, "failed": 0, "missed": 0,
+     "failures": 0].merging(fields) { $1 }
+  }
+
+  /// Asks as Flutter does. The host answers with `result`, or refuses.
+  private func ask(_ method: String, _ args: [String: Any], result: (RemoteAgentOperation) -> [String: Any]?, refusal: String = "") async throws -> [String: Any] {
+    let codec = FlutterStandardMessageCodec.sharedInstance(), before = sent.count
+    let given = try XCTUnwrap(codec.decode(codec.encode(args)) as? [String: Any])
+    let answer = Task { try await phone.answer(method, given, over: items) { target in
+      XCTAssertEqual(target["session"] as? String, session.sessionId)
+      return session
+    } }
+    while sent.count == before { await Task.yield() }
+    if let result = result(try XCTUnwrap(sent.last)) {
+      let data: [String: Any] = ["v": 1, "op": "host_work_result", "id": "33333333-3333-4333-8333-333333333333", "re": Self.request(sent.count),
+        "host": ["account_id": "account", "atem_device_id": "genie", "host_trust_gen": 3] as [String: Any], "channel_id": "channel",
+        "attachment_gen": "44444444-4444-4444-8444-444444444444", "result": result]
+      let json = try JSONSerialization.data(withJSONObject: ["type": "session", "data": data])
+      XCTAssertTrue(items.receive(.family(family: "session", op: "host_work_result", json: String(decoding: json, as: UTF8.self))))
+    } else {
+      items.receive(.error(code: refusal, re: Self.request(sent.count), detail: nil, json: "{}"))
+    }
+    return try await answer.value
+  }
+
+  func testFlutterMakesReadsAndDecidesOnASchedule() async throws {
+    let target: [String: Any] = ["session": session.sessionId, "processGeneration": session.processGen]
+    let made = try await ask("saveSchedule", ["target": target, "text": "Run the tests.", "run": 3_600_000,
+      "timing": ["every": 14_400_000, "length": 2_592_000_000, "firstAt": nil] as [String: Any?]]) { operation in
+      guard case .schedulePut(let id, _, 0, "Run the tests.", 3_600_000, let timing, self.session) = operation else { return nil }
+      XCTAssertEqual(timing, ScheduleTiming(everyMs: 14_400_000, lengthMs: 2_592_000_000, firstAt: nil))
+      return ["kind": "schedule", "schedule": self.schedule(id)]
+    }
+    let id = try XCTUnwrap(made["id"] as? String)
+    XCTAssertEqual(phone.rows.map { $0["id"] as? String }, [id])
+
+    let run: [String: Any] = ["task_id": "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a", "due_at": 1_793_264_400_000, "status": "working", "at": 1_793_264_500_000]
+    let read = try await ask("schedule", ["id": id]) { operation in
+      XCTAssertEqual(operation, .scheduleGet(id: id))
+      return ["kind": "schedule", "schedule": self.schedule(id, ["last": run]), "text": "Run the tests.", "runs": [run]]
+    }
+    XCTAssertEqual(read["text"] as? String, "Run the tests.")
+    XCTAssertEqual((read["runs"] as? [[String: Any]])?.map { $0["status"] as? String }, ["working"])
+    XCTAssertEqual((read["schedule"] as? [String: Any])?["id"] as? String, id)
+    XCTAssertTrue(phone.works(in: session.sessionId))
+    XCTAssertFalse(phone.works(in: "ses-bbbbbbbbbbbb"))
+    // As the channel takes it: a value it doesn't know would end the app there.
+    XCTAssertNotNil(FlutterStandardMessageCodec.sharedInstance().encode(read))
+
+    _ = try await ask("saveSchedule", ["id": id, "rev": 1, "text": "New words", "run": 3_600_000]) { operation in
+      guard case .schedulePut(id, _, 1, "New words", 3_600_000, nil, nil) = operation else { return nil }
+      return ["kind": "schedule", "schedule": self.schedule(id, ["rev": 2, "text": "New words"])]
+    }
+    _ = try await ask("actOnSchedule", ["id": id, "rev": 2, "act": "let_end"]) { operation in
+      guard case .scheduleAct(id, _, 2, .letEnd) = operation else { return nil }
+      return ["kind": "schedule", "schedule": self.schedule(id, ["rev": 3, "text": "New words"])]
+    }
+    XCTAssertEqual(phone.rows.map { $0["rev"] as? UInt64 }, [3])
+  }
+
+  func testOnlyAScheduleTheHostDoesntKnowGoes() async throws {
+    phone.take(try scheduleRead(scheduleJson: String(decoding: JSONSerialization.data(withJSONObject: schedule(id)), as: UTF8.self)))
+    for (code, left) in [("stale_target", 1), ("forbidden", 0)] {
+      do {
+        _ = try await ask("actOnSchedule", ["id": id, "rev": 1, "act": "pause"], result: { _ in nil }, refusal: code)
+        XCTFail("refused")
+      } catch { XCTAssertEqual(error as? RemoteHostReadError, .refused(code)) }
+      XCTAssertEqual(phone.rows.count, left)
+    }
+  }
+
+  func testAnUnreadableRequestSendsNothing() async {
+    for (method, args) in [("actOnSchedule", ["id": id, "rev": 1, "act": "stop"]), ("saveSchedule", ["text": "Run", "run": 1]),
+      ("saveSchedule", ["id": id, "text": "Run", "run": 1])] as [(String, [String: Any])] {
+      do {
+        _ = try await phone.answer(method, args, over: items) { _ in session }
+        XCTFail("sent")
+      } catch { XCTAssertEqual(error as? RemoteHostReadError, .unavailable) }
+    }
+    XCTAssertEqual(sent, [])
   }
 }
 
@@ -1069,6 +1170,7 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertEqual(codec.decode(codec.encode(found.row)) as? NSDictionary,
       ["verdict": "result", "question": "A report, or a fix?", "texts": ["Tell me why."]])
     XCTAssertEqual(RemoteTaskCheck(.pass).row as NSDictionary, ["verdict": "pass", "question": "", "texts": [String]()])
+    XCTAssertEqual(RemoteTaskCheck(.once).row["verdict"] as? String, "once")
   }
 
   func testFlutterGetsWhatACommandPrinted() {

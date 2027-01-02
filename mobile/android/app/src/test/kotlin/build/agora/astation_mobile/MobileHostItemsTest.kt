@@ -61,7 +61,7 @@ class MobileHostItemsTest {
         val to = row.getJSONObject("to")
         val sessions = to.optJSONArray("sessions")?.let { ids -> (0 until ids.length()).map(ids::getString) }.orEmpty()
         return ActivityEntry(row.getLong("seq").toULong(), row.getString("id"), kind(row), text(row, "group_id"),
-            ActivityFrom(from.getString("sender"), text(from, "session")),
+            text(row, "schedule_id"), ActivityFrom(from.getString("sender"), text(from, "session")),
             if (to.has("astation")) ActivityTo.Astation else ActivityTo.Host(to.getString("host_id"), sessions),
             status(row), reason(row), row.getLong("n").toULong(), row.getLong("created_at").toULong(),
             row.getLong("changed_at").toULong())
@@ -93,6 +93,7 @@ class MobileHostItemsTest {
             is Request.Enqueue -> data.put("op", "work_enqueue").put("task", request.task)
             is Request.Read -> data.put("op", "message_query").put("message_id", request.message)
             is Request.Publish -> data.put("op", "message_publish").put("message", request.message)
+            else -> throw IllegalArgumentException("$request")
         }
         val message = JSONObject().put("type", "session").put("data", data)
         sealed += message
@@ -185,15 +186,23 @@ class MobileHostItemsTest {
         assertEquals("expired", row("a task this host sent, expired before any receipt")["reason"])
     }
 
+    @Test fun aSchedulesRunIsInsideIt() {
+        val run = entry(named("entries", "a run of a schedule").getJSONObject("entry"))
+        assertEquals("66666666-6666-4666-8666-666666666666", items().presentation(run)["schedule"])
+        val tasks = tasks()
+        tasks.take(run)
+        assertEquals("not among the agent's tasks", emptyList<Any>(), rows(items(tasks)))
+    }
+
     /** What the Dart side's `ActivityEntry.fromJson` takes. */
     @Test fun everyEntryOfTheVectorsIsOneTheDartSideReads() {
         val rows = list(root.getJSONArray("entries"))
-        assertEquals(11, rows.size)
+        assertEquals(12, rows.size)
         for (row in rows) {
             val map = items().presentation(entry(row.getJSONObject("entry")))
             val name = row.getString("name")
             assertTrue(name, setOf("id", "kind", "from", "status", "n", "createdAt").all { it in map })
-            assertTrue(name, (map.keys - setOf("id", "kind", "from", "status", "n", "createdAt", "host", "group", "reason")).isEmpty())
+            assertTrue(name, (map.keys - setOf("id", "kind", "from", "status", "n", "createdAt", "host", "group", "reason", "schedule")).isEmpty())
             assertTrue(name, map.filterKeys { it != "n" && it != "createdAt" }.values.all { it is String && it.isNotEmpty() })
             assertTrue(name, map["kind"] in setOf("message", "task") && map["status"] in statuses)
             assertTrue(name, (map["n"] as Long) >= 0 && map["createdAt"] is Long)

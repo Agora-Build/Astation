@@ -18,15 +18,21 @@ import uniffi.atem_client_ffi.ItemResult
 import uniffi.atem_client_ffi.ItemResultMessage
 import uniffi.atem_client_ffi.ItemStatus
 import uniffi.atem_client_ffi.Outgoing
+import uniffi.atem_client_ffi.ScheduleAct
+import uniffi.atem_client_ffi.ScheduleDetail
+import uniffi.atem_client_ffi.ScheduleInfo
+import uniffi.atem_client_ffi.ScheduleSession
+import uniffi.atem_client_ffi.ScheduleTiming
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.activityChangedRead
 import uniffi.atem_client_ffi.itemResultRead
 import uniffi.atem_client_ffi.itemStatusInfo
+import uniffi.atem_client_ffi.scheduleChangedRead
 
 /**
  * A host channel's messages and tasks (Atem's messages-and-tasks contract): a page of its activity list (section 12),
- * the owner's decisions on an item (sections 9 and 10), [tasks], sent from here and kept current, and what its agents
- * need from a person ([MobileAgentNeeds]). The connection checks the answers.
+ * the owner's decisions on an item (sections 9 and 10), [tasks], sent from here and kept current, its [schedules]
+ * (section 16), and what its agents need from a person ([MobileAgentNeeds]). The connection checks the answers.
  */
 internal class MobileHostItems(
     /** Seals one request for the host's ready channel. */
@@ -45,6 +51,9 @@ internal class MobileHostItems(
     private val makeId: () -> String = { UUID.randomUUID().toString() },
     /** Kept across the host's channels, as [tasks]. */
     private val agentNeeds: MobileAgentNeeds = MobileAgentNeeds(now),
+    /** Kept across the host's channels, as [tasks]. */
+    private val schedules: MobileHostSchedules = MobileHostSchedules(),
+    private val readSchedule: (String) -> ScheduleInfo = { scheduleChangedRead(it).schedule },
 ) {
     sealed interface Request {
         /** `activity_list {group_id?, after}` */
@@ -63,6 +72,15 @@ internal class MobileHostItems(
         data class Read(val message: String) : Request
         /** `message_publish {message}` */
         data class Publish(val message: JSONObject) : Request
+        /** `schedule_list` */
+        data object Schedules : Request
+        /** `schedule_get {schedule_id}` */
+        data class Schedule(val id: String) : Request
+        /** `schedule_put`, for a new one (`rev` 0, with its `session`) or a change */
+        data class PutSchedule(val id: String, val request: String, val rev: Long, val text: String, val run: Long,
+            val timing: ScheduleTiming?, val session: ScheduleSession?) : Request
+        /** `schedule_act {schedule_id, request_id, rev, act}` */
+        data class ActSchedule(val id: String, val request: String, val rev: Long, val act: ScheduleAct) : Request
     }
 
 
@@ -116,6 +134,49 @@ internal class MobileHostItems(
         tasks.take(item)
         changed()
         return id
+    }
+
+    /** Reads the host's schedules. It sends each change after that. */
+    suspend fun readSchedules() = attempt {
+        schedules.read((exchange(Request.Schedules) as? ItemResult.Schedules ?: throw HostWorkRefused("changed")).schedules)
+        changed()
+    }
+
+    /** One with its whole text and its last runs, newest first. */
+    suspend fun schedule(id: String): Pair<ScheduleInfo, ScheduleDetail> {
+        val (schedule, detail) = scheduled(id, Request.Schedule(id))
+        return schedule to (detail ?: throw HostWorkRefused("changed"))
+    }
+
+    /** Sends a new schedule, a change or a decision. Returns the schedule as it is then. */
+    suspend fun send(change: MobileHostSchedules.Change): ScheduleInfo {
+        val names = schedules.names(change, makeId)
+        val (id, request) = names
+        val schedule = try {
+            scheduled(id, when (change) {
+                is MobileHostSchedules.Change.Add -> Request.PutSchedule(id, request, 0, change.text, change.run, change.timing, change.session)
+                is MobileHostSchedules.Change.Edit -> Request.PutSchedule(id, request, change.rev, change.text, change.run, change.timing, null)
+                is MobileHostSchedules.Change.Act -> Request.ActSchedule(id, request, change.rev, change.act)
+            }).schedule
+        } catch (error: Exception) {
+            // A refusal is an answer.
+            if ((error as? HostWorkRefused)?.reason in setOf(null, "disconnected", "changed")) schedules.unanswered[change] = names
+            else schedules.unanswered -= change
+            throw error
+        }
+        schedules.unanswered -= change
+        return schedule
+    }
+
+    private suspend fun scheduled(id: String, request: Request): ItemResult.Schedule {
+        val answer = try { exchange(request) } catch (refused: HostWorkRefused) {
+            if (refused.reason == "forbidden") { schedules.drop(id); changed() }
+            throw refused
+        }
+        if (answer !is ItemResult.Schedule || answer.schedule.scheduleId != id) throw HostWorkRefused("changed")
+        schedules.take(answer.schedule)
+        changed()
+        return answer
     }
 
     /** What the agents need from a person, oldest first. */
@@ -230,6 +291,12 @@ internal class MobileHostItems(
         return true
     }
 
+    /** A `schedule_changed`. */
+    fun receiveSchedule(json: String): Boolean {
+        schedules.take(try { readSchedule(json) } catch (_: Exception) { return false })
+        return true
+    }
+
     fun refused(re: String?, code: String) {
         pending[re]?.completeExceptionally(HostWorkRefused(code))
     }
@@ -247,7 +314,8 @@ internal class MobileHostItems(
     fun presentation(page: ActivityPage): Map<String, Any> =
         mapOf("entries" to page.entries.map(::presentation), "next" to page.next.toLong(), "more" to page.more)
 
-    /** `host` is absent for the people in Astation, `group` for an item with none; `createdAt` is in milliseconds. */
+    /** `host` is absent for the people in Astation, `group` for an item with none, `schedule` for all but a schedule's
+     * runs; `createdAt` is in milliseconds. */
     fun presentation(entry: ActivityEntry): Map<String, Any> {
         val row = mutableMapOf<String, Any>("id" to entry.id,
             "kind" to when (entry.kind) { ItemKind.MESSAGE -> "message"; ItemKind.TASK -> "task" },
@@ -256,6 +324,7 @@ internal class MobileHostItems(
         (entry.to as? ActivityTo.Host)?.let { row["host"] = it.hostId }
         entry.groupId?.let { row["group"] = it }
         entry.reason?.let { row["reason"] = it.text }
+        entry.scheduleId?.let { row["schedule"] = it }
         return row
     }
 
@@ -275,6 +344,11 @@ internal class MobileHostItems(
             is Request.Publish -> UUID.randomUUID().toString().let { id ->
                 Outgoing(id, client.sendJson(info.messagePublish(id, request.message), time))
             }
+            Request.Schedules -> client.sendScheduleList(time)
+            is Request.Schedule -> client.sendScheduleGet(request.id, time)
+            is Request.PutSchedule -> client.sendSchedulePut(request.id, request.request, request.rev.toULong(), request.text,
+                request.run.toULong(), request.timing, request.session, time)
+            is Request.ActSchedule -> client.sendScheduleAct(request.id, request.request, request.rev.toULong(), request.act, time)
         }
 
         /** Atem's limit on a task's text, in bytes. */

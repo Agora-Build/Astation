@@ -44,7 +44,8 @@ internal class MobileHostTasks(private val host: String, private val loadHidden:
 
     /** Of two states of one task the newer stays, as `ActivityEntry.replaces` in Dart. */
     fun take(entry: ActivityEntry) {
-        if (entry.kind != ItemKind.TASK || (entry.to as? ActivityTo.Host)?.hostId != host) return
+        // A schedule's runs are inside it.
+        if (entry.kind != ItemKind.TASK || entry.scheduleId != null || (entry.to as? ActivityTo.Host)?.hostId != host) return
         val listed = entries[entry.id]
         if (listed == null || entry.n > listed.n || entry.n == listed.n && entry.status > listed.status) entries[entry.id] = entry
     }
@@ -57,7 +58,7 @@ internal class MobileHostTasks(private val host: String, private val loadHidden:
     /** The host took this device's task: Sent, until the host's own entry comes. */
     fun sent(id: String, session: String, words: String, at: Long) {
         sent[id] = Sent(session, words)
-        take(ActivityEntry(0uL, id, ItemKind.TASK, null, ActivityFrom("member:$device", null),
+        take(ActivityEntry(0uL, id, ItemKind.TASK, null, null, ActivityFrom("member:$device", null),
             ActivityTo.Host(host, listOf(session)), ItemStatus.SENT, null, 0uL, at.toULong(), at.toULong()))
     }
 

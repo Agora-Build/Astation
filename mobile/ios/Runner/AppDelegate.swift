@@ -108,6 +108,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var agentJournal: (scope: String, journal: AtemSessionJournal)?
   /// Each host's tasks since the app started, for this context.
   private var agentTasks: [RemoteWorkHost: RemoteAgentTasks] = [:]
+  /// And each host's schedules.
+  private var hostSchedules: [RemoteWorkHost: PhoneSchedules] = [:]
   /// The chats' messages with files, on their way over whichever connection a host has. One for each context.
   private lazy var fileSender = newFileSender()
   private let filePicker = PhoneChatFilePicker()
@@ -374,6 +376,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               row["pairedOn"] = signer == localDeviceID ? "this phone" : stationDevices[signer]?.name
             }
             row["machineProof"] = membership.host(hostId: host.atem_device_id)?.machine?.kind
+            row["schedules"] = hostSchedules[host]?.rows
+            row["schedulesRead"] = hostSchedules[host]?.isRead == true
+            row["canSchedule"] = session?.canSchedule == true
             if let live = session {
               if live.online {
                 row["attachment"] = live.welcome?.attachmentGen
@@ -506,6 +511,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       custody?.reset()
       contextID = UUID().uuidString
       agentTasks = [:]
+      hostSchedules = [:]
       dropFiles(Array(pickedFiles.keys))
       fileSender.clear()
       fileSender = newFileSender()
@@ -1809,8 +1815,10 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
         let tasks = agentTasks[host] ?? RemoteAgentTasks(host: host)
         agentTasks[host] = tasks
-        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks, files: fileSender,
-          commands: commands.host(host.atem_device_id), membership: applicant.localMembership,
+        let schedules = hostSchedules[host] ?? PhoneSchedules()
+        hostSchedules[host] = schedules
+        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks, schedules: schedules,
+          files: fileSender, commands: commands.host(host.atem_device_id), membership: applicant.localMembership,
           openJournal: { [weak self] log, device in
             guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
             return try sharedJournal(log, device)
@@ -2013,7 +2021,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: nil, details: nil)); return
       }
       Task {
-        do { reply(try await login.checkTask(task, language: language).row) } catch {
+        do { reply(try await login.checkTask(task, language: language, everyHours: args["everyHours"] as? Int).row) } catch {
           reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
         }
       }
@@ -2222,6 +2230,18 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard let id = args["id"] as? String, let request = args["request"] as? String else { failed(.unavailable); return }
         agents.sendWorkRequest(request, id: id) { answer in
           if case .failure(let error) = answer { failed(error) } else { reply(nil) }
+        }
+      }
+    case "schedule", "saveSchedule", "actOnSchedule":
+      guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
+            let agents = connection(args["host"]), agents.owner == owner,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
+      }
+      Task {
+        do { reply(try await agents.schedule(call.method, args)) } catch {
+          let failure = RemoteHostItems.scheduleFailure(error as? RemoteHostReadError ?? .unavailable)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
     case "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver":

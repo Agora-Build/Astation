@@ -111,6 +111,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val agentJobs = mutableMapOf<String, Job>()
     /** Each host's tasks in this run, by its ID and trust generation. */
     private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
+    /** Each host's schedules in this run, by the same. */
+    private val hostSchedules = mutableMapOf<Pair<String, Long>, MobileHostSchedules>()
     /** What each host's agents need from a person, by the same. */
     private val hostNeeds = mutableMapOf<Pair<String, Long>, MobileAgentNeeds>()
     /** The repos the hosts named in this run. */
@@ -335,6 +337,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
                     "attachment" to workspace?.attachment, "activityChanges" to (workspace?.activityChanges ?: 0),
                     "load" to workspace?.takeIf { it.online }?.load?.presentation,
+                    "schedules" to hostSchedules[id to trust]?.presentation().orEmpty(),
+                    "schedulesRead" to (hostSchedules[id to trust]?.isRead == true), "canSchedule" to (workspace?.canSchedule == true),
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
@@ -412,6 +416,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             disconnectAgents()
             commands.forget()
             hostTasks.clear()
+            hostSchedules.clear()
             hostNeeds.clear()
             fileSender.clear()
             dropFiles(pickedFiles.keys.toList())
@@ -918,13 +923,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val owner = active?.subject
                 val task = call.argument<String>("task")
                 val language = call.argument<String>("language")
+                val everyHours = call.argument<Int>("everyHours")
                 val context = contextId
                 if (call.argument<String>("context") != context || active == null || owner == null || task == null || language == null) {
                     result.error("context_changed", null, null); return
                 }
                 accountScope.launch {
                     try {
-                        result.success(active.checkTask(owner, task, language) { account === active && contextId == context })
+                        result.success(active.checkTask(owner, task, language, everyHours) { account === active && contextId == context })
                     } catch (error: Exception) {
                         result.error(MobileMessageAI.code(error), null, null)
                     }
@@ -1054,6 +1060,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("owner_declined", "The request wasn’t confirmed.", null)
                 } catch (error: Exception) {
                     val (code, message) = MobileHostItems.failure(error)
+                    result.error(code, message, null)
+                }
+            }
+            "schedule", "saveSchedule", "actOnSchedule" -> accountScope.launch {
+                val host = call.argument<String>("host").orEmpty()
+                try {
+                    val workspace = requireNotNull(agentWorkspaces[host])
+                    require(call.argument<String>("context") == contextId && foreground && isKept(workspace) &&
+                        workspace.owner == account?.subject && call.argument<String>("account") == workspace.owner &&
+                        workspace.head == deviceListHead && hostDirectory[host] == workspace.trust)
+                    result.success(when (call.method) {
+                        "schedule" -> workspace.schedule(requireNotNull(call.argument<String>("id")))
+                        "saveSchedule" -> workspace.saveSchedule(call.arguments as Map<*, *>)
+                        else -> workspace.actOnSchedule(requireNotNull(call.argument<String>("id")),
+                            requireNotNull(call.argument<Number>("rev")).toLong(), requireNotNull(call.argument<String>("act")))
+                    })
+                } catch (error: Exception) {
+                    val (code, message) = MobileHostSchedules.failure(error)
                     result.error(code, message, null)
                 }
             }
@@ -1982,6 +2006,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun tasks(owner: String, host: String, trust: Long) =
         hostTasks.getOrPut(host to trust) { MobileHostTasks(this, owner, host) }
 
+    private fun schedules(host: String, trust: Long) = hostSchedules.getOrPut(host to trust) { MobileHostSchedules() }
+
     private fun needs(host: String, trust: Long) = hostNeeds.getOrPut(host to trust) { MobileAgentNeeds() }
 
     private fun connectAgents(context: String, host: String, trust: Long): MobileAgentWorkspace {
@@ -2000,8 +2026,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = isKept(workspace) && contextId == context && account === active && active.subject == owner &&
             agentsInUse && !isFinishing && !isDestroyed && (discussion.isRunning || !deviceLocked)
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), hostRepos,
-            commands.host(host), fileSender, fileRows, ::current, object : MobileAgentWorkspace.Listener {
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), schedules(host, trust), needs(host, trust),
+            hostRepos, commands.host(host), fileSender, fileRows, ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
             override fun creds(event: MobileCustody.ChannelEvent) {
                 accountScope.launch { custody.agentEvent(host, workspace, event) }

@@ -12,9 +12,12 @@ internal object MobileMessageAI {
     fun read(reply: JSONObject): String =
         (reply.opt("text") as? String)?.takeIf(String::isNotEmpty) ?: throw MobileLoginFailure("invalid_response")
 
-    /** What the AI says about [task] before it is sent, as Flutter reads it. It goes unchecked without an answer in time. */
-    suspend fun checkTask(task: String, language: String, send: suspend (ask: JSONObject, timeout: Int) -> JSONObject): Map<String, Any> {
-        val reply = send(JSONObject().put("action", "check").put("message", task).put("language", language), 10_000)
+    /** What the AI says about [task] before it is sent, as Flutter reads it. It goes unchecked without an answer in time.
+     * [everyHours] is how often a repeated one runs. */
+    suspend fun checkTask(task: String, language: String, everyHours: Int?,
+        send: suspend (ask: JSONObject, timeout: Int) -> JSONObject): Map<String, Any> {
+        val reply = send(JSONObject().put("action", "check").put("message", task).put("language", language)
+            .putOpt("every_hours", everyHours), 10_000)
         val texts = reply.optJSONArray("texts")
         return mapOf(
             "verdict" to ((reply.opt("verdict") as? String) ?: throw MobileLoginFailure("invalid_response")),
