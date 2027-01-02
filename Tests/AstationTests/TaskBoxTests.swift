@@ -166,6 +166,29 @@ final class TaskBoxTests: XCTestCase {
         XCTAssertEqual([host.given, [box.text]], [["Tidy up 1"], ["For the other one"]])
     }
 
+    /// The page reads the saved text again. It isn't sent twice.
+    func testATaskOnItsWayIsNotSentAgainAfterAnotherPage() async {
+        for refusal in [nil, ActivityFailure.notSent] as [Error?] {
+            let (box, host) = make()
+            box.text = "Tidy up"
+            (host.holdsTask, host.refusal) = (true, refusal)
+            let sending = Task { await box.send() }
+            await wait { host.sending.isWaiting }
+            box.text = ""
+            box.open("truck/two")
+            XCTAssertEqual(box.step, .writing)
+            box.text = ""
+            box.open("truck/one")
+            box.text = "Tidy up"
+            XCTAssertEqual(box.step, .sending)
+            XCTAssertFalse(box.canSend)
+            host.sending.release()
+            await sending.value
+            XCTAssertEqual(box.step, .writing)
+            XCTAssertEqual([box.text, box.failure], refusal == nil ? ["", nil] : ["Tidy up", refusal?.localizedDescription])
+        }
+    }
+
     func testAFailedOneStaysInTheField() async {
         let (box, host) = make()
         host.refusal = ActivityFailure.notSent
