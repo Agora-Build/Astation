@@ -30,8 +30,11 @@ import 'questions.dart';
 import 'read_aloud.dart';
 import 'reveal.dart';
 import 'rewrite_box.dart';
+import 'schedule_card.dart';
+import 'schedule_form.dart';
 import 'talk.dart';
 import 'task_check_card.dart';
+import 'task_parts.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
@@ -248,12 +251,14 @@ class _ConversationPaneState extends State<ConversationPane> {
       approvals.map((request) => request.id),
       isLoading: conversation?.loading == true,
     );
+    final schedules = controller.schedulesOf(agent.target);
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =
         conversation != null &&
         (conversation.canSendTask ||
             conversation.taskNotice != null ||
-            conversation.tasks.isNotEmpty);
+            conversation.tasks.isNotEmpty ||
+            schedules.isNotEmpty);
     final tabs = [
       ChatTab.chat,
       if (tasksOffered) ChatTab.tasks,
@@ -465,11 +470,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                             children: [
                               Expanded(
                                 child:
-                                    found != null && conversation!.tasks.isEmpty
+                                    found != null &&
+                                        conversation!.tasks.isEmpty &&
+                                        schedules.isEmpty
                                     ? const SizedBox.shrink()
                                     : _TaskThread(
                                         controller: controller,
                                         conversation: conversation!,
+                                        schedules: schedules,
                                         onAsk: _askTask,
                                       ),
                               ),
@@ -648,6 +656,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                         controller: controller,
                         target: agent.target,
                         conversation: conversation!,
+                        onRepeat:
+                            checking || !controller.canSendTask(agent.target)
+                            ? null
+                            : () => repeatTask(
+                                context,
+                                controller,
+                                agent.target,
+                                onSendInChat: () =>
+                                    _sendInChat(controller, agent.target),
+                              ),
                       ),
                     // Ready needs no label and Working has its own bubble.
                     if (!agent.connected ||
@@ -1549,16 +1567,18 @@ class _Tabs extends StatelessWidget {
   }
 }
 
-/// A task's deadline, above the composer in Tasks.
+/// A task's deadline and Repeat, above the composer in Tasks.
 class _TaskOptions extends StatelessWidget {
   const _TaskOptions({
     required this.controller,
     required this.target,
     required this.conversation,
+    required this.onRepeat,
   });
   final WorkspaceController controller;
   final AgentTarget target;
   final Conversation conversation;
+  final VoidCallback? onRepeat;
 
   @override
   Widget build(BuildContext context) {
@@ -1607,6 +1627,17 @@ class _TaskOptions extends StatelessWidget {
               '${_hours(deadline)} deadline',
             ),
           ),
+          if (controller.canRepeat(target))
+            InkWell(
+              key: const ValueKey('task-repeat'),
+              borderRadius: BorderRadius.circular(16),
+              onTap: onRepeat,
+              child: const _MenuChip(
+                Icons.repeat_rounded,
+                'Repeat',
+                opens: false,
+              ),
+            ),
         ],
       ),
     );
@@ -1616,13 +1647,16 @@ class _TaskOptions extends StatelessWidget {
 String _hours(Duration value) => '${value.inHours} h';
 
 class _MenuChip extends StatelessWidget {
-  const _MenuChip(this.icon, this.label);
+  const _MenuChip(this.icon, this.label, {this.opens = true});
   final IconData icon;
   final String label;
+
+  /// It opens a menu under it.
+  final bool opens;
   @override
   Widget build(BuildContext context) => Container(
     constraints: const BoxConstraints(maxWidth: 220),
-    padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+    padding: EdgeInsets.fromLTRB(10, 6, opens ? 6 : 12, 6),
     decoration: BoxDecoration(
       color: AppColors.surface,
       border: Border.all(color: AppColors.line),
@@ -1641,21 +1675,29 @@ class _MenuChip extends StatelessWidget {
             style: const TextStyle(fontSize: 12.5, color: AppColors.deep),
           ),
         ),
-        const Icon(Icons.expand_more_rounded, size: 17, color: AppColors.deep),
+        if (opens)
+          const Icon(
+            Icons.expand_more_rounded,
+            size: 17,
+            color: AppColors.deep,
+          ),
       ],
     ),
   );
 }
 
-/// The agent's tasks, oldest first, so a new one lands by the composer.
+/// The agent's tasks, oldest first, so a new one lands by the composer, and
+/// between them its schedules.
 class _TaskThread extends StatelessWidget {
   const _TaskThread({
     required this.controller,
     required this.conversation,
+    required this.schedules,
     required this.onAsk,
   });
   final WorkspaceController controller;
   final Conversation conversation;
+  final List<Schedule> schedules;
 
   /// Runs a request of a task's buttons and shows why it failed.
   final ValueChanged<Future<void> Function()> onAsk;
@@ -1663,7 +1705,7 @@ class _TaskThread extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tasks = conversation.tasks;
-    if (tasks.isEmpty) {
+    if (tasks.isEmpty && schedules.isEmpty) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: 36),
@@ -1715,6 +1757,13 @@ class _TaskThread extends StatelessWidget {
             reason: task.entry.shownReason(hosts),
             onAsk: onAsk,
           ),
+        for (final schedule in schedules)
+          ScheduleCard(
+            key: ValueKey(('schedule', schedule.id)),
+            controller: controller,
+            host: conversation.target.host,
+            schedule: schedule,
+          ),
       ],
     );
   }
@@ -1746,12 +1795,6 @@ class TaskTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final entry = task.entry, words = this.words, reason = this.reason;
-    final color = switch (entry.status) {
-      MessageStatus.cancelled => AppColors.muted,
-      MessageStatus.paused => AppColors.amber,
-      MessageStatus.completed => AppColors.deep,
-      _ => AppColors.live,
-    };
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
@@ -1765,35 +1808,10 @@ class TaskTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
+              StatusPill(
                 key: const ValueKey('task-status'),
-                padding: const EdgeInsets.fromLTRB(8, 3, 9, 3),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: .12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      entry.status.label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: color,
-                      ),
-                    ),
-                  ],
-                ),
+                entry.status.label,
+                statusColor(entry.status),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -1843,7 +1861,7 @@ class TaskTile extends StatelessWidget {
               children: [
                 if (entry.isFinal) ...[
                   if (words != null)
-                    _TaskAction(
+                    TaskAction(
                       key: const ValueKey('task-again'),
                       icon: Icons.replay_rounded,
                       label: 'Send again',
@@ -1853,7 +1871,7 @@ class TaskTile extends StatelessWidget {
                             )
                           : null,
                     ),
-                  _TaskAction(
+                  TaskAction(
                     key: const ValueKey('task-delete'),
                     icon: Icons.delete_outline_rounded,
                     label: 'Delete',
@@ -1863,18 +1881,13 @@ class TaskTile extends StatelessWidget {
                   ),
                 ] else if (entry.needsDecision)
                   for (final action in entry.actions)
-                    _decision(action, action.title, switch (action) {
-                      MessageAction.tryAgain => Icons.replay_rounded,
-                      MessageAction.resume => Icons.play_arrow_rounded,
-                      MessageAction.markDone => Icons.check_rounded,
-                      MessageAction.cancel => Icons.close_rounded,
-                    })
+                    TaskAction.decision(action, onPressed: _decide(action))
                 else
-                  _decision(
-                    MessageAction.cancel,
-                    'Stop',
-                    Icons.stop_circle_outlined,
+                  TaskAction(
+                    icon: Icons.stop_circle_outlined,
+                    label: 'Stop',
                     color: AppColors.amber,
+                    onPressed: _decide(MessageAction.cancel),
                   ),
               ],
             ),
@@ -1884,46 +1897,9 @@ class TaskTile extends StatelessWidget {
     );
   }
 
-  Widget _decision(
-    MessageAction action,
-    String label,
-    IconData icon, {
-    Color color = AppColors.deep,
-  }) => _TaskAction(
-    icon: icon,
-    label: label,
-    color: color,
-    onPressed: controller.canReview(target)
-        ? () => onAsk(() => controller.decideTask(target, task.id, action))
-        : null,
-  );
-}
-
-class _TaskAction extends StatelessWidget {
-  const _TaskAction({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-    this.color = AppColors.deep,
-  });
-  final IconData icon;
-  final String label;
-  final VoidCallback? onPressed;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => TextButton.icon(
-    onPressed: onPressed,
-    style: TextButton.styleFrom(
-      foregroundColor: color,
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-    ),
-    icon: Icon(icon, size: 17),
-    label: Text(label),
-  );
+  VoidCallback? _decide(MessageAction action) => controller.canReview(target)
+      ? () => onAsk(() => controller.decideTask(target, task.id, action))
+      : null;
 }
 
 class EmptyConversation extends StatelessWidget {

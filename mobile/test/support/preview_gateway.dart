@@ -151,6 +151,7 @@ class PreviewGateway implements AstationGateway {
     String context,
     String task, {
     required String language,
+    int? everyHours,
   }) async => throw const GatewayFailure('ai_not_set_up', '');
 
   @override
@@ -1322,6 +1323,157 @@ class PreviewGateway implements AstationGateway {
   /// What the next task fails with.
   String? taskFailure;
 
+  /// The tasks Genie repeats, their whole texts and last runs by ID, and what
+  /// was asked about them.
+  List<Schedule> schedules = [];
+  bool schedulesRead = true, canSchedule = false;
+  final scheduleDetails = <String, ScheduleDetail>{};
+  final readSchedules = <String>[];
+  final startedSchedules =
+      <({String text, Duration run, ScheduleTiming timing})>[];
+  final changedSchedules =
+      <
+        ({
+          String id,
+          int rev,
+          String text,
+          Duration run,
+          ScheduleTiming? timing,
+        })
+      >[];
+  final scheduleActs = <(String, int, ScheduleAct)>[];
+
+  /// What the next request about a schedule fails with, and what happens on
+  /// the host meanwhile.
+  GatewayFailure? scheduleFailure;
+  VoidCallback? onScheduleRequest;
+
+  /// A task for the Codex chat that runs every 4 hours from January 1 to 31,
+  /// 2027, as it stands on the 7th at 9:41 AM.
+  static Schedule repeated(
+    String id, {
+    String text =
+        'Check that last night’s tests passed. If one failed, find out why '
+        'and write me a short report. Change nothing.',
+    int rev = 3,
+    String? session = 'codex-preview',
+    Duration every = const Duration(hours: 4),
+    Duration length = const Duration(days: 30),
+    DateTime? startsAt,
+    DateTime? endsAt,
+    ScheduleState state = ScheduleState.active,
+    bool senderRemoved = false,
+    bool asksRenewal = false,
+    bool mayRenew = false,
+    DateTime? nextAt,
+    ScheduleDue? waits,
+    (int done, int failed, int missed) runs = (34, 1, 2),
+    ScheduleRun? last,
+    ScheduleDue? lastMissed,
+  }) => Schedule(
+    id: id,
+    rev: rev,
+    provider: 'claude',
+    folder: 'Vox',
+    session: session,
+    text: text,
+    every: every,
+    length: length,
+    run: const Duration(hours: 1),
+    startsAt: startsAt ?? DateTime(2027, 1, 1, 9),
+    endsAt: endsAt ?? DateTime(2027, 1, 31, 9),
+    state: state,
+    senderRemoved: senderRemoved,
+    asksRenewal: asksRenewal,
+    mayRenew: mayRenew,
+    nextAt: state == ScheduleState.active && waits == null
+        ? nextAt ?? DateTime(2027, 1, 7, 13)
+        : null,
+    waits: waits,
+    done: runs.$1,
+    failed: runs.$2,
+    missed: runs.$3,
+    last: last,
+    lastMissed: lastMissed,
+  );
+
+  /// A run that was due at [dueAt] and last changed at [at].
+  static ScheduleRun run(
+    String id,
+    MessageStatus status, {
+    required DateTime dueAt,
+    DateTime? at,
+    String? reason,
+    String? answer,
+  }) => ScheduleRun(
+    task(id, status, reason: reason, createdAt: dueAt).entry,
+    at: at ?? dueAt,
+    answer: answer,
+  );
+
+  void _scheduleAsked() {
+    onScheduleRequest?.call();
+    final failure = scheduleFailure;
+    scheduleFailure = null;
+    if (failure != null) throw failure;
+  }
+
+  @override
+  Future<ScheduleDetail> schedule(
+    String context,
+    String account,
+    String host,
+    String id,
+  ) async {
+    readSchedules.add(id);
+    return scheduleDetails[id] ??
+        (throw const GatewayFailure('host_offline', 'Not connected.'));
+  }
+
+  @override
+  Future<void> startSchedule(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration run,
+    required ScheduleTiming timing,
+  }) async {
+    _scheduleAsked();
+    startedSchedules.add((text: text, run: run, timing: timing));
+  }
+
+  @override
+  Future<void> changeSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    String text, {
+    required Duration run,
+    ScheduleTiming? timing,
+  }) async {
+    _scheduleAsked();
+    changedSchedules.add((
+      id: schedule.id,
+      rev: schedule.rev,
+      text: text,
+      run: run,
+      timing: timing,
+    ));
+  }
+
+  @override
+  Future<void> actOnSchedule(
+    String context,
+    String account,
+    String host,
+    Schedule schedule,
+    ScheduleAct act,
+  ) async {
+    _scheduleAsked();
+    scheduleActs.add((schedule.id, schedule.rev, act));
+  }
+
   /// A task for the Codex chat as Genie lists it, from the Mac unless told
   /// otherwise.
   static AgentTask task(
@@ -1481,6 +1633,9 @@ class PreviewGateway implements AstationGateway {
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               load: genieOnline ? load : null,
+              schedules: schedules,
+              schedulesRead: schedulesRead,
+              canSchedule: canSchedule && genieOnline && !genieConnecting,
               attachment: 'preview-attachment',
               lastLaunch: access == DeviceAccess.control && journalLaunch
                   ? _receipts.values.lastOrNull

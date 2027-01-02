@@ -29,6 +29,7 @@ import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
+import 'schedule_card.dart' show WaitingSchedules;
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
@@ -1815,6 +1816,7 @@ class _HostRow extends StatelessWidget {
               ],
             ),
           ),
+        WaitingSchedules(controller: controller, host: host.id),
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
