@@ -96,6 +96,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue { MainActor.assumeIsolated {
+                help.question.text = hubManager.earlierMessages.unsentText(in: .init(chat), .question)
                 if tasks.text.isEmpty { tasks.text = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
             } }
         }
@@ -180,6 +181,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
         self.hubManager = hubManager
         super.init()
         // One panel at a time stands beside the chat.
+        help.question.keep = { [weak self] in
+            if let self, let chat { hubManager.earlierMessages.keep($0, in: .init(chat), .question) }
+        }
         help.willExplain = { [weak self] in
             self?.recall.close()
             MainActor.assumeIsolated { self?.talk.giveWay() }

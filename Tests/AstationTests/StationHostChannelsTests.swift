@@ -1121,16 +1121,16 @@ final class StationHostSessionRoutingTests: XCTestCase {
         let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         var controller = AgentTerminalController(hubManager: f.hub)
         controller.open(clientId: id, agent: agents[0])
-        (controller.prompt, controller.tasks.text) = ("half a thought", "Tidy up")
+        (controller.prompt, controller.tasks.text, controller.help.question.text) = ("half a thought", "Tidy up", "And what if")
         controller.open(clientId: id, agent: agents[1])
-        XCTAssertEqual([controller.prompt, controller.tasks.text], ["", ""])
+        XCTAssertEqual([controller.prompt, controller.tasks.text, controller.help.question.text], ["", "", ""])
         controller.prompt = "for the other one"
         // As when the app starts again.
         controller.close()
         controller = AgentTerminalController(hubManager: f.hub)
         defer { controller.close() }
         controller.open(clientId: id, agent: agents[0])
-        XCTAssertEqual([controller.prompt, controller.tasks.text], ["half a thought", "Tidy up"])
+        XCTAssertEqual([controller.prompt, controller.tasks.text, controller.help.question.text], ["half a thought", "Tidy up", "And what if"])
         let target = try XCTUnwrap(controller.session?.target)
 
         controller.send()

@@ -105,7 +105,7 @@ struct AgentPageView: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if let explanation { ExplainPanel(help: help, explanation: explanation).id(explanation.id) }
+            if let explanation { ExplainPanel(help: help, question: help.question, explanation: explanation).id(explanation.id) }
             if let list {
                 EarlierPanel(recall, list: list, agent: opened.kind,
                     client: terminal.session.flatMap { hub.sessionClient(for: $0.clientID, at: $0.target) }, target: terminal.session?.target).id(list)

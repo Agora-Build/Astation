@@ -125,6 +125,40 @@ final class ChatHelpTests: XCTestCase {
         XCTAssertEqual(explanation.asked, [need, when], "the first round isn't the owner's question, so it never shows")
     }
 
+    func testAQuestionIsNeverLost() async throws {
+        let (help, ai, _) = make()
+        var kept = ""
+        help.question.keep = { kept = $0 }
+        help.explain(reply, words: nil, before: [])
+        help.question.text = "A long ques"
+        // The host is gone, and the page with it.
+        help.reset()
+        XCTAssertEqual([help.question.text, kept], ["A long ques", "A long ques"])
+        help.explain(reply, words: nil, before: [])
+        try await ai.answer("Late"); try await ai.answer("A backup tool.")
+        try await ai.wait { help.explanation?.waiting == false }
+
+        help.ask("Do I need it?")
+        XCTAssertEqual(kept, "", "asked")
+        help.reset()
+        XCTAssertEqual(kept, "Do I need it?", "nobody answered it")
+        try await ai.answer("Late")
+
+        help.explain(reply, words: nil, before: [])
+        try await ai.answer("A backup tool.")
+        try await ai.wait { help.explanation?.waiting == false }
+        help.ask("Do I need it?")
+        try await ai.answer("Yes.")
+        try await ai.wait { help.explanation?.waiting == false }
+        help.reset()
+        XCTAssertEqual(kept, "")
+        help.explain(reply, words: nil, before: [])
+        try await ai.wait { !ai.answers.isEmpty }
+        ai.answers.removeFirst().resume(throwing: CancellationError())
+        try await ai.wait { help.explanation?.problem != nil }
+        XCTAssertEqual(kept, "", "it was no question")
+    }
+
     func testADraftNeverReplacesWhatTheOwnerTyped() async throws {
         let (help, ai, box) = make()
         box.text = "Mine"
