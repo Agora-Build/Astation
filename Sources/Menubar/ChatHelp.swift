@@ -36,8 +36,17 @@ final class ChatHelp: ObservableObject {
         }
     }
 
+    /// What is typed under an explanation. Apart, so that typing draws only the panel anew.
+    final class Question: ObservableObject {
+        @Published var text = "" { didSet { if text != oldValue { keep(text) } } }
+        /// Saves it for the open chat.
+        var keep: (String) -> Void = { _ in }
+        var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
     let reader: MessageReader
     @Published private(set) var explanation: Explanation?
+    let question = Question()
     /// The message the AI writes a reply to.
     @Published private(set) var drafting: String?
     /// Why it wrote none.
@@ -57,7 +66,8 @@ final class ChatHelp: ObservableObject {
     /// Another agent, or none.
     func reset() {
         reader.stop()
-        (explanation, drafting, note, draft) = (nil, nil, nil, nil)
+        closeExplanation()
+        (drafting, note, draft) = (nil, nil, nil)
     }
 
     func clearNote() { if note != nil { note = nil } }
@@ -94,10 +104,19 @@ final class ChatHelp: ObservableObject {
         guard var explanation, !explanation.waiting else { return }
         (explanation.question, explanation.problem, explanation.waiting) = (question, nil, true)
         self.explanation = explanation
+        self.question.text = ""
         askNext(question)
     }
 
-    func closeExplanation() { explanation = nil }
+    func closeExplanation() {
+        if explanation?.waiting == true { askAgain() }
+        explanation = nil
+    }
+
+    /// A question without an answer is in the box again, unless the owner has typed another.
+    private func askAgain() {
+        if let asked = explanation?.question, question.words.isEmpty { question.text = asked }
+    }
 
     private func askNext(_ question: String?) {
         guard let ask = explanation?.ask(question), let id = explanation?.id else { return }
@@ -111,6 +130,7 @@ final class ChatHelp: ObservableObject {
             }
             explanation.problem = problem
             self.explanation = explanation
+            if problem != nil { askAgain() }
         }
     }
 

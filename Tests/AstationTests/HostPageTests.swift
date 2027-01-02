@@ -16,6 +16,21 @@ final class HostPageTests: XCTestCase {
             blocked: blocked)
     }
 
+    func testAnOpenPageBringsItsHostBack() {
+        func next(_ id: String, _ status: RemoteHostStatus?, isOpen: Bool = true, _ session: AtemSessionClient.ConnectionStatus?) -> HostPage.Reconnect? {
+            HostPage.reconnect(clientID: id, status: status, isOpen: isOpen, session: session)
+        }
+        let failed = session(.failed, canReconnect: true)
+        XCTAssertEqual(next("station-truck", .disconnected, failed), .tryAgain)
+        XCTAssertNil(next("relay-truck", .disconnected, failed), "its link comes back by itself, and trying again resets every host's")
+        XCTAssertNil(next("station-truck", .offline, failed), "it waits until Station reaches the host")
+        XCTAssertNil(next("station-truck", .available, session(.failed, canReconnect: true, confirmation: true)), "the owner said no")
+        XCTAssertNil(next("station-truck", .connected, session(.ready)))
+        XCTAssertNil(next("station-truck", .connecting, session(.connecting)))
+        XCTAssertEqual(next("station-truck", .available, isOpen: false, nil), .open("truck"), "the device list changed")
+        XCTAssertNil(next("station-truck", .offline, isOpen: false, nil))
+    }
+
     func testAnAvailableHostOffersConnectAndAnOfflineOneNoButton() throws {
         let available = try XCTUnwrap(notice(.available, opened: false, station: true))
         XCTAssertEqual(available.title, "Online, and not open on this Mac")

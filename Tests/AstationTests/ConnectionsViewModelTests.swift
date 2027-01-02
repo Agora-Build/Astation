@@ -31,6 +31,21 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(result.map(\.id), ["relay-c", "relay-a", "relay-b"])
     }
 
+    func testAListedHostStaysSelectedWhileItIsAway() {
+        func host(_ id: String) -> ConnectedClient { ConnectedClient(id: "relay-" + id, clientType: "Atem", connectedAt: Date(), atemId: id) }
+        func selected(_ now: String?, _ online: [String], pinned: String? = nil) -> String? {
+            AtemClientListModel.selected(now, online: online.map(host), listed: ["truck", "genie"], pinned: pinned)
+        }
+        XCTAssertEqual(selected(nil, ["truck", "genie"]), "relay-truck")
+        XCTAssertEqual(selected(nil, ["truck", "genie"], pinned: "relay-genie"), "relay-genie")
+        XCTAssertEqual(selected("relay-genie", ["truck", "genie"]), "relay-genie")
+        XCTAssertEqual(selected("relay-genie", ["truck"]), "station-genie", "its row while this Mac has no connection of its own")
+        XCTAssertEqual(selected("station-genie", []), "station-genie")
+        XCTAssertEqual(selected("station-genie", ["truck", "genie"]), "relay-genie")
+        XCTAssertEqual(selected("relay-gone", ["truck"]), "relay-truck", "it left the list")
+        XCTAssertNil(selected("relay-gone", []))
+    }
+
     func testEachHostShowsOnceWithItsRouteAndBestStatusFirst() {
         let connected = [
             ConnectedClient(id: "relay-atem-online", clientType: "Atem", connectedAt: Date(), atemId: "atem-online"),

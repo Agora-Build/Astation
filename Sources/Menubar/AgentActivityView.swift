@@ -48,7 +48,8 @@ struct AgentChatTimeline: View {
     }
 
     var body: some View {
-        let snapshot = client?.activitySnapshot(target), messages = place.follow(snapshot.map(shown) ?? [])
+        let snapshot = client?.activitySnapshot(target)
+        let messages = place.follow(snapshot.map(shown) ?? [], isLoaded: snapshot?.loaded == true || snapshot?.closed == true)
         let _ = connect(spots)
         ScrollView {
             // A lazy list guesses the heights it hasn't drawn, and once it is resized it can show no message at all.
@@ -75,7 +76,7 @@ struct AgentChatTimeline: View {
         .defaultScrollAnchor(.bottom)
         .modifier(NoScrollEdge())
         .overlay(alignment: .bottom) { NewMessagesButton(news: place.news, goToNewest: place.goToNewest) }
-        .onDisappear(perform: place.reset)
+        .onDisappear(perform: place.leave)
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
         }
@@ -175,8 +176,11 @@ struct AgentChatTimeline: View {
                 Text("Chat: \(error.replacingOccurrences(of: "_", with: " ")).")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        } else if client?.hasChat(target) == true {
+        } else if client?.hasChat(target) == true, messages.isEmpty {
             ProgressView("Loading messages...")
+        } else if !messages.isEmpty {
+            // Its host is away, and the page says so.
+            waiting(Set(messages.compactMap(\.requestId)))
         } else {
             Text(client == nil ? "This agent's connection is no longer available. Go back and open the agent again."
                 : "Chat isn't available for this agent. Use its Screen tab.")

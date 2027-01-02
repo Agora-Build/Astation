@@ -9,6 +9,8 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// The Chat tab's message field, as the selected session allows it.
     struct Composer: Equatable {
         var canSend = false
+        /// The host is away or its agents are read again. What is typed stays, and one can go on typing.
+        var waits = false
         var placeholder = "Message"
         var receipt = ""
         var receiptID: String?
@@ -96,6 +98,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
             recall.show(chat)
             if chat != oldValue { files.takeBack(for: chat, through: sessions) }
             if let chat, chat != oldValue { MainActor.assumeIsolated {
+                help.question.text = hubManager.earlierMessages.unsentText(in: .init(chat), .question)
                 if tasks.text.isEmpty { tasks.text = hubManager.earlierMessages.unsentText(in: .init(chat), .task) }
             } }
         }
@@ -141,6 +144,21 @@ final class AgentTerminalController: NSObject, ObservableObject {
         selectedClientId = client
     }
 
+    /// The selected host's row changed, or its host is gone. An open page waits for its host, and goes along when the host
+    /// comes back by another connection.
+    func follow(row: String?) {
+        guard row != selectedClientId else { return }
+        guard let agent = opened, agent.clientID == selectedClientId, let host = AtemClientListModel.host(clientID: agent.clientID),
+              let row, AtemClientListModel.host(clientID: row) == host else { return selectedClientId = row }
+        guard hubManager.client(withId: row) != nil else { return }
+        targetClientId = row
+        opened = Opened(clientID: row, agentID: agent.agentID, kind: agent.kind, name: agent.name)
+        selectedClientId = row
+        terminal.sessionClient = sessions
+        terminal.connectionChanged()
+        terminal.sessionStateChanged()
+    }
+
     /// An agent's chat at the card with its question or plan. What is typed in a chat that is already open stays.
     @MainActor func show(_ entry: ApprovalInboxEntry) {
         hubManager.approvalInbox.shown = entry.id
@@ -180,6 +198,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
         self.hubManager = hubManager
         super.init()
         // One panel at a time stands beside the chat.
+        help.question.keep = { [weak self] in
+            if let self, let chat { hubManager.earlierMessages.keep($0, in: .init(chat), .question) }
+        }
         help.willExplain = { [weak self] in
             self?.recall.close()
             MainActor.assumeIsolated { self?.talk.giveWay() }
@@ -401,7 +422,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         refreshModel(descriptor)
         pasteAndGoButton.isEnabled = terminal.canInput
         let supportsPrompts = descriptor?.capabilities.contains("chat-v1") == true
-        var composer = Composer(canSend: promptTarget.map(sessions.takesMessages) == true,
+        var composer = Composer(canSend: promptTarget.map(sessions.takesMessages) == true, waits: chat != nil && !sessions.hasRegistrySnapshot,
             placeholder: supportsPrompts || terminal.session == nil ? "Message " + (opened?.kind ?? "this agent")
                 : "This agent takes input on its Screen tab only",
             receipt: sessions.status == AtemSessionClient.viewing ? "" : sessions.status)

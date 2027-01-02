@@ -54,8 +54,8 @@ struct ExplainPanel: View {
     static let width: CGFloat = 352
 
     let help: ChatHelp
+    @ObservedObject var question: ChatHelp.Question
     let explanation: ChatHelp.Explanation
-    @State private var question = ""
     private let latest = -1
 
     var body: some View {
@@ -69,17 +69,13 @@ struct ExplainPanel: View {
             }
             line
             HStack(alignment: .bottom, spacing: 8) {
-                MessageBox(placeholder: "Ask about this message", text: $question, send: ask).accessibilityLabel("Ask about this message")
-                Button("Ask", action: ask).buttonStyle(.borderedProminent).disabled(explanation.waiting || words.isEmpty)
+                MessageBox(placeholder: "Ask about this message", text: $question.text, send: ask).accessibilityLabel("Ask about this message")
+                Button("Ask", action: ask).buttonStyle(.borderedProminent).disabled(explanation.waiting || question.words.isEmpty)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
         .sidePanel()
-        // A question without an answer can be sent again.
-        .onChange(of: explanation.problem) { if explanation.problem != nil, words.isEmpty { question = explanation.question ?? "" } }
     }
-
-    private var words: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var line: some View { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
 
@@ -119,8 +115,7 @@ struct ExplainPanel: View {
     }
 
     private func ask() {
-        guard !explanation.waiting, !words.isEmpty else { return }
-        help.ask(words)
-        question = ""
+        guard !question.words.isEmpty else { return }
+        help.ask(question.words)
     }
 }

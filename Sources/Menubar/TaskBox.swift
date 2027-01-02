@@ -33,6 +33,8 @@ final class TaskBox: ObservableObject {
     private let limit: Duration
     /// The agent whose tasks these are.
     private var agent = ""
+    /// Each agent's task that is on its way to the host.
+    private var sending: [String: String] = [:]
     /// A text of the AI's own, which needs no check.
     private var suggested: String?
     private var run = UUID()
@@ -51,7 +53,8 @@ final class TaskBox: ObservableObject {
 
     /// Another agent's tasks, or none's.
     func open(_ agent: String?) {
-        (self.agent, suggested, run, step) = (agent ?? "", nil, UUID(), .writing)
+        (self.agent, suggested, run) = (agent ?? "", nil, UUID())
+        step = sending[self.agent] == nil ? .writing : .sending
         (found, failure, note) = (nil, nil, nil)
     }
 
@@ -81,15 +84,18 @@ final class TaskBox: ObservableObject {
             default: unchecked = "Sent without the check. The AI didn’t answer."
             }
         }
-        step = .sending
-        do {
-            try await give(words, hours)
-            guard self.run == run else { return }
-            text = ""
+        let agent = agent
+        (step, sending[agent]) = (.sending, words)
+        let result: Result<Void, Error>
+        do { result = .success(try await give(words, hours)) } catch { result = .failure(error) }
+        sending[agent] = nil
+        // Another agent's page may be open by now, or this one's again.
+        guard self.agent == agent else { return }
+        switch result {
+        case .success:
+            if text == words { text = "" }
             note = unchecked
-        } catch {
-            guard self.run == run else { return }
-            failure = error.localizedDescription
+        case .failure(let error): failure = error.localizedDescription
         }
         step = .writing
     }
@@ -137,6 +143,8 @@ private final class First<Value> {
 struct TaskField: View {
     @ObservedObject var box: TaskBox
     let agent: String
+    /// The agent's host is there.
+    var isConnected = true
     let sendInChat: () -> Void
 
     var body: some View {
@@ -157,7 +165,7 @@ struct TaskField: View {
                 .help("The agent has this long for the task. Then it stops and waits for your decision.")
                 Button(box.step == .checking ? "Checking…" : "Send", action: send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!box.canSend)
+                    .disabled(!box.canSend || !isConnected)
             }
             if let failure = box.failure {
                 Text(failure).font(.caption).foregroundStyle(.red)
@@ -169,7 +177,9 @@ struct TaskField: View {
         .padding(.vertical, 12)
     }
 
-    private func send() { Task { await box.send() } }
+    private func send() {
+        if isConnected { Task { await box.send() } }
+    }
 }
 
 /// What the check asks, over the field.

@@ -18,8 +18,12 @@ final class ChatPlace: ObservableObject {
     /// Scrolls to the newest message. Set by the chat.
     var toEnd: ((@escaping () -> Void) -> Void)?
 
-    /// What the chat shows of what it has now.
-    func follow(_ now: [AgentChatWire]) -> [AgentChatWire] {
+    /// There is something to show while the chat's host is away.
+    var hasMessages: Bool { !shown.isEmpty }
+
+    /// What the chat shows of what it has now. Until it is loaded again, it shows what it had.
+    func follow(_ now: [AgentChatWire], isLoaded: Bool = true) -> [AgentChatWire] {
+        if !isLoaded, now.isEmpty, hasMessages { return shown }
         guard isAway, let first = shown.first?.messageId else { (isApart, shown) = (false, now); return now }
         // The chat loads anew.
         guard let next = now.first?.messageId else { return shown }
@@ -51,8 +55,11 @@ final class ChatPlace: ObservableObject {
         }
     }
 
+    /// The chat is out of sight. It comes back at its newest message.
+    func leave() { (isAway, said, seen, isApart, isMoving) = (false, nil, nil, false, false) }
+
     /// Another chat opens at its newest message.
-    func reset() { (isAway, said, shown, seen, isApart, isMoving) = (false, nil, [], nil, false, false) }
+    func reset() { leave(); shown = [] }
 
     /// What came while one reads further up.
     var news: String? {

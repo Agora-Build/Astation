@@ -45,6 +45,17 @@ enum HostPage {
         }
     }
 
+    enum Reconnect: Equatable { case open(String), tryAgain }
+
+    /// What an open page does for its host. This Mac's own link comes back by itself, a session through Station doesn't.
+    /// One that the owner didn't confirm waits for them.
+    static func reconnect(clientID: String, status: RemoteHostStatus?, isOpen: Bool, session: AtemSessionClient.ConnectionStatus?) -> Reconnect? {
+        guard let host = StationHostSessions.host(clientID: clientID) else { return nil }
+        // A change of the device list closes the session.
+        if !isOpen { return status == .available ? .open(host) : nil }
+        return status == .disconnected && session?.canReconnect == true ? .tryAgain : nil
+    }
+
     private static func available(connect: Bool) -> HostPageNotice {
         HostPageNotice(symbol: "network", title: "Online, and not open on this Mac",
             text: "Connect to see its agents.", action: connect ? .connect : nil)

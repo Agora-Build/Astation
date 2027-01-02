@@ -40,7 +40,7 @@ final class EarlierMessages: ObservableObject {
         fileprivate let file: String
     }
     /// The text boxes of a chat.
-    enum Box: String { case message, task }
+    enum Box: String { case message, task, question }
     private struct Unsent: Codable { let text: String; let at: Date }
     /// One state of a message in the app. The host counts them anew for each conversation.
     private struct Version: Equatable {
