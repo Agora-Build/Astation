@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import build.agora.astation_mobile.MobileHostItems.Request
 import build.agora.astation_mobile.MobileHostSchedules.Change
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.json.JSONObject
@@ -43,10 +44,12 @@ class MobileHostSchedulesTest {
     private var answer: ItemResult? = null
     private var changed: ScheduleInfo? = null
 
-    private val items = MobileHostItems({ sent += it; Outgoing("request-${sent.size}", ByteArray(0)) }, {},
+    private val items = items()
+
+    private fun items(patience: Long = 15_000) = MobileHostItems({ sent += it; Outgoing("request-${sent.size}", ByteArray(0)) }, {},
         MobileHostTasks("host-a", { emptySet() }, {}), lists = false, { published++ },
         read = { ItemResultMessage("id", "re", answer!!) }, statusName = { it.name.lowercase() }, now = { 1L },
-        makeId = { "made-${++made}" }, schedules = schedules, readSchedule = { changed!! })
+        makeId = { "made-${++made}" }, schedules = schedules, readSchedule = { changed!! }, patience = patience)
 
     /** `schedule` of the contract's section 16.6. */
     private fun schedule(id: String = this.id) = ScheduleInfo(scheduleId = id, rev = 1uL, sender = "member:dev-phone",
@@ -93,6 +96,25 @@ class MobileHostSchedulesTest {
         exchange(ItemResult.Schedules(listOf(schedule(second)))) { items.readSchedules() }
         exchange(null) { items.readSchedules() }
         assertEquals(listOf(second), schedules.rows.map { it.scheduleId })
+    }
+
+    @Test fun theListIsAskedForAgainWithoutAnAnswer() = runBlocking {
+        val items = items(patience = 250)
+        val read = launch { items.readSchedules() }
+        while (sent.size < 3) yield()
+        answer = ItemResult.Schedules(listOf(schedule()))
+        assertTrue(items.receive(JSONObject().put("data", JSONObject().put("re", "request-${sent.size}")).toString()))
+        read.join()
+        assertEquals(1, schedules.rows.size)
+        assertEquals(setOf<Request>(Request.Schedules), sent.toSet())
+
+        // Not over a channel that closed.
+        val before = sent.size
+        val last = launch { items.readSchedules() }
+        while (sent.size == before) yield()
+        items.disconnect()
+        last.join()
+        assertEquals(before + 1, sent.size)
     }
 
     @Test fun oneIsReadWithItsWholeTextAndItsRuns() {

@@ -211,9 +211,12 @@ public final class RemoteHostItems {
         try await answer { send(.credAnswer(request: request, answer: value), .answered(request: request, $0)) }
     }
 
-    /// `schedule_list`: the host's schedules, in the order they were made.
+    /// `schedule_list`: the host's schedules, in the order they were made. Nothing else brings them on this channel, so a
+    /// host that doesn't answer is asked again.
     public func schedules() async throws -> [ScheduleInfo] {
-        try await answer { send(.scheduleList, .schedules($0)) }
+        while true {
+            do { return try await answer { send(.scheduleList, .schedules($0)) } } catch RemoteHostReadError.timedOut {}
+        }
     }
 
     /// `schedule_get`: one with its whole text and its last runs, newest first.

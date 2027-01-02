@@ -54,6 +54,8 @@ internal class MobileHostItems(
     /** Kept across the host's channels, as [tasks]. */
     private val schedules: MobileHostSchedules = MobileHostSchedules(),
     private val readSchedule: (String) -> ScheduleInfo = { scheduleChangedRead(it).schedule },
+    /** How long the host has for an answer, in milliseconds. */
+    private val patience: Long = 15_000,
 ) {
     sealed interface Request {
         /** `activity_list {group_id?, after}` */
@@ -136,9 +138,14 @@ internal class MobileHostItems(
         return id
     }
 
-    /** Reads the host's schedules. It sends each change after that. */
+    /**
+     * Reads the host's schedules. It sends each change after that. Nothing else brings them on this channel, so a host that
+     * doesn't answer is asked again.
+     */
     suspend fun readSchedules() = attempt {
-        schedules.read((exchange(Request.Schedules) as? ItemResult.Schedules ?: throw HostWorkRefused("changed")).schedules)
+        var list: ItemResult? = null
+        while (list == null) list = try { exchange(Request.Schedules) } catch (_: TimeoutCancellationException) { null }
+        schedules.read((list as? ItemResult.Schedules ?: throw HostWorkRefused("changed")).schedules)
         changed()
     }
 
@@ -270,7 +277,7 @@ internal class MobileHostItems(
         pending[sent.id] = answer
         try {
             frame(sent.frame)
-            return withTimeout(15_000) { answer.await() }
+            return withTimeout(patience) { answer.await() }
         } finally { pending.remove(sent.id) }
     }
 
