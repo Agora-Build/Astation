@@ -84,6 +84,23 @@ enum AtemClientListModel {
         }
     }
 
+    /// The host behind a row's client ID, also while it isn't connected.
+    static func host(clientID: String) -> String? {
+        StationHostSessions.host(clientID: clientID) ?? (clientID.hasPrefix("relay-") ? String(clientID.dropFirst("relay-".count)) : nil)
+    }
+
+    /// The row to select when hosts come and go.
+    static func selected(_ selected: String?, online: [ConnectedClient], listed: [String], pinned: String?) -> String? {
+        if let selected, online.contains(where: { $0.id == selected }) { return selected }
+        // A host stays selected while it is listed. Without a connection of its own it has a Station row.
+        if let host = selected.flatMap(host(clientID:)) {
+            if let own = online.first(where: { $0.atemId == host }) { return own.id }
+            if listed.contains(host) { return StationHostSessions.clientID(host) }
+        }
+        // Never a Station row: opening one asks for the owner's confirmation.
+        return (online.first { $0.id == pinned } ?? online.first(where: \.isFocused) ?? online.first)?.id
+    }
+
     private static func onlineAtemIds(_ clients: [ConnectedClient]) -> Set<String> {
         Set(clients.filter { $0.clientType == "Atem" }.compactMap(\.atemId))
     }
@@ -205,23 +222,8 @@ struct ConnectionsView: View {
     }
 
     private func selectAvailableClientIfNeeded() {
-        let onlineClients = AtemClientListModel.onlineClients(hubManager.supportedAtemClients)
-        let onlineIds = Set(onlineClients.map(\.id))
-        if let selectedClientId, onlineIds.contains(selectedClientId) {
-            return
-        }
-        // A Station row stays selected while listed; its own connection, once there, takes over.
-        if let host = selectedClientId.flatMap(StationHostSessions.host(clientID:)) {
-            if let own = onlineClients.first(where: { $0.atemId == host }) {
-                terminal.selectedClientId = own.id
-                return
-            }
-            if hubManager.listedHostIDs.contains(host) { return }
-        }
-        // Never a Station row: opening one asks for the owner's confirmation.
-        terminal.selectedClientId = onlineClients.first(where: { $0.id == hubManager.pinnedClientId })?.id
-            ?? onlineClients.first(where: \.isFocused)?.id
-            ?? onlineClients.first?.id
+        terminal.follow(row: AtemClientListModel.selected(selectedClientId, online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients),
+            listed: hubManager.listedHostIDs, pinned: hubManager.pinnedClientId))
     }
 }
 
@@ -314,7 +316,7 @@ private struct ClientListPanel: View {
                             HostRowView(
                                 row: row,
                                 status: status(row),
-                                isSelected: group == nil && terminal.selectedClientId == row.id,
+                                isSelected: group == nil && terminal.selectedClientId.map { $0 == row.id || AtemClientListModel.host(clientID: $0) == row.atemId } == true,
                                 isPinned: hubManager.pinnedClientId == row.id,
                                 onSelect: { select(row) },
                                 onTogglePin: row.route == .station ? nil : {

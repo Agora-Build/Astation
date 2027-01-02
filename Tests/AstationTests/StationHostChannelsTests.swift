@@ -122,7 +122,8 @@ final class StationHostChannelsTests: XCTestCase {
     }
 
     func testAClosedChannelIsntTriedAgain() async throws {
-        RemoteHostBusy.pause = { 0.05 }
+        // Long enough for a slow machine to get to the release first.
+        RemoteHostBusy.pause = { 0.5 }
         let f = try ListedHostsFixture(hosts: ["phone-a"]), channels = try f.channels()
         channels.retain()
         let opening = Task { try await f.open(channels, timeout: .seconds(20)) }
@@ -132,7 +133,7 @@ final class StationHostChannelsTests: XCTestCase {
         XCTAssertEqual(channels.hosts, ["phone-a"], "the change still waits")
         channels.release()
         try await opening.value
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(700))
         XCTAssertTrue(f.sockets["phone-a"] === socket)
         XCTAssertEqual(channels.hosts, [])
     }
@@ -1146,6 +1147,86 @@ final class StationHostSessionRoutingTests: XCTestCase {
         controller.prompt = "and more"
         controller.files.cancel(refused.id, through: client)
         XCTAssertEqual(controller.prompt, "half a thought\nand more")
+    }
+
+    /// A host that drops for a moment takes nothing away from its agent's page.
+    func testAnAgentsPageWaitsForItsHost() async throws {
+        let (f, _, _) = try hub(), controller = AgentTerminalController(hubManager: f.hub)
+        f.hub.earlierMessages.use(account: "owner")
+        defer { controller.close() }
+        /// As the Agents window does when hosts come and go.
+        func follow() {
+            controller.follow(row: AtemClientListModel.selected(controller.selectedClientId, online: f.hub.supportedAtemClients, listed: [host], pinned: nil))
+        }
+        try await f.start()
+        try f.selectHost(host)
+        try await f.authenticate()
+        let own = f.clientId
+        XCTAssertEqual(own, "relay-" + host)
+        _ = try welcomed(f, XCTUnwrap(f.hub.sessionClient(for: own)))
+        follow()
+        controller.open(clientId: own, agent: try XCTUnwrap(f.hub.agentsByClientId[own]?.first))
+        let target = try XCTUnwrap(controller.session?.target)
+        XCTAssertTrue(controller.composer.canSend)
+        XCTAssertFalse(controller.composer.waits)
+        controller.help.explain(.init(id: "m1", text: "Words"), words: nil, before: [])
+        (controller.prompt, controller.tasks.text, controller.help.question.text) = ("half a thought", "Tidy up", "And what if")
+        func isAllThere(_ when: String, line: UInt = #line) {
+            XCTAssertEqual([controller.prompt, controller.tasks.text, controller.help.question.text], ["half a thought", "Tidy up", "And what if"], when, line: line)
+            XCTAssertNotNil(controller.help.explanation, when, line: line)
+            XCTAssertEqual(controller.opened?.agentID, target.session_id, when, line: line)
+            XCTAssertEqual(controller.opened?.clientID, controller.selectedClientId, when + ": the window closes another row's page", line: line)
+            XCTAssertEqual(controller.chat, target, when, line: line)
+        }
+        let page = HostedPage(AgentPageView(hub: f.hub, terminal: controller, inbox: f.hub.approvalInbox, activity: f.hub.activity,
+            groups: f.hub.accountGroups, help: controller.help, recall: controller.recall, talk: controller.talk,
+            commands: f.hub.commands(clientID: own), opened: try XCTUnwrap(controller.opened)), width: 1000, height: 600)
+        defer { page.close() }
+        func notice() -> String? { page.texts.first { $0.hasPrefix("Connection to") || $0.hasPrefix("Couldn’t reconnect") } }
+        XCTAssertNil(notice())
+
+        f.socket.fail()
+        await f.drain()
+        follow()
+        XCTAssertEqual(f.hub.supportedAtemClients.map(\.id), [])
+        isAllThere("while the host is away")
+        XCTAssertNil(controller.session)
+        XCTAssertFalse(controller.composer.canSend)
+        XCTAssertTrue(controller.composer.waits, "one can go on typing")
+        await page.wait { notice() != nil }
+        XCTAssertEqual(notice()?.hasSuffix(" lost. Reconnecting…"), true)
+        XCTAssertFalse(page.texts.contains("Stopped"))
+        controller.prompt += "!"
+        controller.send()
+        XCTAssertEqual(controller.prompt, "half a thought!", "nothing goes out")
+        controller.prompt.removeLast()
+
+        // It is back.
+        f.generation = UUID().uuidString
+        try await f.start()
+        try await f.authenticate()
+        _ = try welcomed(f, XCTUnwrap(f.hub.sessionClient(for: own)))
+        follow()
+        isAllThere("once it is back")
+        XCTAssertEqual(controller.session?.target, target)
+        XCTAssertTrue(controller.composer.canSend)
+        await page.wait { notice() == nil }
+        XCTAssertNil(notice())
+
+        // It comes back by another connection.
+        f.socket.fail()
+        await f.drain()
+        follow()
+        _ = try welcomed(f)
+        follow()
+        XCTAssertEqual(controller.selectedClientId, id)
+        isAllThere("through Station")
+        XCTAssertEqual(controller.session, .init(clientID: id, target: target))
+        XCTAssertTrue(controller.composer.canSend)
+
+        // Another host's row closes the page, as the window does.
+        controller.follow(row: "relay-other")
+        XCTAssertEqual(controller.selectedClientId, "relay-other")
     }
 
     func testAMessageTheHostGivesBackWaitsForItsOwnChat() async throws {

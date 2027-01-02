@@ -137,6 +137,8 @@ private final class First<Value> {
 struct TaskField: View {
     @ObservedObject var box: TaskBox
     let agent: String
+    /// The agent's host is there.
+    var isConnected = true
     let sendInChat: () -> Void
 
     var body: some View {
@@ -157,7 +159,7 @@ struct TaskField: View {
                 .help("The agent has this long for the task. Then it stops and waits for your decision.")
                 Button(box.step == .checking ? "Checking…" : "Send", action: send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!box.canSend)
+                    .disabled(!box.canSend || !isConnected)
             }
             if let failure = box.failure {
                 Text(failure).font(.caption).foregroundStyle(.red)
@@ -169,7 +171,9 @@ struct TaskField: View {
         .padding(.vertical, 12)
     }
 
-    private func send() { Task { await box.send() } }
+    private func send() {
+        if isConnected { Task { await box.send() } }
+    }
 }
 
 /// What the check asks, over the field.

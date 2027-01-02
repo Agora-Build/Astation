@@ -2769,8 +2769,9 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertNil(place.news)
 
         // The host is away, and then only the newest messages are here again.
+        func drop() { f.source = nil; f.client.connectionChanged(); hub.isListed = false; settle() }
         func away(_ ids: ClosedRange<Int>) throws {
-            f.source = nil; f.client.connectionChanged(); hub.isListed = false; settle()
+            drop()
             XCTAssertEqual(try XCTUnwrap(end(20)), 200, accuracy: 1, "while the host is away")
             f.source = AtemSessionContext(route: RemoteTerminalConnection(clientId: "host", connectionId: UUID().uuidString),
                 account: "account-a", device: "host-a", pairingSession: "pairing-1")
@@ -2789,6 +2790,10 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertNil(end(110))
         try goes("what is here by now")
         XCTAssertNil(end(58)); XCTAssertNotNil(end(110))
+        // At the newest message the chat stays too.
+        drop()
+        XCTAssertNotNil(end(110)); XCTAssertEqual(try below(), 0, accuracy: 2)
+        XCTAssertFalse(views(hosting).contains { ($0 as? NSTextField)?.stringValue.contains("no longer available") == true })
     }
 
     /// A chat keeps 500 messages. Whoever reads its oldest keeps them in sight.

@@ -20,6 +20,8 @@ struct AgentPageView: View {
     let opened: AgentTerminalController.Opened
     /// Wide enough for a panel to stand beside the chat. In a narrower window it covers a part of it.
     @State private var isWide = true
+    /// How often the host was tried again since it was last there.
+    @State private var attempts = 0
 
     private var tab: AgentPageTab { terminal.tab }
     private var explanation: ChatHelp.Explanation? { tab == .chat ? help.explanation : nil }
@@ -41,10 +43,13 @@ struct AgentPageView: View {
 
     private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
 
-    /// Whoever reads further up keeps the chat while its host is away.
+    /// The chat stays while its host is away.
     private var chatSession: AgentTerminalController.OpenSession? {
-        terminal.session ?? (terminal.place.isAway ? terminal.chat.map { .init(clientID: opened.clientID, target: $0) } : nil)
+        terminal.session ?? (terminal.place.isAway || terminal.composer.waits && terminal.place.hasMessages
+            ? terminal.chat.map { .init(clientID: opened.clientID, target: $0) } : nil)
     }
+
+    private var link: AtemSessionClient.ConnectionStatus? { hub.sessionStatusByClientId[opened.clientID] }
 
     private var hostName: String { hub.hostName(clientID: opened.clientID, device: terminal.chat?.atem_device_id) }
 
@@ -63,9 +68,10 @@ struct AgentPageView: View {
                         if tab == .tasks {
                             AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target,
                                 tasks: tasks)
-                            if let session = terminal.session, hub.canSendTask(clientID: session.clientID, to: session.target) {
+                            let takesTasks = terminal.session.map { hub.canSendTask(clientID: $0.clientID, to: $0.target) } == true
+                            if takesTasks || terminal.composer.waits && !terminal.tasks.text.isEmpty {
                                 Divider()
-                                TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), sendInChat: terminal.sendTaskInChat)
+                                TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), isConnected: takesTasks, sendInChat: terminal.sendTaskInChat)
                                     .layoutPriority(1)
                             }
                         } else if tab == .cmd {
@@ -81,8 +87,10 @@ struct AgentPageView: View {
                         } else {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 9) {
-                                    Text("Waiting for this agent's session on \(hostName). The Screen tab shows what the host reports.")
-                                        .foregroundStyle(.secondary)
+                                    if !terminal.composer.waits {
+                                        Text("Waiting for this agent's session on \(hostName). The Screen tab shows what the host reports.")
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if let chat = terminal.chat {
                                         WaitingMessages(terminal.files, client: nil, target: chat, host: hostName, narrow: beside > 0)
                                     }
@@ -103,6 +111,12 @@ struct AgentPageView: View {
                     .background(Color(WindowLook.page))
                 }
             }
+            .overlay(alignment: .top) {
+                if link?.phase != .ready {
+                    HostAwayNotice(host: hostName, link: link) { hub.requestAgentList(from: opened.clientID) }.padding(.trailing, beside)
+                }
+            }
+            .task(id: hub.hostStatus(clientID: opened.clientID)) { await reconnect() }
         }
         .overlay(alignment: .trailing) {
             if let explanation { ExplainPanel(help: help, question: help.question, explanation: explanation).id(explanation.id) }
@@ -123,6 +137,19 @@ struct AgentPageView: View {
         }
     }
 
+    private func reconnect() async {
+        let status = hub.hostStatus(clientID: opened.clientID)
+        if status == .connected { attempts = 0 }
+        guard let next = HostPage.reconnect(clientID: opened.clientID, status: status, isOpen: hub.client(withId: opened.clientID) != nil, session: link)
+        else { return }
+        attempts += 1
+        guard (try? await Task.sleep(for: .seconds(min(30, 1 << min(attempts, 5))))) != nil else { return }
+        switch next {
+        case .open(let host): hub.openStationHost(host)
+        case .tryAgain: hub.requestAgentList(from: opened.clientID)
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button("‹ " + hostName, action: terminal.close)
@@ -133,7 +160,7 @@ struct AgentPageView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(opened.name).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(opened.agentID)
                     HStack(spacing: 8) {
-                        AgentStatusView(agent: agent)
+                        if agent != nil || !terminal.composer.waits { AgentStatusView(agent: agent) }
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
                         if let load = hub.hostLoad(clientID: opened.clientID) { HostLoadView(parts: load.parts(session: opened.agentID)) }
                         if let group = groups.name(agent?.groupID) { GroupPill(group) }
@@ -160,6 +187,31 @@ struct AgentPageView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
+    }
+}
+
+/// Over the page while its host is away. The page stays, with all that is typed.
+struct HostAwayNotice: View {
+    let host: String
+    let link: AtemSessionClient.ConnectionStatus?
+    let retry: () -> Void
+
+    private var hasFailed: Bool { link?.phase == .failed }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if hasFailed { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) } else { ProgressView().controlSize(.small) }
+            Text(hasFailed ? "Couldn’t reconnect to \(host)." : "Connection to \(host) lost. Reconnecting…")
+                .font(.system(size: 12, weight: .semibold)).lineLimit(2)
+            if link?.canReconnect == true { Button("Try Again", action: retry).controlSize(.small) }
+        }
+        .padding(.horizontal, 13).padding(.vertical, 7)
+        .background(Color(WindowLook.asks), in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(Color(WindowLook.line)))
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+        .padding(.horizontal, 22).padding(.top, 4)
+        .help(hasFailed ? link?.message ?? "" : "What you typed stays here.")
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -222,7 +274,7 @@ private struct ChatComposer: View {
                     files.add(pasted)
                     return !pasted.isEmpty
                 }, press: recall.press, focus: recall.focus, isFixedWidth: isShell)
-                .disabled(!terminal.composer.canSend)
+                .disabled(!terminal.composer.canSend && !terminal.composer.waits)
                 .accessibilityLabel("Message")
                 TalkButton(isRunning: talk.isRunning, talk: terminal.openTalk, earlier: terminal.openEarlierTalks).disabled(!terminal.composer.canSend && !talk.isRunning)
                 Button("Send", action: terminal.send)
