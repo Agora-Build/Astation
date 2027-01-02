@@ -353,6 +353,11 @@ class _SchedulePageState extends State<_SchedulePage> with _OfAccount {
     return '$day, ${clockTime(context, time)}';
   }
 
+  /// The device it was ended on. Its time came without one.
+  String _on(String? device) => device == null
+      ? ''
+      : ', on ${_controller.snapshot?.nameOf(device) ?? 'another device'}';
+
   List<(String, String)> _facts(Schedule schedule, DateTime now) {
     final ended = schedule.state == ScheduleState.ended;
     final next = schedule.state == ScheduleState.paused
@@ -368,8 +373,10 @@ class _SchedulePageState extends State<_SchedulePage> with _OfAccount {
         'Repeats',
         '${everyWords(schedule.every)}, ${spanWords(schedule.run)} each',
       ),
-      if (!schedule.endedEarly(now))
-        (ended ? 'Ended' : 'Ends', scheduleTime(context, schedule.endsAt)),
+      if (schedule.endedAt case final at?)
+        ('Ended', scheduleTime(context, at) + _on(schedule.endedBy))
+      else
+        ('Ends', scheduleTime(context, schedule.endsAt)),
       ('So far', runCounts(schedule)),
       if (schedule.lastMissed case final missed?)
         ('Last missed', '${_time(missed.at, now)}. ${missed.reason.missed}'),

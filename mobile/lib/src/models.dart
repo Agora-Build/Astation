@@ -1747,6 +1747,8 @@ class Schedule {
     this.failures = 0,
     this.last,
     this.lastMissed,
+    this.endedAt,
+    this.endedBy,
   });
 
   /// Atem's limits.
@@ -1790,6 +1792,12 @@ class Schedule {
   final ScheduleRun? last;
   final ScheduleDue? lastMissed;
 
+  /// When its host ended it, null before that.
+  final DateTime? endedAt;
+
+  /// The device it was ended on, null when its time came.
+  final String? endedBy;
+
   String get shownText => cut(text);
 
   /// A text as its host gave it, which may be only the start: it cuts one at 256
@@ -1799,11 +1807,6 @@ class Schedule {
 
   /// It waits for the owner's word.
   bool get asks => asksRenewal || senderRemoved;
-
-  /// Someone ended it: [endsAt] is still to come, and the host doesn't say when
-  /// that was.
-  bool endedEarly(DateTime now) =>
-      state == ScheduleState.ended && endsAt.isAfter(now);
 
   factory Schedule.fromJson(Map<String, Object?> json) {
     final sender = _string(json, 'sender');
@@ -1841,6 +1844,8 @@ class Schedule {
           ? null
           : ScheduleRun.fromJson(_object(json['last']), sender),
       lastMissed: due('lastMissed'),
+      endedAt: json['endedAt'] == null ? null : _time(json, 'endedAt'),
+      endedBy: json['endedBy'] as String?,
     );
   }
 
@@ -3142,6 +3147,14 @@ class WorkspaceSnapshot {
   final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
+
+  /// A device as a sentence names it. Null when this phone has no name for it.
+  String? nameOf(String id) => id == deviceId
+      ? 'this phone'
+      : trustedDevices
+            .where((device) => device.device == id && device.name.isNotEmpty)
+            .firstOrNull
+            ?.name;
 
   /// Null unless this enrolled phone manages the device list.
   final KeyStatus? keyStatus;

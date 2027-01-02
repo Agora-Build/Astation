@@ -139,7 +139,7 @@ private struct ScheduleButtons: View {
     }
 
     @ViewBuilder private var first: some View {
-        if schedule.state != .ended, isPage ? schedule.mayRenew : schedule.stage == .asks {
+        if !schedule.isEnded, isPage ? schedule.mayRenew : schedule.stage == .asks {
             Button(ScheduleText.renew(schedule)) { act(.renew) }.buttonStyle(.borderedProminent).disabled(!isOn)
         }
     }
@@ -191,6 +191,8 @@ private struct SchedulePage: View {
     let host: String
     let actions: ScheduleActions
     let words: ScheduleText
+    /// A device of the account in a sentence.
+    let device: (String) -> String
     @State private var failure: String?
 
     /// What it was read for.
@@ -205,7 +207,7 @@ private struct SchedulePage: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(detail?.text ?? schedule.shownText).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 VStack(spacing: 0) {
-                    let rows = words.rows(schedule)
+                    let rows = words.rows(schedule, device: device)
                     ForEach(rows, id: \.name) { row in
                         if row.name != rows.first?.name { Divider() }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -403,6 +405,12 @@ struct SchedulePanelView: View {
 
     private var hostName: String { hub.activityName("host:" + panel.host) }
 
+    private func device(_ id: String) -> String {
+        if id == AstationIdentity.shared.id { return "this Mac" }
+        let name = hub.accountDeviceName(id)
+        return name == id ? "another device" : name
+    }
+
     var body: some View {
         let store = panel.store
         VStack(alignment: .leading, spacing: 0) {
@@ -419,7 +427,7 @@ struct SchedulePanelView: View {
                 if let schedule {
                     TimelineView(.everyMinute) { _ in
                         SchedulePage(schedule: schedule, store: store, activity: hub.activity, host: panel.host,
-                            actions: terminal.actions(schedule, panel.host), words: ScheduleText())
+                            actions: terminal.actions(schedule, panel.host), words: ScheduleText(), device: device)
                     }
                     .id(id)
                 } else { note("This schedule is gone.") }

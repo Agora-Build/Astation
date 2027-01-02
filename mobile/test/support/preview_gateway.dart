@@ -1370,6 +1370,8 @@ class PreviewGateway implements AstationGateway {
     (int done, int failed, int missed) runs = (34, 1, 2),
     ScheduleRun? last,
     ScheduleDue? lastMissed,
+    DateTime? endedAt,
+    String? endedBy,
   }) => Schedule(
     id: id,
     rev: rev,
@@ -1395,6 +1397,10 @@ class PreviewGateway implements AstationGateway {
     missed: runs.$3,
     last: last,
     lastMissed: lastMissed,
+    endedAt: state == ScheduleState.ended
+        ? endedAt ?? endsAt ?? DateTime(2027, 1, 31, 9)
+        : null,
+    endedBy: endedBy,
   );
 
   /// A run that was due at [dueAt] and last changed at [at].

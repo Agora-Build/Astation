@@ -4,6 +4,7 @@ import uniffi.atem_client_ffi.ItemStatus
 import uniffi.atem_client_ffi.ScheduleAct
 import uniffi.atem_client_ffi.ScheduleDetail
 import uniffi.atem_client_ffi.ScheduleDueRun
+import uniffi.atem_client_ffi.ScheduleEndedBy
 import uniffi.atem_client_ffi.ScheduleInfo
 import uniffi.atem_client_ffi.SchedulePauseReason
 import uniffi.atem_client_ffi.ScheduleRun
@@ -99,6 +100,10 @@ internal class MobileHostSchedules {
                     is ScheduleState.Ended -> "ended"
                 })
             if (state is ScheduleState.Paused && state.reason == SchedulePauseReason.SENDER_REMOVED) row["reason"] = "sender_removed"
+            if (state is ScheduleState.Ended) {
+                row["endedAt"] = state.at.toLong()
+                (state.`by` as? ScheduleEndedBy.Member)?.let { row["endedBy"] = it.deviceId }
+            }
             schedule.agent.session?.let { row["session"] = it.sessionId }
             schedule.nextAt?.let { row["nextAt"] = it.toLong() }
             schedule.last?.let { row["last"] = presentation(it, statusName) }

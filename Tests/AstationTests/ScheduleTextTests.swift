@@ -22,7 +22,7 @@ final class ScheduleTextTests: XCTestCase {
     func testIntervalsAndLengthsHaveTheirNames() {
         XCTAssertEqual([1, 4, 24, 36, 48, 168, 336, 720].map { ScheduleText.interval($0 * hour) },
             ["Every hour", "Every 4 hours", "Every day", "Every 36 hours", "Every 2 days", "Every week", "Every 2 weeks", "Every 30 days"])
-        XCTAssertEqual([hour, 24 * hour, 30 * day, 60_000, 90 * 60_000].map(ScheduleText.span), ["1 hour", "1 day", "30 days", "1 minute", "90 minutes"])
+        XCTAssertEqual([hour, 24 * hour, 30 * day, 60_000, 5_400_000].map(ScheduleText.span), ["1 hour", "1 day", "30 days", "1 minute", "90 minutes"])
         XCTAssertEqual(ScheduleText.repeats(info()), "Every 4 hours, 1 hour each")
         XCTAssertEqual(ScheduleText.renew(info()), "Renew for 30 days")
         XCTAssertEqual([1, 2].map(ScheduleText.waitForAgents), ["1 schedule waits for its agent", "2 schedules wait for their agents"])
@@ -62,17 +62,21 @@ final class ScheduleTextTests: XCTestCase {
                 [pill, "Jan 31, 9:00 AM", "162 runs so far: 156 done, 2 failed, 4 missed."])
         }
         XCTAssertEqual(info(asks.merging(["state": "paused", "reason": "by owner", "next_at": none]) { _, new in new }).stage, .asks, "asking wins")
-        XCTAssertEqual(card(["state": "ended", "next_at": none]), ["Ended", "Jan 31, 9:00 AM", nil])
+        XCTAssertEqual(card(["state": "ended", "ended": ScheduleHost.ended, "next_at": none]), ["Ended", "Jan 20, 9:00 AM", nil])
     }
 
     func testWhatItsPageSays() {
-        func rows(_ fields: [String: Any]) -> [String] { text.rows(info(fields)).map { "\($0.name): \(plain($0.value)!)" } }
+        func rows(_ fields: [String: Any]) -> [String] { text.rows(info(fields), device: { "<\($0)>" }).map { "\($0.name): \(plain($0.value)!)" } }
         XCTAssertEqual(rows(["last_missed": ["due_at": ScheduleHost.ms(2027, 1, 7, 5), "reason": "no agent running"] as [String: Any]]), ["Next run: Today, 1:00 PM",
             "Repeats: Every 4 hours, 1 hour each", "Ends: Jan 31, 9:00 AM", "So far: 34 done, 1 failed, 2 missed",
             "Last missed: Today, 5:00 AM. No agent was running"])
         XCTAssertEqual(rows(["state": "paused", "reason": "by owner", "next_at": NSNull()]).first, "Next run: None while paused")
         XCTAssertEqual(rows(["waits": ["due_at": ScheduleHost.ms(2027, 1, 7, 9), "reason": "agent working"] as [String: Any]]).first, "Next run: The agent is working")
-        XCTAssertEqual(rows(["state": "ended", "next_at": NSNull()]).prefix(1), ["Repeats: Every 4 hours, 1 hour each"])
+        func ended(_ by: String) -> [String] {
+            rows(["state": "ended", "ended": ["at": ScheduleHost.ms(2027, 1, 6, 17), "by": by] as [String: Any], "next_at": NSNull()])
+        }
+        XCTAssertEqual(ended("time").prefix(2), ["Repeats: Every 4 hours, 1 hour each", "Ended: Jan 6, 5:00 PM"])
+        XCTAssertEqual(ended("member:dev-phone")[1], "Ended: Jan 6, 5:00 PM, on <dev-phone>")
         XCTAssertEqual(ScheduleText.place(info(), host: "Genie"), "Claude in Vox on Genie")
     }
 

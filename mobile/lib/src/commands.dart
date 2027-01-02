@@ -556,11 +556,7 @@ class Commands extends ChangeNotifier {
   /// Another device's name, where this phone has one.
   String? deviceName(String id) {
     final state = _controller.snapshot;
-    if (state == null || id == state.deviceId) return null;
-    for (final device in state.trustedDevices) {
-      if (device.device == id && device.name.isNotEmpty) return device.name;
-    }
-    return null;
+    return id == state?.deviceId ? null : state?.nameOf(id);
   }
 
   void _changed(CommandsState next) {

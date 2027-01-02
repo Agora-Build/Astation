@@ -238,11 +238,7 @@ class ScheduleCard extends StatelessWidget {
   }
 
   String _corner(BuildContext context, DateTime now) {
-    if (schedule.state == ScheduleState.ended) {
-      return schedule.endedEarly(now)
-          ? ''
-          : scheduleTime(context, schedule.endsAt);
-    }
+    if (schedule.endedAt case final at?) return scheduleTime(context, at);
     if (schedule.asksRenewal) return scheduleTime(context, schedule.endsAt);
     if (schedule.state == ScheduleState.paused) {
       return 'ends ${scheduleDay(context, schedule.endsAt)}';

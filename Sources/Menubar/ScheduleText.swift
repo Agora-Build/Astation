@@ -19,14 +19,19 @@ enum ScheduleStage: Equatable {
 
 extension ScheduleInfo {
     var stage: ScheduleStage {
-        if state == .ended { return .ended }
-        if asksRenewal { return .asks }
         switch state {
+        case .ended: return .ended
+        case _ where asksRenewal: return .asks
         case .paused(.byOwner): return .paused
         case .paused(.senderRemoved): return .orphaned
-        case .active, .ended: return waits.map { .waits($0.reason) } ?? .active
+        case .active: return waits.map { .waits($0.reason) } ?? .active
         }
     }
+
+    var isEnded: Bool { stage == .ended }
+
+    /// When it ends, or ended.
+    var end: UInt64 { if case .ended(let at, _) = state { at } else { endsAt } }
 
     /// Its text, which a list has only the start of.
     var shownText: String { ScheduleText.shown(text) }
@@ -123,7 +128,7 @@ struct ScheduleText {
     func when(_ schedule: ScheduleInfo) -> String {
         func at(_ word: String, _ ms: UInt64) -> String { word + (days(until: ms) == 0 ? " at " : " ") + short(ms) }
         switch schedule.stage {
-        case .asks, .ended: return moment(schedule.endsAt)
+        case .asks, .ended: return moment(schedule.end)
         case .paused, .orphaned: return "Ends " + day(schedule.endsAt)
         case .active where Self.date(schedule.startsAt) > now: return at("Starts", schedule.startsAt)
         case .active: return [schedule.nextAt.map { at("Next", $0) }, day(of: schedule)].compactMap { $0 }.joined(separator: ". ")
@@ -199,14 +204,18 @@ struct ScheduleText {
         "\(AgentAuthText.provider(schedule.agent.provider)) \(schedule.agent.cwdLabel.isEmpty ? "" : "in \(schedule.agent.cwdLabel) ")on \(host)"
     }
 
-    func rows(_ schedule: ScheduleInfo) -> [(name: String, value: String)] {
+    /// `device` names the one that ended it: "this Mac", "Brent’s iPhone".
+    func rows(_ schedule: ScheduleInfo, device: (String) -> String) -> [(name: String, value: String)] {
         let next: String?
+        var end = moment(schedule.end)
         switch schedule.state {
-        case .ended: next = nil
+        case .ended(_, let by):
+            next = nil
+            if case .member(let id) = by { end += ", on \(device(id))" }
         case .paused: next = "None while paused"
         case .active: next = schedule.waits.map { Self.waiting($0.reason) } ?? schedule.nextAt.map(named)
         }
-        return [("Next run", next), ("Repeats", Self.repeats(schedule)), (schedule.state == .ended ? "Ended" : "Ends", moment(schedule.endsAt)),
+        return [("Next run", next), ("Repeats", Self.repeats(schedule)), (schedule.isEnded ? "Ended" : "Ends", end),
             ("So far", Self.counts(schedule)), ("Last missed", schedule.lastMissed.map { "\(named($0.dueAt)). \(Self.missed($0.reason))" })]
             .compactMap { name, value in value.map { (name, $0) } }
     }

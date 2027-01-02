@@ -145,6 +145,11 @@ final class RemoteSchedulesTests: XCTestCase {
         XCTAssertEqual(waits["lastMissed"] as? NSDictionary, ["dueAt": 1_793_264_400_000, "reason": "run_not_over"])
         let orphan = try row(["state": "paused", "reason": "sender removed"], without: "next_at")
         XCTAssertEqual([orphan["state"] as? String, orphan["reason"] as? String], ["paused", "sender_removed"])
+        for (by, device) in [("time", nil), ("member:dev-mac", "dev-mac")] as [(String, String?)] {
+            let ended = try row(["state": "ended", "ended": ["at": 1_793_437_200_000, "by": by]], without: "next_at")
+            XCTAssertEqual([ended["state"] as? String, ended["endedBy"] as? String], ["ended", device])
+            XCTAssertEqual(ended["endedAt"] as? UInt64, 1_793_437_200_000)
+        }
     }
 
     func testARefusalSaysWhatToDo() {

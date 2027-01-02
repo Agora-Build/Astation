@@ -93,7 +93,7 @@ final class HostSchedules: ObservableObject {
     /// In the host's order, without the deleted ones.
     func all(_ host: String) -> [ScheduleInfo] {
         let kept = keptSchedules
-        return (hosts[host]?.rows ?? []).filter { $0.state != .ended || kept[$0.scheduleId]?.isHidden != true }
+        return (hosts[host]?.rows ?? []).filter { !$0.isEnded || kept[$0.scheduleId]?.isHidden != true }
     }
 
     /// An agent's, those with a question first.
@@ -103,7 +103,7 @@ final class HostSchedules: ObservableObject {
     }
 
     /// Those whose agent isn't there.
-    func waiting(_ host: String) -> [ScheduleInfo] { all(host).filter { $0.state != .ended && $0.agent.session == nil } }
+    func waiting(_ host: String) -> [ScheduleInfo] { all(host).filter { !$0.isEnded && $0.agent.session == nil } }
 
     func schedule(_ id: String, _ host: String) -> ScheduleInfo? { hosts[host]?.rows.first { $0.scheduleId == id } }
 

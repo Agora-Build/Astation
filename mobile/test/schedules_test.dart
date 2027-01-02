@@ -300,6 +300,15 @@ void main() {
     };
     final detail = await native.schedule('c', 'a', 'h', 's1');
     final schedule = detail.schedule;
+    expect((schedule.endedAt, schedule.endedBy), (null, null));
+    final ended = Schedule.fromJson({
+      ...row,
+      'state': 'ended',
+      'endedAt': due,
+      'endedBy': 'mac',
+    });
+    expect(ended.endedAt, DateTime.fromMillisecondsSinceEpoch(due));
+    expect(ended.endedBy, 'mac');
     expect(detail.text, 'Run the tests. All of them.');
     expect(schedule.every, const Duration(days: 1));
     expect(schedule.length, const Duration(days: 14));
@@ -1179,19 +1188,23 @@ void main() {
         ('s1', 3, ScheduleAct.pause),
       ]);
 
-      // By a person, so the end that was planned says nothing.
-      await change(tester, [missed(state: ScheduleState.ended)]);
-      expect(find.text('Next run'), findsNothing);
-      expect(find.textContaining('Jan 31'), findsNothing);
-      await change(tester, [
-        PreviewGateway.repeated(
-          's1',
-          state: ScheduleState.ended,
-          endsAt: DateTime(2027, 1, 7, 9),
-        ),
-      ]);
-      expect(find.text('Ended'), findsOneWidget);
-      expect(find.text('Jan 7, 9:00 AM'), findsOneWidget);
+      for (final (device, on) in [
+        ('preview-device', ', on this phone'),
+        ('elsewhere', ', on another device'),
+        (null, ''),
+      ]) {
+        await change(tester, [
+          PreviewGateway.repeated(
+            's1',
+            state: ScheduleState.ended,
+            endedAt: DateTime(2027, 1, 7, 9),
+            endedBy: device,
+          ),
+        ]);
+        expect(find.text('Next run'), findsNothing);
+        expect(find.text('Ended'), findsOneWidget);
+        expect(find.text('Jan 7, 9:00 AM$on'), findsOneWidget);
+      }
       expect(find.text('End Schedule'), findsNothing);
       expect(find.text('Start Again'), findsOneWidget);
       await change(tester, []);

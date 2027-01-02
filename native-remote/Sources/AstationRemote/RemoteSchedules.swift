@@ -76,7 +76,9 @@ extension ScheduleInfo {
         case .active: row["state"] = "active"
         case .paused(.byOwner): row["state"] = "paused"
         case .paused(.senderRemoved): (row["state"], row["reason"]) = ("paused", "sender_removed")
-        case .ended: row["state"] = "ended"
+        case .ended(let at, let by):
+            (row["state"], row["endedAt"]) = ("ended", at)
+            if case .member(let device) = by { row["endedBy"] = device }
         }
         row["session"] = agent.session?.sessionId
         row["nextAt"] = nextAt

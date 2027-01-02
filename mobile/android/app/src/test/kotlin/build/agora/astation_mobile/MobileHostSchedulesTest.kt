@@ -21,6 +21,7 @@ import uniffi.atem_client_ffi.ScheduleAct
 import uniffi.atem_client_ffi.ScheduleAgent
 import uniffi.atem_client_ffi.ScheduleDetail
 import uniffi.atem_client_ffi.ScheduleDueRun
+import uniffi.atem_client_ffi.ScheduleEndedBy
 import uniffi.atem_client_ffi.ScheduleInfo
 import uniffi.atem_client_ffi.SchedulePauseReason
 import uniffi.atem_client_ffi.ScheduleRun
@@ -161,7 +162,10 @@ class MobileHostSchedulesTest {
         fun state(state: ScheduleState) = presented(schedule().copy(state = state)).let { it["state"] to it["reason"] }
         assertEquals("paused" to "sender_removed", state(ScheduleState.Paused(SchedulePauseReason.SENDER_REMOVED)))
         assertEquals("paused" to null, state(ScheduleState.Paused(SchedulePauseReason.BY_OWNER)))
-        assertEquals("ended" to null, state(ScheduleState.Ended))
+        for ((by, device) in listOf(ScheduleEndedBy.Time to null, ScheduleEndedBy.Member("dev-mac") to "dev-mac")) {
+            val ended = presented(schedule().copy(state = ScheduleState.Ended(1_793_437_200_000uL, by)))
+            assertEquals(listOf("ended", 1_793_437_200_000L, device), listOf(ended["state"], ended["endedAt"], ended["endedBy"]))
+        }
     }
 
     @Test fun aRefusalSaysWhatToDo() {

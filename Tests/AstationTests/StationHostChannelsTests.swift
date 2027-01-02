@@ -1423,7 +1423,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(draft(), "")
 
         // An ended one starts again as a new one.
-        made.change(schedule, ["state": "ended", "next_at": NSNull()])
+        made.change(schedule, ["state": "ended", "ended": ScheduleHost.ended, "next_at": NSNull()])
         controller.schedules.startAgain(try XCTUnwrap(store.schedule(schedule, host)), host)
         form = try XCTUnwrap(controller.schedules.form)
         await form.read()

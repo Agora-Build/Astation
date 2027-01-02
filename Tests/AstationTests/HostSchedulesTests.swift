@@ -54,6 +54,8 @@ final class ScheduleHost {
         return row
     }
 
+    nonisolated static var ended: [String: Any] { ["at": ms(2027, 1, 20, 9), "by": "time"] }
+
     nonisolated static func made(_ n: Int) -> String { String(format: "9f3e4d5c-6b7a-4f8e-ad9c-%012d", n) }
 
     nonisolated static func run(_ n: Int = 1, _ fields: [String: Any] = [:]) -> [String: Any] {
@@ -120,7 +122,7 @@ final class ScheduleHost {
             case .resume: ["state": "active", "reason": NSNull(), "next_at": row["ends_at"] as! Int - 3_600_000]
             case .renew: ["asks_renewal": false, "may_renew": false, "ends_at": row["ends_at"] as! Int + (row["length_ms"] as! Int)]
             case .letEnd: ["asks_renewal": false]
-            case .end: ["state": "ended", "next_at": NSNull(), "asks_renewal": false, "may_renew": false]
+            case .end: ["state": "ended", "ended": ScheduleHost.ended, "next_at": NSNull(), "asks_renewal": false, "may_renew": false]
             }
             change(id, fields.merging(["rev": Int(rev) + 1]) { _, new in new })
             result = ["kind": "schedule", "schedule": rows.first { $0["schedule_id"] as? String == id }!]
@@ -162,7 +164,7 @@ final class HostSchedulesTests: XCTestCase {
         let host = ScheduleHost([ScheduleHost.row(id(1)), ScheduleHost.row(id(2), ["agent": other]),
             ScheduleHost.row(id(3), ["asks_renewal": true]), ScheduleHost.row(id(4), ["agent": none]),
             ScheduleHost.row(id(5), ["state": "paused", "reason": "sender removed", "next_at": NSNull()]),
-            ScheduleHost.row(id(6), ["agent": none, "state": "ended", "next_at": NSNull()])])
+            ScheduleHost.row(id(6), ["agent": none, "state": "ended", "ended": ScheduleHost.ended, "next_at": NSNull()])])
         let store = store(host)
         XCTAssertFalse(store.offers(ScheduleHost.id))
         await welcome(store, host)
@@ -249,7 +251,7 @@ final class HostSchedulesTests: XCTestCase {
     }
 
     func testADeletedOneStaysAway() async {
-        let ended: [String: Any] = ["state": "ended", "next_at": NSNull()], id = ScheduleHost.made(1)
+        let ended: [String: Any] = ["state": "ended", "ended": ScheduleHost.ended, "next_at": NSNull()], id = ScheduleHost.made(1)
         let host = ScheduleHost([ScheduleHost.row(id, ended)])
         var store = store(host)
         await welcome(store, host)
