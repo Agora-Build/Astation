@@ -5,6 +5,7 @@ import build.agora.astation_mobile.MobileHostSchedules.Change
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -115,6 +116,11 @@ class MobileHostSchedulesTest {
         items.disconnect()
         last.join()
         assertEquals(before + 1, sent.size)
+    }
+
+    @Test(timeout = 10_000) fun theListIsntAskedForAgainOnceItsConnectionIsOver() = runBlocking {
+        withTimeoutOrNull(100) { items.readSchedules() }
+        assertEquals(listOf<Request>(Request.Schedules), sent)
     }
 
     @Test fun oneIsReadWithItsWholeTextAndItsRuns() {

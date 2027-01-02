@@ -5,6 +5,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -144,7 +146,11 @@ internal class MobileHostItems(
      */
     suspend fun readSchedules() = attempt {
         var list: ItemResult? = null
-        while (list == null) list = try { exchange(Request.Schedules) } catch (_: TimeoutCancellationException) { null }
+        while (list == null) {
+            // The connection's own end can come as a timeout too.
+            currentCoroutineContext().ensureActive()
+            list = try { exchange(Request.Schedules) } catch (_: TimeoutCancellationException) { null }
+        }
         schedules.read((list as? ItemResult.Schedules ?: throw HostWorkRefused("changed")).schedules)
         changed()
     }
