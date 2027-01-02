@@ -341,6 +341,9 @@ final class CanvasAnswerTests: XCTestCase {
         XCTAssertEqual(CodeBlocks.split(text), [.words("Step 1:"), .code("gh auth status"), .words("1. Then"), .code("one\n  two\n\n```"), .words("Done.")])
         XCTAssertEqual(CodeBlocks.split("Look:\n```\nstill being wri"), [.words("Look:"), .code("still being wri")])
         XCTAssertEqual(CodeBlocks.split("1. ```sh\n   echo ok\n   ```\n- ```\n  two\n  ```\nDone."), [.words("1. "), .code("echo ok"), .words("- "), .code("two"), .words("Done.")])
+        // A tab after a list's mark, and blanks or a tab before the rest.
+        XCTAssertEqual(CodeBlocks.split("1.\t```sh\n\techo ok\n       ```\nDone."), [.words("1.\t"), .code("echo ok"), .words("Done.")])
+        XCTAssertEqual(CodeBlocks.split("1. ```sh\n\techo ok\n\t\techo more\n\t```\nDone."), [.words("1. "), .code(" echo ok\n \techo more"), .words("Done.")])
         XCTAssertEqual(CodeBlocks.split("```\nbefore\n    ```\nafter\n```\nDone."), [.code("before\n    ```\nafter"), .words("Done.")])
         XCTAssertEqual(CodeBlocks.split("```sh\r\necho ok\r\n```\r\nDone").last, .words("Done"))
         for plain in ["No `code` here\n\n", "", "```inline``` is no block", "```\n\n```"] { XCTAssertEqual(CodeBlocks.split(plain), [.words(plain)]) }

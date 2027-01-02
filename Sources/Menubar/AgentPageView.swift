@@ -69,7 +69,7 @@ struct AgentPageView: View {
                             AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target,
                                 tasks: tasks)
                             let takesTasks = terminal.session.map { hub.canSendTask(clientID: $0.clientID, to: $0.target) } == true
-                            if takesTasks || terminal.composer.waits && !terminal.tasks.text.isEmpty {
+                            if takesTasks || terminal.composer.waits {
                                 Divider()
                                 TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), isConnected: takesTasks, sendInChat: terminal.sendTaskInChat)
                                     .layoutPriority(1)
