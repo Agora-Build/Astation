@@ -13,6 +13,15 @@ final class AccountSettingsViewController: NSViewController {
     private lazy var finishSetup = NSButton(title: "Finish Setup…", target: self, action: #selector(finishAccountSetup))
     private let finishText = NSTextField(wrappingLabelWithString:
         "Station hasn’t recorded this account as your hosts’ owner. Until it does, your hosts can’t message each other.")
+    private lazy var checksTasks = {
+        let check = NSSwitch()
+        check.state = hub.checksTasks ? .on : .off
+        check.target = self
+        check.action = #selector(checkTasks)
+        check.setAccessibilityLabel(Self.checksTasksName)
+        return check
+    }()
+    static let checksTasksName = "Check tasks before sending"
     private var busy = false
     private var loginTask: Task<Void, Never>?
     private var loginAuth: AstationAccountAuth?
@@ -36,6 +45,10 @@ final class AccountSettingsViewController: NSViewController {
         let actions = NSStackView(views: [signIn, switchAccount, signOut]); actions.spacing = 10
         [signIn, switchAccount, signOut, finishSetup].forEach { $0.bezelStyle = .rounded }
         [title, description, identity, actions, finishText, finishSetup, status].forEach { stack.addArrangedSubview($0) }
+        let tasks = RowCard([SettingsPage.row(Self.checksTasksName,
+            detail: SettingsPage.note("The Station’s AI reads the task’s text and asks if something is missing."), checksTasks)])
+        stack.setCustomSpacing(22, after: status)
+        stack.addArrangedSubview(tasks)
         stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -43,11 +56,12 @@ final class AccountSettingsViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: view.topAnchor),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        for label in [description, identity, finishText, status] {
+        for label in [description, identity, finishText, status, tasks] as [NSView] {
             label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         refresh()
     }
+    @objc private func checkTasks() { hub.checksTasks = checksTasks.state == .on }
     override func viewWillAppear() { super.viewWillAppear(); refresh() }
     @objc private func sessionChanged() {
         DispatchQueue.main.async { [weak self] in

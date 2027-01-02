@@ -31,6 +31,7 @@ import 'read_aloud.dart';
 import 'reveal.dart';
 import 'rewrite_box.dart';
 import 'talk.dart';
+import 'task_check_card.dart';
 import 'theme.dart';
 import 'voice_box.dart';
 import 'voice_input.dart';
@@ -88,6 +89,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.controller.session.running,
     widget.controller.session.small,
     widget.controller.commands.switches,
+    widget.controller.taskChecker,
   ]);
 
   final _place = ChatPlace();
@@ -264,6 +266,17 @@ class _ConversationPaneState extends State<ConversationPane> {
       _tab = tab;
     }
     final taskMode = tab == ChatTab.tasks;
+    final checker = controller.taskChecker;
+    final checking = taskMode && checker.reads(agent.target);
+    final found = checker.found(agent.target);
+    // Beside the keyboard, a phone on its side or large text leaves room for
+    // little more than the box.
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final cramped =
+        taskMode &&
+        keyboard > 0 &&
+        MediaQuery.sizeOf(context).height - keyboard <
+            MediaQuery.textScalerOf(context).scale(240);
     final files = controller.files(widget.target);
     final withFiles =
         files.isNotEmpty || controller.pickingFiles == agent.target;
@@ -370,7 +383,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
             const Divider(height: 1),
-            if (tabs.length > 1)
+            if (tabs.length > 1 && !cramped)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
                 child: _Tabs(
@@ -446,11 +459,51 @@ class _ConversationPaneState extends State<ConversationPane> {
                           target: agent.target,
                         )
                       : taskMode
-                      ? _TaskThread(
+                      ? LayoutBuilder(
                           key: const ValueKey(ChatTab.tasks),
-                          controller: controller,
-                          conversation: conversation!,
-                          onAsk: _askTask,
+                          builder: (context, room) => Column(
+                            children: [
+                              Expanded(
+                                child:
+                                    found != null && conversation!.tasks.isEmpty
+                                    ? const SizedBox.shrink()
+                                    : _TaskThread(
+                                        controller: controller,
+                                        conversation: conversation!,
+                                        onAsk: _askTask,
+                                      ),
+                              ),
+                              // It takes the place of the tasks if it must.
+                              if (found != null)
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: room.maxHeight,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: TaskCheckCard(
+                                      found: found,
+                                      agent: providerName(agent.provider),
+                                      onTake: (text) =>
+                                          checker.take(agent.target, text),
+                                      onSendInChat: () =>
+                                          _sendInChat(controller, agent.target),
+                                      onEdit: () {
+                                        checker.close();
+                                        _typing.requestFocus();
+                                      },
+                                      onSendAnyway:
+                                          controller.canSendTask(agent.target)
+                                          ? () => _sendTask(
+                                              controller,
+                                              agent.target,
+                                              checked: true,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         )
                       : ChatTimeline(
                           key: const ValueKey(ChatTab.chat),
@@ -590,7 +643,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                   children: [
                     if (agent.signInNeeded)
                       SignInNeededBanner(provider: agent.provider),
-                    if (taskMode)
+                    if (taskMode && !cramped)
                       _TaskOptions(
                         controller: controller,
                         target: agent.target,
@@ -696,9 +749,20 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     )
                                   : const SizedBox.shrink(),
                             ),
+                          if (taskMode)
+                            if (checker.note(agent.target) case final note?)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                                child: Semantics(
+                                  liveRegion: true,
+                                  child: Text(note, style: smallText),
+                                ),
+                              ),
                           MessageBox(
                             fieldKey: const ValueKey('message-composer'),
                             takesShell: !taskMode,
+                            locked: checking,
+                            maxLines: cramped ? 2 : 6,
                             controller: _draft,
                             focusNode: _typing,
                             scroll: _boxScroll,
@@ -784,7 +848,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     agent.target,
                                   ),
                                 ),
-                              if (taskMode || written || withFiles)
+                              if (checking)
+                                const CheckingTask()
+                              else if (taskMode || written || withFiles)
                                 sendButton(
                                   key: const ValueKey('send-message'),
                                   tooltip: taskMode ? 'Send task' : 'Send',
@@ -946,16 +1012,38 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
+  /// [checked]: the AI has read it, and the owner sends it anyway.
   Future<void> _sendTask(
     WorkspaceController controller,
-    AgentTarget target,
-  ) async {
+    AgentTarget target, {
+    bool checked = false,
+  }) async {
     final original = _draft.text;
-    await _askTask(() => controller.sendTask(target));
+    final checker = controller.taskChecker;
+    await _askTask(
+      () => checked ? checker.sendAnyway(target) : checker.send(target),
+    );
     if (!mounted || controller.selected != target) return;
+    // The question has the keyboard's room.
+    if (checker.found(target) != null) _typing.unfocus();
     // The new task shows at the foot of the list.
     if (_draft.text == original && controller.draft(target).isEmpty) {
       _draft.clear();
+    }
+  }
+
+  /// Chat and Tasks have one box, so the text is there already.
+  Future<void> _sendInChat(
+    WorkspaceController controller,
+    AgentTarget target,
+  ) async {
+    controller.openChatTab(target, ChatTab.chat);
+    if (controller.files(target).isEmpty &&
+        controller.pickingFiles != target &&
+        controller.canOperate(target) &&
+        // It would run at once.
+        !isShellCommand(controller.draft(target))) {
+      await _send(controller, target);
     }
   }
 
@@ -1103,6 +1191,8 @@ class MessageBox extends StatelessWidget {
     this.isCommand = false,
     this.takesShell = false,
     this.enabled = true,
+    this.locked = false,
+    this.maxLines = 6,
     this.onChanged,
     this.leading,
     this.canPasteFiles,
@@ -1125,6 +1215,10 @@ class MessageBox extends StatelessWidget {
   /// What begins with `!` goes to a shell too.
   final bool takesShell;
   final bool enabled;
+
+  /// The words can't be changed now, and the keyboard stays.
+  final bool locked;
+  final int maxLines;
   final ValueChanged<String>? onChanged;
   final Widget? leading;
   final Future<bool> Function()? canPasteFiles;
@@ -1238,11 +1332,14 @@ class MessageBox extends StatelessWidget {
       scrollController: scroll,
       onChanged: onChanged,
       enabled: enabled,
+      inputFormatters: [
+        if (locked) TextInputFormatter.withFunction((old, _) => old),
+      ],
       // The keyboard goes, the cursor stays, and both are back afterwards.
       readOnly: listening != null,
       showCursor: true,
       minLines: 1,
-      maxLines: 6,
+      maxLines: maxLines,
       maxLength: maxLength,
       textCapitalization: isCommand
           ? TextCapitalization.none
@@ -1553,7 +1650,6 @@ class _MenuChip extends StatelessWidget {
 /// The agent's tasks, oldest first, so a new one lands by the composer.
 class _TaskThread extends StatelessWidget {
   const _TaskThread({
-    super.key,
     required this.controller,
     required this.conversation,
     required this.onAsk,

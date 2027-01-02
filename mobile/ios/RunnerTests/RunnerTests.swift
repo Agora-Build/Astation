@@ -1062,6 +1062,15 @@ final class PhoneChatFilesTests: XCTestCase {
     XCTAssertThrowsError(try AtemAnswer(chosen: ["text": "And this"]))
   }
 
+  func testFlutterGetsWhatTheCheckOfATaskFound() throws {
+    let found = try JSONDecoder().decode(RemoteTaskCheck.self,
+      from: Data(#"{"verdict":"result","question":"A report, or a fix?","texts":["Tell me why."]}"#.utf8))
+    let codec = FlutterStandardMessageCodec.sharedInstance()
+    XCTAssertEqual(codec.decode(codec.encode(found.row)) as? NSDictionary,
+      ["verdict": "result", "question": "A report, or a fix?", "texts": ["Tell me why."]])
+    XCTAssertEqual(RemoteTaskCheck(.pass).row as NSDictionary, ["verdict": "pass", "question": "", "texts": [String]()])
+  }
+
   func testFlutterGetsWhatACommandPrinted() {
     XCTAssertEqual(AgentChatPart(id: "output", kind: "output", text: "ok\n", exit_code: 1).output as? NSDictionary, ["text": "ok\n", "exitCode": 1])
     XCTAssertEqual(AgentChatPart(id: "output", kind: "output", text: "").output as? NSDictionary, ["text": ""])

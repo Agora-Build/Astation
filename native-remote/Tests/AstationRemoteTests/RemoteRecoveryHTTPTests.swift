@@ -198,6 +198,30 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
             #"{"action":"explain","asked":[{"answer":"The tests.","question":"What ran?"}],"before":[{"from":"person","text":"Is it done?"}],"language":"en-US","message":"Shall I open the pull request?","question":"Do I have to do anything?"}"#)
     }
 
+    func testATaskIsCheckedWithinTenSeconds() async throws {
+        var answer = ""
+        let (http, host) = try transport { request in
+            XCTAssertEqual(request.url?.path, "/api/remote/v1/message-ai")
+            XCTAssertEqual(request.timeoutInterval, 10)
+            return (200, Data(answer.utf8))
+        }
+        defer { RecoveryHTTPStub.remove(host: host) }
+        for (text, expected) in [
+            (#"{"verdict":"pass"}"#, RemoteTaskCheck(.pass)), (#"{"verdict":"chat"}"#, RemoteTaskCheck(.chat)),
+            (#"{"verdict":"goal","question":"What should get better?"}"#, RemoteTaskCheck(.goal, question: "What should get better?")),
+            (#"{"verdict":"result","question":"A fix?","texts":["Report it.","Fix it."]}"#, RemoteTaskCheck(.result, question: "A fix?", texts: ["Report it.", "Fix it."]))
+        ] {
+            answer = text
+            let check = try await http.checkTask("Look into it", language: "en-US")
+            XCTAssertEqual(check, expected)
+        }
+        XCTAssertEqual(try canonicalJson(json: String(decoding: JSONEncoder().encode(RemoteAIAsk(.check, "Look into it", language: "en-US")), as: UTF8.self)),
+            #"{"action":"check","language":"en-US","message":"Look into it"}"#)
+        answer = #"{"verdict":"unsafe"}"#
+        do { _ = try await http.checkTask("Look into it", language: "en-US"); XCTFail("an answer no app knows") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse) }
+    }
+
     func testAskingTheAIPassesOnTheStationsReason() async throws {
         for (status, body, code) in [
             (503, #"{"error":{"code":"ai_not_set_up"}}"#, "ai_not_set_up"),

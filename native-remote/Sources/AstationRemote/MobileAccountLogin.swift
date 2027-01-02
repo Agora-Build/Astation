@@ -222,8 +222,15 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     }
 
     /// Throws the code the chat explains.
-    public func askAI(_ ask: RemoteAIAsk) async throws -> String {
-        do { return try await station().askAI(ask) } catch let refusal as RemoteStationRefusal {
+    public func askAI(_ ask: RemoteAIAsk) async throws -> String { try await asked { try await $0.askAI(ask) } }
+
+    /// As `askAI`.
+    public func checkTask(_ task: String, language: String) async throws -> RemoteTaskCheck {
+        try await asked { try await $0.checkTask(task, language: language) }
+    }
+
+    private func asked<T>(_ ask: (RemoteRecoveryHTTP) async throws -> T) async throws -> T {
+        do { return try await ask(station()) } catch let refusal as RemoteStationRefusal {
             throw refusal
         } catch RemoteRecoveryTransportError.authenticationRequired, AccountLoginError.signInRequired {
             throw RemoteStationRefusal(code: "sign_in_required")

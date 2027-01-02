@@ -15,6 +15,8 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 /// Per account and UTC day on each replica: any signed-in account can ask, and
 /// the Station's operator pays.
 const DAILY_LIMIT: u32 = 200;
+/// Of the check before a task is sent. Its sender waits for it, 10 seconds at most.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(9);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiError {
@@ -52,6 +54,8 @@ pub struct StationAi {
     model: String,
     effort: Option<String>,
     used: Daily,
+    /// The checks have a count of their own.
+    checked: Daily,
 }
 
 /// An answer as it comes.
@@ -127,7 +131,7 @@ impl StationAi {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| "its HTTP client can't start")?;
-        Ok(Self { http, completions, key, model, effort, used: Daily::default() })
+        Ok(Self { http, completions, key, model, effort, used: Daily::default(), checked: Daily::default() })
     }
 
     /// `messages` and whatever else the request says are never logged or kept. `limit` is for the whole answer.
@@ -135,7 +139,7 @@ impl StationAi {
         body["model"] = json!(self.model);
         // Some addresses answer only this way.
         body["stream"] = json!(true);
-        if let Some(effort) = &self.effort {
+        if let (Some(effort), None) = (&self.effort, body.get("reasoning_effort")) {
             body["reasoning_effort"] = json!(effort);
         }
         let response = self.http.post(self.completions.clone()).bearer_auth(&self.key).timeout(limit).json(&body).send().await.map_err(failed)?;
@@ -151,8 +155,21 @@ impl StationAi {
         if !self.used.admit(account, DAILY_LIMIT) {
             return Err(AiError::Limited);
         }
-        let messages = json!([{"role": "system", "content": system}, {"role": "user", "content": text}]);
-        let mut answering = self.stream(json!({"messages": messages}), TIMEOUT).await?;
+        self.whole(json!({}), system, text, TIMEOUT).await
+    }
+
+    /// As `answer`, for someone who waits to go on: quick rather than thorough.
+    pub async fn check(&self, account: &str, system: &str, text: &str) -> Result<String, AiError> {
+        if !self.checked.admit(account, DAILY_LIMIT) {
+            return Err(AiError::Limited);
+        }
+        let body = if self.effort.is_some() { json!({"reasoning_effort": "low"}) } else { json!({}) };
+        self.whole(body, system, text, CHECK_TIMEOUT).await
+    }
+
+    async fn whole(&self, mut body: Value, system: &str, text: &str, limit: Duration) -> Result<String, AiError> {
+        body["messages"] = json!([{"role": "system", "content": system}, {"role": "user", "content": text}]);
+        let mut answering = self.stream(body, limit).await?;
         let (mut answer, mut end) = (String::new(), None);
         while let Some(choice) = answering.next().await? {
             answer += choice["delta"]["content"].as_str().unwrap_or_default();
@@ -240,6 +257,19 @@ pub(crate) mod tests {
         *ai.used.0.lock().unwrap() = (today, HashMap::from([("one".to_owned(), DAILY_LIMIT)]));
         assert_eq!(ai.answer("one", "", "Shall I?").await, Err(AiError::Limited));
         assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(ai.check("one", "", "Fix it.").await, Ok("Yes.".into()), "checks are counted apart");
+        *ai.checked.0.lock().unwrap() = (today, HashMap::from([("one".to_owned(), DAILY_LIMIT)]));
+        assert_eq!(ai.check("one", "", "Fix it.").await, Err(AiError::Limited));
+    }
+
+    #[tokio::test]
+    async fn a_check_thinks_less_where_the_ai_has_a_setting_for_it() {
+        let (ai, asked) = fake(StatusCode::OK, says("Yes.")).await;
+        ai.check("one", "", "Fix it.").await.unwrap();
+        assert_eq!(asked.lock().unwrap().remove(0).1["reasoning_effort"], "low");
+        let plain = StationAi::new(ai.completions.as_str().trim_end_matches("/chat/completions"), "test-key".into(), "test-model".into(), None).unwrap();
+        plain.check("one", "", "Fix it.").await.unwrap();
+        assert_eq!(asked.lock().unwrap().remove(0).1.get("reasoning_effort"), None);
     }
 
     #[test]

@@ -48,7 +48,7 @@ final class ChatHelp: ObservableObject {
     /// Something else may stand where the explanation opens.
     var willExplain: () -> Void = {}
 
-    fileprivate static var language: String { Locale.preferredLanguages.first ?? "en" }
+    static var language: String { Locale.preferredLanguages.first ?? "en" }
 
     init(prompt: Binding<String>, reader: MessageReader = MessageReader(), askAI: @escaping @MainActor (RemoteAIAsk) async throws -> String) {
         (self.prompt, self.reader, self.askAI) = (prompt, reader, askAI)

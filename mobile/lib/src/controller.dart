@@ -18,6 +18,7 @@ import 'questions.dart';
 import 'read_aloud.dart';
 import 'rewrite.dart';
 import 'session.dart';
+import 'task_check.dart';
 import 'voice_input.dart';
 
 enum WorkspaceTab { chats, agents, account }
@@ -108,6 +109,7 @@ class WorkspaceController extends ChangeNotifier {
   late final readAloud = ReadAloud(gateway);
   late final voice = VoiceInput(this);
   late final rewriter = Rewriter(this);
+  late final taskChecker = TaskChecker(this);
   late final talk = Discussion(this);
   late final session = OpenSession(this);
   late final commands = Commands(this);
@@ -312,6 +314,7 @@ class WorkspaceController extends ChangeNotifier {
     _walks.remove(target);
     earlier.type(target, text);
     if (text.trim().isEmpty) rewriter.forget(target);
+    taskChecker.follow();
     if (_commandNotes.remove(target) != null) notifyListeners();
   }
 
@@ -735,6 +738,27 @@ class WorkspaceController extends ChangeNotifier {
     String language,
   ) => _askStation(AiAsk(action, words, language: language));
 
+  /// What the Station's AI says about [task]. Without an answer, [note] says
+  /// why it goes unchecked, unless this Station has no AI.
+  Future<({TaskCheck? check, String? note})> checkTask(String task) async {
+    try {
+      final check = await gateway
+          .checkTask(snapshot?.context ?? '', task, language: language)
+          .timeout(const Duration(seconds: 10));
+      return (check: check, note: null);
+    } catch (failure) {
+      return (
+        check: null,
+        note: switch (failure) {
+          GatewayFailure(code: 'ai_not_set_up') => null,
+          GatewayFailure(code: 'ai_daily_limit') =>
+            'Sent without the check. Today’s checks are used up.',
+          _ => 'Sent without the check. The AI didn’t answer.',
+        },
+      );
+    }
+  }
+
   static String get language =>
       WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
 
@@ -885,6 +909,7 @@ class WorkspaceController extends ChangeNotifier {
       talk.close();
       session.accountLeaves();
       rewriter.clear();
+      taskChecker.clear();
       _walks.clear();
       _askDrafts.clear();
       _clearFiles();
@@ -1099,6 +1124,7 @@ class WorkspaceController extends ChangeNotifier {
     talk.close();
     session.accountLeaves();
     rewriter.clear();
+    taskChecker.clear();
     _walks.clear();
     _clearFiles();
     _clearTaskChoices();
@@ -2070,8 +2096,8 @@ class WorkspaceController extends ChangeNotifier {
       canReview(target) &&
       (conversation(target)?.canSendTask ?? false);
 
-  /// Sends the draft as a task; answers its ID once the host has it.
-  Future<String?> sendTask(AgentTarget target) async {
+  /// The draft, if it can go as a task now. [error] says why it can't.
+  String? taskText(AgentTarget target) {
     if (!canSendTask(target)) return null;
     final text = draft(target).trim();
     // Atem's limit on a task's text, about half a prompt's.
@@ -2082,6 +2108,13 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+    return text;
+  }
+
+  /// Sends the draft as a task; answers its ID once the host has it.
+  Future<String?> sendTask(AgentTarget target) async {
+    final text = taskText(target);
+    if (text == null) return null;
     final id = await _sendTask(target, text, taskDeadline(target));
     if (id != null && draft(target).trim() == text) {
       _emptyBox(target);
@@ -2092,10 +2125,11 @@ class WorkspaceController extends ChangeNotifier {
 
   /// Sends a finished task's [words] as a new task, with the deadline chosen
   /// now.
-  Future<String?> sendTaskAgain(AgentTarget target, String words) async =>
-      canSendTask(target)
-      ? _sendTask(target, words, taskDeadline(target))
-      : null;
+  Future<String?> sendTaskAgain(AgentTarget target, String words) async {
+    if (!canSendTask(target)) return null;
+    taskChecker.hideNote();
+    return _sendTask(target, words, taskDeadline(target));
+  }
 
   Future<String?> _sendTask(
     AgentTarget target,
@@ -2970,6 +3004,7 @@ class WorkspaceController extends ChangeNotifier {
       ..dispose();
     voice.dispose();
     rewriter.dispose();
+    taskChecker.dispose();
     talk.dispose();
     session.dispose();
     commands.dispose();

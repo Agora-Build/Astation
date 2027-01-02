@@ -2,7 +2,7 @@ import AstationRemote
 import SwiftUI
 
 enum AgentPageTab: String, CaseIterable, Identifiable {
-    case chat = "Chat", tasks = "Tasks", cmd = "CMD", terminal = "Terminal"
+    case chat = "Chat", tasks = "Tasks", cmd = "CMD", terminal = "Screen"
     var id: String { rawValue }
 }
 
@@ -65,7 +65,8 @@ struct AgentPageView: View {
                                 tasks: tasks)
                             if let session = terminal.session, hub.canSendTask(clientID: session.clientID, to: session.target) {
                                 Divider()
-                                taskField
+                                TaskField(box: terminal.tasks, agent: AgentAuthText.provider(opened.kind), sendInChat: terminal.sendTaskInChat)
+                                    .layoutPriority(1)
                             }
                         } else if tab == .cmd {
                             CommandsView(commands: commands, session: opened.agentID, host: hostName, device: { id in
@@ -80,7 +81,7 @@ struct AgentPageView: View {
                         } else {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 9) {
-                                    Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
+                                    Text("Waiting for this agent's session on \(hostName). The Screen tab shows what the host reports.")
                                         .foregroundStyle(.secondary)
                                     if let chat = terminal.chat {
                                         WaitingMessages(terminal.files, client: nil, target: chat, host: hostName, narrow: beside > 0)
@@ -144,7 +145,7 @@ struct AgentPageView: View {
                     Button("Stop Agent…", action: terminal.stopAgent)
                         .disabled(!terminal.canStop)
                         .help(terminal.canStop ? "Stop this agent's process on the host"
-                            : "Take Control in Terminal first to stop this agent")
+                            : "Take Control on the Screen tab first to stop this agent")
                 }
             }
             Picker("View", selection: $terminal.tab) {
@@ -159,24 +160,6 @@ struct AgentPageView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
-    }
-
-    private var taskField: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .bottom, spacing: 8) {
-                MessageBox(placeholder: "Give this agent a task", text: $terminal.task) { Task { await terminal.sendTask() } }
-                    .disabled(terminal.sendingTask)
-                    .accessibilityLabel("Task")
-                Button("Send") { Task { await terminal.sendTask() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(terminal.sendingTask || terminal.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            if let failure = terminal.taskFailure {
-                Text(failure).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
     }
 }
 

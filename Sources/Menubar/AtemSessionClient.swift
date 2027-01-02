@@ -472,7 +472,7 @@ final class AtemSessionClient {
               controlOwner(for: target).map({ $0 == owner }) != false,
               !otherOwnerPending(target, owner: owner) else { return nil }
         if kind == "prompt", registry[target.session_id]?.capabilities.contains("chat-v1") != true {
-            status = "This agent accepts terminal input only. Type or paste in its terminal."
+            status = "This agent accepts terminal input only. Type or paste on its Screen tab."
             changed()
             return nil
         }

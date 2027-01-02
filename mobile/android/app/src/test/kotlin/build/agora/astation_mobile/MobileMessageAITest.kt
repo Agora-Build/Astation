@@ -1,5 +1,6 @@
 package build.agora.astation_mobile
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -15,6 +16,33 @@ class MobileMessageAITest {
         assertEquals("Yes, open it.", MobileMessageAI.read(reply))
         assertThrows(MobileLoginFailure::class.java) { MobileMessageAI.read(JSONObject("""{"text":""}""")) }
         assertThrows(MobileLoginFailure::class.java) { MobileMessageAI.read(JSONObject("{}")) }
+    }
+
+    private fun found(reply: String): Map<String, Any> =
+        runBlocking { MobileMessageAI.checkTask("Look into it", "en-US") { _, _ -> JSONObject(reply) } }
+
+    @Test fun `a task is checked within 10 seconds`() {
+        var sent: Pair<String, Int>? = null
+        runBlocking {
+            MobileMessageAI.checkTask("Look into it", "de") { ask, timeout ->
+                sent = ask.toString() to timeout
+                JSONObject("""{"verdict":"pass"}""")
+            }
+        }
+        assertEquals(10_000, sent!!.second)
+        val ask = JSONObject(sent!!.first)
+        assertEquals(setOf("action", "message", "language"), ask.keys().asSequence().toSet())
+        assertEquals(listOf("check", "Look into it", "de"), listOf("action", "message", "language").map(ask::getString))
+    }
+
+    @Test fun `Flutter gets what the check found`() {
+        assertEquals(mapOf("verdict" to "result", "question" to "A report, or a fix?", "texts" to listOf("Tell me why.", "Fix it.")),
+            found("""{"verdict":"result","question":"A report, or a fix?","texts":["Tell me why.","Fix it."]}"""))
+        assertEquals(mapOf("verdict" to "goal", "question" to "What?", "texts" to emptyList<String>()),
+            found("""{"verdict":"goal","question":"What?"}"""))
+        assertEquals(mapOf("verdict" to "chat", "question" to "", "texts" to emptyList<String>()), found("""{"verdict":"chat"}"""))
+        assertThrows(MobileLoginFailure::class.java) { found("{}") }
+        assertThrows(MobileLoginFailure::class.java) { found("""{"verdict":"goal","texts":[1]}""") }
     }
 
     @Test fun `the chat gets the Station's reason`() {

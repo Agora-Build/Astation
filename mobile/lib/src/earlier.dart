@@ -232,6 +232,10 @@ class Earlier extends ChangeNotifier {
   /// Switched since the start: newer than what was saved.
   final _switched = <AiAction>{};
 
+  /// Null until the owner switched it. Not one of [_rewrites]: a list saved
+  /// before this was there would switch it off.
+  bool? _checksTasks;
+
   /// The messages no host has yet, as [_typed].
   Map<String, String> _underway = const {};
   Timer? _typing;
@@ -289,6 +293,10 @@ class Earlier extends ChangeNotifier {
         }
         notifyListeners();
       }
+      if (await _saved(_checked) case final bool on when owner == _owner) {
+        _checksTasks ??= on;
+        notifyListeners();
+      }
       if (await _saved(_drafts) case final Map drafts when owner == _owner) {
         for (final MapEntry(:key, :value) in drafts.entries) {
           // What was typed meanwhile is newer.
@@ -313,6 +321,7 @@ class Earlier extends ChangeNotifier {
       ..clear()
       ..add(AiAction.polish);
     _switched.clear();
+    _checksTasks = null;
     _underway = const {};
     _typing?.cancel();
     _typing = null;
@@ -335,7 +344,10 @@ class Earlier extends ChangeNotifier {
   }
 
   static const _drafts = 'drafts', _talks = 'talks', _translation = 'translate';
-  static const _shown = 'rewrites', _drawn = 'canvas', _said = 'discussions';
+  static const _shown = 'rewrites',
+      _checked = 'task-check',
+      _drawn = 'canvas',
+      _said = 'discussions';
 
   Future<bool> mayTalkAbout(String repo) async {
     await _ready;
@@ -358,6 +370,14 @@ class Earlier extends ChangeNotifier {
     on ? _rewrites.add(rewrite) : _rewrites.remove(rewrite);
     _switched.add(rewrite);
     _keep(_shown, () => [for (final shown in _rewrites) shown.name]);
+    notifyListeners();
+  }
+
+  /// Whether the Station's AI reads a task before it is sent.
+  bool get checksTasks => _checksTasks ?? true;
+  set checksTasks(bool on) {
+    _checksTasks = on;
+    _keep(_checked, () => _checksTasks);
     notifyListeners();
   }
 

@@ -439,13 +439,14 @@ impl Talks {
         Ok(told)
     }
 
+    /// A failure is one of entering the room: the app then tries that again.
     async fn put(&self, who: &str, talk: &mut Talk, voice: Option<Voice>) -> Result<(), Option<String>> {
         let now = Talk { voice, ..talk.clone() };
         match self.store.swap(who, talk, Some(&now)).await {
             Ok(true) => *talk = now,
             // Another talk or socket took its place, and that one tells the app.
             Ok(false) => return Err(None),
-            Err(_) => return Err(Some(error("ai_unavailable"))),
+            Err(_) => return Err(Some(error("agora_refused"))),
         }
         Ok(())
     }

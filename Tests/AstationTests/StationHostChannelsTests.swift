@@ -1093,22 +1093,44 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual(canvas.canvas.sent?.requests[last.id], last.requestID)
     }
 
+    func testAQuestionGoesFromTheTasksToTheChat() throws {
+        let (f, _, _) = try hub(), store = f.hub.earlierMessages
+        store.use(account: "owner")
+        _ = try welcomed(f)
+        let agents = try XCTUnwrap(f.hub.agentsByClientId[id])
+        let controller = AgentTerminalController(hubManager: f.hub)
+        defer { controller.close() }
+        controller.open(clientId: id, agent: agents[0], tab: .tasks)
+        controller.tasks.text = "How does the login work?"
+        controller.sendTaskInChat()
+        XCTAssertEqual(controller.tab, .chat)
+        XCTAssertEqual(f.hub.chatFiles.messages.map(\.text), ["How does the login work?"])
+        XCTAssertEqual([controller.prompt, controller.tasks.text], ["", ""])
+        let target = try XCTUnwrap(controller.session?.target)
+        XCTAssertEqual(store.unsentText(in: .init(target), .task), "")
+
+        (controller.prompt, controller.tab, controller.tasks.text) = ("half a thought", .tasks, "And the logout?")
+        controller.sendTaskInChat()
+        XCTAssertEqual(controller.prompt, "half a thought\nAnd the logout?", "the owner sends what they were writing")
+        XCTAssertEqual(f.hub.chatFiles.messages.count, 1)
+    }
+
     func testTypedTextStaysWithItsAgent() throws {
         let (f, _, _) = try hub(), store = f.hub.earlierMessages
         store.use(account: "owner")
         let (client, _) = try welcomed(f), agents = try XCTUnwrap(f.hub.agentsByClientId[id])
         var controller = AgentTerminalController(hubManager: f.hub)
         controller.open(clientId: id, agent: agents[0])
-        (controller.prompt, controller.task) = ("half a thought", "Tidy up")
+        (controller.prompt, controller.tasks.text) = ("half a thought", "Tidy up")
         controller.open(clientId: id, agent: agents[1])
-        XCTAssertEqual([controller.prompt, controller.task], ["", ""])
+        XCTAssertEqual([controller.prompt, controller.tasks.text], ["", ""])
         controller.prompt = "for the other one"
         // As when the app starts again.
         controller.close()
         controller = AgentTerminalController(hubManager: f.hub)
         defer { controller.close() }
         controller.open(clientId: id, agent: agents[0])
-        XCTAssertEqual([controller.prompt, controller.task], ["half a thought", "Tidy up"])
+        XCTAssertEqual([controller.prompt, controller.tasks.text], ["half a thought", "Tidy up"])
         let target = try XCTUnwrap(controller.session?.target)
 
         controller.send()

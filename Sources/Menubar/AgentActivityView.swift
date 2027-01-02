@@ -179,7 +179,7 @@ struct AgentChatTimeline: View {
             ProgressView("Loading messages...")
         } else {
             Text(client == nil ? "This agent's connection is no longer available. Go back and open the agent again."
-                : "Chat isn't available for this agent. Use its terminal.")
+                : "Chat isn't available for this agent. Use its Screen tab.")
                 .foregroundStyle(.secondary)
             waiting([])
         }
